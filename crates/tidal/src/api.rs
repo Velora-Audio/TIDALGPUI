@@ -1,0 +1,734 @@
+//! O pipeline que toda chamada ao TIDAL atravessa: cabeçalhos (Bearer,
+//! versão do cliente) e `countryCode`, no máximo 6 requisições simultâneas,
+//! GET com até 3 tentativas em erro de rede, corpo truncado ou 5xx (recuo
+//! 500 ms * 2^n), 429 esperando o `Retry-After` (teto 30 s) numa fila
+//! comum, e 401 de token vencido custando um único refresh.
+//!
+//! O log carrega só método, caminho sem query, status e milissegundos.
+
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+
+use crate::config::Endpoints;
+use crate::error::ApiError;
+use crate::tokens::Tokens;
+
+/// A versão que os endpoints novos do TIDAL esperam (a do player web).
+const CLIENT_VERSION: &str = "2025.7.16";
+/// Requisições simultâneas no máximo (o cliente oficial usa 6).
+const MAX_IN_FLIGHT: usize = 6;
+/// Tentativas de um GET: a primeira mais duas retentativas.
+const MAX_ATTEMPTS: u32 = 3;
+/// Recuo da primeira retentativa; dobra a cada uma.
+const FIRST_BACKOFF: Duration = Duration::from_millis(500);
+/// Teto do `Retry-After`: o TIDAL pode pedir uma espera absurda.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// Qual base a chamada usa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    V1,
+    V2,
+    OpenApi,
+}
+
+/// O cliente da API TIDAL, barato de compartilhar em `Arc<TidalApi>`: as
+/// chamadas dividem o limite de 6 e a espera armada por um 429.
+pub struct TidalApi {
+    http: reqwest::Client,
+    ep: Endpoints,
+    tokens: Arc<Tokens>,
+    limiter: tokio::sync::Semaphore,
+    /// Espera armada pelo último 429, comum a todas as requisições.
+    cooldown: Mutex<Option<tokio::time::Instant>>,
+}
+
+impl TidalApi {
+    pub fn new(http: reqwest::Client, ep: Endpoints, tokens: Arc<Tokens>) -> Self {
+        Self {
+            http,
+            ep,
+            tokens,
+            limiter: tokio::sync::Semaphore::new(MAX_IN_FLIGHT),
+            cooldown: Mutex::new(None),
+        }
+    }
+
+    /// GET decodificado com as regras do TIDAL. `path` é relativo à base e
+    /// não leva query; ela vem em `query` (o `countryCode` é acrescentado).
+    pub async fn get_json<T: DeserializeOwned>(
+        &self,
+        base: Base,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, ApiError> {
+        let url = self.url(base, path);
+        let bare = url.split('?').next().unwrap_or_default().to_string();
+        let mut attempt = 1u32;
+        let mut refreshed = false;
+        loop {
+            self.wait_cooldown().await;
+            let permit = self
+                .limiter
+                .acquire()
+                .await
+                .map_err(|_| ApiError::NotSignedIn)?;
+            let token = self.tokens.access_token(None).await?;
+            let country = self.tokens.country_code();
+            let started = tokio::time::Instant::now();
+            let mut request = self
+                .http
+                .get(&url)
+                .bearer_auth(&token)
+                .header("x-tidal-client-version", CLIENT_VERSION);
+            if !country.is_empty() {
+                request = request.query(&[("countryCode", country.as_str())]);
+            }
+            let response = match request.query(query).send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    drop(permit);
+                    if attempt < MAX_ATTEMPTS {
+                        attempt += 1;
+                        log::debug!("TIDAL GET {bare} sem resposta; tentativa {attempt}");
+                        tokio::time::sleep(backoff(attempt - 1)).await;
+                        continue;
+                    }
+                    return Err(ApiError::Network(error.without_url().to_string()));
+                }
+            };
+            let status = response.status().as_u16();
+            let headers = response.headers().clone();
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(error) => {
+                    // Cortado no meio: sem resposta, nunca uma vazia a
+                    // desencaminhar.
+                    drop(permit);
+                    if attempt < MAX_ATTEMPTS {
+                        attempt += 1;
+                        log::debug!("TIDAL GET {bare} resposta cortada; tentativa {attempt}");
+                        tokio::time::sleep(backoff(attempt - 1)).await;
+                        continue;
+                    }
+                    return Err(ApiError::Network(error.without_url().to_string()));
+                }
+            };
+            // Só método, caminho sem query, status e ms: nunca a query, o
+            // corpo ou um cabeçalho.
+            log::debug!(
+                "TIDAL GET {bare} {status} {}ms",
+                started.elapsed().as_millis()
+            );
+            match status {
+                200..=299 => {
+                    drop(permit);
+                    match serde_json::from_str::<T>(&body) {
+                        Ok(value) => return Ok(value),
+                        // Corpo truncado ou embaralhado: como se nada
+                        // tivesse chegado.
+                        Err(_) if attempt < MAX_ATTEMPTS => {
+                            attempt += 1;
+                            tokio::time::sleep(backoff(attempt - 1)).await;
+                            continue;
+                        }
+                        Err(error) => return Err(ApiError::Decode(error.to_string())),
+                    }
+                }
+                401 => {
+                    let error = ErrorBody::parse(&body);
+                    if error.token_expired() || error.token_invalid() {
+                        if refreshed {
+                            return Err(ApiError::SignInExpired);
+                        }
+                        refreshed = true;
+                        log::debug!("TIDAL GET {bare} 401 de token; renovando uma vez");
+                        // O permit cobre o refresh: quem está atrás dele
+                        // só sai da fila com o token já renovado.
+                        self.tokens.access_token(Some(&token)).await?;
+                        drop(permit);
+                        continue;
+                    }
+                    return Err(ApiError::Status {
+                        status,
+                        sub_status: error.sub_status,
+                        message: readable_message(
+                            status,
+                            error.sub_status,
+                            error.user_message.as_deref(),
+                        ),
+                    });
+                }
+                429 => {
+                    drop(permit);
+                    if attempt >= MAX_ATTEMPTS {
+                        return Err(ApiError::RateLimited);
+                    }
+                    attempt += 1;
+                    let wait = headers
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.trim().parse::<u64>().ok())
+                        .map(Duration::from_secs)
+                        .unwrap_or_else(|| backoff(attempt - 1))
+                        .min(MAX_RETRY_AFTER);
+                    log::debug!("TIDAL GET {bare} 429; esperando {wait:?}");
+                    self.arm_cooldown(wait);
+                    continue;
+                }
+                500..=599 => {
+                    drop(permit);
+                    if attempt < MAX_ATTEMPTS {
+                        attempt += 1;
+                        tokio::time::sleep(backoff(attempt - 1)).await;
+                        continue;
+                    }
+                    let error = ErrorBody::parse(&body);
+                    return Err(status_error(status, &error));
+                }
+                _ => {
+                    let error = ErrorBody::parse(&body);
+                    return Err(status_error(status, &error));
+                }
+            }
+        }
+    }
+
+    /// A URL completa de uma chamada.
+    fn url(&self, base: Base, path: &str) -> String {
+        let base_url = match base {
+            Base::V1 => &self.ep.v1,
+            Base::V2 => &self.ep.v2,
+            Base::OpenApi => &self.ep.openapi,
+        };
+        format!(
+            "{}/{}",
+            base_url.trim_end_matches('/'),
+            path.trim_start_matches('/')
+        )
+    }
+
+    /// Espera a fila armada por um 429 (comum a todas as requisições).
+    async fn wait_cooldown(&self) {
+        loop {
+            let wait = self.cooldown_remaining();
+            if wait.is_zero() {
+                return;
+            }
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Quanto falta da espera armada.
+    fn cooldown_remaining(&self) -> Duration {
+        let cooldown = self.cooldown.lock().expect("cooldown");
+        match *cooldown {
+            Some(until) => {
+                let now = tokio::time::Instant::now();
+                if until > now {
+                    until - now
+                } else {
+                    Duration::ZERO
+                }
+            }
+            None => Duration::ZERO,
+        }
+    }
+
+    /// Arma a espera: vale para todas as requisições deste `TidalApi`.
+    fn arm_cooldown(&self, wait: Duration) {
+        let until = tokio::time::Instant::now() + wait;
+        let mut cooldown = self.cooldown.lock().expect("cooldown");
+        *cooldown = Some((*cooldown).map_or(until, |current| current.max(until)));
+    }
+}
+
+/// Recuo exponencial: 500 ms * 2^(n-1), `n` a tentativa seguinte.
+fn backoff(attempt: u32) -> Duration {
+    FIRST_BACKOFF * 2u32.pow(attempt.saturating_sub(1))
+}
+
+/// O erro `Status` com a mensagem legível do corpo.
+fn status_error(status: u16, error: &ErrorBody) -> ApiError {
+    ApiError::Status {
+        status,
+        sub_status: error.sub_status,
+        message: readable_message(status, error.sub_status, error.user_message.as_deref()),
+    }
+}
+
+/// Mensagem legível para o corpo de erro do TIDAL
+/// (`{status, subStatus, userMessage}`): o subStatus conhecido primeiro,
+/// depois o status conhecido, o `userMessage` e, por fim, o status puro.
+fn readable_message(status: u16, sub_status: Option<u32>, user_message: Option<&str>) -> String {
+    let known = match sub_status {
+        Some(4010) => Some("você alcançou o limite mensal de streaming do TIDAL"),
+        Some(4032 | 4035) => Some("o TIDAL não oferece isso no país da sua conexão"),
+        Some(4033) => Some("sua assinatura do TIDAL não inclui isso"),
+        Some(4005) => Some("isso não está disponível no TIDAL agora"),
+        _ => match status {
+            404 => Some("o TIDAL não encontrou isso"),
+            403 => Some("o TIDAL não permite isso"),
+            _ => None,
+        },
+    };
+    if let Some(known) = known {
+        return known.to_string();
+    }
+    if let Some(message) = user_message.map(str::trim).filter(|text| !text.is_empty()) {
+        return message.to_string();
+    }
+    format!("TIDAL respondeu HTTP {status}")
+}
+
+/// O corpo de erro do TIDAL: `{status, subStatus, userMessage}`.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ErrorBody {
+    sub_status: Option<u32>,
+    user_message: Option<String>,
+}
+
+impl ErrorBody {
+    fn parse(body: &str) -> Self {
+        serde_json::from_str(body).unwrap_or_default()
+    }
+
+    /// O access token venceu. Nunca todo 401: 4005 é um erro de
+    /// disponibilidade que acontece de vir com 401.
+    fn token_expired(&self) -> bool {
+        matches!(self.sub_status, Some(11002 | 11003))
+            || self
+                .user_message
+                .as_deref()
+                .is_some_and(|message| message.starts_with("The token has expired"))
+    }
+
+    /// O token não vale de jeito nenhum (revogado, de outro client).
+    fn token_invalid(&self) -> bool {
+        matches!(self.sub_status, Some(11001 | 11004 | 11005 | 1001))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{TidalGrant, now_secs};
+    use crate::config::Flow;
+    use crate::http::{HttpConfig, ProxyConfig, build_client};
+    use crate::test_server::{RecordedRequest, ScriptedResponse, TestServer};
+    use crate::tokens::{PersistGrant, Tokens};
+    use serde_json::Value;
+
+    const EXPIRED: &str = r#"{"status":401,"subStatus":11002,"userMessage":"The token has expired. (Expired on time)"}"#;
+    const NOT_READY: &str =
+        r#"{"status":401,"subStatus":4005,"userMessage":"Asset is not ready for playback"}"#;
+    const TOKEN_BODY: &str = r#"{"access_token":"new-access","expires_in":3600,"user_id":42,"user":{"countryCode":"BR"}}"#;
+    const ANSWER: &str = r#"{"ok":true}"#;
+
+    /// Grant válido por uma hora: nada de refresh antecipado.
+    fn grant() -> TidalGrant {
+        TidalGrant {
+            flow: Flow::Device,
+            client_id: "dev-client".into(),
+            client_secret: "dev-secret".into(),
+            access_token: "stale-access".into(),
+            refresh_token: "dev-refresh".into(),
+            expires_at: now_secs() + 3600,
+            user_id: 42,
+            country_code: "BR".into(),
+            client_unique_key: String::new(),
+            scope: "r_usr".into(),
+        }
+    }
+
+    fn http() -> reqwest::Client {
+        build_client(&HttpConfig {
+            proxy: ProxyConfig::Off,
+            user_agent: "TidalGPUI-test/0.1".into(),
+        })
+        .expect("client")
+    }
+
+    fn endpoints(server: &TestServer) -> Endpoints {
+        let base = server.base_url();
+        Endpoints {
+            auth: format!("{base}/oauth2"),
+            v1: format!("{base}/v1"),
+            ..Endpoints::default()
+        }
+    }
+
+    fn api(server: &TestServer) -> Arc<TidalApi> {
+        let http = http();
+        let ep = endpoints(server);
+        let persist: PersistGrant = Arc::new(|_: &TidalGrant| {});
+        let tokens = Tokens::new(grant(), http.clone(), ep.clone(), persist);
+        Arc::new(TidalApi::new(http, ep, tokens))
+    }
+
+    /// Os GETs de um caminho (a query vem junto no registro).
+    fn gets_to(server: &TestServer, prefix: &str) -> Vec<RecordedRequest> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "GET" && request.path.starts_with(prefix))
+            .collect()
+    }
+
+    #[test]
+    fn tidal_api_is_send_and_sync_and_cheap_to_share() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<TidalApi>();
+        assert_send_sync::<Arc<TidalApi>>();
+        assert_send_sync::<Tokens>();
+    }
+
+    #[test]
+    fn expiry_classification_follows_sub_status_and_message() {
+        assert!(ErrorBody::parse(EXPIRED).token_expired());
+        assert!(
+            ErrorBody::parse(
+                r#"{"status":401,"userMessage":"The token has expired. (Expired on time)"}"#
+            )
+            .token_expired()
+        );
+        assert!(ErrorBody::parse(r#"{"status":401,"subStatus":11003}"#).token_expired());
+        assert!(ErrorBody::parse(r#"{"status":401,"subStatus":11001}"#).token_invalid());
+        assert!(ErrorBody::parse(r#"{"status":401,"subStatus":1001}"#).token_invalid());
+        // 4005 é disponibilidade, não sessão.
+        let not_ready = ErrorBody::parse(NOT_READY);
+        assert!(!not_ready.token_expired());
+        assert!(!not_ready.token_invalid());
+    }
+
+    #[test]
+    fn status_messages_are_readable_by_sub_status() {
+        let message = |sub: Option<u32>| readable_message(403, sub, None);
+        assert!(message(Some(4010)).contains("limite mensal"));
+        assert!(message(Some(4032)).contains("país"));
+        assert!(message(Some(4035)).contains("país"));
+        assert!(message(Some(4033)).contains("assinatura"));
+        assert!(readable_message(401, Some(4005), None).contains("disponível"));
+        assert!(readable_message(404, None, None).contains("não encontrou"));
+        assert!(readable_message(403, None, None).contains("não permite"));
+        // O subStatus ganha do userMessage.
+        assert!(readable_message(403, Some(4010), Some("outra coisa")).contains("limite mensal"));
+        assert_eq!(
+            readable_message(418, None, Some("sou um bule")),
+            "sou um bule"
+        );
+        assert_eq!(
+            readable_message(400, None, Some("   ")),
+            "TIDAL respondeu HTTP 400"
+        );
+        assert_eq!(
+            readable_message(500, None, None),
+            "TIDAL respondeu HTTP 500"
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_carry_bearer_version_and_country() {
+        let server = TestServer::start().await;
+        server.on("GET", "/v1/ping", ScriptedResponse::json(200, ANSWER));
+        let api = api(&server);
+        let answer: Value = api
+            .get_json(Base::V1, "ping", &[("limit", "5".to_string())])
+            .await
+            .expect("ping");
+        assert_eq!(answer["ok"], Value::Bool(true));
+
+        let gets = gets_to(&server, "/v1/ping");
+        assert_eq!(gets.len(), 1, "uma requisição");
+        let request = &gets[0];
+        assert_eq!(request.header("authorization"), Some("Bearer stale-access"));
+        assert_eq!(request.header("x-tidal-client-version"), Some("2025.7.16"));
+        assert_eq!(request.header("user-agent"), Some("TidalGPUI-test/0.1"));
+        assert!(
+            request.path.starts_with("/v1/ping?"),
+            "query no lugar: {}",
+            request.path
+        );
+        assert!(request.path.contains("countryCode=BR"), "{}", request.path);
+        assert!(request.path.contains("limit=5"), "{}", request.path);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_of_401s_costs_one_refresh() {
+        let server = TestServer::start().await;
+        // O semáforo deixa 6 saírem com o token vencido; o resto espera a
+        // renovação e já sai com o token novo.
+        for _ in 0..6 {
+            server.on(
+                "GET",
+                "/v1/burst",
+                ScriptedResponse::json(401, EXPIRED).with_delay(Duration::from_millis(50)),
+            );
+        }
+        server.on("GET", "/v1/burst", ScriptedResponse::json(200, ANSWER));
+        server.on(
+            "POST",
+            "/oauth2/token",
+            ScriptedResponse::json(200, TOKEN_BODY),
+        );
+        let api = api(&server);
+
+        let mut handles = Vec::new();
+        for _ in 0..10 {
+            let api = api.clone();
+            handles.push(tokio::spawn(async move {
+                api.get_json::<Value>(Base::V1, "burst", &[]).await
+            }));
+        }
+        for handle in handles {
+            handle.await.expect("task").expect("todos terminam com 200");
+        }
+
+        // Um único POST /token para as dez requisições rejeitadas.
+        assert_eq!(
+            server.requests_to("POST", "/oauth2/token").len(),
+            1,
+            "rajada de 401 deve custar um refresh"
+        );
+        let gets = gets_to(&server, "/v1/burst");
+        let stale = gets
+            .iter()
+            .filter(|request| request.header("authorization") == Some("Bearer stale-access"))
+            .count();
+        let fresh = gets
+            .iter()
+            .filter(|request| request.header("authorization") == Some("Bearer new-access"))
+            .count();
+        assert_eq!(stale, 6, "só as 6 do semáforo saíram com o token velho");
+        assert_eq!(fresh, 10, "todas terminaram com o token novo");
+    }
+
+    #[tokio::test]
+    async fn availability_401_is_not_expiry() {
+        let server = TestServer::start().await;
+        server.on("GET", "/v1/track", ScriptedResponse::json(401, NOT_READY));
+        let api = api(&server);
+        let error = api
+            .get_json::<Value>(Base::V1, "track", &[])
+            .await
+            .expect_err("disponibilidade");
+        assert!(
+            matches!(
+                error,
+                ApiError::Status {
+                    status: 401,
+                    sub_status: Some(4005),
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("disponível"), "{error}");
+        // Nada de refresh, nada de retentativa.
+        assert_eq!(server.requests_to("POST", "/oauth2/token").len(), 0);
+        assert_eq!(gets_to(&server, "/v1/track").len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rate_limit_waits_retry_after_then_gives_up() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/limited",
+            ScriptedResponse::json(429, "{}").with_header("Retry-After", "2"),
+        );
+        let api = api(&server);
+        let start = tokio::time::Instant::now();
+        let error = api
+            .get_json::<Value>(Base::V1, "limited", &[])
+            .await
+            .expect_err("429 para sempre");
+        assert_eq!(error, ApiError::RateLimited);
+        assert!(
+            start.elapsed() >= Duration::from_secs(4),
+            "duas esperas de 2 s: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(gets_to(&server, "/v1/limited").len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_after_has_a_thirty_second_cap() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/capped",
+            ScriptedResponse::json(429, "{}").with_header("Retry-After", "3600"),
+        );
+        let api = api(&server);
+        let start = tokio::time::Instant::now();
+        let error = api
+            .get_json::<Value>(Base::V1, "capped", &[])
+            .await
+            .expect_err("429");
+        assert_eq!(error, ApiError::RateLimited);
+        assert!(
+            start.elapsed() >= Duration::from_secs(60),
+            "duas esperas de 30 s no máximo: {:?}",
+            start.elapsed()
+        );
+        assert!(start.elapsed() < Duration::from_secs(120));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn get_retries_5xx_then_succeeds() {
+        let server = TestServer::start().await;
+        server.on("GET", "/v1/flaky", ScriptedResponse::json(500, "{}"));
+        server.on("GET", "/v1/flaky", ScriptedResponse::json(200, ANSWER));
+        let api = api(&server);
+        let start = tokio::time::Instant::now();
+        let answer: Value = api
+            .get_json(Base::V1, "flaky", &[])
+            .await
+            .expect("na segunda");
+        assert_eq!(answer["ok"], Value::Bool(true));
+        assert!(
+            start.elapsed() >= Duration::from_millis(500),
+            "recuo da primeira retentativa: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(gets_to(&server, "/v1/flaky").len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn truncated_json_is_retried_once() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/cut",
+            ScriptedResponse::json(200, r#"{"ok":tru"#),
+        );
+        server.on("GET", "/v1/cut", ScriptedResponse::json(200, ANSWER));
+        let api = api(&server);
+        let answer: Value = api
+            .get_json(Base::V1, "cut", &[])
+            .await
+            .expect("o corpo inteiro chega na segunda");
+        assert_eq!(answer["ok"], Value::Bool(true));
+        assert_eq!(gets_to(&server, "/v1/cut").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_expired_401_refreshes_once_and_retries() {
+        let server = TestServer::start().await;
+        server.on("GET", "/v1/thing", ScriptedResponse::json(401, EXPIRED));
+        server.on("GET", "/v1/thing", ScriptedResponse::json(200, ANSWER));
+        server.on(
+            "POST",
+            "/oauth2/token",
+            ScriptedResponse::json(200, TOKEN_BODY),
+        );
+        let api = api(&server);
+        let answer: Value = api
+            .get_json(Base::V1, "thing", &[])
+            .await
+            .expect("renovou e repetiu");
+        assert_eq!(answer["ok"], Value::Bool(true));
+        let gets = gets_to(&server, "/v1/thing");
+        assert_eq!(gets.len(), 2);
+        assert_eq!(gets[0].header("authorization"), Some("Bearer stale-access"));
+        assert_eq!(gets[1].header("authorization"), Some("Bearer new-access"));
+        assert_eq!(server.requests_to("POST", "/oauth2/token").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_expiry_after_the_refresh_is_sign_in_expired() {
+        let server = TestServer::start().await;
+        server.on("GET", "/v1/stuck", ScriptedResponse::json(401, EXPIRED));
+        server.on("GET", "/v1/stuck", ScriptedResponse::json(401, EXPIRED));
+        server.on(
+            "POST",
+            "/oauth2/token",
+            ScriptedResponse::json(200, TOKEN_BODY),
+        );
+        let api = api(&server);
+        let error = api
+            .get_json::<Value>(Base::V1, "stuck", &[])
+            .await
+            .expect_err("vencido de novo");
+        assert_eq!(error, ApiError::SignInExpired);
+        assert_eq!(gets_to(&server, "/v1/stuck").len(), 2);
+        assert_eq!(server.requests_to("POST", "/oauth2/token").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_401_with_rejected_refresh_is_sign_in_expired() {
+        let server = TestServer::start().await;
+        server.on("GET", "/v1/gone", ScriptedResponse::json(401, EXPIRED));
+        server.on(
+            "POST",
+            "/oauth2/token",
+            ScriptedResponse::json(400, r#"{"status":400,"error":"invalid_grant"}"#),
+        );
+        let api = api(&server);
+        let error = api
+            .get_json::<Value>(Base::V1, "gone", &[])
+            .await
+            .expect_err("refresh recusado");
+        assert_eq!(error, ApiError::SignInExpired);
+        assert_eq!(server.requests_to("POST", "/oauth2/token").len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn network_errors_back_off_and_give_up() {
+        // Porta sem nada: recusado na hora, três tentativas com recuo.
+        let ep = Endpoints {
+            v1: "http://127.0.0.1:1/v1".into(),
+            ..Endpoints::default()
+        };
+        let http = http();
+        let persist: PersistGrant = Arc::new(|_: &TidalGrant| {});
+        let tokens = Tokens::new(grant(), http.clone(), ep.clone(), persist);
+        let api = TidalApi::new(http, ep, tokens);
+        let start = tokio::time::Instant::now();
+        let error = api
+            .get_json::<Value>(Base::V1, "sessions", &[])
+            .await
+            .expect_err("rede fora");
+        assert!(matches!(error, ApiError::Network(_)), "{error:?}");
+        assert!(
+            start.elapsed() >= Duration::from_millis(1500),
+            "recuo 500 ms + 1000 ms: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cooldown_armed_by_one_request_is_waited_by_the_others() {
+        let server = TestServer::start().await;
+        // A lenta leva um 429 de 5 s; a instável um 500 comum.
+        server.on(
+            "GET",
+            "/v1/slow",
+            ScriptedResponse::json(429, "{}").with_header("Retry-After", "5"),
+        );
+        server.on("GET", "/v1/slow", ScriptedResponse::json(200, ANSWER));
+        server.on("GET", "/v1/flaky", ScriptedResponse::json(500, "{}"));
+        server.on("GET", "/v1/flaky", ScriptedResponse::json(200, ANSWER));
+        let api = api(&server);
+        let start = tokio::time::Instant::now();
+        let (slow, flaky) = tokio::join!(
+            api.get_json::<Value>(Base::V1, "slow", &[]),
+            api.get_json::<Value>(Base::V1, "flaky", &[]),
+        );
+        slow.expect("a lenta passa depois da espera");
+        flaky.expect("a instável passa depois da espera");
+        // Sem a fila comum, a instável teria repetido em 500 ms.
+        assert!(
+            start.elapsed() >= Duration::from_secs(5),
+            "a espera de um vale para todos: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(gets_to(&server, "/v1/slow").len(), 2);
+        assert_eq!(gets_to(&server, "/v1/flaky").len(), 2);
+    }
+}
