@@ -16,3 +16,5 @@ this repository, with their licenses.
 - Arquivos: `crates/app/assets/icons/*.svg`
 - Licença: ISC — `crates/app/assets/icons/LICENSE.txt`
 - Copyright (c) 2026 Lucide Icons and Contributors
+- Alguns ícones são derivados de Feather (Cole Bemis, MIT); os textos das
+  duas licenças estão em `crates/app/assets/icons/LICENSE.txt`.
