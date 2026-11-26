@@ -82,116 +82,13 @@ pub fn init(cx: &mut App) {
     Theme::update(cx, |theme| theme.apply_config(&config));
 }
 
-macro_rules! icon_files {
-    ($($name:literal),* $(,)?) => {
-        /// Ícones próprios embutidos, servidos como `icons/<nome>.svg`.
-        #[allow(dead_code)]
-        const ICONS: &[(&str, &[u8])] = &[
-            $((concat!("icons/", $name, ".svg"), include_bytes!(concat!("../../assets/icons/", $name, ".svg")))),*
-        ];
-    };
-}
-
-icon_files! {
-    "arrow-down-to-line",
-    "arrow-left-to-line",
-    "arrow-right",
-    "arrow-right-to-line",
-    "arrow-up-down",
-    "arrow-up-from-line",
-    "arrow-up",
-    "audio-lines",
-    "badge-check",
-    "ban",
-    "bell",
-    "bookmark-check",
-    "bookmark-filled",
-    "bookmark",
-    "calendar",
-    "car",
-    "cast",
-    "circle-play",
-    "circle-plus-filled",
-    "circle-plus",
-    "code",
-    "collection",
-    "compass",
-    "disc-3",
-    "expand",
-    "flame",
-    "folder-plus",
-    "gamepad-2",
-    "globe",
-    "grip-vertical",
-    "headphones",
-    "heart-filled",
-    "heart",
-    "house",
-    "laptop",
-    "layout-grid",
-    "layout-list",
-    "library",
-    "link",
-    "list-end",
-    "list-music",
-    "list-plus",
-    "list-start",
-    "list-video",
-    "loader-circle",
-    "lock-open",
-    "lyrics-sync",
-    "message-square-quote",
-    "monitor-cog",
-    "music",
-    "note-plus",
-    "pause-filled",
-    "picture-in-picture",
-    "player-compact",
-    "player-next",
-    "player-output",
-    "player-pause",
-    "player-play",
-    "player-previous",
-    "player-queue",
-    "player-repeat-once",
-    "player-repeat",
-    "player-shuffle",
-    "player-volume-mid",
-    "player-volume-mute",
-    "player-volume",
-    "play-filled",
-    "queue-lines",
-    "radio",
-    "repeat-1",
-    "repeat",
-    "row-add",
-    "share-nodes",
-    "share",
-    "shrink",
-    "shuffle",
-    "sidebar-folder",
-    "skip-back-filled",
-    "skip-back",
-    "skip-forward-filled",
-    "skip-forward",
-    "sparkles",
-    "speaker",
-    "square-e",
-    "square-play",
-    "square",
-    "star",
-    "tablet",
-    "tag",
-    "trending-up",
-    "trophy",
-    "tv",
-    "videos",
-    "volume-1",
-    "volume",
-    "watch",
-    "wifi-off",
-    "zap",
-}
+/// Arquivos próprios do app embutidos de `crates/app/assets` (os ícones em
+/// `assets/icons/*.svg`), servidos como `icons/<nome>.svg`.
+#[allow(dead_code)]
+#[derive(rust_embed::RustEmbed)]
+#[folder = "assets"]
+#[include = "icons/*.svg"]
+struct AppFiles;
 
 /// Fonte de assets do app: serve os ícones embutidos em `assets/icons` e
 /// delega o restante ao `gpui_kit::assets::Assets` (ícones padrão dos
@@ -201,20 +98,19 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = ICONS.iter().find(|(icon, _)| *icon == path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
+        if path.is_empty() {
+            return Ok(None);
+        }
+
+        if let Some(file) = AppFiles::get(path) {
+            return Ok(Some(file.data));
         }
         gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
-        paths.extend(
-            ICONS
-                .iter()
-                .filter(|(icon, _)| icon.starts_with(path))
-                .map(|(icon, _)| SharedString::from(*icon)),
-        );
+        paths.extend(AppFiles::iter().filter_map(|p| p.starts_with(path).then(|| p.into())));
         paths.sort();
         paths.dedup();
         Ok(paths)

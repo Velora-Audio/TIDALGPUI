@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 gpui-kit = "=0.11.0"
+rust-embed = { version = "8.7", features = ["include-exclude"] }
 tidalgpui-model = { path = "crates/model" }
 tidalgpui-tidal = { path = "crates/tidal" }
 tidalgpui-library = { path = "crates/library" }

@@ -5,14 +5,42 @@
 
 use gpui_kit::TestAppContext;
 use gpui_kit::component::ActiveTheme;
+use gpui_kit::{AssetSource, SharedString};
 
 use super::tokens::color;
-use super::{hex, hsla, init};
+use super::{AppAssets, hex, hsla, init};
 
 #[test]
 fn hex_is_rrggbbaa() {
     assert_eq!(hex(color::TEXT_20), "#ffffff8c");
     assert_eq!(hex(color::ACCENT), "#33ffeeff");
+}
+
+#[test]
+fn app_assets_serve_own_and_component_icons() {
+    let assets = AppAssets;
+
+    // Ícone próprio, embutido de `crates/app/assets/icons`.
+    let own = assets.load("icons/player-play.svg").unwrap();
+    assert!(
+        own.is_some(),
+        "ícone próprio não servido: icons/player-play.svg"
+    );
+
+    // Ícone padrão dos componentes, delegado ao `gpui_kit::assets::Assets`.
+    let component = assets.load("icons/inbox.svg").unwrap();
+    assert!(
+        component.is_some(),
+        "ícone de componente não servido: icons/inbox.svg"
+    );
+
+    let listed = assets.list("icons/").unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|path: &SharedString| &**path == "icons/player-play.svg"),
+        "listagem não contém icons/player-play.svg: {listed:?}"
+    );
 }
 
 // Ignorado: a plataforma de teste usa `NoopTextSystem` (gpui-pre

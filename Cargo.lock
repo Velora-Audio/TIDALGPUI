@@ -7011,6 +7011,7 @@ dependencies = [
  "audio-out",
  "desktop-platform",
  "gpui-kit",
+ "rust-embed",
  "tidalgpui-engine",
  "tidalgpui-library",
  "tidalgpui-model",
