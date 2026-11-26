@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use desktop_platform::fs::write_atomic;
+use desktop_platform::fs::write_private;
 use desktop_platform::paths::AppDirs;
 use serde::{Deserialize, Serialize};
 use tidalgpui_model::AudioQuality;
@@ -146,7 +146,9 @@ impl Settings {
         }
     }
 
-    /// Grava as configurações com indentação, atomicamente.
+    /// Grava as configurações com indentação, atomicamente e só para o
+    /// dono (0600 no Unix): o arquivo pode carregar o secret do cliente
+    /// TIDAL.
     ///
     /// Ainda sem chamador no app: a tela de configurações chega em fase
     /// futura.
@@ -155,15 +157,11 @@ impl Settings {
         let mut json = serde_json::to_string_pretty(self)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
         json.push('\n');
-        write_atomic(&Self::path(dirs), json.as_bytes())
+        write_private(&Self::path(dirs), json.as_bytes())
     }
 
     /// Os ids de cliente TIDAL das configurações; vazio vira `None`, e aí
     /// o `tidal` usa os ids públicos embutidos.
-    ///
-    /// Chamado pelo login da sessão; com o `#![allow(dead_code)]` de
-    /// `session.rs` (até a tela de login da Task 12), o aviso sobra aqui.
-    #[allow(dead_code)]
     pub fn client_ids(&self) -> ClientIds {
         fn provided(value: &Option<String>) -> Option<String> {
             value
@@ -295,6 +293,17 @@ mod tests {
             "{json}"
         );
         assert_eq!(Settings::load(&dirs), settings);
+
+        // Só o dono lê: o arquivo pode carregar o secret do cliente TIDAL.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(Settings::path(&dirs))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "settings.json é 0600");
+        }
     }
 
     #[test]
