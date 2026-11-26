@@ -1,0 +1,68 @@
+//! Erros da API do TIDAL: estados de sessão, limite de requisições e a
+//! resposta de erro convertida em mensagem legível. Nenhuma variante
+//! carrega o corpo bruto da resposta, o access token nem segredos.
+
+/// Falha de uma chamada à API do TIDAL.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ApiError {
+    /// Não há sessão: nunca houve grant.
+    #[error("sem sessão do TIDAL; faça login")]
+    NotSignedIn,
+    /// O grant não vale mais; só um novo login resolve.
+    #[error("a sessão do TIDAL expirou; faça login de novo")]
+    SignInExpired,
+    /// O TIDAL respondeu 429 até esgotar as tentativas.
+    #[error("o TIDAL está limitando as requisições; aguarde um pouco")]
+    RateLimited,
+    /// O TIDAL respondeu um erro; `message` é legível, sem o corpo bruto.
+    #[error("{message}")]
+    Status {
+        status: u16,
+        sub_status: Option<u32>,
+        message: String,
+    },
+    /// A rede falhou (DNS, conexão recusada, resposta cortada no meio).
+    #[error("erro de rede: {0}")]
+    Network(String),
+    /// A resposta não decodificou como o tipo esperado.
+    #[error("resposta ilegível: {0}")]
+    Decode(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_reads_well_and_carries_no_secrets() {
+        let secret = "segredo-de-teste";
+        for error in [
+            ApiError::NotSignedIn,
+            ApiError::SignInExpired,
+            ApiError::RateLimited,
+            ApiError::Network("conexão recusada".into()),
+            ApiError::Decode("EOF while parsing".into()),
+            ApiError::Status {
+                status: 404,
+                sub_status: None,
+                message: "o TIDAL não encontrou isso".into(),
+            },
+        ] {
+            let text = error.to_string();
+            assert!(!text.contains(secret), "{text}");
+            assert!(!text.contains("token"), "{text}");
+            assert!(!text.is_empty());
+        }
+        // O Debug do enum é derivado: `Status` mostra status e subStatus,
+        // nunca o corpo.
+        let debug = format!(
+            "{:?}",
+            ApiError::Status {
+                status: 401,
+                sub_status: Some(4005),
+                message: "mensagem".into()
+            }
+        );
+        assert!(debug.contains("4005"), "{debug}");
+    }
+}
