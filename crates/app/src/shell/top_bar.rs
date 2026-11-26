@@ -20,10 +20,7 @@ impl RenderOnce for TopBar {
             .h(px(layout::HEADER_HEIGHT))
             .w_full()
             .items_center()
-            .pl(px(space::SCALE[4]))
             .pr(px(space::SCALE[3]))
-            .border_b_1()
-            .border_color(hsla(color::DIVIDER_20))
             .child(nav_pill())
             // Campo de busca centralizado entre duas faixas flexíveis.
             .child(

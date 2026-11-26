@@ -2,7 +2,9 @@ mod shell;
 mod theme;
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px, size,
+};
 
 use shell::Shell;
 use theme::AppAssets;
@@ -36,6 +38,9 @@ fn main() {
                     title: Some("TidalGPUI".into()),
                     ..TitleBar::title_bar_options()
                 }),
+                // Decoração client-side: sem barra do sistema no Linux/Windows;
+                // no macOS os semáforos ficam à esquerda, sobre a sidebar.
+                window_decorations: Some(WindowDecorations::Client),
                 // A barra de título desenhada pelo app também arrasta a janela.
                 app_owns_titlebar_drag: true,
                 ..Default::default()
