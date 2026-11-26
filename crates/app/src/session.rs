@@ -129,6 +129,10 @@ pub struct Session {
     login: Option<PkceLogin>,
     /// O resultado de cada gravação no cofre vinda do refresh.
     vault_tx: tokio::sync::mpsc::UnboundedSender<VaultStatus>,
+    /// A ÚNICA trava do cofre: gravações e apagamentos em série, com a
+    /// conferência da geração dentro dela — nenhuma gravação atrasada
+    /// passa por cima de um apagamento.
+    vault_lock: Arc<tokio::sync::Mutex<()>>,
     _vault_drain: Task<()>,
     /// A ponte da operação corrente.
     _task: Option<Task<()>>,
@@ -138,6 +142,15 @@ pub struct Session {
 enum VaultStatus {
     Saved,
     Failed,
+}
+
+/// O resultado de uma gravação no cofre, conferida dentro da trava.
+enum VaultWrite {
+    Saved,
+    /// O cofre recusou (indisponível, verificação): vira aviso, não pânico.
+    Failed,
+    /// A geração passou dentro da trava: não escreve.
+    Stale,
 }
 
 /// O que um fluxo de rede resolveu, pronto para aplicar na entidade.
@@ -159,18 +172,13 @@ enum Outcome {
 /// O que uma tarefa de rede leva: o mesmo contexto para todas as fases.
 struct FlowCtx {
     store: Arc<dyn SecretStore>,
+    /// A trava que serializa toda mutação do cofre (gravar e apagar).
+    lock: Arc<tokio::sync::Mutex<()>>,
     http: reqwest::Client,
     ep: Endpoints,
     vault_tx: tokio::sync::mpsc::UnboundedSender<VaultStatus>,
     live: Arc<AtomicU64>,
     era: u64,
-}
-
-impl FlowCtx {
-    /// A geração deste fluxo ainda é a atual?
-    fn is_current(&self) -> bool {
-        self.live.load(Ordering::SeqCst) == self.era
-    }
 }
 
 impl Session {
@@ -218,6 +226,7 @@ impl Session {
             cancel: None,
             login: None,
             vault_tx,
+            vault_lock: Arc::new(tokio::sync::Mutex::new(())),
             _vault_drain: vault_drain,
             _task: None,
         }
@@ -259,6 +268,7 @@ impl Session {
     fn flow_ctx(&self, era: u64) -> FlowCtx {
         FlowCtx {
             store: self.deps.store.clone(),
+            lock: self.vault_lock.clone(),
             http: self
                 .http
                 .clone()
@@ -307,6 +317,7 @@ impl Session {
         self._task = Some(cx.spawn(async move |this, cx| {
             let FlowCtx {
                 store,
+                lock,
                 http,
                 ep,
                 vault_tx,
@@ -383,6 +394,7 @@ impl Session {
                 establish(
                     FlowCtx {
                         store,
+                        lock,
                         http,
                         ep,
                         vault_tx,
@@ -449,6 +461,7 @@ impl Session {
         self._task = Some(cx.spawn(async move |this, cx| {
             let FlowCtx {
                 store,
+                lock,
                 http,
                 ep,
                 vault_tx,
@@ -478,6 +491,7 @@ impl Session {
                 establish(
                     FlowCtx {
                         store,
+                        lock,
                         http,
                         ep,
                         vault_tx,
@@ -517,6 +531,7 @@ impl Session {
         // O logout no TIDAL é esforço melhor; o cofre é apagado de todo jeito.
         // Sem cliente HTTP (proxy inválido), só o cofre é limpo.
         let store = self.deps.store.clone();
+        let lock = self.vault_lock.clone();
         let http = self.http.clone();
         let ep = self.deps.endpoints.clone();
         let live = self.live_generation.clone();
@@ -525,11 +540,10 @@ impl Session {
                 if let (Some(http), Some(token)) = (http.as_ref(), token.as_deref()) {
                     logout(http, &ep, token).await;
                 }
-                // Só apaga enquanto esta geração for a atual: um login novo
-                // iniciado em cima não pode ter o cofre limpo por baixo.
-                if live.load(Ordering::SeqCst) == era {
-                    vault_delete(&store).await;
-                }
+                // O apagamento confere a geração DENTRO da trava do cofre:
+                // um login novo iniciado em cima não tem o cofre limpo por
+                // baixo, e uma gravação em voo nunca sobrevive a ele.
+                vault_delete(&store, &lock, &live, era).await;
             })
             .await;
         }));
@@ -592,9 +606,7 @@ async fn restore_flow(ctx: FlowCtx) -> Outcome {
     };
     if !grant.valid() {
         // Grant que nunca vai logar nada: apaga para não estorvar o cofre.
-        if ctx.is_current() {
-            vault_delete(&ctx.store).await;
-        }
+        vault_delete(&ctx.store, &ctx.lock, &ctx.live, ctx.era).await;
         return Outcome::SignedOut { notice: None };
     }
     establish(ctx, GrantOrigin::Vault, grant).await
@@ -603,20 +615,22 @@ async fn restore_flow(ctx: FlowCtx) -> Outcome {
 /// Depois de um grant válido: guarda no cofre (nos logins novos), busca a
 /// sessão quando falta país, busca o usuário e entrega o estado final.
 async fn establish(ctx: FlowCtx, origin: GrantOrigin, grant: TidalGrant) -> Outcome {
-    // Login novo: guardado no cofre antes de qualquer outra coisa — e só
-    // enquanto a geração for a atual, para um login atrasado nunca gravar
-    // depois de um cancelamento ou logout.
+    // Login novo: guardado no cofre antes de qualquer outra coisa. A
+    // conferência da geração acontece DENTRO da trava do cofre: um login
+    // atrasado nunca grava por cima de um apagamento que já rodou.
     let mut vault_save_failed = false;
     if matches!(origin, GrantOrigin::New) {
-        if !ctx.is_current() {
-            return Outcome::Abandoned;
+        match vault_save(&ctx.store, &grant, &ctx.lock, &ctx.live, ctx.era).await {
+            VaultWrite::Stale => return Outcome::Abandoned,
+            VaultWrite::Failed => vault_save_failed = true,
+            VaultWrite::Saved => {}
         }
-        vault_save_failed = !vault_save(&ctx.store, &grant).await;
     }
     let needs_country = grant.country_code.is_empty();
     // A sessão viva: cada refresh aqui persiste no cofre via `persist_closure`.
     let persist = persist_closure(
         ctx.store.clone(),
+        ctx.lock.clone(),
         ctx.vault_tx.clone(),
         ctx.live.clone(),
         ctx.era,
@@ -653,9 +667,7 @@ async fn establish_error(error: ApiError, ctx: &FlowCtx) -> Outcome {
     match error {
         // O TIDAL recusou o grant: só um novo login resolve — apaga.
         ApiError::SignInExpired => {
-            if ctx.is_current() {
-                vault_delete(&ctx.store).await;
-            }
+            vault_delete(&ctx.store, &ctx.lock, &ctx.live, ctx.era).await;
             Outcome::SignedOut { notice: None }
         }
         // Rede fora não diz nada sobre o grant: ele fica no cofre.
@@ -691,41 +703,38 @@ fn crashed() -> Outcome {
     }
 }
 
-/// A persistência de cada grant novo (refresh ou país): grava no cofre
-/// FORA das threads do runtime (`spawn_blocking` — o cofre do sistema pode
-/// bloquear até 30 s) e informa a UI pelo canal; falha vira aviso na
-/// entidade, nunca pânico. Só grava enquanto a geração que criou a sessão
-/// for a atual: um refresh atrasado não ressuscita um login cancelado.
+/// A persistência de cada grant novo (refresh ou país): grava no cofre pela
+/// mesma trava em série de toda mutação, com a conferência da geração
+/// DENTRO dela — um refresh atrasado não ressuscita um login cancelado — e
+/// fora das threads do runtime (`spawn_blocking`; o cofre do sistema pode
+/// bloquear até 30 s). O resultado chega à UI pelo canal: falha vira aviso
+/// na entidade, nunca pânico.
 fn persist_closure(
     store: Arc<dyn SecretStore>,
+    lock: Arc<tokio::sync::Mutex<()>>,
     vault_tx: tokio::sync::mpsc::UnboundedSender<VaultStatus>,
     live: Arc<AtomicU64>,
     era: u64,
 ) -> PersistGrant {
     Arc::new(move |grant: &TidalGrant| {
-        if live.load(Ordering::SeqCst) != era {
-            return;
-        }
-        let Ok(json) = serde_json::to_string(&StoredGrant {
-            version: STORE_VERSION,
-            grant: grant.clone(),
-        }) else {
-            let _ = vault_tx.send(VaultStatus::Failed);
-            return;
-        };
+        // Tomar a trava e aguardar a gravação não pode travar o pipeline da
+        // API: a gravação corre numa tarefa própria do runtime.
+        let grant = grant.clone();
         let store = store.clone();
-        let handle = tokio::task::spawn_blocking(move || store.save(VAULT_KEY, &json));
+        let lock = lock.clone();
         let vault_tx = vault_tx.clone();
+        let live = live.clone();
         tokio::spawn(async move {
-            let status = match handle.await {
-                Ok(Ok(())) => VaultStatus::Saved,
-                Ok(Err(error)) => {
-                    log::warn!("cofre do sistema indisponível ao guardar o login: {error}");
-                    VaultStatus::Failed
+            match vault_save(&store, &grant, &lock, &live, era).await {
+                VaultWrite::Saved => {
+                    let _ = vault_tx.send(VaultStatus::Saved);
                 }
-                Err(_) => VaultStatus::Failed,
-            };
-            let _ = vault_tx.send(status);
+                VaultWrite::Failed => {
+                    let _ = vault_tx.send(VaultStatus::Failed);
+                }
+                // Geração velha: a sessão já mudou de dono, nem avisa.
+                VaultWrite::Stale => {}
+            }
         });
     })
 }
@@ -753,28 +762,53 @@ async fn vault_load(store: Arc<dyn SecretStore>) -> Option<TidalGrant> {
     }
 }
 
-/// Grava o grant no cofre (fora das threads do runtime); `true` quando
-/// gravou.
-async fn vault_save(store: &Arc<dyn SecretStore>, grant: &TidalGrant) -> bool {
+/// Grava o grant no cofre, em série com TODA mutação do cofre (uma trava
+/// só) e com a conferência da geração DENTRO dela: quem chega depois de um
+/// apagamento vê a geração nova e não escreve; quem chega antes, escreve e
+/// o apagamento seguinte passa por cima — nenhuma gravação atrasada
+/// sobrevive a um logout. A gravação em si corre fora das threads do
+/// runtime (`spawn_blocking`; o cofre do sistema pode bloquear 30 s).
+async fn vault_save(
+    store: &Arc<dyn SecretStore>,
+    grant: &TidalGrant,
+    lock: &Arc<tokio::sync::Mutex<()>>,
+    live: &Arc<AtomicU64>,
+    era: u64,
+) -> VaultWrite {
+    let _guard = lock.lock().await;
+    if live.load(Ordering::SeqCst) != era {
+        return VaultWrite::Stale;
+    }
     let Ok(json) = serde_json::to_string(&StoredGrant {
         version: STORE_VERSION,
         grant: grant.clone(),
     }) else {
-        return false;
+        return VaultWrite::Failed;
     };
     let store = store.clone();
     match tokio::task::spawn_blocking(move || store.save(VAULT_KEY, &json)).await {
-        Ok(Ok(())) => true,
+        Ok(Ok(())) => VaultWrite::Saved,
         Ok(Err(error)) => {
             log::warn!("cofre do sistema indisponível ao guardar o login: {error}");
-            false
+            VaultWrite::Failed
         }
-        Err(_) => false,
+        Err(_) => VaultWrite::Failed,
     }
 }
 
-/// Apaga o grant do cofre (fora das threads do runtime).
-async fn vault_delete(store: &Arc<dyn SecretStore>) {
+/// Apaga o grant do cofre, em série com toda gravação pela mesma trava e
+/// com a conferência da geração DENTRO dela: um apagamento nunca corre
+/// por baixo de uma gravação em andamento, e vice-versa.
+async fn vault_delete(
+    store: &Arc<dyn SecretStore>,
+    lock: &Arc<tokio::sync::Mutex<()>>,
+    live: &Arc<AtomicU64>,
+    era: u64,
+) {
+    let _guard = lock.lock().await;
+    if live.load(Ordering::SeqCst) != era {
+        return;
+    }
     let store = store.clone();
     let _ = tokio::task::spawn_blocking(move || store.delete(VAULT_KEY)).await;
 }

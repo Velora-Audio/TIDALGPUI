@@ -7,7 +7,10 @@
 //! verdade (127.0.0.1), então cada teste libera o parking do executor
 //! (`allow_parking`) para a thread da UI esperar o runtime tokio.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use desktop_platform::secrets::{MemoryStore, SecretError, SecretStore};
@@ -75,6 +78,76 @@ impl SecretStore for UnavailableStore {
     }
     fn delete(&self, _key: &str) -> Result<(), SecretError> {
         Err(SecretError::Unavailable("sem cofre no teste".to_string()))
+    }
+}
+
+/// Cofre cuja gravação trava até o teste soltar: reproduz a gravação do
+/// cofre em pleno voo enquanto o usuário sai.
+#[derive(Default)]
+struct GatedStore {
+    inner: Arc<GatedInner>,
+}
+
+#[derive(Default)]
+struct GatedInner {
+    map: Mutex<HashMap<String, String>>,
+    saves: AtomicUsize,
+    saves_done: AtomicUsize,
+    deletes: AtomicUsize,
+    /// O portão: `false` trava toda gravação; `release` abre.
+    open: Mutex<bool>,
+    released: Condvar,
+}
+
+impl GatedStore {
+    /// Quantas gravações entraram no portão.
+    fn saves(&self) -> usize {
+        self.inner.saves.load(Ordering::SeqCst)
+    }
+
+    /// Quantas gravações terminaram (depois do portão).
+    fn saves_done(&self) -> usize {
+        self.inner.saves_done.load(Ordering::SeqCst)
+    }
+
+    /// Quantos apagamentos rodaram.
+    fn deletes(&self) -> usize {
+        self.inner.deletes.load(Ordering::SeqCst)
+    }
+
+    /// Abre o portão: as gravações travadas seguem.
+    fn release(&self) {
+        let mut open = self.inner.open.lock().unwrap();
+        *open = true;
+        self.inner.released.notify_all();
+    }
+}
+
+impl SecretStore for GatedStore {
+    fn load(&self, key: &str) -> Result<Option<String>, SecretError> {
+        Ok(self.inner.map.lock().unwrap().get(key).cloned())
+    }
+
+    fn save(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.inner.saves.fetch_add(1, Ordering::SeqCst);
+        // Trava até o teste abrir: a gravação fica em pleno voo.
+        let mut open = self.inner.open.lock().unwrap();
+        while !*open {
+            open = self.inner.released.wait(open).unwrap();
+        }
+        self.inner
+            .map
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), value.to_string());
+        self.inner.saves_done.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.inner.deletes.fetch_add(1, Ordering::SeqCst);
+        self.inner.map.lock().unwrap().remove(key);
+        Ok(())
     }
 }
 
@@ -413,6 +486,58 @@ async fn restore_offline_keeps_the_grant_in_the_vault(cx: &mut TestAppContext) {
     let stored = stored_grant(&store);
     assert_eq!(stored.grant.access_token, "stale-access");
     assert_eq!(stored.grant.refresh_token, "dev-refresh");
+}
+
+#[gpui_kit::test]
+async fn late_vault_save_after_sign_out_is_dropped(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(GatedStore::default());
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, PKCE_TOKEN),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = new_session(cx, store.clone(), endpoints(&server));
+
+    session.update(cx, |session, cx| session.sign_in_pkce(cx));
+    session.update(cx, |session, cx| {
+        session.submit_redirect(REDIRECT.to_string(), cx)
+    });
+    // A gravação do login entra no cofre e trava, em pleno voo.
+    until(cx, Duration::from_secs(2), || store.saves() >= 1).await;
+
+    // O usuário sai: `SignedOut` na hora.
+    session.update(cx, |session, cx| session.sign_out(cx));
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedOut { notice: None });
+        assert!(session.api().is_none());
+    });
+
+    // Um tique deixa o fluxo do sign_out chegar ao cofre: sem a trava, o
+    // apagamento corre POR BAIXO da gravação em voo e termina antes dela
+    // (o bug); com a trava, ele espera na fila.
+    cx.run_until_parked();
+    cx.executor().timer(Duration::from_millis(150)).await;
+
+    // Solta a gravação atrasada e espera ela terminar: sem a trava ela
+    // cai POR CIMA do apagamento que já rodou (o bug); com a trava, o
+    // apagamento do sign_out é quem fecha a fila.
+    store.release();
+    until(cx, Duration::from_secs(2), || store.saves_done() >= 1).await;
+    until(cx, Duration::from_secs(2), || store.deletes() >= 1).await;
+    assert!(
+        store.load(VAULT_KEY).unwrap().is_none(),
+        "a gravação atrasada não pode ressuscitar o login apagado"
+    );
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedOut { notice: None });
+    });
 }
 
 #[gpui_kit::test]
