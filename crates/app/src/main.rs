@@ -3,6 +3,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+mod theme;
+
 pub struct Example;
 impl Render for Example {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
