@@ -18,19 +18,16 @@ use gpui_kit::{App, AssetSource, Hsla, Result, SharedString};
 use tokens::color;
 
 /// Cor `0xRRGGBBAA` como `#rrggbbaa` minúsculo.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn hex(c: u32) -> SharedString {
     format!("#{c:08x}").into()
 }
 
 /// Cor `0xRRGGBBAA` como `Hsla`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn hsla(c: u32) -> Hsla {
     gpui_kit::rgba(c).into()
 }
 
 /// Tema escuro do TIDAL, derivado dos tokens de `tokens::color`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn tidal_dark() -> ThemeConfig {
     let mut config = ThemeConfig::default();
     config.name = "TIDAL Dark".into();
@@ -70,7 +67,6 @@ pub fn tidal_dark() -> ThemeConfig {
 /// Registra a fonte empacotada e aplica o tema TIDAL escuro.
 ///
 /// Deve rodar antes de abrir qualquer janela.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn init(cx: &mut App) {
     cx.text_system()
         .add_fonts(vec![Cow::Borrowed(
@@ -84,7 +80,6 @@ pub fn init(cx: &mut App) {
 
 /// Arquivos próprios do app embutidos de `crates/app/assets` (os ícones em
 /// `assets/icons/*.svg`), servidos como `icons/<nome>.svg`.
-#[allow(dead_code)]
 #[derive(rust_embed::RustEmbed)]
 #[folder = "assets"]
 #[include = "icons/*.svg"]
@@ -93,7 +88,6 @@ struct AppFiles;
 /// Fonte de assets do app: serve os ícones embutidos em `assets/icons` e
 /// delega o restante ao `gpui_kit::assets::Assets` (ícones padrão dos
 /// componentes).
-#[allow(dead_code)]
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {

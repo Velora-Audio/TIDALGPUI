@@ -1,41 +1,51 @@
-use gpui_kit::component::button::*;
-use gpui_kit::component::label::Label;
-use gpui_kit::component::*;
-use gpui_kit::*;
-
+mod shell;
 mod theme;
 
-pub struct Example;
-impl Render for Example {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .v_flex()
-            .gap_2()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .child(Label::new("TidalGPUI"))
-            .child(
-                Button::new("ok")
-                    .primary()
-                    .icon(IconName::Check)
-                    .label("Let's Go!")
-                    .on_click(|_, _, _| println!("Clicked!")),
-            )
-    }
-}
+use gpui_kit::component::TitleBar;
+use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+
+use shell::Shell;
+use theme::AppAssets;
+use theme::tokens::layout;
 
 fn main() {
-    // `Assets` bundles the icons components draw; without it they render blank.
+    // `AppAssets` serve os ícones próprios de `assets/icons` além dos ícones
+    // dos componentes; sem um `AssetSource` os ícones renderizam em branco.
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(AppAssets)
         .run(move |cx| {
-            // This must be called before using any GPUI Component features.
+            // Obrigatório antes de qualquer recurso de componente GPUI.
             gpui_kit::init(cx);
+            // Registra a Hanken Grotesk e aplica o tema escuro do TIDAL.
+            theme::init(cx);
 
-            // Opens a window with a `Root` wrapping the view, so dialogs, sheets,
-            // notifications and menus work in it.
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Example))
-                .expect("Failed to open window");
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(
+                        px(layout::DEFAULT_WINDOW_WIDTH),
+                        px(layout::DEFAULT_WINDOW_HEIGHT),
+                    ),
+                    cx,
+                ))),
+                window_min_size: Some(size(
+                    px(layout::MIN_WINDOW_WIDTH),
+                    px(layout::MIN_WINDOW_HEIGHT),
+                )),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("TidalGPUI".into()),
+                    ..TitleBar::title_bar_options()
+                }),
+                // A barra de título desenhada pelo app também arrasta a janela.
+                app_owns_titlebar_drag: true,
+                ..Default::default()
+            };
+
+            // Abre a janela com um `Root` envolvendo a view, para diálogos,
+            // sheets, notificações e menus funcionarem nela.
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Shell::new(window, cx))
+            })
+            .expect("falha ao abrir a janela do TidalGPUI");
         });
 }
