@@ -339,6 +339,11 @@ mod tests {
             .expect("itens da playlist");
         assert_eq!(page.total, 4, "o total é o do envelope, com o vídeo");
         assert_eq!(page.items.len(), 3, "o vídeo é pulado");
+        assert_eq!(page.limit, 100, "o limit é a janela da resposta");
+        assert!(
+            !page.has_more(),
+            "a janela cobre o total mesmo com o vídeo pulado"
+        );
         assert_eq!(page.items[0].id, model::TrackId(77_646_168));
         assert_eq!(page.items[0].title, "Get Lucky");
         assert_eq!(page.items[1].id, model::TrackId(77_646_169));
