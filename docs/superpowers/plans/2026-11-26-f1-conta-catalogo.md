@@ -212,14 +212,14 @@
   - `runtime.rs`: `pub fn runtime() -> &'static tokio::runtime::Runtime` (`LazyLock`, multi-thread, 2 workers, `thread_name("tidalgpui-runtime")`); `pub fn spawn<F>(fut: F) -> tokio::task::JoinHandle<F::Output> where F: Future + Send + 'static, F::Output: Send + 'static`.
   - `session.rs`: `pub enum AuthState { Restoring, SignedOut { notice: Option<String> }, AwaitingDevice { user_code: String, verification_uri: String }, AwaitingRedirect { url: String }, Connecting, SignedIn { user: model::User } }`; `pub struct Session` (entidade GPUI) com `Session::new(deps: SessionDeps, cx: &mut Context<Self>) -> Session`; `pub struct SessionDeps { pub store: Arc<dyn SecretStore>, pub settings: Settings, pub endpoints: tidal::Endpoints, pub user_agent: String }`; métodos `state(&self) -> &AuthState`, `api(&self) -> Option<Arc<TidalApi>>`, `restore(&mut self, cx)`, `sign_in_device(&mut self, cx)`, `sign_in_pkce(&mut self, cx)` (abre a URL com `cx.open_url`), `submit_redirect(&mut self, input: String, cx)`, `cancel(&mut self, cx)`, `sign_out(&mut self, cx)`. Grant guardado no cofre na chave `"tidal-grant"` como JSON `{"version":1,"grant":…}`; refresh persiste via `PersistGrant`. Cada operação incrementa uma geração; resultado com geração antiga é descartado. Após obter o grant: `session()` se faltar país, `me()`, então `SignedIn`. Cofre falhando ao salvar: segue `SignedIn` e guarda `notice` "Não foi possível guardar o login no cofre do sistema; ele vale até fechar o app". Ao restaurar: grant rejeitado (`SignInExpired`) → apaga do cofre e `SignedOut`; rede fora → `SignedOut { notice: "Sem conexão com o TIDAL" }` mantendo o grant no cofre.
   - Serviço do cofre em produção: `KeyringStore::new("tidalgpui")`. `main.rs` cria `AppDirs::for_app("com", "tidalgpui", "TidalGPUI")`, carrega `Settings`, cria a entidade `Session` e chama `restore` antes de abrir a janela; passa a entidade para o `Shell`.
-- [ ] **Step 1: Testes que falham** (`#[gpui_kit::test]`, `MemoryStore`, `test_server` do `tidal`, `Endpoints` apontando para ele; a ponte usa o runtime real):
+- [x] **Step 1: Testes que falham** (`#[gpui_kit::test]`, `MemoryStore`, `test_server` do `tidal`, `Endpoints` apontando para ele; a ponte usa o runtime real):
   - `restore_with_valid_grant_signs_in`; `restore_without_grant_is_signed_out`; `restore_rejected_grant_signs_out_and_deletes`.
   - `pkce_redirect_signs_in_and_saves_grant` (cofre contém `"tidal-grant"`).
   - `sign_in_without_keyring_keeps_session_in_memory` (store que sempre falha → `SignedIn` com `notice`).
   - `late_sign_in_after_cancel_is_dropped` (servidor atrasa o `/token`; `cancel`; ao responder, estado continua `SignedOut`).
   - `sign_out_deletes_grant_and_calls_logout`.
-- [ ] **Step 2–4:** FAIL → implementar → PASS (`cargo test -p tidalgpui session`).
-- [ ] **Step 5: Commits** `feat(app): runtime tokio para a rede` e `feat(app): sessão TIDAL com restauração e cofre`.
+- [x] **Step 2–4:** FAIL → implementar → PASS (`cargo test -p tidalgpui session`).
+- [x] **Step 5: Commits** `feat(app): runtime tokio para a rede` e `feat(app): sessão TIDAL com restauração e cofre`.
 
 ### Task 12: Tela de login e conta no topo (N3, Mistral Large 4)
 
@@ -229,8 +229,8 @@
 - Consumes: `Entity<Session>`, `AuthState` (T11); paleta `cx.tidal()`, `with_text_style`, `icon` (F0).
 - Produces: `Shell::new` recebe `Entity<Session>` e observa a entidade (`cx.observe`). Fora de `SignedIn`, a área de conteúdo mostra `LoginView` (sidebar, top bar e player bar continuam). Em `SignedIn`, o avatar do top bar mostra a foto do usuário (`Image::url(100,100)` com `img()`) ou a inicial do nome sobre `image_placeholder`, com o nome no tooltip; o menu do avatar tem "Log out" (`Session::sign_out`).
 - `LoginView` segue `labs/TidalFast/src/ui/login.rs` (leia o arquivo) e o visual do F0: coluna centrada de 320, título "Log in to TidalGPUI" em `HEADING_30`; botão pílula branco "Log in" (device); botão secundário "Log in with Max (hi-res)" (PKCE). Estados: `AwaitingDevice` mostra o código grande, o endereço, "Waiting for you to approve in your browser" e "Cancel"; `AwaitingRedirect` mostra "Paste the address from your browser", um `Input` do GPUI-KIT, "Continue" e "Cancel", e "Didn't open? Open the sign-in page again"; `Connecting` mostra "Connecting to TIDAL…" com `Spinner`; `notice` aparece em `TEXT_20` acima dos botões. Sem testes de layout; um teste de comportamento: `continue_submits_pasted_address` (digitar no input e clicar Continue chama `submit_redirect` com o texto).
-- [ ] **Step 1:** Teste de comportamento que falha. **Step 2–4:** implementar → PASS; `scripts/check.sh` → 0; `nix build .#default -L` → 0; `timeout 20 ./result/bin/tidalgpui; echo $?` → 124.
-- [ ] **Step 5: Commits** `feat(app): tela de login` e `feat(app): conta no top bar com logout`.
+- [x] **Step 1:** Teste de comportamento que falha. **Step 2–4:** implementar → PASS; `scripts/check.sh` → 0; `nix build .#default -L` → 0; `timeout 20 ./result/bin/tidalgpui; echo $?` → 124.
+- [x] **Step 5: Commits** `feat(app): tela de login` e `feat(app): conta no top bar com logout`.
 
 ## Saída da F1 (verificação do épico)
 

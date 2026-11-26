@@ -32,3 +32,4 @@
 | 2026-11-26 | F1/T10 settings.json | N2 zai-glm-5-3-flash | 1 | BOM | 14 testes; Debug sem segredos; proxy inválido = erro, nunca direto |
 | 2026-11-26 | F1/T9 busca | N2 zai-glm-5-3-flash | 1 | BOM | 91 testes; consulta em branco não faz requisição; teto 100 |
 | 2026-11-26 | F1/T11 runtime + sessão | N4 zai-glm-5-3 | 1 | BOM | spawn_blocking no cofre; geração guardada nos dois lados; restauração com grant recusado apagado |
+| 2026-11-26 | F1/T12 tela de login + conta no topo | N3 mistral-large-4 | 1 | BOM | janela real + teclas no teste; avatar com popover e logout |
