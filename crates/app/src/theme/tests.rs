@@ -57,22 +57,21 @@ fn app_assets_serve_own_and_component_icons() {
     );
 }
 
-// Ignorado: a plataforma de teste usa `NoopTextSystem` (gpui-pre
-// `platform/test/platform.rs`), cujo `all_font_names()` sempre retorna
-// vazio e cujo `add_fonts` é um no-op — a fonte não pode ser reportada
-// nesse backend, embora `init` a registre sem erro. Ver relatório da task.
-#[gpui_kit::test]
-#[ignore]
-fn registers_hanken_grotesk(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        init(cx);
-    });
-    let families = cx.text_system().all_font_names();
-    assert!(
-        families.iter().any(|family| family == "Hanken Grotesk"),
-        "Hanken Grotesk não registrada; famílias: {families:?}"
-    );
+/// A fonte embutida precisa ter a mesma família declarada em
+/// `tokens::typography::FAMILY`, senão o tema carrega uma fonte que não
+/// existe. Lê a tabela `name` (ID 1) direto do TTF, sem depender do sistema
+/// de texto da plataforma de teste.
+#[test]
+fn embedded_font_family_matches_token() {
+    let face = ttf_parser::Face::parse(include_bytes!("../../assets/fonts/HankenGrotesk.ttf"), 0)
+        .expect("HankenGrotesk.ttf não é uma fonte válida");
+    let family = face
+        .names()
+        .into_iter()
+        .find(|name| name.name_id == ttf_parser::name_id::FAMILY)
+        .and_then(|name| name.to_string())
+        .expect("a fonte não tem name ID 1 (Family)");
+    assert_eq!(family, super::tokens::typography::FAMILY);
 }
 
 #[gpui_kit::test]

@@ -7016,6 +7016,7 @@ dependencies = [
  "tidalgpui-library",
  "tidalgpui-model",
  "tidalgpui-tidal",
+ "ttf-parser",
 ]
 
 [[package]]

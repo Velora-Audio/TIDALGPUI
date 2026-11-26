@@ -20,6 +20,7 @@ desktop-platform = { workspace = true }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+ttf-parser = { workspace = true }
 
 [lints]
 workspace = true
