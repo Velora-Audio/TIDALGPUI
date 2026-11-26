@@ -18,3 +18,26 @@ this repository, with their licenses.
 - Copyright (c) 2026 Lucide Icons and Contributors
 - Alguns ícones são derivados de Feather (Cole Bemis, MIT); os textos das
   duas licenças estão em `crates/app/assets/icons/LICENSE.txt`.
+
+## Código e dados de referência
+
+### TidalFast (MIT)
+
+- Projeto TidalFast (do mesmo autor), licença MIT — cópia local em
+  `labs/TidalFast/` com a licença em `labs/TidalFast/LICENSE`.
+- Fixtures da API em `crates/tidal/tests/fixtures/*.json`: dados capturados
+  da API do TIDAL, copiados do repositório do TidalFast.
+- A tela de login (`crates/app/src/shell/login.rs`) segue a estrutura da
+  tela de login do TidalFast (`src/ui/login.rs`): mesmos estados, textos e
+  ordem; o código egui foi reescrito para GPUI.
+- Comportamentos da API (mapeamento de erros, regras de requisição) foram
+  reimplementados a partir da documentação e do código do TidalFast.
+- Aviso exigido pela licença MIT: o código acima é fornecido "AS IS", sem
+  garantias de qualquer tipo; os textos completos da licença estão em
+  `labs/TidalFast/LICENSE`.
+
+### Talune (do mesmo autor)
+
+- Partes de auth do `talune-api` (servidor HTTP de teste, fluxo de token,
+  polling do device code) foram portadas; sem exigência de aviso, por serem
+  do mesmo autor.
