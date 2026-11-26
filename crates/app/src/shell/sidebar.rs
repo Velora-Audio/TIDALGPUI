@@ -64,10 +64,7 @@ impl RenderOnce for Sidebar {
                         Button::new("collapse-sidebar")
                             .ghost()
                             .tooltip("Collapse sidebar")
-                            .icon(
-                                icon("icons/arrow-left-to-line.svg", 16.0)
-                                    .text_color(tidal.text_30),
-                            )
+                            .icon(icon("arrow-left-to-line", 16.0).text_color(tidal.text_30))
                             .h(px(32.0))
                             .w(px(32.0))
                             .p_0()
@@ -78,32 +75,21 @@ impl RenderOnce for Sidebar {
             .child(
                 v_flex()
                     .px(px(space::SCALE[4]))
-                    .child(
-                        NavItem::new("nav-music", icon("icons/music.svg", 24.0), "Music")
-                            .selected(true),
-                    )
+                    .child(NavItem::new("nav-music", icon("music", 24.0), "Music").selected(true))
                     .child(NavItem::new(
                         "nav-explore",
-                        icon("icons/compass.svg", 24.0),
+                        icon("compass", 24.0),
                         "Explore",
                     ))
-                    .child(NavItem::new(
-                        "nav-feed",
-                        icon("icons/bell.svg", 24.0),
-                        "Feed",
-                    ))
+                    .child(NavItem::new("nav-feed", icon("bell", 24.0), "Feed"))
                     .child(NavItem::new(
                         "nav-upload",
-                        icon("icons/arrow-up-from-line.svg", 24.0),
+                        icon("arrow-up-from-line", 24.0),
                         "Upload",
                     ))
                     .child(
-                        NavItem::new(
-                            "nav-collection",
-                            icon("icons/library.svg", 24.0),
-                            "Collection",
-                        )
-                        .trailing(icon("icons/arrow-right.svg", 16.0).text_color(tidal.text_30)),
+                        NavItem::new("nav-collection", icon("library", 24.0), "Collection")
+                            .trailing(icon("arrow-right", 16.0).text_color(tidal.text_30)),
                     ),
             )
             // 24 de espaço e a linha "All playlists".
@@ -122,8 +108,8 @@ impl RenderOnce for Sidebar {
                         h_flex()
                             .items_center()
                             .gap(px(space::SCALE[2]))
-                            .child(icon("icons/circle-plus.svg", 16.0).text_color(tidal.text_30))
-                            .child(icon("icons/arrow-up-down.svg", 16.0).text_color(tidal.text_30)),
+                            .child(icon("circle-plus", 16.0).text_color(tidal.text_30))
+                            .child(icon("arrow-up-down", 16.0).text_color(tidal.text_30)),
                     ),
             )
     }

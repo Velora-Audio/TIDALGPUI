@@ -99,7 +99,7 @@ fn track_info(tidal: &Palette) -> impl IntoElement {
                 .gap(px(space::SCALE[2]))
                 .child(player_button(
                     "like",
-                    icon("icons/heart.svg", 20.0).text_color(tidal.text_20),
+                    icon("heart", 20.0).text_color(tidal.text_20),
                     "Like",
                 ))
                 .child(player_button(
@@ -127,27 +127,23 @@ fn transport(window: &mut Window, tidal: &Palette) -> impl IntoElement {
                 .gap(px(space::SCALE[3]))
                 .child(player_button(
                     "shuffle",
-                    icon("icons/player-shuffle.svg", 24.0).text_color(tidal.text_20),
+                    icon("player-shuffle", 24.0).text_color(tidal.text_20),
                     "Shuffle",
                 ))
                 .child(player_button(
                     "previous",
-                    icon("icons/player-previous.svg", 24.0).text_color(tidal.text_20),
+                    icon("player-previous", 24.0).text_color(tidal.text_20),
                     "Previous",
                 ))
-                .child(player_button(
-                    "play",
-                    icon("icons/player-play.svg", 32.0),
-                    "Play",
-                ))
+                .child(player_button("play", icon("player-play", 32.0), "Play"))
                 .child(player_button(
                     "next",
-                    icon("icons/player-next.svg", 24.0).text_color(tidal.text_20),
+                    icon("player-next", 24.0).text_color(tidal.text_20),
                     "Next",
                 ))
                 .child(player_button(
                     "repeat",
-                    icon("icons/player-repeat.svg", 24.0).text_color(tidal.text_20),
+                    icon("player-repeat", 24.0).text_color(tidal.text_20),
                     "Repeat",
                 )),
         )
@@ -210,22 +206,22 @@ fn utilities(tidal: &Palette) -> impl IntoElement {
         .gap(px(space::SCALE[4]))
         .child(player_button(
             "queue",
-            icon("icons/player-queue.svg", 24.0).text_color(tidal.text_20),
+            icon("player-queue", 24.0).text_color(tidal.text_20),
             "Queue",
         ))
         .child(player_button(
             "output",
-            icon("icons/player-output.svg", 24.0).text_color(tidal.text_20),
+            icon("player-output", 24.0).text_color(tidal.text_20),
             "Connect to a device",
         ))
         .child(player_button(
             "volume",
-            icon("icons/player-volume.svg", 24.0).text_color(tidal.text_20),
+            icon("player-volume", 24.0).text_color(tidal.text_20),
             "Volume",
         ))
         .child(player_button(
             "picture-in-picture",
-            icon("icons/picture-in-picture.svg", 24.0).text_color(tidal.text_20),
+            icon("picture-in-picture", 24.0).text_color(tidal.text_20),
             "Picture in picture",
         ))
 }

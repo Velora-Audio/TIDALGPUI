@@ -84,15 +84,18 @@ pub fn init(cx: &mut App) {
 }
 
 /// Arquivos próprios do app embutidos de `crates/app/assets` (os ícones em
-/// `assets/icons/*.svg`), servidos como `icons/<nome>.svg`.
+/// `assets/icons/*.svg`), servidos sob o prefixo próprio `tidal/` como
+/// `tidal/icons/<nome>.svg`, para não sombrear os ícones de mesmo nome do
+/// GPUI-KIT.
 #[derive(rust_embed::RustEmbed)]
 #[folder = "assets"]
 #[include = "icons/*.svg"]
+#[prefix = "tidal/"]
 struct AppFiles;
 
-/// Fonte de assets do app: serve os ícones embutidos em `assets/icons` e
-/// delega o restante ao `gpui_kit::assets::Assets` (ícones padrão dos
-/// componentes).
+/// Fonte de assets do app: serve os ícones embutidos em `assets/icons` sob
+/// `tidal/icons/<nome>.svg` e delega o restante ao
+/// `gpui_kit::assets::Assets` (ícones padrão dos componentes).
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {

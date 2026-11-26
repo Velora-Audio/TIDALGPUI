@@ -20,11 +20,25 @@ fn hex_is_rrggbbaa() {
 fn app_assets_serve_own_and_component_icons() {
     let assets = AppAssets;
 
-    // Ícone próprio, embutido de `crates/app/assets/icons`.
-    let own = assets.load("icons/player-play.svg").unwrap();
+    // Ícone próprio, servido sob o prefixo `tidal/` para não sombrear o
+    // ícone de mesmo nome do GPUI-KIT.
+    let own = assets.load("tidal/icons/player-play.svg").unwrap();
     assert!(
         own.is_some(),
-        "ícone próprio não servido: icons/player-play.svg"
+        "ícone próprio não servido: tidal/icons/player-play.svg"
+    );
+
+    // `icons/calendar.svg` existe nos dois fontes; sem o prefixo próprio o
+    // asset do app sombrearia o do kit — aqui deve ser o do kit.
+    let component = assets.load("icons/calendar.svg").unwrap().unwrap();
+    let kit = gpui_kit::assets::Assets
+        .load("icons/calendar.svg")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        component.as_ref(),
+        kit.as_ref(),
+        "icons/calendar.svg deveria ser servido pelo GPUI-KIT, não pelo app"
     );
 
     // Ícone padrão dos componentes, delegado ao `gpui_kit::assets::Assets`.
@@ -34,12 +48,12 @@ fn app_assets_serve_own_and_component_icons() {
         "ícone de componente não servido: icons/inbox.svg"
     );
 
-    let listed = assets.list("icons/").unwrap();
+    let listed = assets.list("tidal/icons/").unwrap();
     assert!(
         listed
             .iter()
-            .any(|path: &SharedString| &**path == "icons/player-play.svg"),
-        "listagem não contém icons/player-play.svg: {listed:?}"
+            .any(|path: &SharedString| &**path == "tidal/icons/player-play.svg"),
+        "listagem não contém tidal/icons/player-play.svg: {listed:?}"
     );
 }
 

@@ -32,9 +32,12 @@ pub(crate) fn with_text_style<T: Styled>(element: T, style: typography::TextStyl
         .font_weight(FontWeight::from(style.weight as f32))
 }
 
-/// Ícone próprio de `assets/icons`, servido como `icons/<nome>.svg`.
-pub(crate) fn icon(path: &str, size: f32) -> Icon {
-    Icon::empty().path(path).with_size(px(size))
+/// Ícone próprio de `assets/icons`, servido como `tidal/icons/<nome>.svg`:
+/// `icon("house", 24.)` monta o caminho `tidal/icons/house.svg`.
+pub(crate) fn icon(name: &str, size: f32) -> Icon {
+    Icon::empty()
+        .path(format!("tidal/icons/{name}.svg"))
+        .with_size(px(size))
 }
 
 /// A janela do TIDAL.
