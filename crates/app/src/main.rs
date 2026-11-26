@@ -1,3 +1,4 @@
+mod settings;
 mod shell;
 mod theme;
 

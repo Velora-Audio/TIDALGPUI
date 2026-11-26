@@ -17,9 +17,13 @@ tidalgpui-library = { workspace = true }
 tidalgpui-engine = { workspace = true }
 audio-out = { workspace = true }
 desktop-platform = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile = { workspace = true }
 ttf-parser = { workspace = true }
 
 [lints]

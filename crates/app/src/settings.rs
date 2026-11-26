@@ -1,0 +1,370 @@
+//! Configurações do app em `config/settings.json`.
+//!
+//! O arquivo pode faltar ou estar inválido: nos dois casos o app usa os
+//! padrões e segue. O aviso de arquivo inválido nunca inclui o conteúdo
+//! dele — `settings.json` tem o secret do cliente TIDAL.
+//!
+//! `Debug` manual: o secret aparece só como `"<set>"`/`"<unset>"`.
+
+#![allow(dead_code)] // ligado à sessão na Task 11 (F1); remova então
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+use desktop_platform::fs::write_atomic;
+use desktop_platform::paths::AppDirs;
+use serde::{Deserialize, Serialize};
+use tidalgpui_model::AudioQuality;
+use tidalgpui_tidal::config::ClientIds;
+use tidalgpui_tidal::http::{HttpConfig, ProxyConfig};
+
+/// Estratégia de proxy do cliente HTTP, como o usuário a vê.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode {
+    /// Sem proxy, nem o do sistema.
+    Off,
+    /// O proxy do ambiente (padrão).
+    #[default]
+    System,
+    /// Proxy HTTP manual.
+    Http,
+    /// Proxy SOCKS5 manual (resolução de nome dentro do proxy).
+    Socks,
+}
+
+/// Configurações do usuário, persistidas em `config/settings.json`.
+///
+/// Campos novos ganham valor padrão; campos desconhecidos são ignorados,
+/// para uma versão mais nova do app nunca invalidar o arquivo inteiro.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Versão do formato do arquivo.
+    pub version: u32,
+    /// Client id do fluxo device code (os embutidos quando vazio).
+    pub tidal_client_id: Option<String>,
+    /// Secret do fluxo device code. Nunca em log nem `Debug`.
+    pub tidal_client_secret: Option<String>,
+    /// Client id do fluxo PKCE (os embutidos quando vazio).
+    pub tidal_pkce_client_id: Option<String>,
+    /// Qualidade pedida ao TIDAL (minúscula no arquivo).
+    #[serde(with = "quality_json")]
+    pub tidal_quality: AudioQuality,
+    /// Política de proxy.
+    pub proxy_mode: ProxyMode,
+    /// Endereço do proxy manual.
+    pub proxy_host: Option<String>,
+    /// Porta do proxy manual.
+    pub proxy_port: Option<u16>,
+    /// Usuário do proxy manual.
+    pub proxy_username: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            tidal_client_id: None,
+            tidal_client_secret: None,
+            tidal_pkce_client_id: None,
+            tidal_quality: AudioQuality::Lossless,
+            proxy_mode: ProxyMode::System,
+            proxy_host: None,
+            proxy_port: None,
+            proxy_username: None,
+        }
+    }
+}
+
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// Como uma credencial aparece: só se está configurada.
+        fn shown(value: &Option<String>) -> &'static str {
+            if value
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|text| !text.is_empty())
+            {
+                "<set>"
+            } else {
+                "<unset>"
+            }
+        }
+        f.debug_struct("Settings")
+            .field("version", &self.version)
+            .field("tidal_client_id", &shown(&self.tidal_client_id))
+            .field("tidal_client_secret", &shown(&self.tidal_client_secret))
+            .field("tidal_pkce_client_id", &shown(&self.tidal_pkce_client_id))
+            .field("tidal_quality", &self.tidal_quality)
+            .field("proxy_mode", &self.proxy_mode)
+            .field("proxy_host", &self.proxy_host)
+            .field("proxy_port", &self.proxy_port)
+            .field("proxy_username", &self.proxy_username)
+            .finish()
+    }
+}
+
+impl Settings {
+    /// `config/settings.json` dentro dos diretórios do app.
+    fn path(dirs: &AppDirs) -> PathBuf {
+        dirs.config.join("settings.json")
+    }
+
+    /// Lê as configurações; arquivo ausente ou inválido devolve os padrões.
+    ///
+    /// O arquivo inválido é mantido: o aviso no log nunca traz o conteúdo
+    /// dele (tem segredos) e o app não sobrescreve o que o usuário tem.
+    pub fn load(dirs: &AppDirs) -> Settings {
+        let path = Self::path(dirs);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Settings::default(),
+            Err(error) => {
+                log::warn!("não foi possível ler {}: {error}", path.display());
+                return Settings::default();
+            }
+        };
+        match serde_json::from_slice::<Settings>(&bytes) {
+            Ok(settings) => settings,
+            Err(error) => {
+                // A classe do erro basta: o conteúdo do arquivo tem segredos
+                // e a mensagem do serde pode ecoar um valor do arquivo.
+                let kind = if error.is_syntax() {
+                    "sintaxe"
+                } else if error.is_data() {
+                    "dados"
+                } else {
+                    "leitura"
+                };
+                log::warn!(
+                    "{} inválido (erro de {kind}); usando as configurações padrão",
+                    path.display()
+                );
+                Settings::default()
+            }
+        }
+    }
+
+    /// Grava as configurações com indentação, atomicamente.
+    pub fn save(&self, dirs: &AppDirs) -> io::Result<()> {
+        let mut json = serde_json::to_string_pretty(self)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+        json.push('\n');
+        write_atomic(&Self::path(dirs), json.as_bytes())
+    }
+
+    /// Os ids de cliente TIDAL das configurações; vazio vira `None`, e aí
+    /// o `tidal` usa os ids públicos embutidos.
+    pub fn client_ids(&self) -> ClientIds {
+        fn provided(value: &Option<String>) -> Option<String> {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        }
+        ClientIds {
+            device_id: provided(&self.tidal_client_id),
+            device_secret: provided(&self.tidal_client_secret),
+            pkce_id: provided(&self.tidal_pkce_client_id),
+        }
+    }
+
+    /// A configuração do cliente HTTP: proxy e `user_agent`.
+    ///
+    /// A senha do proxy fica para F7: sempre `None` nesta fase.
+    pub fn http_config(&self, user_agent: &str) -> HttpConfig {
+        let proxy = match self.proxy_mode {
+            ProxyMode::Off => ProxyConfig::Off,
+            ProxyMode::System => ProxyConfig::System,
+            // Sem porta definida, a clássica do esquema; sem endereço, o
+            // `build_client` devolve erro — nunca conexão direta por engano.
+            ProxyMode::Http => ProxyConfig::Http {
+                host: self.proxy_host.clone().unwrap_or_default(),
+                port: self.proxy_port.unwrap_or(8080),
+                username: self.proxy_username.clone(),
+                password: None,
+            },
+            ProxyMode::Socks => ProxyConfig::Socks {
+                host: self.proxy_host.clone().unwrap_or_default(),
+                port: self.proxy_port.unwrap_or(1080),
+                username: self.proxy_username.clone(),
+                password: None,
+            },
+        };
+        HttpConfig {
+            proxy,
+            user_agent: user_agent.to_string(),
+        }
+    }
+}
+
+/// `AudioQuality` como texto minúsculo no arquivo, sem depender do serde
+/// derivado do `model` (que usa o nome da variante como está).
+mod quality_json {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use tidalgpui_model::AudioQuality;
+
+    /// Como a qualidade aparece no `settings.json`.
+    fn as_str(quality: AudioQuality) -> &'static str {
+        match quality {
+            AudioQuality::Low => "low",
+            AudioQuality::High => "high",
+            AudioQuality::Lossless => "lossless",
+            AudioQuality::HiResLossless => "hireslossless",
+        }
+    }
+
+    /// Aceita o formato do arquivo (minúsculo) e, por tolerância, o nome da
+    /// variante e o da API (`"HI_RES"` incluso).
+    fn from_str(text: &str) -> Option<AudioQuality> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(AudioQuality::Low),
+            "high" => Some(AudioQuality::High),
+            "lossless" => Some(AudioQuality::Lossless),
+            "hireslossless" | "hi_res_lossless" | "hi_res" => Some(AudioQuality::HiResLossless),
+            _ => None,
+        }
+    }
+
+    pub fn serialize<S: Serializer>(
+        quality: &AudioQuality,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(as_str(*quality))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<AudioQuality, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        from_str(&text).ok_or_else(|| serde::de::Error::custom("qualidade de áudio desconhecida"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn dirs(root: &Path) -> AppDirs {
+        AppDirs::under(root)
+    }
+
+    fn settings_with_values() -> Settings {
+        Settings {
+            tidal_client_id: Some("id-do-cliente".into()),
+            tidal_client_secret: Some("segredo-do-cliente".into()),
+            tidal_pkce_client_id: Some("id-pkce".into()),
+            tidal_quality: AudioQuality::HiResLossless,
+            proxy_mode: ProxyMode::Http,
+            proxy_host: Some("127.0.0.1".into()),
+            proxy_port: Some(3128),
+            proxy_username: Some("alicia".into()),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert_eq!(Settings::load(&dirs), Settings::default());
+    }
+
+    #[test]
+    fn roundtrip_save_load() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        let settings = settings_with_values();
+        settings.save(&dirs).unwrap();
+
+        // O arquivo usa texto minúsculo para a qualidade.
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(
+            json.contains("\"tidal_quality\": \"hireslossless\""),
+            "{json}"
+        );
+        assert_eq!(Settings::load(&dirs), settings);
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(
+            Settings::path(&dirs),
+            r#"{"version":1,"futuro":{"aninhado":true},"tidal_quality":"hireslossless"}"#,
+        )
+        .unwrap();
+        let settings = Settings::load(&dirs);
+        assert_eq!(settings.tidal_quality, AudioQuality::HiResLossless);
+        assert_eq!(settings.proxy_mode, ProxyMode::System);
+        assert_eq!(settings.tidal_client_id, None);
+    }
+
+    #[test]
+    fn invalid_json_gives_defaults_and_keeps_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        let invalid = b"{ incompleto";
+        fs::write(Settings::path(&dirs), invalid).unwrap();
+        assert_eq!(Settings::load(&dirs), Settings::default());
+        assert_eq!(fs::read(Settings::path(&dirs)).unwrap(), invalid);
+    }
+
+    #[test]
+    fn debug_hides_client_secret() {
+        let debug = format!("{:?}", settings_with_values());
+        assert!(!debug.contains("segredo-do-cliente"), "{debug}");
+        assert!(debug.contains("<set>"), "{debug}");
+
+        let unset = format!("{:?}", Settings::default());
+        assert!(!unset.contains("<set>"), "{unset}");
+    }
+
+    #[test]
+    fn client_ids_blank_becomes_none() {
+        let settings = Settings {
+            tidal_client_id: Some("  id-do-cliente  ".into()),
+            tidal_client_secret: Some("   ".into()),
+            tidal_pkce_client_id: None,
+            ..Settings::default()
+        };
+        let ids = settings.client_ids();
+        assert_eq!(ids.device_id.as_deref(), Some("id-do-cliente"));
+        assert_eq!(ids.device_secret, None);
+        assert_eq!(ids.pkce_id, None);
+    }
+
+    #[test]
+    fn http_config_maps_proxy_without_password() {
+        let settings = Settings {
+            proxy_mode: ProxyMode::Socks,
+            proxy_host: Some("proxy.local".into()),
+            proxy_port: Some(1080),
+            proxy_username: Some("alicia".into()),
+            ..Settings::default()
+        };
+        let cfg = settings.http_config("TidalGPUI/0.1");
+        assert_eq!(cfg.user_agent, "TidalGPUI/0.1");
+        assert_eq!(
+            cfg.proxy,
+            ProxyConfig::Socks {
+                host: "proxy.local".into(),
+                port: 1080,
+                username: Some("alicia".into()),
+                password: None,
+            }
+        );
+        assert_eq!(
+            Settings::default().http_config("ua").proxy,
+            ProxyConfig::System
+        );
+    }
+}
