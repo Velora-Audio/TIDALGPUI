@@ -68,7 +68,10 @@ fn builtin(parts: [&str; 2]) -> String {
 
 /// Valor das configurações, sem espaços e ignorando vazio.
 fn provided(value: &Option<String>) -> Option<&str> {
-    value.as_deref().map(str::trim).filter(|text| !text.is_empty())
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
 }
 
 impl ClientConfig {

@@ -162,7 +162,11 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
     if let Some(delay) = response.delay {
         tokio::time::sleep(delay).await;
     }
-    let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, reason(response.status));
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\n",
+        response.status,
+        reason(response.status)
+    );
     for (name, value) in &response.headers {
         head.push_str(name);
         head.push_str(": ");
@@ -331,8 +335,15 @@ mod tests {
         let request = &requests[0];
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/v1/oauth2/token?a=1");
-        assert_eq!(request.header("content-type"), Some("application/x-www-form-urlencoded"));
-        assert!(request.body_text().contains("k=v"), "{}", request.body_text());
+        assert_eq!(
+            request.header("content-type"),
+            Some("application/x-www-form-urlencoded")
+        );
+        assert!(
+            request.body_text().contains("k=v"),
+            "{}",
+            request.body_text()
+        );
     }
 
     #[tokio::test]
@@ -374,8 +385,28 @@ mod tests {
         let client = reqwest::Client::new();
         let url = format!("{}/token", server.base_url());
         assert_eq!(client.post(&url).send().await.unwrap().status(), 400);
-        assert_eq!(client.post(&url).send().await.unwrap().text().await.unwrap(), "b");
-        assert_eq!(client.post(&url).send().await.unwrap().text().await.unwrap(), "b");
+        assert_eq!(
+            client
+                .post(&url)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "b"
+        );
+        assert_eq!(
+            client
+                .post(&url)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "b"
+        );
         assert_eq!(server.requests_to("POST", "/token").len(), 3);
         assert_eq!(
             client
@@ -403,6 +434,10 @@ mod tests {
             .await
             .expect("send");
         assert_eq!(response.status(), 200);
-        assert!(start.elapsed() >= Duration::from_millis(100), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() >= Duration::from_millis(100),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }
