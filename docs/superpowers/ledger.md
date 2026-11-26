@@ -23,3 +23,4 @@
 - macOS/Windows: roteiro em docs/testing/f0-macos-windows.md, a cargo do autor.
 | 2026-11-26 | F1/T1 diretórios+gravação atômica | N2 zai-glm-5-3-flash | 1 | BOM | TDD ok; temp limpo em erro |
 | 2026-11-26 | F1/T2 cofre de segredos | N3 mistral-large-4 | 1 | BOM | backends por alvo, thread dedicada, verificação por releitura, teste ao vivo no KWallet |
+| 2026-11-26 | F1/T3 tipos do domínio | N1 deepseek-v4-1-flash-1017 | 1 | BOM | tipos e testes conforme plano |
