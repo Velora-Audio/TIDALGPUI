@@ -296,6 +296,34 @@ pub(crate) fn into_track_page(
     }
 }
 
+/// A resposta de `v1/search`: uma página por tipo pedido (`topHit` e
+/// `videos` não interessam a este cliente e são ignorados).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct SearchDto {
+    #[serde(deserialize_with = "null_default")]
+    artists: PageDto<ArtistDto>,
+    #[serde(deserialize_with = "null_default")]
+    albums: PageDto<AlbumDto>,
+    #[serde(deserialize_with = "null_default")]
+    tracks: PageDto<TrackDto>,
+    #[serde(deserialize_with = "null_default")]
+    playlists: PageDto<PlaylistDto>,
+}
+
+impl SearchDto {
+    pub(crate) fn into_search_results(self, asked_limit: u32) -> model::SearchResults {
+        model::SearchResults {
+            artists: self.artists.into_page(asked_limit, ArtistDto::into_artist),
+            albums: self.albums.into_page(asked_limit, AlbumDto::into_album),
+            tracks: self.tracks.into_page(asked_limit, TrackDto::into_track),
+            playlists: self
+                .playlists
+                .into_page(asked_limit, PlaylistDto::into_playlist),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

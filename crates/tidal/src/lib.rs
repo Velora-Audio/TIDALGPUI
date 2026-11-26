@@ -8,6 +8,7 @@ pub mod config;
 mod dto;
 pub mod error;
 pub mod http;
+pub mod search;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_server;
 pub mod tokens;
