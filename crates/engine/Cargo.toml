@@ -1,0 +1,13 @@
+[package]
+name = "tidalgpui-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+tidalgpui-tidal = { workspace = true }
+tidalgpui-model = { workspace = true }
+audio-out = { workspace = true }
+
+[lints]
+workspace = true
