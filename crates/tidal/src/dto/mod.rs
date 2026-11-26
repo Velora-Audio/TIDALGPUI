@@ -2,3 +2,13 @@
 //! num só lugar por domínio (conta, catálogo, …).
 
 pub(crate) mod account;
+pub(crate) mod catalog;
+
+/// Texto presente e não vazio (aparado): ausente, `null` e em branco
+/// valem ausente, para nada vazio vazar para o `model`.
+pub(crate) fn text(value: &Option<String>) -> Option<&str> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}

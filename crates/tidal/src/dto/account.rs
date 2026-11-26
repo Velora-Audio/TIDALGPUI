@@ -1,6 +1,7 @@
 //! Os DTOs da conta (`v1/sessions`, `v1/users/{id}`,
 //! `v1/users/{id}/subscription`) e a conversão para o `model`.
 
+use super::text;
 use tidalgpui_model as model;
 
 /// O `v1/sessions`: quem o token representa e onde a conta mora.
@@ -102,14 +103,6 @@ impl SubscriptionDto {
 pub(crate) struct SubscriptionPlanDto {
     #[serde(rename = "type")]
     pub kind: Option<String>,
-}
-
-/// Texto presente e não vazio (aparado).
-fn text(value: &Option<String>) -> Option<&str> {
-    value
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
 }
 
 #[cfg(test)]
