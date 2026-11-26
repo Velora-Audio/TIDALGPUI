@@ -16,6 +16,13 @@ directories = "6" # diretórios do app por plataforma (XDG no Linux)
 keyring = "3" # cofre de segredos do SO (Keychain, Credential Manager, Secret Service)
 thiserror = "2" # derive de std::error::Error
 serde = { version = "1", features = ["derive"] }
+serde_json = "1" # JSON dos DTOs e das respostas da API
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] } # runtime async do cliente TIDAL
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "gzip", "http2", "socks"] } # HTTP async com TLS rustls
+base64 = "0.22" # base64url do PKCE e ids embutidos em base64 duplo
+sha2 = "0.10" # desafio S256 do PKCE
+rand = "0.9" # verifier e client_unique_key aleatórios
+url = "2" # parsing de URLs e query strings (redirect colado)
 tempfile = "3" # (dev) diretórios temporários para testes
 tidalgpui-model = { path = "crates/model" }
 tidalgpui-tidal = { path = "crates/tidal" }
