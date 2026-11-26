@@ -38,6 +38,8 @@
           fontconfig
           freetype
           alsa-lib
+
+          dbus # libdbus: backend Secret Service do keyring no Linux
         ];
       in
       {
