@@ -195,12 +195,18 @@ impl<T> Default for PageDto<T> {
 }
 
 impl<T> PageDto<T> {
-    /// A página do `model` com cada entrada convertido.
-    pub(crate) fn into_page<U>(self, convert: impl FnMut(T) -> U) -> model::Page<U> {
+    /// A página do `model` com cada entrada convertido. O `limit` é o que
+    /// a resposta trouxe; sem ele, o que foi pedido (a janela que se
+    /// tentou cobrir).
+    pub(crate) fn into_page<U>(
+        self,
+        asked_limit: u32,
+        convert: impl FnMut(T) -> U,
+    ) -> model::Page<U> {
         model::Page {
             items: self.items.into_iter().map(convert).collect(),
             offset: self.offset.unwrap_or(0),
-            limit: self.limit.unwrap_or(0),
+            limit: self.limit.unwrap_or(asked_limit),
             total: self.total_number_of_items.unwrap_or(0),
         }
     }
@@ -267,10 +273,14 @@ impl WrappedTrackDto {
 }
 
 /// A página de itens embrulhados: só faixas seguem; o `total` é o do
-/// envelope, que conta tudo.
-pub(crate) fn into_track_page(page: PageDto<WrappedTrackDto>) -> model::Page<model::Track> {
+/// envelope, que conta tudo, e o `limit` é a janela que o TIDAL respondeu
+/// (senão a pedida) — por isso a paginação segue certa com vídeo pulado.
+pub(crate) fn into_track_page(
+    page: PageDto<WrappedTrackDto>,
+    asked_limit: u32,
+) -> model::Page<model::Track> {
     let offset = page.offset.unwrap_or(0);
-    let limit = page.limit.unwrap_or(0);
+    let limit = page.limit.unwrap_or(asked_limit);
     let total = page.total_number_of_items.unwrap_or(0);
     model::Page {
         items: page
@@ -338,16 +348,26 @@ mod tests {
             r#"{"limit":10,"offset":20,"totalNumberOfItems":45,"items":[1,2]}"#,
         )
         .expect("página");
-        let mapped = page.into_page(|number| number);
+        let mapped = page.into_page(10, |number| number);
         assert_eq!(mapped.offset, 20);
-        assert_eq!(mapped.limit, 10);
+        assert_eq!(mapped.limit, 10, "o limit da resposta vale");
         assert_eq!(mapped.total, 45);
         assert_eq!(mapped.items, vec![1, 2]);
 
-        // Envelope vazio: zeros, nunca erro.
+        // Sem `limit` na resposta, vale o que foi pedido.
+        let page: PageDto<u32> =
+            serde_json::from_str(r#"{"offset":20,"totalNumberOfItems":45,"items":[1,2]}"#)
+                .expect("sem limit");
+        let mapped = page.into_page(10, |number| number);
+        assert_eq!(mapped.limit, 10);
+
+        // Envelope vazio: o que foi pedido e zeros, nunca erro.
         let page: PageDto<u32> = serde_json::from_str(r#"{}"#).expect("vazia");
-        let mapped = page.into_page(|number| number);
-        assert_eq!(mapped, model::Page::empty());
+        let mapped = page.into_page(10, |number| number);
+        assert_eq!(mapped.offset, 0);
+        assert_eq!(mapped.limit, 10);
+        assert_eq!(mapped.total, 0);
+        assert!(mapped.items.is_empty());
     }
 
     #[test]
@@ -369,19 +389,23 @@ mod tests {
     }
 
     #[test]
-    fn non_track_entries_are_skipped() {
+    fn playlist_with_video_paginates_by_the_window() {
         let page: PageDto<WrappedTrackDto> = serde_json::from_str(
-            r#"{"limit":10,"offset":0,"totalNumberOfItems":2,"items":[
+            r#"{"limit":2,"offset":0,"totalNumberOfItems":2,"items":[
                 {"item":{"id":1,"title":"Faixa","duration":60,"allowStreaming":true,
                          "streamReady":true},"type":"track"},
                 {"item":{"id":2,"title":"Vídeo","duration":30},"type":"video"}
             ]}"#,
         )
         .expect("página");
-        let mapped = into_track_page(page);
+        let mapped = into_track_page(page, 2);
         assert_eq!(mapped.total, 2);
+        assert_eq!(mapped.limit, 2);
         assert_eq!(mapped.items.len(), 1, "o vídeo é pulado");
         assert_eq!(mapped.items[0].id, model::TrackId(1));
         assert!(mapped.items[0].streamable);
+        // O vídeo pulado não convence a paginação de que há mais páginas.
+        assert!(!mapped.has_more());
+        assert_eq!(mapped.next_offset(), 2);
     }
 }

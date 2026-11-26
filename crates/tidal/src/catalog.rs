@@ -41,7 +41,7 @@ impl TidalApi {
                 &[("offset", offset.to_string()), ("limit", limit.to_string())],
             )
             .await?;
-        Ok(dto.into_page(dto::catalog::TrackDto::into_track))
+        Ok(dto.into_page(limit, dto::catalog::TrackDto::into_track))
     }
 
     /// O artista pelo id.
@@ -66,7 +66,7 @@ impl TidalApi {
                 &[("offset", offset.to_string()), ("limit", limit.to_string())],
             )
             .await?;
-        Ok(dto.into_page(dto::catalog::TrackDto::into_track))
+        Ok(dto.into_page(limit, dto::catalog::TrackDto::into_track))
     }
 
     /// A playlist pelo uuid.
@@ -85,19 +85,20 @@ impl TidalApi {
         offset: u32,
         limit: u32,
     ) -> Result<model::Page<model::Track>, ApiError> {
+        let asked_limit = limit.min(100);
         let dto: dto::catalog::PageDto<dto::catalog::WrappedTrackDto> = self
             .get_json(
                 Base::V1,
                 &format!("playlists/{}/items", id.0),
                 &[
                     ("offset", offset.to_string()),
-                    ("limit", limit.min(100).to_string()),
+                    ("limit", asked_limit.to_string()),
                     ("order", "INDEX".into()),
                     ("orderDirection", "ASC".into()),
                 ],
             )
             .await?;
-        Ok(dto::catalog::into_track_page(dto))
+        Ok(dto::catalog::into_track_page(dto, asked_limit))
     }
 
     /// Os itens do mix; o que não é faixa é pulado.
@@ -114,7 +115,7 @@ impl TidalApi {
                 &[("offset", offset.to_string()), ("limit", limit.to_string())],
             )
             .await?;
-        Ok(dto::catalog::into_track_page(dto))
+        Ok(dto::catalog::into_track_page(dto, limit))
     }
 }
 
