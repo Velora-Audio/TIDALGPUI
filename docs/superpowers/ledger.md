@@ -25,3 +25,4 @@
 | 2026-11-26 | F1/T2 cofre de segredos | N3 mistral-large-4 | 1 | BOM | backends por alvo, thread dedicada, verificação por releitura, teste ao vivo no KWallet |
 | 2026-11-26 | F1/T3 tipos do domínio | N1 deepseek-v4-1-flash-1017 | 1 | BOM | tipos e testes conforme plano |
 | 2026-11-26 | F1/T4 auth: config, grant, PKCE, refresh, test server | N3 mistral-large-4 | 1 (+1 fix) | BOM | 31 testes; fix: Debug vazava tokens/secret |
+| 2026-11-26 | F1/T5 device code | N3 mistral-large-4 | 1 | BOM | 39 testes; tempo pausado; cancel/slow_down/429/expired |
