@@ -15,6 +15,7 @@ ttf-parser = "0.25"
 directories = "6" # diretórios do app por plataforma (XDG no Linux)
 keyring = "3" # cofre de segredos do SO (Keychain, Credential Manager, Secret Service)
 thiserror = "2" # derive de std::error::Error
+serde = { version = "1", features = ["derive"] }
 tempfile = "3" # (dev) diretórios temporários para testes
 tidalgpui-model = { path = "crates/model" }
 tidalgpui-tidal = { path = "crates/tidal" }
