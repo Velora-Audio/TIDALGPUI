@@ -20,19 +20,19 @@ use super::{AuthState, Session, SessionDeps, StoredGrant, VAULT_KEY, VAULT_SAVE_
 use crate::settings::{ProxyMode, Settings};
 
 /// Resposta do `/token`: access novo, usuário e país presentes.
-const TOKEN_OK: &str = r#"{"access_token":"new-access","expires_in":3600,"user_id":12345678,"user":{"userId":12345678,"countryCode":"BR"}}"#;
+pub(crate) const TOKEN_OK: &str = r#"{"access_token":"new-access","expires_in":3600,"user_id":12345678,"user":{"userId":12345678,"countryCode":"BR"}}"#;
 /// Resposta do `/token` no fluxo PKCE: traz o refresh token de primeira.
-const PKCE_TOKEN: &str = r#"{"access_token":"pkce-access","refresh_token":"pkce-refresh","expires_in":3600,"scope":"r_usr w_usr w_sub","user_id":12345678,"user":{"userId":12345678,"countryCode":"BR"}}"#;
+pub(crate) const PKCE_TOKEN: &str = r#"{"access_token":"pkce-access","refresh_token":"pkce-refresh","expires_in":3600,"scope":"r_usr w_usr w_sub","user_id":12345678,"user":{"userId":12345678,"countryCode":"BR"}}"#;
 /// Resposta do `/v1/users/{id}`.
-const USER_JSON: &str =
+pub(crate) const USER_JSON: &str =
     r#"{"id":12345678,"firstName":"Ada","lastName":"Lovelace","countryCode":"BR"}"#;
 /// Resposta do `/device_authorization`.
-const DEVICE_AUTH: &str = r#"{"deviceCode":"fixture-device-code","userCode":"ABCD-1234","verificationUri":"https://link.tidal.com/ABCD-1234","expiresIn":300,"interval":1}"#;
+pub(crate) const DEVICE_AUTH: &str = r#"{"deviceCode":"fixture-device-code","userCode":"ABCD-1234","verificationUri":"https://link.tidal.com/ABCD-1234","expiresIn":300,"interval":1}"#;
 /// O endereço que o navegador mostraria depois do login PKCE.
-const REDIRECT: &str = "https://tidal.com/android/login/auth?code=abc-123";
+pub(crate) const REDIRECT: &str = "https://tidal.com/android/login/auth?code=abc-123";
 
 /// O usuário das fixtures.
-fn user() -> model::User {
+pub(crate) fn user() -> model::User {
     model::User {
         id: model::UserId(12_345_678),
         name: "Ada Lovelace".to_string(),
@@ -42,12 +42,12 @@ fn user() -> model::User {
 }
 
 /// O servidor HTTP local, rodando no runtime real do app.
-fn local_server() -> TestServer {
+pub(crate) fn local_server() -> TestServer {
     crate::runtime::runtime().block_on(TestServer::start())
 }
 
 /// As quatro bases apontadas ao servidor local.
-fn endpoints(server: &TestServer) -> Endpoints {
+pub(crate) fn endpoints(server: &TestServer) -> Endpoints {
     let base = server.base_url();
     Endpoints {
         auth: format!("{base}/oauth2"),
@@ -79,7 +79,7 @@ impl SecretStore for UnavailableStore {
 }
 
 /// A entidade sessão apontada ao servidor local, sem proxy.
-fn new_session(
+pub(crate) fn new_session(
     cx: &mut TestAppContext,
     store: Arc<dyn SecretStore>,
     endpoints: Endpoints,
@@ -104,7 +104,7 @@ fn new_session(
 
 /// Espera até a condição virar verdade, em passos de 10 ms de tempo real
 /// (a rede contra o servidor local é de verdade).
-async fn until(cx: &TestAppContext, timeout: Duration, mut ready: impl FnMut() -> bool) {
+pub(crate) async fn until(cx: &TestAppContext, timeout: Duration, mut ready: impl FnMut() -> bool) {
     let mut elapsed = Duration::ZERO;
     while !ready() {
         assert!(elapsed < timeout, "condição não chegou em {timeout:?}");

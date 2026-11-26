@@ -5,10 +5,12 @@
 //! Nesta fase tudo é placeholder estático; as fases seguintes preenchem as
 //! regiões sem mudar essa composição.
 
+mod login;
 mod player_bar;
 mod sidebar;
 mod top_bar;
 
+pub use login::LoginView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
 pub use top_bar::TopBar;
@@ -16,9 +18,11 @@ pub use top_bar::TopBar;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, px,
+    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, Window, px,
 };
 
+use crate::session::{AuthState, Session};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::tokens::{layout, typography};
 
@@ -40,17 +44,37 @@ pub(crate) fn icon(name: &str, size: f32) -> Icon {
 }
 
 /// A janela do TIDAL.
-pub struct Shell;
+pub struct Shell {
+    session: Entity<Session>,
+    login: Entity<LoginView>,
+    /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
+    _session_subscription: Subscription,
+}
 
 impl Shell {
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self
+    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let login = cx.new(|cx| LoginView::new(session.clone(), window, cx));
+        let session_subscription = cx.observe(&session, |_, _, cx| cx.notify());
+        Self {
+            session,
+            login,
+            _session_subscription: session_subscription,
+        }
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
+        // Fora de `SignedIn` a área de conteúdo mostra a tela de login;
+        // sidebar, top bar e player bar continuam (a top bar mostra o avatar
+        // só no SignedIn).
+        let signed_in = matches!(self.session.read(cx).state(), AuthState::SignedIn { .. });
+        let content: AnyElement = if signed_in {
+            content_area().into_any_element()
+        } else {
+            login_area(&self.login).into_any_element()
+        };
         // Uma única linha superior, desenhada pelo app: a barra de título
         // dentro da coluna principal contém a top bar e os controles de janela
         // do GPUI-KIT no fim à direita; a linha inteira arrasta a janela.
@@ -76,11 +100,22 @@ impl Render for Shell {
                             .pl(px(16.0))
                             .child(TopBar),
                     )
-                    .child(content_area()),
+                    .child(content),
             )
             // O player bar flutua sobre a base, largura total.
             .child(PlayerBar)
     }
+}
+
+/// Área de conteúdo com a tela de login centralizada (fora de `SignedIn`).
+fn login_area(login: &Entity<LoginView>) -> impl IntoElement {
+    v_flex()
+        .id("login-area")
+        .flex_1()
+        .min_h_0()
+        .items_center()
+        .justify_center()
+        .child(login.clone())
 }
 
 /// Área de conteúdo rolável da coluna principal: inset lateral de

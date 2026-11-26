@@ -11,8 +11,6 @@
 //!
 //! O grant carrega segredos: nunca em `Debug`, log ou mensagem de teste.
 
-#![allow(dead_code)] // a tela de login (Task 12) chama state/sign_in_*/cancel
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -240,6 +238,7 @@ impl Session {
     }
 
     /// A API TIDAL da sessão logada (para o catálogo).
+    #[allow(dead_code)] // o catálogo (próxima fase) é quem chama a API da sessão
     pub fn api(&self) -> Option<Arc<TidalApi>> {
         self.api.clone()
     }
@@ -781,4 +780,4 @@ async fn vault_delete(store: &Arc<dyn SecretStore>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

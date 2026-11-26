@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    AppContext, Bounds, Entity, Global, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions, point, px, size,
+    AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, px,
+    size,
 };
 
 use desktop_platform::paths::AppDirs;
@@ -22,11 +22,6 @@ use tidalgpui_tidal::config::Endpoints;
 
 /// Como o app se apresenta ao TIDAL nos cabeçalhos.
 const USER_AGENT: &str = "TidalGPUI/0.1";
-
-/// A sessão em vida enquanto o app roda; a Task 12 a entrega ao `Shell`.
-struct SessionGlobal(#[allow(dead_code)] Entity<Session>);
-
-impl Global for SessionGlobal {}
 
 fn main() {
     // O crate `tidal` loga pela fachada `log` (o GPUI-KIT só carrega
@@ -62,7 +57,6 @@ fn main() {
             };
             let session = cx.new(|cx| Session::new(deps, cx));
             session.update(cx, |session, cx| session.restore(cx));
-            cx.set_global(SessionGlobal(session));
 
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -93,9 +87,11 @@ fn main() {
             };
 
             // Abre a janela com um `Root` envolvendo a view, para diálogos,
-            // sheets, notificações e menus funcionarem nela.
+            // sheets, notificações e menus funcionarem nela. A sessão vai
+            // para o `Shell`, que a observa e mostra a tela de login fora de
+            // `SignedIn`.
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Shell::new(window, cx))
+                cx.new(|cx| Shell::new(session, window, cx))
             })
             .expect("falha ao abrir a janela do TidalGPUI");
         });
