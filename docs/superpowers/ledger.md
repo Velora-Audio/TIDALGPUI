@@ -6,3 +6,18 @@
 | 2026-11-26 | F0/T2 tokens TIDAL | N1 deepseek-v4-1-flash-1017 | 1 | BOM | todos os valores conferem com o plano; TDD com RED/GREEN |
 | 2026-11-26 | F0/T3 fonte+ícones+tema | N3 mistral-large-4 (reserva: Antigravity desativado) | 1 (+1 fix) | BOM | tema dos tokens ok; fix: rust-embed no lugar de lista manual de ícones, Feather MIT no THIRD-PARTY; teste de fonte ignorado (NoopTextSystem) |
 | 2026-11-26 | F0/T4 janela+esqueleto | N3 mistral-large-4 (reserva) | 1 (+1 fix) | BOM | seguiu o plano; fix por defeito do plano (layout web → desktop); 2 minors adiados p/ F2 |
+| 2026-11-26 | F0/revisão final | Opus 5.5 (revisor) | 1 | COM CORREÇÕES | 0 crítico, 1 importante (paleta global), 6 menores |
+| 2026-11-26 | F0/leva final | N3 mistral-large-4 | 1 | BOM | paleta global, prefixo tidal/ nos ícones, teste real da fonte, titlebar macOS (só por leitura) |
+
+## Decisões do orquestrador na F0
+
+- T1: `.superpowers/` no .gitignore (scratch fora do git).
+- T3: teste de registro da fonte ignorado (NoopTextSystem); substituído na leva final por teste que lê o nome da família do TTF.
+- T3: Hydrogen indisponível (conta Antigravity desativada por ToS); reserva Mistral Large 4 em N3 daqui em diante.
+- T4: plano descrevia o layout do tidal.com; corrigido para o app desktop (§3, §4, §11, §15).
+- Adiado p/ F2: borda da sidebar cruzando o player bar; tom do player bar mais claro que a referência.
+- Adiado p/ F3: padding inferior da lista de playlists da sidebar sob o player bar.
+- Adiado p/ F7: `#![allow(dead_code)]` em tokens.rs.
+- Não reescrever: commits fa50c09 (flake sem Cargo.lock ainda) e e90cd1b (check.sh + THIRD-PARTY juntos).
+- Pendente na F1: conferir se os pesos 500/600/700 da Hanken variável renderizam distintos; senão, instâncias estáticas.
+- macOS/Windows: roteiro em docs/testing/f0-macos-windows.md, a cargo do autor.
