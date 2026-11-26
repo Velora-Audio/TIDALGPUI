@@ -1,5 +1,7 @@
-//! Top bar do TIDAL (spec §4): pill voltar/avançar desabilitado e campo de
-//! busca placeholder, centralizado.
+//! Top bar do app desktop do TIDAL (spec §4 + referência): pílula
+//! voltar/avançar à esquerda e, à direita, campo de busca e avatar. Ela é o
+//! conteúdo da barra de título desenhada pelo app; os controles de janela
+//! vêm depois do avatar, no fim da linha.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex};
@@ -10,7 +12,7 @@ use crate::theme::tokens::{color, layout, space, typography};
 
 use super::with_text_style;
 
-/// A top bar da coluna principal.
+/// A top bar, conteúdo da barra de título da coluna principal.
 #[derive(IntoElement)]
 pub struct TopBar;
 
@@ -22,20 +24,18 @@ impl RenderOnce for TopBar {
             .items_center()
             .pr(px(space::SCALE[3]))
             .child(nav_pill())
-            // Campo de busca centralizado entre duas faixas flexíveis.
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_center()
-                    .child(search_field()),
-            )
-            .child(h_flex().flex_1().min_w_0())
+            .child(div().flex_1().min_w_0())
+            .child(search_field())
+            // Depois do avatar, os controles de janela (desenhados pela
+            // `TitleBar` no fim da linha).
+            .child(div().w(px(space::SCALE[3])).flex_shrink_0())
+            .child(avatar())
     }
 }
 
-/// Pill voltar/avançar: 70x36, raio 1000, fundo `HEADER_CHIP`, botões
-/// circulares 32x32 desabilitados (spec §4).
+/// Pílula voltar/avançar: 70x36, raio `FULL`, fundo `HEADER_CHIP`, padding 2,
+/// gap 2, dois botões 32x32 circulares desabilitados com ícone `TEXT_30`
+/// (spec §4/§13).
 fn nav_pill() -> impl IntoElement {
     h_flex()
         .h(px(36.0))
@@ -47,22 +47,21 @@ fn nav_pill() -> impl IntoElement {
         .child(nav_button("nav-forward", IconName::ChevronRight, "Forward"))
 }
 
-/// Botão circular desabilitado do pill de navegação; ícone em `FILL_30`
-/// (rgba(255,255,255,.15), spec §4/§13).
+/// Botão circular desabilitado do pill de navegação; ícone em `TEXT_30`.
 fn nav_button(id: &'static str, icon: IconName, tooltip: &'static str) -> impl IntoElement {
     Button::new(id)
         .ghost()
         .disabled(true)
         .tooltip(tooltip)
-        .icon(Icon::new(icon).text_color(hsla(color::FILL_30)))
+        .icon(Icon::new(icon).text_color(hsla(color::TEXT_30)))
         .h(px(32.0))
         .w(px(32.0))
         .p_0()
         .rounded_full()
 }
 
-/// Campo de busca placeholder: 280x36, raio 1000, fundo `HEADER_CHIP`,
-/// ícone de lupa e texto "Search" (spec §4).
+/// Campo de busca placeholder: 280x36, raio `FULL`, fundo `HEADER_CHIP`,
+/// lupa à esquerda e placeholder "Search" 14/22 w400 `TEXT_20` (spec §4).
 fn search_field() -> impl IntoElement {
     h_flex()
         .h(px(36.0))
@@ -78,4 +77,14 @@ fn search_field() -> impl IntoElement {
             div().child("Search"),
             typography::PARAGRAPH_20,
         ))
+}
+
+/// Avatar circular placeholder: 32x32, fundo `IMAGE_PLACEHOLDER`.
+fn avatar() -> impl IntoElement {
+    div()
+        .w(px(32.0))
+        .h(px(32.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(hsla(color::IMAGE_PLACEHOLDER))
 }
