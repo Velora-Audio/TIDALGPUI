@@ -93,6 +93,9 @@
   - `catalog.rs`: `ArtistRef { id: ArtistId, name: String }`; `AlbumRef { id: AlbumId, title: String, cover: Option<Image> }`; `Track { id, title, version: Option<String>, duration_secs: u32, track_number: u32, volume_number: u32, explicit: bool, artists: Vec<ArtistRef>, album: Option<AlbumRef>, quality: Option<AudioQuality>, streamable: bool }`; `Album { id, title, artists: Vec<ArtistRef>, cover: Option<Image>, release_date: Option<String>, number_of_tracks: u32, duration_secs: u32, explicit: bool, quality: Option<AudioQuality> }`; `Artist { id, name, picture: Option<Image> }`; `Playlist { id: PlaylistId, title, description: Option<String>, creator_name: Option<String>, image: Option<Image>, square_image: Option<Image>, number_of_tracks: u32, duration_secs: u32 }`; `Mix { id: MixId, title, subtitle: Option<String>, image_url: Option<String> }`; `SearchResults { artists: Page<Artist>, albums: Page<Album>, tracks: Page<Track>, playlists: Page<Playlist> }`.
   - `account.rs`: `User { id: UserId, name: String, picture: Option<Image>, country_code: String }`; `Subscription { kind: String, status: String, valid_until: Option<String>, highest_quality: Option<AudioQuality> }`.
   - `page.rs`: `Page<T> { items: Vec<T>, offset: u32, limit: u32, total: u32 }`; `fn has_more(&self) -> bool` (`offset + items.len() < total`); `Page::empty()`.
+    - **Correção na T8 (ver ledger):** `has_more` passou a usar a janela do
+      TIDAL (`offset + limit < total`), com `next_offset()`, porque itens
+      filtrados (vídeos) deixam a lista menor que a janela.
 
 - [x] **Step 1: Testes que falham**:
   - `image_url_uses_slashes`: `Image("a1b2-c3d4".into()).url(320, 320) == "https://resources.tidal.com/images/a1b2/c3d4/320x320.jpg"`.
