@@ -16,6 +16,9 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] } # tokio::time::pause nos testes de polling
+
 [features]
 test-support = [] # expõe `test_server` para os testes dos outros crates
 

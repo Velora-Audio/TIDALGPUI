@@ -1,14 +1,16 @@
-//! Login OAuth no TIDAL: PKCE (o usuário cola a URL de retorno), refresh
-//! do grant e logout.
+//! Login OAuth no TIDAL: device code (RFC 8628), PKCE (o usuário cola a
+//! URL de retorno), refresh do grant e logout.
 //!
 //! Nada aqui imprime segredos: [`TidalGrant`] não implementa `Debug` e os
 //! erros carregam só classificações, nunca o corpo do endpoint de token.
 
+mod device;
 mod error;
 mod grant;
 mod pkce;
 mod refresh;
 
+pub use device::{DeviceCode, device_poll, device_start};
 pub use error::{AuthError, classify};
 pub use grant::{TidalGrant, TokenResponse, TokenUser};
 pub use pkce::{
