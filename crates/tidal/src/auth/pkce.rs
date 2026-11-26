@@ -27,9 +27,9 @@ pub struct PkceLogin {
 
 impl std::fmt::Debug for PkceLogin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PkceLogin")
-            .field("url", &self.url)
-            .finish_non_exhaustive()
+        // A URL leva client_id, client_unique_key e o desafio; o verifier
+        // nem aparece. Nada disso sai no Debug.
+        f.debug_struct("PkceLogin").finish_non_exhaustive()
     }
 }
 

@@ -9,11 +9,34 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 /// Ids de cliente vindos das configurações; `None`/vazio cai nos embutidos.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Sem `Debug` derivado: carrega o secret. O `Debug` manual mostra só
+/// `"<set>"`/`"<unset>"`.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClientIds {
     pub device_id: Option<String>,
     pub device_secret: Option<String>,
     pub pkce_id: Option<String>,
+}
+
+impl std::fmt::Debug for ClientIds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn shown(value: &Option<String>) -> &'static str {
+            if value
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|text| !text.is_empty())
+            {
+                "<set>"
+            } else {
+                "<unset>"
+            }
+        }
+        f.debug_struct("ClientIds")
+            .field("device_id", &shown(&self.device_id))
+            .field("device_secret", &shown(&self.device_secret))
+            .field("pkce_id", &shown(&self.pkce_id))
+            .finish()
+    }
 }
 
 /// Qual fluxo de login mintou um grant.
@@ -162,6 +185,19 @@ mod tests {
         let pkce = ClientConfig::pkce(&ClientIds::default());
         assert!(!pkce.client_id.is_empty());
         assert!(pkce.client_secret.is_empty());
+    }
+
+    #[test]
+    fn client_ids_debug_hides_values() {
+        let ids = ids();
+        let debug = format!("{ids:?}");
+        assert!(!debug.contains("id-do-usuario"), "{debug}");
+        assert!(!debug.contains("segredo-do-usuario"), "{debug}");
+        assert!(!debug.contains("pkce-do-usuario"), "{debug}");
+        assert!(debug.contains("<set>"), "{debug}");
+        let empty = format!("{:?}", ClientIds::default());
+        assert!(empty.contains("<unset>"), "{empty}");
+        assert!(!empty.contains("<set>"), "{empty}");
     }
 
     #[test]

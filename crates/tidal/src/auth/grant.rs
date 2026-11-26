@@ -87,7 +87,8 @@ impl TidalGrant {
 }
 
 /// Resposta do endpoint de token (`auth.tidal.com/v1/oauth2/token`).
-#[derive(Clone, Debug, Deserialize)]
+/// Sem `Debug` de propósito: carrega access/refresh token.
+#[derive(Clone, Deserialize)]
 pub struct TokenResponse {
     pub access_token: String,
     #[serde(default)]
@@ -102,8 +103,9 @@ pub struct TokenResponse {
     pub user: Option<TokenUser>,
 }
 
-/// O objeto `user` dentro da resposta de token.
-#[derive(Clone, Debug, Deserialize)]
+/// O objeto `user` dentro da resposta de token. Sem `Debug`: no TIDAL real
+/// traz e-mail e afins.
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUser {
     #[serde(default)]

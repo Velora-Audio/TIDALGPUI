@@ -10,13 +10,32 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// Uma resposta roteirizada.
-#[derive(Clone, Debug)]
+/// Uma resposta roteirizada. O `Debug` não mostra cabeçalhos nem corpo
+/// (o corpo pode ser uma resposta de token com segredo).
+#[derive(Clone)]
 pub struct ScriptedResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub delay: Option<Duration>,
+}
+
+impl std::fmt::Debug for ScriptedResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptedResponse")
+            .field("status", &self.status)
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .field("body_len", &self.body.len())
+            .field("delay", &self.delay)
+            .finish()
+    }
 }
 
 impl ScriptedResponse {
@@ -43,14 +62,34 @@ impl ScriptedResponse {
     }
 }
 
-/// Uma requisição recebida pelo servidor.
-#[derive(Clone, Debug)]
+/// Uma requisição recebida pelo servidor. O `Debug` não mostra valores de
+/// cabeçalhos, corpo nem a query do caminho (podem carregar token, código
+/// ou verifier).
+#[derive(Clone)]
 pub struct RecordedRequest {
     pub method: String,
     /// Caminho + query, ex. `/v1/oauth2/token?a=1`.
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for RecordedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordedRequest")
+            .field("method", &self.method)
+            .field("path", &path_only(&self.path))
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 impl RecordedRequest {
@@ -344,6 +383,41 @@ mod tests {
             "{}",
             request.body_text()
         );
+    }
+
+    #[tokio::test]
+    async fn debug_hides_bodies_header_values_and_query() {
+        let server = TestServer::start().await;
+        server.on(
+            "POST",
+            "/segredo",
+            ScriptedResponse::json(200, r#"{"access_token":"token-fixture"}"#),
+        );
+        let response = reqwest::Client::new()
+            .post(format!("{}/segredo?code=abc123", server.base_url()))
+            .header("authorization", "Bearer token-fixture")
+            .body("code_verifier=verifier-fixture")
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(response.status(), 200);
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        let debug = format!("{:?}", requests[0]);
+        assert!(!debug.contains("token-fixture"), "{debug}");
+        assert!(!debug.contains("verifier-fixture"), "{debug}");
+        assert!(!debug.contains("abc123"), "{debug}");
+        assert!(debug.contains("POST"), "{debug}");
+        assert!(debug.contains("/segredo"), "{debug}");
+        assert!(debug.contains("body_len"), "{debug}");
+
+        let scripted = ScriptedResponse::json(200, r#"{"access_token":"token-fixture"}"#)
+            .with_header("x-token", "token-fixture");
+        let debug = format!("{scripted:?}");
+        assert!(!debug.contains("token-fixture"), "{debug}");
+        assert!(debug.contains("200"), "{debug}");
+        assert!(debug.contains("body_len"), "{debug}");
     }
 
     #[tokio::test]
