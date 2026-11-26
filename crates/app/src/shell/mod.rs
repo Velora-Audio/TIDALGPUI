@@ -4,9 +4,11 @@
 //! Nesta fase tudo é placeholder estático; as fases seguintes preenchem as
 //! regiões sem mudar essa composição.
 
+mod player_bar;
 mod sidebar;
 mod top_bar;
 
+pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
 pub use top_bar::TopBar;
 
@@ -46,6 +48,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .relative()
             .size_full()
             .bg(hsla(color::WINDOW_BG))
             .text_color(hsla(color::TEXT_10))
@@ -66,6 +69,8 @@ impl Render for Shell {
                             .child(content_area()),
                     ),
             )
+            // O player bar flutua sobre a base, largura total.
+            .child(PlayerBar)
     }
 }
 
