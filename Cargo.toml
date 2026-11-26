@@ -13,6 +13,7 @@ gpui-kit = "=0.11.0"
 rust-embed = { version = "8.7", features = ["include-exclude"] }
 ttf-parser = "0.25"
 directories = "6" # diretórios do app por plataforma (XDG no Linux)
+tempfile = "3" # (dev) diretórios temporários para testes
 tidalgpui-model = { path = "crates/model" }
 tidalgpui-tidal = { path = "crates/tidal" }
 tidalgpui-library = { path = "crates/library" }
