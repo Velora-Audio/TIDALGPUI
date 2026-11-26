@@ -3,3 +3,4 @@
 | Data | Fase/Tarefa | Nível/Modelo | Tentativa | Veredito | Motivo |
 |---|---|---|---|---|---|
 | 2026-11-26 | F0/T1 workspace+Nix | N2 zai-glm-5-3-flash | 1 (+1 fix) | BOM | check.sh e nix build verdes; fix: nomes X11 obsoletos |
+| 2026-11-26 | F0/T2 tokens TIDAL | N1 deepseek-v4-1-flash-1017 | 1 | BOM | todos os valores conferem com o plano; TDD com RED/GREEN |
