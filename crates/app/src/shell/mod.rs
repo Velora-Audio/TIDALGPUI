@@ -98,7 +98,7 @@ impl Render for Shell {
                             // semáforos ficam sobre a sidebar (a 16,20), não
                             // sobre a coluna.
                             .pl(px(16.0))
-                            .child(TopBar),
+                            .child(TopBar::new(self.session.clone())),
                     )
                     .child(content),
             )

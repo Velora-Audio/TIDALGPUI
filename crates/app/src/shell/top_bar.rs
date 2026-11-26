@@ -2,11 +2,21 @@
 //! voltar/avançar à esquerda e, à direita, campo de busca e avatar. Ela é o
 //! conteúdo da barra de título desenhada pelo app; os controles de janela
 //! vêm depois do avatar, no fim da linha.
+//!
+//! No `SignedIn` o avatar mostra a foto do usuário (`Image::url(100, 100)`)
+//! ou a inicial do nome sobre `IMAGE_PLACEHOLDER`, com o nome no tooltip, e
+//! abre um menu com "Log out" (`Session::sign_out`).
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex};
-use gpui_kit::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, Entity, IntoElement, ObjectFit, ParentElement, RenderOnce, Styled,
+    StyledImage, Window, div, img, px,
+};
+use tidalgpui_model as model;
 
+use crate::session::{AuthState, Session};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, space, typography};
@@ -15,7 +25,15 @@ use super::with_text_style;
 
 /// A top bar, conteúdo da barra de título da coluna principal.
 #[derive(IntoElement)]
-pub struct TopBar;
+pub struct TopBar {
+    session: Entity<Session>,
+}
+
+impl TopBar {
+    pub fn new(session: Entity<Session>) -> Self {
+        Self { session }
+    }
+}
 
 impl RenderOnce for TopBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -31,7 +49,7 @@ impl RenderOnce for TopBar {
             // Depois do avatar, os controles de janela (desenhados pela
             // `TitleBar` no fim da linha).
             .child(div().w(px(space::SCALE[3])).flex_shrink_0())
-            .child(avatar(&tidal))
+            .child(account(&self.session, cx))
     }
 }
 
@@ -91,8 +109,84 @@ fn search_field(tidal: &Palette) -> impl IntoElement {
         ))
 }
 
+/// Avatar da conta: no `SignedIn`, foto do usuário (ou a inicial do nome)
+/// com o nome no tooltip, abrindo o menu com "Log out"; fora dele, o
+/// placeholder circular.
+fn account(session: &Entity<Session>, cx: &mut App) -> AnyElement {
+    let tidal = cx.tidal().clone();
+    match session.read(cx).state() {
+        AuthState::SignedIn { user } => {
+            let name = user.name.clone();
+            let session = session.clone();
+            Popover::new("account-menu")
+                .trigger(
+                    Button::new("account-avatar")
+                        .ghost()
+                        .tooltip(name)
+                        .h(px(32.0))
+                        .w(px(32.0))
+                        .p_0()
+                        .rounded_full()
+                        .child(avatar_visual(user, &tidal)),
+                )
+                .content(move |_, _, _| {
+                    v_flex().w(px(180.0)).child(
+                        Button::new("log-out")
+                            .ghost()
+                            .label("Log out")
+                            .w_full()
+                            .on_click({
+                                let session = session.clone();
+                                move |_, _, cx| {
+                                    session.update(cx, |session, cx| session.sign_out(cx))
+                                }
+                            }),
+                    )
+                })
+                .into_any_element()
+        }
+        _ => avatar_placeholder(&tidal).into_any_element(),
+    }
+}
+
+/// Avatar circular 32x32 com a foto do usuário (`Image::url(100, 100)` via
+/// `img()`), ou a inicial do nome sobre `IMAGE_PLACEHOLDER` quando não há
+/// foto.
+fn avatar_visual(user: &model::User, tidal: &Palette) -> impl IntoElement {
+    match &user.picture {
+        Some(picture) => img(picture.url(100, 100))
+            .w(px(32.0))
+            .h(px(32.0))
+            .rounded_full()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => div()
+            .w(px(32.0))
+            .h(px(32.0))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(tidal.image_placeholder)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                with_text_style(div().child(initial(&user.name)), typography::BODY)
+                    .text_color(tidal.text_10),
+            )
+            .into_any_element(),
+    }
+}
+
+/// A inicial do nome do usuário (maiúscula), ou vazio se o nome é vazio.
+fn initial(name: &str) -> String {
+    name.chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default()
+}
+
 /// Avatar circular placeholder: 32x32, fundo `IMAGE_PLACEHOLDER`.
-fn avatar(tidal: &Palette) -> impl IntoElement {
+fn avatar_placeholder(tidal: &Palette) -> impl IntoElement {
     div()
         .w(px(32.0))
         .h(px(32.0))
