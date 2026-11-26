@@ -55,7 +55,11 @@ sair daqui reutilizáveis.
 - Toolchain fixada por `rust-toolchain.toml` e ambiente por `flake.nix` próprio
   (NixOS; dependências de sistema do GPUI: wayland, vulkan, xkbcommon, xcb,
   fontconfig, alsa).
-- Credenciais OAuth do TIDAL vêm de configuração; nunca hard-coded nem em log.
+- Credenciais OAuth do TIDAL: primeiro as de `settings.json`; vazias, os ids
+  públicos que os clientes abertos já usam (python-tidal, TidalFast, Talune),
+  embutidos em base64 duplo. Nunca em log, `Debug` ou mensagem de erro.
+  (Revisado na F1: TidalFast e Talune já fazem assim; sem isso o login exigiria
+  configuração manual.)
 - Arquivos de estado legíveis, versionados para compatibilidade futura, gravados
   atomicamente (temporário + fsync + rename).
 - Para cada funcionalidade, escolher a melhor base entre TidalFast e Talune e
