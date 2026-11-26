@@ -28,3 +28,4 @@
 | 2026-11-26 | F1/T5 device code | N3 mistral-large-4 | 1 | BOM | 39 testes; tempo pausado; cancel/slow_down/429/expired |
 | 2026-11-26 | F1/T6 tokens + pipeline HTTP | N4 zai-glm-5-3 (reserva Neon) | 1 | BOM | 66 testes; refresh único verificado 8x; cooldown 429 comum |
 | 2026-11-26 | F1/T7 conta | N2 zai-glm-5-3-flash | 1 | BOM | fixtures com valores concretos; helper de teste reutilizável |
+| 2026-11-26 | F1/T8 catálogo + fix paginação | N2 zai-glm-5-3-flash | 1 (+1 fix) | BOM | 88 testes; has_more pela janela do TIDAL, não pelos itens filtrados |
