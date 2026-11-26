@@ -6,8 +6,6 @@
 //!
 //! `Debug` manual: o secret aparece só como `"<set>"`/`"<unset>"`.
 
-#![allow(dead_code)] // ligado à sessão na Task 11 (F1); remova então
-
 use std::fmt;
 use std::fs;
 use std::io;
@@ -149,6 +147,10 @@ impl Settings {
     }
 
     /// Grava as configurações com indentação, atomicamente.
+    ///
+    /// Ainda sem chamador no app: a tela de configurações chega em fase
+    /// futura.
+    #[allow(dead_code)]
     pub fn save(&self, dirs: &AppDirs) -> io::Result<()> {
         let mut json = serde_json::to_string_pretty(self)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
@@ -158,6 +160,10 @@ impl Settings {
 
     /// Os ids de cliente TIDAL das configurações; vazio vira `None`, e aí
     /// o `tidal` usa os ids públicos embutidos.
+    ///
+    /// Chamado pelo login da sessão; com o `#![allow(dead_code)]` de
+    /// `session.rs` (até a tela de login da Task 12), o aviso sobra aqui.
+    #[allow(dead_code)]
     pub fn client_ids(&self) -> ClientIds {
         fn provided(value: &Option<String>) -> Option<String> {
             value

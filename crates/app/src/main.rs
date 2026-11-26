@@ -1,19 +1,39 @@
 mod runtime;
+mod session;
 mod settings;
 mod shell;
 mod theme;
 
+use std::sync::Arc;
+
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, px,
-    size,
+    AppContext, Bounds, Entity, Global, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowOptions, point, px, size,
 };
 
+use desktop_platform::paths::AppDirs;
+use desktop_platform::secrets::KeyringStore;
+use session::{Session, SessionDeps};
 use shell::Shell;
 use theme::AppAssets;
 use theme::tokens::layout;
+use tidalgpui_tidal::config::Endpoints;
+
+/// Como o app se apresenta ao TIDAL nos cabeçalhos.
+const USER_AGENT: &str = "TidalGPUI/0.1";
+
+/// A sessão em vida enquanto o app roda; a Task 12 a entrega ao `Shell`.
+struct SessionGlobal(#[allow(dead_code)] Entity<Session>);
+
+impl Global for SessionGlobal {}
 
 fn main() {
+    // O crate `tidal` loga pela fachada `log` (o GPUI-KIT só carrega
+    // `tracing`, sem logger para ela). Filtro padrão `warn`; `RUST_LOG`
+    // detalha. Tokens nunca aparecem: o `tidal` garante nos próprios logs.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+
     // `AppAssets` serve os ícones próprios de `assets/icons` além dos ícones
     // dos componentes; sem um `AssetSource` os ícones renderizam em branco.
     gpui_kit::application()
@@ -23,6 +43,26 @@ fn main() {
             gpui_kit::init(cx);
             // Registra a Hanken Grotesk e aplica o tema escuro do TIDAL.
             theme::init(cx);
+
+            // Diretórios, configurações e a sessão TIDAL — antes de abrir a
+            // janela, para o app abrir já sabendo se há login guardado.
+            let dirs = AppDirs::for_app("com", "tidalgpui", "TidalGPUI");
+            let settings = match &dirs {
+                Some(dirs) => settings::Settings::load(dirs),
+                None => {
+                    log::error!("sem os diretórios do usuário; usando as configurações padrão");
+                    settings::Settings::default()
+                }
+            };
+            let deps = SessionDeps {
+                store: Arc::new(KeyringStore::new("tidalgpui")),
+                settings,
+                endpoints: Endpoints::default(),
+                user_agent: USER_AGENT.to_string(),
+            };
+            let session = cx.new(|cx| Session::new(deps, cx));
+            session.update(cx, |session, cx| session.restore(cx));
+            cx.set_global(SessionGlobal(session));
 
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

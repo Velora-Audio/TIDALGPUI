@@ -6,8 +6,6 @@
 //! aplica o resultado na entidade via `WeakEntity::update` + `cx.notify`.
 //! Nada de GPUI (entidade, `Context`, `cx`) é tocado dentro do runtime.
 
-#![allow(dead_code)] // ligado à sessão na Task 11 (F1); remova então
-
 use std::future::Future;
 use std::sync::LazyLock;
 
@@ -21,7 +19,9 @@ static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         .expect("runtime tokio do app")
 });
 
-/// O runtime compartilhado do app.
+/// O runtime compartilhado do app. A UI fala com ele pelo [`spawn`]; o
+/// acesso direto é dos testes (o servidor HTTP local roda nele).
+#[allow(dead_code)]
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     &RUNTIME
 }

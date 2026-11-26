@@ -1,0 +1,543 @@
+//! Testes da sessão: restauração do cofre, login PKCE e device code,
+//! cancelamento com resposta atrasada e logout — sempre contra o servidor
+//! HTTP local do `tidal`, rodando no runtime real do app.
+//!
+//! As esperas usam o executor de teste: `cx.condition` para estados da
+//! entidade e `until` para condições do servidor/cofre. A rede é de
+//! verdade (127.0.0.1), então cada teste libera o parking do executor
+//! (`allow_parking`) para a thread da UI esperar o runtime tokio.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use desktop_platform::secrets::{MemoryStore, SecretError, SecretStore};
+use gpui_kit::{AppContext, Entity, TestAppContext};
+use tidalgpui_model as model;
+use tidalgpui_tidal::config::Endpoints;
+use tidalgpui_tidal::test_server::{RecordedRequest, ScriptedResponse, TestServer};
+
+use super::{AuthState, Session, SessionDeps, StoredGrant, VAULT_KEY, VAULT_SAVE_NOTICE};
+use crate::settings::{ProxyMode, Settings};
+
+/// Resposta do `/token`: access novo, usuário e país presentes.
+const TOKEN_OK: &str = r#"{"access_token":"new-access","expires_in":3600,"user_id":12345678,"user":{"userId":12345678,"countryCode":"BR"}}"#;
+/// Resposta do `/token` no fluxo PKCE: traz o refresh token de primeira.
+const PKCE_TOKEN: &str = r#"{"access_token":"pkce-access","refresh_token":"pkce-refresh","expires_in":3600,"scope":"r_usr w_usr w_sub","user_id":12345678,"user":{"userId":12345678,"countryCode":"BR"}}"#;
+/// Resposta do `/v1/users/{id}`.
+const USER_JSON: &str =
+    r#"{"id":12345678,"firstName":"Ada","lastName":"Lovelace","countryCode":"BR"}"#;
+/// Resposta do `/device_authorization`.
+const DEVICE_AUTH: &str = r#"{"deviceCode":"fixture-device-code","userCode":"ABCD-1234","verificationUri":"https://link.tidal.com/ABCD-1234","expiresIn":300,"interval":1}"#;
+/// O endereço que o navegador mostraria depois do login PKCE.
+const REDIRECT: &str = "https://tidal.com/android/login/auth?code=abc-123";
+
+/// O usuário das fixtures.
+fn user() -> model::User {
+    model::User {
+        id: model::UserId(12_345_678),
+        name: "Ada Lovelace".to_string(),
+        picture: None,
+        country_code: "BR".to_string(),
+    }
+}
+
+/// O servidor HTTP local, rodando no runtime real do app.
+fn local_server() -> TestServer {
+    crate::runtime::runtime().block_on(TestServer::start())
+}
+
+/// As quatro bases apontadas ao servidor local.
+fn endpoints(server: &TestServer) -> Endpoints {
+    let base = server.base_url();
+    Endpoints {
+        auth: format!("{base}/oauth2"),
+        v1: format!("{base}/v1"),
+        v2: format!("{base}/v2"),
+        openapi: format!("{base}/openapi"),
+    }
+}
+
+/// Grant guardado no cofre: vencido (`expires_at` 1), o restore refresca.
+fn expired_grant_json() -> String {
+    r#"{"version":1,"grant":{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"stale-access","refresh_token":"dev-refresh","expires_at":1,"user_id":12345678,"country_code":"BR","scope":"r_usr"}}"#
+        .to_string()
+}
+
+/// Cofre que nunca grava: simula o sistema sem Secret Service.
+struct UnavailableStore;
+
+impl SecretStore for UnavailableStore {
+    fn load(&self, _key: &str) -> Result<Option<String>, SecretError> {
+        Ok(None)
+    }
+    fn save(&self, _key: &str, _value: &str) -> Result<(), SecretError> {
+        Err(SecretError::Unavailable("sem cofre no teste".to_string()))
+    }
+    fn delete(&self, _key: &str) -> Result<(), SecretError> {
+        Err(SecretError::Unavailable("sem cofre no teste".to_string()))
+    }
+}
+
+/// A entidade sessão apontada ao servidor local, sem proxy.
+fn new_session(
+    cx: &mut TestAppContext,
+    store: Arc<dyn SecretStore>,
+    endpoints: Endpoints,
+) -> Entity<Session> {
+    cx.update(|cx| {
+        cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints,
+                    user_agent: "TidalGPUI-test/0.1".to_string(),
+                },
+                cx,
+            )
+        })
+    })
+}
+
+/// Espera até a condição virar verdade, em passos de 10 ms de tempo real
+/// (a rede contra o servidor local é de verdade).
+async fn until(cx: &TestAppContext, timeout: Duration, mut ready: impl FnMut() -> bool) {
+    let mut elapsed = Duration::ZERO;
+    while !ready() {
+        assert!(elapsed < timeout, "condição não chegou em {timeout:?}");
+        let step = Duration::from_millis(10).min(timeout - elapsed);
+        cx.executor().timer(step).await;
+        elapsed += step;
+    }
+}
+
+/// Os GETs de um caminho (a query vem junto no registro).
+fn gets_to(server: &TestServer, prefix: &str) -> Vec<RecordedRequest> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "GET" && request.path.starts_with(prefix))
+        .collect()
+}
+
+/// O grant guardado no cofre, decodificado do envelope.
+fn stored_grant(store: &MemoryStore) -> StoredGrant {
+    let raw = store.load(VAULT_KEY).unwrap().unwrap();
+    serde_json::from_str(&raw).expect("envelope do grant no cofre")
+}
+
+#[gpui_kit::test]
+async fn restore_with_valid_grant_signs_in(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    store.save(VAULT_KEY, &expired_grant_json()).unwrap();
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, TOKEN_OK),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = new_session(cx, store.clone(), endpoints(&server));
+    session.update(cx, |session, cx| session.restore(cx));
+
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedIn { user: user() });
+        assert!(session.api().is_some(), "API pronta para o catálogo");
+        assert_eq!(session.notice(), None);
+    });
+    // O refresh da restauração persistiu o grant novo no cofre.
+    let stored = stored_grant(&store);
+    assert_eq!(stored.version, 1);
+    assert_eq!(stored.grant.access_token, "new-access");
+    assert_eq!(stored.grant.refresh_token, "dev-refresh", "refresh mantido");
+    // O me() saiu com o token novo, não com o vencido do cofre.
+    let gets = gets_to(&server, "/v1/users/12345678");
+    assert_eq!(gets.len(), 1);
+    assert_eq!(gets[0].header("authorization"), Some("Bearer new-access"));
+}
+
+#[gpui_kit::test]
+async fn restore_without_grant_is_signed_out(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    let server = local_server();
+    let session = new_session(cx, store, endpoints(&server));
+    session.update(cx, |session, cx| session.restore(cx));
+
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedOut { notice: None })
+    })
+    .await;
+
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedOut { notice: None });
+        assert!(session.api().is_none());
+    });
+    assert!(
+        server.requests().is_empty(),
+        "sem grant no cofre não há rede"
+    );
+}
+
+#[gpui_kit::test]
+async fn restore_rejected_grant_signs_out_and_deletes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    store.save(VAULT_KEY, &expired_grant_json()).unwrap();
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(400, r#"{"status":400,"error":"invalid_grant"}"#),
+    );
+    let session = new_session(cx, store.clone(), endpoints(&server));
+    session.update(cx, |session, cx| session.restore(cx));
+
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedOut { .. })
+    })
+    .await;
+
+    // O grant recusado sai do cofre: só um novo login resolve.
+    assert_eq!(
+        store.load(VAULT_KEY).unwrap(),
+        None,
+        "grant recusado apagado do cofre"
+    );
+    assert_eq!(server.requests_to("POST", "/oauth2/token").len(), 1);
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|request| request.method != "GET"),
+        "me() nem chega a rodar com o refresh recusado"
+    );
+}
+
+#[gpui_kit::test]
+async fn pkce_redirect_signs_in_and_saves_grant(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, PKCE_TOKEN),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = new_session(cx, store.clone(), endpoints(&server));
+
+    session.update(cx, |session, cx| session.sign_in_pkce(cx));
+    let url = session.read_with(cx, |session, _| match session.state() {
+        AuthState::AwaitingRedirect { url } => url.clone(),
+        other => panic!("esperava AwaitingRedirect, veio {other:?}"),
+    });
+    assert!(
+        url.starts_with("https://login.tidal.com/authorize?response_type=code&"),
+        "a URL é a página de login do TIDAL"
+    );
+    // Sem ecoar a URL na falha: ela leva o client id e o desafio.
+    assert!(
+        cx.opened_url().as_deref() == Some(url.as_str()),
+        "a página de login não abriu no navegador"
+    );
+
+    session.update(cx, |session, cx| {
+        session.submit_redirect(REDIRECT.to_string(), cx)
+    });
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+
+    // O cofre guarda o grant na chave certa, com o envelope versionado.
+    let stored = stored_grant(&store);
+    assert_eq!(stored.version, 1);
+    assert_eq!(stored.grant.access_token, "pkce-access");
+    assert_eq!(stored.grant.refresh_token, "pkce-refresh");
+    assert_eq!(stored.grant.country_code, "BR");
+    assert_eq!(stored.grant.client_unique_key.len(), 16);
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedIn { user: user() });
+        assert_eq!(session.notice(), None);
+    });
+}
+
+#[gpui_kit::test]
+async fn sign_in_without_keyring_keeps_session_in_memory(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(UnavailableStore);
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, PKCE_TOKEN),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = new_session(cx, store, endpoints(&server));
+
+    session.update(cx, |session, cx| session.sign_in_pkce(cx));
+    session.update(cx, |session, cx| {
+        session.submit_redirect(REDIRECT.to_string(), cx)
+    });
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+
+    // Sem cofre: a sessão vale na memória, com o aviso.
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedIn { user: user() });
+        assert!(session.api().is_some(), "sessão viva na memória");
+        assert_eq!(session.notice(), Some(VAULT_SAVE_NOTICE));
+    });
+}
+
+#[gpui_kit::test]
+async fn late_sign_in_after_cancel_is_dropped(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    let server = local_server();
+    // O /token demora 300 ms: a resposta chega depois do cancelamento.
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, PKCE_TOKEN).with_delay(Duration::from_millis(300)),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = new_session(cx, store.clone(), endpoints(&server));
+
+    session.update(cx, |session, cx| session.sign_in_pkce(cx));
+    session.update(cx, |session, cx| {
+        session.submit_redirect(REDIRECT.to_string(), cx)
+    });
+    // A requisição do /token sai antes do cancelamento: a resposta é que
+    // chega tarde.
+    until(cx, Duration::from_secs(2), || {
+        !server.requests_to("POST", "/oauth2/token").is_empty()
+    })
+    .await;
+    session.update(cx, |session, cx| session.cancel(cx));
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedOut { notice: None });
+    });
+
+    // Espera a resposta atrasada chegar e ser descartada.
+    until(cx, Duration::from_secs(2), || {
+        !server.requests_to("POST", "/oauth2/token").is_empty()
+    })
+    .await;
+    cx.executor().timer(Duration::from_millis(600)).await;
+    cx.run_until_parked();
+
+    // A resposta atrasada NÃO reabre a sessão nem grava no cofre.
+    session.read_with(cx, |session, _| {
+        assert_eq!(
+            session.state(),
+            &AuthState::SignedOut { notice: None },
+            "resposta atrasada descartada"
+        );
+        assert!(session.api().is_none());
+    });
+    assert_eq!(
+        store.load(VAULT_KEY).unwrap(),
+        None,
+        "nada gravado depois do cancelamento"
+    );
+    assert_eq!(
+        server.requests_to("POST", "/oauth2/token").len(),
+        1,
+        "a resposta atrasada existiu: o /token foi chamado"
+    );
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|request| request.method != "GET"),
+        "nenhum me() depois do cancelamento"
+    );
+}
+
+#[gpui_kit::test]
+async fn restore_offline_keeps_the_grant_in_the_vault(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    store.save(VAULT_KEY, &expired_grant_json()).unwrap();
+    // Porta sem nada em 127.0.0.1: rede fora sem tocar o TIDAL de verdade.
+    let endpoints = Endpoints {
+        auth: "http://127.0.0.1:1/oauth2".to_string(),
+        v1: "http://127.0.0.1:1/v1".to_string(),
+        ..Endpoints::default()
+    };
+    let session = new_session(cx, store.clone(), endpoints);
+    session.update(cx, |session, cx| session.restore(cx));
+
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedOut { .. })
+    })
+    .await;
+
+    session.read_with(cx, |session, _| {
+        assert_eq!(
+            session.notice(),
+            Some("Sem conexão com o TIDAL"),
+            "rede fora avisa sem culpar o login"
+        );
+    });
+    // Rede fora não diz nada sobre o grant: ele fica no cofre, intacto.
+    let stored = stored_grant(&store);
+    assert_eq!(stored.grant.access_token, "stale-access");
+    assert_eq!(stored.grant.refresh_token, "dev-refresh");
+}
+
+#[gpui_kit::test]
+async fn sign_out_deletes_grant_and_calls_logout(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    store.save(VAULT_KEY, &expired_grant_json()).unwrap();
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, TOKEN_OK),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on("POST", "/v1/logout", ScriptedResponse::json(200, "{}"));
+    let session = new_session(cx, store.clone(), endpoints(&server));
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+
+    session.update(cx, |session, cx| session.sign_out(cx));
+    // Sai na hora (UI otimista): sem API, sem usuário.
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedOut { notice: None });
+        assert!(session.api().is_none());
+    });
+
+    // O logout no TIDAL e a limpeza do cofre acontecem fora da UI.
+    until(cx, Duration::from_secs(2), || {
+        server.requests_to("POST", "/v1/logout").len() == 1
+            && store.load(VAULT_KEY).unwrap().is_none()
+    })
+    .await;
+    let logouts = server.requests_to("POST", "/v1/logout");
+    assert_eq!(
+        logouts[0].header("authorization"),
+        Some("Bearer new-access"),
+        "o logout saiu com o token vivo da sessão"
+    );
+}
+
+#[gpui_kit::test]
+async fn device_code_signs_in_after_approval(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/device_authorization",
+        ScriptedResponse::json(200, DEVICE_AUTH),
+    );
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, TOKEN_OK),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = new_session(cx, store.clone(), endpoints(&server));
+
+    session.update(cx, |session, cx| session.sign_in_device(cx));
+    cx.condition(&session, |session, _| {
+        matches!(
+            session.state(),
+            AuthState::AwaitingDevice { user_code, verification_uri }
+                if user_code == "ABCD-1234"
+                    && verification_uri == "https://link.tidal.com/ABCD-1234"
+        )
+    })
+    .await;
+
+    // A sonda aprova no primeiro tiro (interval de 1 s) e o login completa.
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+    let stored = stored_grant(&store);
+    assert_eq!(stored.grant.access_token, "new-access");
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedIn { user: user() });
+    });
+}
+
+#[gpui_kit::test]
+async fn device_cancel_stops_the_poll(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/device_authorization",
+        ScriptedResponse::json(200, DEVICE_AUTH),
+    );
+    // A aprovação nunca chega: sem cancelamento, a sonda ia a cada 1 s.
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(400, r#"{"status":400,"error":"authorization_pending"}"#),
+    );
+    let session = new_session(cx, store, endpoints(&server));
+
+    session.update(cx, |session, cx| session.sign_in_device(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::AwaitingDevice { .. })
+    })
+    .await;
+    session.update(cx, |session, cx| session.cancel(cx));
+
+    // Cancelado antes da primeira sonda (1 s): nenhuma vai ao /token.
+    cx.executor().timer(Duration::from_millis(1500)).await;
+    cx.run_until_parked();
+    assert!(
+        server.requests_to("POST", "/oauth2/token").is_empty(),
+        "a sonda morreu com o cancelamento"
+    );
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedOut { notice: None });
+    });
+}

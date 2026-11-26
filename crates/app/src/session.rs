@@ -1,0 +1,784 @@
+//! A sessão TIDAL do app: login (device code e PKCE com a URL colada),
+//! restauração do cofre do sistema ao abrir, logout e o guarda de gerações
+//! que descarta respostas atrasadas.
+//!
+//! A rede nunca roda na thread da UI: cada operação larga o trabalho no
+//! runtime tokio estático ([`crate::runtime`]), a UI aguarda o
+//! `JoinHandle` num `cx.spawn` e aplica o resultado na entidade via
+//! `WeakEntity::update` + `cx.notify` — a ponte de
+//! `GPUI-KIT/website/docs/task.md`. Nada de GPUI é tocado dentro do
+//! runtime tokio.
+//!
+//! O grant carrega segredos: nunca em `Debug`, log ou mensagem de teste.
+
+#![allow(dead_code)] // a tela de login (Task 12) chama state/sign_in_*/cancel
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use desktop_platform::secrets::SecretStore;
+use gpui_kit::{Context, Task};
+use serde::{Deserialize, Serialize};
+use tidalgpui_model as model;
+use tidalgpui_tidal::api::TidalApi;
+use tidalgpui_tidal::auth::{
+    AuthError, PkceLogin, TidalGrant, device_poll, device_start, logout, parse_redirect,
+    pkce_begin, pkce_finish,
+};
+use tidalgpui_tidal::config::{ClientConfig, Endpoints};
+use tidalgpui_tidal::error::ApiError;
+use tidalgpui_tidal::http::build_client;
+use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
+
+use crate::settings::Settings;
+
+/// Chave do grant no cofre do sistema.
+pub(crate) const VAULT_KEY: &str = "tidal-grant";
+/// Versão do envelope do grant no cofre.
+const STORE_VERSION: u32 = 1;
+/// Rede fora ao estabelecer a sessão: o grant fica onde está.
+pub(crate) const OFFLINE_NOTICE: &str = "Sem conexão com o TIDAL";
+/// Cofre indisponível ao guardar o login: a sessão vale até fechar o app.
+pub(crate) const VAULT_SAVE_NOTICE: &str =
+    "Não foi possível guardar o login no cofre do sistema; ele vale até fechar o app";
+/// Uma tarefa do runtime morreu (pânico): aviso genérico, sem ecoar a
+/// mensagem do pânico.
+const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
+
+/// Onde a sessão está no fluxo de login.
+///
+/// O `Debug` manual esconde a URL do PKCE (leva o client id e o desafio).
+#[derive(PartialEq)]
+pub enum AuthState {
+    /// Restaurando o login do cofre ao abrir o app.
+    Restoring,
+    /// Sem sessão; `notice` opcional explica por quê.
+    SignedOut { notice: Option<String> },
+    /// Login por device code: mostre o código e o endereço.
+    AwaitingDevice {
+        user_code: String,
+        verification_uri: String,
+    },
+    /// Login PKCE: a página aberta no navegador; o usuário cola o endereço final.
+    AwaitingRedirect { url: String },
+    /// Falando com o TIDAL.
+    Connecting,
+    /// Logado.
+    SignedIn { user: model::User },
+}
+
+impl std::fmt::Debug for AuthState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Restoring => f.debug_struct("Restoring").finish(),
+            Self::SignedOut { notice } => {
+                f.debug_struct("SignedOut").field("notice", notice).finish()
+            }
+            Self::AwaitingDevice {
+                user_code,
+                verification_uri,
+            } => f
+                .debug_struct("AwaitingDevice")
+                .field("user_code", user_code)
+                .field("verification_uri", verification_uri)
+                .finish(),
+            // A URL leva client id e desafio: nunca sai no Debug.
+            Self::AwaitingRedirect { .. } => {
+                f.debug_struct("AwaitingRedirect").finish_non_exhaustive()
+            }
+            Self::Connecting => f.debug_struct("Connecting").finish(),
+            Self::SignedIn { user } => f.debug_struct("SignedIn").field("user", user).finish(),
+        }
+    }
+}
+
+/// O que a sessão precisa para existir.
+pub struct SessionDeps {
+    /// O cofre do sistema (em produção, `KeyringStore::new("tidalgpui")`).
+    pub store: Arc<dyn SecretStore>,
+    /// Configurações do app (ids de cliente TIDAL e proxy).
+    pub settings: Settings,
+    /// Endpoints da API (padrão: produção; os testes apontam ao servidor local).
+    pub endpoints: Endpoints,
+    /// User-Agent do cliente HTTP.
+    pub user_agent: String,
+}
+
+/// A sessão TIDAL, entidade GPUI observada pela UI.
+///
+/// Sem `Debug` de propósito: carrega o access token do logout.
+pub struct Session {
+    state: AuthState,
+    /// Aviso que acompanha `SignedIn` (cofre indisponível ao salvar).
+    notice: Option<String>,
+    deps: SessionDeps,
+    /// Cliente HTTP; `None` quando o proxy das configurações é inválido (não
+    /// há fallback em conexão direta).
+    http: Option<reqwest::Client>,
+    /// A API da sessão logada.
+    api: Option<Arc<TidalApi>>,
+    /// O access token vivo, para o logout. Segredo: nunca imprimir.
+    access_token: Option<String>,
+    /// Geração corrente: cada operação do usuário incrementa; respostas de
+    /// gerações antigas são descartadas.
+    generation: u64,
+    /// A mesma geração, visível às tarefas tokio: nada toca o cofre depois
+    /// de cancelar ou sair.
+    live_generation: Arc<AtomicU64>,
+    /// Cancela a sonda do device code.
+    cancel: Option<tokio::sync::watch::Sender<bool>>,
+    /// O login PKCE em andamento (verifier e `client_unique_key`).
+    login: Option<PkceLogin>,
+    /// O resultado de cada gravação no cofre vinda do refresh.
+    vault_tx: tokio::sync::mpsc::UnboundedSender<VaultStatus>,
+    _vault_drain: Task<()>,
+    /// A ponte da operação corrente.
+    _task: Option<Task<()>>,
+}
+
+/// Como o cofre respondeu à última gravação vinda do refresh.
+enum VaultStatus {
+    Saved,
+    Failed,
+}
+
+/// O que um fluxo de rede resolveu, pronto para aplicar na entidade.
+enum Outcome {
+    /// Sessão estabelecida: API viva, usuário e o token do logout.
+    SignedIn {
+        api: Arc<TidalApi>,
+        user: model::User,
+        /// Segredo: nunca imprimir.
+        token: String,
+        vault_save_failed: bool,
+    },
+    /// Sem sessão; o cofre já foi tratado pelo fluxo.
+    SignedOut { notice: Option<String> },
+    /// A geração envelheceu antes de tocar o cofre: nada a aplicar.
+    Abandoned,
+}
+
+/// O que uma tarefa de rede leva: o mesmo contexto para todas as fases.
+struct FlowCtx {
+    store: Arc<dyn SecretStore>,
+    http: reqwest::Client,
+    ep: Endpoints,
+    vault_tx: tokio::sync::mpsc::UnboundedSender<VaultStatus>,
+    live: Arc<AtomicU64>,
+    era: u64,
+}
+
+impl FlowCtx {
+    /// A geração deste fluxo ainda é a atual?
+    fn is_current(&self) -> bool {
+        self.live.load(Ordering::SeqCst) == self.era
+    }
+}
+
+impl Session {
+    /// A sessão a partir das dependências; o estado inicial é `SignedOut`
+    /// até [`Session::restore`] (chamado ao abrir o app).
+    pub fn new(deps: SessionDeps, cx: &mut Context<Self>) -> Session {
+        let http = build_client(&deps.settings.http_config(&deps.user_agent));
+        let (http, proxy_notice) = match http {
+            Ok(http) => (Some(http), None),
+            Err(error) => {
+                // Proxy inválido nas configurações: sem cliente HTTP nada
+                // funciona — e nunca uma conexão direta que ninguém pediu.
+                log::warn!("cliente HTTP não montou (confira o proxy): {error}");
+                (None, Some(error.to_string()))
+            }
+        };
+        let (vault_tx, mut vault_rx) = tokio::sync::mpsc::unbounded_channel();
+        // O refresh grava no cofre a partir do runtime; o resultado chega
+        // aqui e vira aviso enquanto a sessão estiver `SignedIn`.
+        let vault_drain = cx.spawn(async move |this, cx| {
+            while let Some(status) = vault_rx.recv().await {
+                _ = this.update(cx, |session, cx| {
+                    if !matches!(session.state, AuthState::SignedIn { .. }) {
+                        return;
+                    }
+                    session.notice = match status {
+                        VaultStatus::Saved => None,
+                        VaultStatus::Failed => Some(VAULT_SAVE_NOTICE.to_string()),
+                    };
+                    cx.notify();
+                });
+            }
+        });
+        Session {
+            state: AuthState::SignedOut {
+                notice: proxy_notice.clone(),
+            },
+            notice: None,
+            deps,
+            http,
+            api: None,
+            access_token: None,
+            generation: 0,
+            live_generation: Arc::new(AtomicU64::new(0)),
+            cancel: None,
+            login: None,
+            vault_tx,
+            _vault_drain: vault_drain,
+            _task: None,
+        }
+    }
+
+    /// O estado atual do fluxo de sessão.
+    pub fn state(&self) -> &AuthState {
+        &self.state
+    }
+
+    /// O aviso vigente: no `SignedOut` é o aviso do estado; no `SignedIn`,
+    /// o do cofre que falhou ao guardar o login.
+    pub fn notice(&self) -> Option<&str> {
+        match &self.state {
+            AuthState::SignedOut { notice } => notice.as_deref(),
+            _ => self.notice.as_deref(),
+        }
+    }
+
+    /// A API TIDAL da sessão logada (para o catálogo).
+    pub fn api(&self) -> Option<Arc<TidalApi>> {
+        self.api.clone()
+    }
+
+    /// Abre uma nova geração: cancela a sonda anterior e devolve o número
+    /// que guia as respostas deste fluxo.
+    fn begin(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.live_generation
+            .store(self.generation, Ordering::SeqCst);
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(true);
+        }
+        self.generation
+    }
+
+    /// O contexto que toda tarefa de rede da operação corrente leva.
+    fn flow_ctx(&self, era: u64) -> FlowCtx {
+        FlowCtx {
+            store: self.deps.store.clone(),
+            http: self
+                .http
+                .clone()
+                .expect("operação de sessão sem cliente HTTP"),
+            ep: self.deps.endpoints.clone(),
+            vault_tx: self.vault_tx.clone(),
+            live: self.live_generation.clone(),
+            era,
+        }
+    }
+
+    /// Restaura o login guardado no cofre ao abrir o app.
+    pub fn restore(&mut self, cx: &mut Context<Self>) {
+        if self.http.is_none() {
+            log::warn!("restauração sem cliente HTTP (proxy inválido?)");
+            return;
+        }
+        let era = self.begin();
+        self.login = None;
+        self.state = AuthState::Restoring;
+        cx.notify();
+        let ctx = self.flow_ctx(era);
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let outcome = crate::runtime::spawn(async move { restore_flow(ctx).await })
+                .await
+                .unwrap_or_else(|_| crashed());
+            _ = this.update(cx, |session, cx| session.settle(era, outcome, cx));
+        }));
+    }
+
+    /// Login por device code: pede o código, mostra-o e sonda até aprovar.
+    pub fn sign_in_device(&mut self, cx: &mut Context<Self>) {
+        if self.http.is_none() {
+            log::warn!("login por device sem cliente HTTP (proxy inválido?)");
+            return;
+        }
+        let era = self.begin();
+        self.login = None;
+        self.state = AuthState::Connecting;
+        cx.notify();
+        let ctx = self.flow_ctx(era);
+        let cfg = ClientConfig::device(&self.deps.settings.client_ids());
+        // O cancelamento da sonda viaja no watch; `cancel` guarda o remetente.
+        let (cancel, cancelled) = tokio::sync::watch::channel(false);
+        self.cancel = Some(cancel);
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let FlowCtx {
+                store,
+                http,
+                ep,
+                vault_tx,
+                live,
+                era,
+            } = ctx;
+            // Fase 1: pedir o código de dispositivo.
+            let start = crate::runtime::spawn({
+                let http = http.clone();
+                let ep = ep.clone();
+                let cfg = cfg.clone();
+                async move { device_start(&http, &ep, &cfg).await }
+            });
+            let device = match start.await {
+                Ok(Ok(device)) => device,
+                Ok(Err(error)) => {
+                    _ = this.update(cx, |session, cx| {
+                        session.settle(era, auth_error_outcome(error), cx)
+                    });
+                    return;
+                }
+                Err(_) => {
+                    _ = this.update(cx, |session, cx| session.settle(era, crashed(), cx));
+                    return;
+                }
+            };
+            // Fase 2: mostrar o código enquanto a sonda corre.
+            let shown = this
+                .update(cx, |session, cx| {
+                    if session.generation != era {
+                        return false;
+                    }
+                    session.state = AuthState::AwaitingDevice {
+                        user_code: device.user_code.clone(),
+                        verification_uri: device.verification_uri.clone(),
+                    };
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !shown {
+                // A geração passou (ou a entidade sumiu): a sonda morre
+                // sozinha, com o receptor caindo fora em cima.
+                return;
+            }
+            // Fase 3: sondar até o usuário aprovar (o cancel vem no watch).
+            let poll = crate::runtime::spawn({
+                let http = http.clone();
+                let ep = ep.clone();
+                let cfg = cfg.clone();
+                async move { device_poll(&http, &ep, &cfg, &device, cancelled).await }
+            });
+            let grant = match poll.await {
+                Ok(Ok(grant)) => grant,
+                Ok(Err(error)) => {
+                    _ = this.update(cx, |session, cx| {
+                        session.settle(era, auth_error_outcome(error), cx)
+                    });
+                    return;
+                }
+                Err(_) => {
+                    _ = this.update(cx, |session, cx| session.settle(era, crashed(), cx));
+                    return;
+                }
+            };
+            // Fase 4: aprovado — a mesma sequência do PKCE depois do grant.
+            _ = this.update(cx, |session, cx| {
+                if session.generation == era {
+                    session.state = AuthState::Connecting;
+                    cx.notify();
+                }
+            });
+            let outcome = crate::runtime::spawn(async move {
+                establish(
+                    FlowCtx {
+                        store,
+                        http,
+                        ep,
+                        vault_tx,
+                        live,
+                        era,
+                    },
+                    GrantOrigin::New,
+                    grant,
+                )
+                .await
+            })
+            .await
+            .unwrap_or_else(|_| crashed());
+            _ = this.update(cx, |session, cx| session.settle(era, outcome, cx));
+        }));
+    }
+
+    /// Login PKCE: abre a página do TIDAL no navegador.
+    pub fn sign_in_pkce(&mut self, cx: &mut Context<Self>) {
+        if self.http.is_none() {
+            log::warn!("login PKCE sem cliente HTTP (proxy inválido?)");
+            return;
+        }
+        let _era = self.begin();
+        let cfg = ClientConfig::pkce(&self.deps.settings.client_ids());
+        let login = pkce_begin(&cfg);
+        cx.open_url(&login.url);
+        self.state = AuthState::AwaitingRedirect {
+            url: login.url.clone(),
+        };
+        self.login = Some(login);
+        cx.notify();
+    }
+
+    /// Troca o endereço colado do navegador pelo grant.
+    pub fn submit_redirect(&mut self, input: String, cx: &mut Context<Self>) {
+        if self.http.is_none() {
+            log::warn!("login PKCE sem cliente HTTP (proxy inválido?)");
+            return;
+        }
+        let era = self.begin();
+        // O parse é local, sem rede: endereço sem código volta ao login
+        // com o aviso certo.
+        let code = match parse_redirect(&input) {
+            Ok(code) => code,
+            Err(error) => {
+                self.state = AuthState::SignedOut {
+                    notice: Some(error.to_string()),
+                };
+                cx.notify();
+                return;
+            }
+        };
+        let Some(login) = self.login.take() else {
+            // Sem login PKCE em andamento: começa de novo no estado abaixo.
+            self.state = AuthState::SignedOut { notice: None };
+            cx.notify();
+            return;
+        };
+        self.state = AuthState::Connecting;
+        cx.notify();
+        let ctx = self.flow_ctx(era);
+        let cfg = ClientConfig::pkce(&self.deps.settings.client_ids());
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let FlowCtx {
+                store,
+                http,
+                ep,
+                vault_tx,
+                live,
+                era,
+            } = ctx;
+            // O código vira grant no endpoint de token.
+            let finish = crate::runtime::spawn({
+                let http = http.clone();
+                let ep = ep.clone();
+                async move { pkce_finish(&http, &ep, &cfg, &login, &code).await }
+            });
+            let grant = match finish.await {
+                Ok(Ok(grant)) => grant,
+                Ok(Err(error)) => {
+                    _ = this.update(cx, |session, cx| {
+                        session.settle(era, auth_error_outcome(error), cx)
+                    });
+                    return;
+                }
+                Err(_) => {
+                    _ = this.update(cx, |session, cx| session.settle(era, crashed(), cx));
+                    return;
+                }
+            };
+            let outcome = crate::runtime::spawn(async move {
+                establish(
+                    FlowCtx {
+                        store,
+                        http,
+                        ep,
+                        vault_tx,
+                        live,
+                        era,
+                    },
+                    GrantOrigin::New,
+                    grant,
+                )
+                .await
+            })
+            .await
+            .unwrap_or_else(|_| crashed());
+            _ = this.update(cx, |session, cx| session.settle(era, outcome, cx));
+        }));
+    }
+
+    /// Cancela o login em andamento; a resposta que chegar depois é
+    /// descartada pelo guarda de gerações (a ponte segue até o fim e o
+    /// resultado velho nunca é aplicado).
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        let _era = self.begin();
+        self.login = None;
+        self.state = AuthState::SignedOut { notice: None };
+        cx.notify();
+    }
+
+    /// Sai: limpa a sessão na hora, avisa o TIDAL e apaga o cofre.
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let era = self.begin();
+        self.login = None;
+        self.api = None;
+        let token = self.access_token.take();
+        self.notice = None;
+        self.state = AuthState::SignedOut { notice: None };
+        cx.notify();
+        // O logout no TIDAL é esforço melhor; o cofre é apagado de todo jeito.
+        // Sem cliente HTTP (proxy inválido), só o cofre é limpo.
+        let store = self.deps.store.clone();
+        let http = self.http.clone();
+        let ep = self.deps.endpoints.clone();
+        let live = self.live_generation.clone();
+        self._task = Some(cx.spawn(async move |_this, _cx| {
+            let _ = crate::runtime::spawn(async move {
+                if let (Some(http), Some(token)) = (http.as_ref(), token.as_deref()) {
+                    logout(http, &ep, token).await;
+                }
+                // Só apaga enquanto esta geração for a atual: um login novo
+                // iniciado em cima não pode ter o cofre limpo por baixo.
+                if live.load(Ordering::SeqCst) == era {
+                    vault_delete(&store).await;
+                }
+            })
+            .await;
+        }));
+    }
+
+    /// Aplica o resultado de um fluxo — SE a geração dele ainda for a
+    /// atual. Resposta de geração antiga é descartada: nunca reabre a
+    /// sessão nem desfaz um cancelamento.
+    fn settle(&mut self, era: u64, outcome: Outcome, cx: &mut Context<Self>) {
+        if self.generation != era {
+            return;
+        }
+        match outcome {
+            Outcome::SignedIn {
+                api,
+                user,
+                token,
+                vault_save_failed,
+            } => {
+                self.api = Some(api);
+                self.access_token = Some(token);
+                self.notice = vault_save_failed.then(|| VAULT_SAVE_NOTICE.to_string());
+                self.cancel = None;
+                self.login = None;
+                self.state = AuthState::SignedIn { user };
+            }
+            Outcome::SignedOut { notice } => {
+                self.api = None;
+                self.access_token = None;
+                self.notice = None;
+                self.state = AuthState::SignedOut { notice };
+            }
+            // A geração envelheceu do lado tokio antes de tocar o cofre;
+            // o estado atual manda.
+            Outcome::Abandoned => return,
+        }
+        cx.notify();
+    }
+}
+
+/// O envelope do grant no cofre: `{"version":1,"grant":…}`.
+#[derive(Serialize, Deserialize)]
+struct StoredGrant {
+    version: u32,
+    grant: TidalGrant,
+}
+
+/// De onde veio o grant que vai ser estabelecido.
+enum GrantOrigin {
+    /// Login de agora: guarda no cofre antes de mais nada.
+    New,
+    /// Cofre: já está guardado, não grava de novo.
+    Vault,
+}
+
+/// Traz o grant do cofre e, se ainda valer, estabelece a sessão.
+async fn restore_flow(ctx: FlowCtx) -> Outcome {
+    let Some(grant) = vault_load(ctx.store.clone()).await else {
+        return Outcome::SignedOut { notice: None };
+    };
+    if !grant.valid() {
+        // Grant que nunca vai logar nada: apaga para não estorvar o cofre.
+        if ctx.is_current() {
+            vault_delete(&ctx.store).await;
+        }
+        return Outcome::SignedOut { notice: None };
+    }
+    establish(ctx, GrantOrigin::Vault, grant).await
+}
+
+/// Depois de um grant válido: guarda no cofre (nos logins novos), busca a
+/// sessão quando falta país, busca o usuário e entrega o estado final.
+async fn establish(ctx: FlowCtx, origin: GrantOrigin, grant: TidalGrant) -> Outcome {
+    // Login novo: guardado no cofre antes de qualquer outra coisa — e só
+    // enquanto a geração for a atual, para um login atrasado nunca gravar
+    // depois de um cancelamento ou logout.
+    let mut vault_save_failed = false;
+    if matches!(origin, GrantOrigin::New) {
+        if !ctx.is_current() {
+            return Outcome::Abandoned;
+        }
+        vault_save_failed = !vault_save(&ctx.store, &grant).await;
+    }
+    let needs_country = grant.country_code.is_empty();
+    // A sessão viva: cada refresh aqui persiste no cofre via `persist_closure`.
+    let persist = persist_closure(
+        ctx.store.clone(),
+        ctx.vault_tx.clone(),
+        ctx.live.clone(),
+        ctx.era,
+    );
+    let tokens = Tokens::new(grant, ctx.http.clone(), ctx.ep.clone(), persist);
+    let api = Arc::new(TidalApi::new(
+        ctx.http.clone(),
+        ctx.ep.clone(),
+        tokens.clone(),
+    ));
+    if needs_country && let Err(error) = api.session().await {
+        return establish_error(error, &ctx).await;
+    }
+    let user = match api.me().await {
+        Ok(user) => user,
+        Err(error) => return establish_error(error, &ctx).await,
+    };
+    // O access token vivo (pós-refresh) para o logout — do cache, sem rede.
+    let token = match tokens.access_token(None).await {
+        Ok(token) => token,
+        Err(error) => return establish_error(error, &ctx).await,
+    };
+    Outcome::SignedIn {
+        api,
+        user,
+        token,
+        vault_save_failed,
+    }
+}
+
+/// O erro vira estado: recusado apaga o grant do cofre; rede fora mantém
+/// tudo como está.
+async fn establish_error(error: ApiError, ctx: &FlowCtx) -> Outcome {
+    match error {
+        // O TIDAL recusou o grant: só um novo login resolve — apaga.
+        ApiError::SignInExpired => {
+            if ctx.is_current() {
+                vault_delete(&ctx.store).await;
+            }
+            Outcome::SignedOut { notice: None }
+        }
+        // Rede fora não diz nada sobre o grant: ele fica no cofre.
+        ApiError::Network(_) => Outcome::SignedOut {
+            notice: Some(OFFLINE_NOTICE.to_string()),
+        },
+        error => Outcome::SignedOut {
+            notice: Some(error.to_string()),
+        },
+    }
+}
+
+/// O erro de login vira o estado da UI (mensagens legíveis, sem segredos —
+/// o crate `tidal` garante nos `Display`).
+fn auth_error_outcome(error: AuthError) -> Outcome {
+    match error {
+        AuthError::Cancelled | AuthError::Pending | AuthError::Slow => {
+            Outcome::SignedOut { notice: None }
+        }
+        AuthError::Unreachable(_) => Outcome::SignedOut {
+            notice: Some(OFFLINE_NOTICE.to_string()),
+        },
+        error => Outcome::SignedOut {
+            notice: Some(error.to_string()),
+        },
+    }
+}
+
+/// Uma tarefa do runtime morreu (pânico): aviso genérico.
+fn crashed() -> Outcome {
+    Outcome::SignedOut {
+        notice: Some(CRASH_NOTICE.to_string()),
+    }
+}
+
+/// A persistência de cada grant novo (refresh ou país): grava no cofre
+/// FORA das threads do runtime (`spawn_blocking` — o cofre do sistema pode
+/// bloquear até 30 s) e informa a UI pelo canal; falha vira aviso na
+/// entidade, nunca pânico. Só grava enquanto a geração que criou a sessão
+/// for a atual: um refresh atrasado não ressuscita um login cancelado.
+fn persist_closure(
+    store: Arc<dyn SecretStore>,
+    vault_tx: tokio::sync::mpsc::UnboundedSender<VaultStatus>,
+    live: Arc<AtomicU64>,
+    era: u64,
+) -> PersistGrant {
+    Arc::new(move |grant: &TidalGrant| {
+        if live.load(Ordering::SeqCst) != era {
+            return;
+        }
+        let Ok(json) = serde_json::to_string(&StoredGrant {
+            version: STORE_VERSION,
+            grant: grant.clone(),
+        }) else {
+            let _ = vault_tx.send(VaultStatus::Failed);
+            return;
+        };
+        let store = store.clone();
+        let handle = tokio::task::spawn_blocking(move || store.save(VAULT_KEY, &json));
+        let vault_tx = vault_tx.clone();
+        tokio::spawn(async move {
+            let status = match handle.await {
+                Ok(Ok(())) => VaultStatus::Saved,
+                Ok(Err(error)) => {
+                    log::warn!("cofre do sistema indisponível ao guardar o login: {error}");
+                    VaultStatus::Failed
+                }
+                Err(_) => VaultStatus::Failed,
+            };
+            let _ = vault_tx.send(status);
+        });
+    })
+}
+
+/// Lê o grant do cofre (fora das threads do runtime); ilegível é o mesmo que
+/// ausente — o aviso nunca traz o conteúdo (o grant carrega segredos).
+async fn vault_load(store: Arc<dyn SecretStore>) -> Option<TidalGrant> {
+    match tokio::task::spawn_blocking(move || store.load(VAULT_KEY)).await {
+        Ok(Ok(Some(json))) => match serde_json::from_str::<StoredGrant>(&json) {
+            Ok(stored) if stored.version == STORE_VERSION => Some(stored.grant),
+            _ => {
+                log::warn!("o login guardado no cofre não é legível; ignorado");
+                None
+            }
+        },
+        Ok(Ok(None)) => None,
+        Ok(Err(error)) => {
+            log::warn!("cofre do sistema inacessível ao restaurar: {error}");
+            None
+        }
+        Err(_) => {
+            log::warn!("a leitura do cofre falhou ao restaurar");
+            None
+        }
+    }
+}
+
+/// Grava o grant no cofre (fora das threads do runtime); `true` quando
+/// gravou.
+async fn vault_save(store: &Arc<dyn SecretStore>, grant: &TidalGrant) -> bool {
+    let Ok(json) = serde_json::to_string(&StoredGrant {
+        version: STORE_VERSION,
+        grant: grant.clone(),
+    }) else {
+        return false;
+    };
+    let store = store.clone();
+    match tokio::task::spawn_blocking(move || store.save(VAULT_KEY, &json)).await {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            log::warn!("cofre do sistema indisponível ao guardar o login: {error}");
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+/// Apaga o grant do cofre (fora das threads do runtime).
+async fn vault_delete(store: &Arc<dyn SecretStore>) {
+    let store = store.clone();
+    let _ = tokio::task::spawn_blocking(move || store.delete(VAULT_KEY)).await;
+}
+
+#[cfg(test)]
+mod tests;

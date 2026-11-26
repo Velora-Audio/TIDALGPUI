@@ -17,15 +17,18 @@ tidalgpui-library = { workspace = true }
 tidalgpui-engine = { workspace = true }
 audio-out = { workspace = true }
 desktop-platform = { workspace = true }
+env_logger = { workspace = true } # backend da fachada `log` (o GPUI-KIT só carrega `tracing`)
 log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+reqwest = { workspace = true } # o tipo do cliente HTTP que o `tidal` monta
 tokio = { workspace = true } # runtime estático da rede (ponte GPUI ↔ tokio)
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
 ttf-parser = { workspace = true }
+tidalgpui-tidal = { workspace = true, features = ["test-support"] } # servidor HTTP local dos testes de sessão
 
 [lints]
 workspace = true
