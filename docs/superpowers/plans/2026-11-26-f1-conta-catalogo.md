@@ -48,16 +48,16 @@
   - `pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()>`: cria o diretório pai, grava em temporário no mesmo diretório, `sync_all`, `rename` sobre o destino; no Unix também `sync_all` do diretório.
   - `pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()>`: igual, com permissão `0o600` no Unix antes do rename.
 
-- [ ] **Step 1: Testes que falham** em `fs.rs` (`#[cfg(test)]`, `tempfile::tempdir`):
+- [x] **Step 1: Testes que falham** em `fs.rs` (`#[cfg(test)]`, `tempfile::tempdir`):
   - `write_atomic_creates_parent_and_writes`: grava em `dir/a/b/f.json`, lê `b"x"`.
   - `write_atomic_replaces_existing`: grava `b"1"` depois `b"2"`, lê `b"2"`.
   - `write_atomic_leaves_no_temp_files`: após gravar, o diretório só contém `f.json`.
   - `#[cfg(unix)] write_private_is_owner_only`: modo `& 0o777 == 0o600`.
   - Em `paths.rs`: `under_builds_three_dirs`: `AppDirs::under("/r")` → `/r/config`, `/r/state`, `/r/cache`.
-- [ ] **Step 2:** `cargo test -p desktop-platform` → FAIL.
-- [ ] **Step 3:** Implementar.
-- [ ] **Step 4:** `cargo test -p desktop-platform` → PASS; clippy limpo.
-- [ ] **Step 5: Commits** `feat(platform): diretórios do app` e `feat(platform): gravação atômica e privada`.
+- [x] **Step 2:** `cargo test -p desktop-platform` → FAIL.
+- [x] **Step 3:** Implementar.
+- [x] **Step 4:** `cargo test -p desktop-platform` → PASS; clippy limpo.
+- [x] **Step 5: Commits** `feat(platform): diretórios do app` e `feat(platform): gravação atômica e privada`.
 
 ### Task 2: Cofre de segredos em `desktop-platform` (N3, Mistral Large 4)
 
@@ -72,12 +72,12 @@
   - `pub struct KeyringStore` com `KeyringStore::new(service: &str) -> KeyringStore`: crate `keyring` 3 (backends nativos: Secret Service no Linux, Keychain no macOS, Credential Manager no Windows). Toda operação roda numa única thread dedicada (`std::thread` + canal), com timeout de 30 s por operação → `Timeout`. `save` relê e compara → `Verification` se diferir.
   - `pub struct MemoryStore` (`Default`), público para testes de outros crates.
 
-- [ ] **Step 1: Testes que falham**:
+- [x] **Step 1: Testes que falham**:
   - `memory_store_roundtrip`: save → load `Some(v)`; delete → load `None`; delete de novo `Ok`.
   - `secret_error_display_has_no_value`: `format!("{}", SecretError::Other("x".into()))` não contém um valor de segredo salvo no teste.
   - `#[ignore] keyring_store_roundtrip_live` (precisa do cofre real): service `"tidalgpui-test"`, chave aleatória; save/load/delete.
-- [ ] **Step 2:** FAIL. **Step 3:** Implementar. **Step 4:** `cargo test -p desktop-platform` → PASS; `cargo test -p desktop-platform -- --ignored keyring_store_roundtrip_live` → PASS no KDE (o orquestrador também roda).
-- [ ] **Step 5: Commit** `feat(platform): cofre de segredos do sistema`.
+- [x] **Step 2:** FAIL. **Step 3:** Implementar. **Step 4:** `cargo test -p desktop-platform` → PASS; `cargo test -p desktop-platform -- --ignored keyring_store_roundtrip_live` → PASS no KDE (o orquestrador também roda).
+- [x] **Step 5: Commit** `feat(platform): cofre de segredos do sistema`.
 
 ### Task 3: Tipos do domínio em `tidalgpui-model` (N1, DeepSeek Flash)
 
@@ -94,12 +94,12 @@
   - `account.rs`: `User { id: UserId, name: String, picture: Option<Image>, country_code: String }`; `Subscription { kind: String, status: String, valid_until: Option<String>, highest_quality: Option<AudioQuality> }`.
   - `page.rs`: `Page<T> { items: Vec<T>, offset: u32, limit: u32, total: u32 }`; `fn has_more(&self) -> bool` (`offset + items.len() < total`); `Page::empty()`.
 
-- [ ] **Step 1: Testes que falham**:
+- [x] **Step 1: Testes que falham**:
   - `image_url_uses_slashes`: `Image("a1b2-c3d4".into()).url(320, 320) == "https://resources.tidal.com/images/a1b2/c3d4/320x320.jpg"`.
   - `quality_api_roundtrip_and_order`: `from_api(q.as_api()) == Some(q)` para as quatro; `Low < HiResLossless`; `from_api("HI_RES") == Some(HiResLossless)`; `from_api("x") == None`.
   - `page_has_more`: `Page { items: vec![1,2], offset: 0, limit: 2, total: 3 }.has_more()`; com `total: 2` não.
-- [ ] **Step 2:** FAIL. **Step 3:** Implementar. **Step 4:** PASS.
-- [ ] **Step 5: Commit** `feat(model): tipos do catálogo e da conta`.
+- [x] **Step 2:** FAIL. **Step 3:** Implementar. **Step 4:** PASS.
+- [x] **Step 5: Commit** `feat(model): tipos do catálogo e da conta`.
 
 ### Task 4: Auth do TIDAL: configuração, grant, PKCE, refresh e logout (N3, Mistral Large 4)
 
@@ -116,14 +116,14 @@
   - `auth/pkce.rs`: `pub struct PkceLogin { pub url: String, verifier: String, client_unique_key: String }`; `pub fn pkce_begin(cfg: &ClientConfig) -> PkceLogin` (verifier = base64url sem padding de 32 bytes aleatórios; challenge S256; `client_unique_key` = 16 hex; URL `https://login.tidal.com/authorize?response_type=code&redirect_uri=https%3A%2F%2Ftidal.com%2Fandroid%2Flogin%2Fauth&client_id=…&lang=EN&appMode=android&client_unique_key=…&code_challenge=…&code_challenge_method=S256&restrict_signup=true`); `pub fn parse_redirect(input: &str) -> Result<String, AuthError>` (código de `?code=`, decodificado, aceita código puro, `?error=` → Rejected, nada → NoCode); `pub async fn pkce_finish(http: &reqwest::Client, ep: &Endpoints, cfg: &ClientConfig, login: &PkceLogin, code: &str) -> Result<TidalGrant, AuthError>` (POST `{auth}/token`: `code`, `grant_type=authorization_code`, `redirect_uri`, `scope=r_usr w_usr w_sub`, `code_verifier`, `client_unique_key`, `client_id`).
   - `auth/refresh.rs`: `pub async fn refresh(http, ep, grant: &TidalGrant) -> Result<TidalGrant, AuthError>` (mesmo client_id do grant; 429 ou `slow_down` → `Unreachable`, para o grant ser mantido); `pub async fn logout(http, ep, access_token: &str)` (POST `{v1}/logout` com Bearer, erros ignorados).
   - `test_server.rs` (`#[cfg(any(test, feature = "test-support"))]`, feature `test-support` no Cargo.toml): servidor HTTP/1.1 local com respostas roteirizadas por método+caminho e registro das requisições recebidas (cabeçalhos e corpo), para T4 a T9 e para o app. Base: `talune-api/src/auth/test_support.rs`.
-- [ ] **Step 1: Testes que falham** (contra `test_server`):
+- [x] **Step 1: Testes que falham** (contra `test_server`):
   - `pkce_url_has_challenge_and_no_scope`; `pkce_challenge_matches_rfc7636` (vetor do apêndice B da RFC 7636); `parse_redirect_extracts_code`, `parse_redirect_accepts_bare_code`, `parse_redirect_error_is_rejected`, `parse_redirect_empty_is_no_code`.
   - `pkce_finish_posts_verifier_without_secret` (corpo tem `code_verifier`, não tem `client_secret`).
   - `refresh_keeps_refresh_token_when_omitted`; `refresh_invalid_grant_is_rejected`; `refresh_busy_keeps_grant` (429 → `Unreachable`).
   - `client_config_debug_hides_ids` (`format!("{:?}", cfg)` não contém o client id).
   - `classify_maps_oauth_errors` (tabela acima).
-- [ ] **Step 2:** FAIL. **Step 3:** Implementar (pode portar de `talune-api/src/auth.rs` e `auth/external.rs`). **Step 4:** `cargo test -p tidalgpui-tidal` → PASS.
-- [ ] **Step 5: Commits** `feat(tidal): configuração do cliente e endpoints`, `test(tidal): servidor HTTP local de teste`, `feat(tidal): grant, PKCE e refresh`.
+- [x] **Step 2:** FAIL. **Step 3:** Implementar (pode portar de `talune-api/src/auth.rs` e `auth/external.rs`). **Step 4:** `cargo test -p tidalgpui-tidal` → PASS.
+- [x] **Step 5: Commits** `feat(tidal): configuração do cliente e endpoints`, `test(tidal): servidor HTTP local de teste`, `feat(tidal): grant, PKCE e refresh`.
 
 ### Task 5: Login por device code (N3, Mistral Large 4)
 
@@ -132,9 +132,9 @@
 **Interfaces:**
 - Consumes: `ClientConfig`, `Endpoints`, `TidalGrant::from_response`, `AuthError`, `test_server` (T4).
 - Produces: `pub struct DeviceCode { pub user_code: String, pub verification_uri: String, pub verification_uri_complete: String, device_code: String, pub expires_in: u64, pub interval: u64 }`; `pub async fn device_start(http, ep, cfg) -> Result<DeviceCode, AuthError>` (POST `{auth}/device_authorization` com `client_id` e `scope`, **sem secret**; URI sem esquema ganha `https://`; `interval` mínimo 1, padrão 2; `expires_in` padrão 300); `pub async fn device_poll(http, ep, cfg, code: &DeviceCode, cancel: tokio::sync::watch::Receiver<bool>) -> Result<TidalGrant, AuthError>` (espera `interval`, POST `{auth}/token` com `grant_type=urn:ietf:params:oauth:grant-type:device_code`; `Pending` continua; `Slow`/429 somam 5 s ao intervalo; rede fora tenta até o prazo; `Expired` e `Rejected` encerram; `cancel` → `Cancelled`; prazo → `Expired`).
-- [ ] **Step 1: Testes que falham**: `device_start_omits_secret`, `device_uri_gets_scheme`, `device_poll_waits_through_pending`, `device_poll_slow_down_backs_off` (intervalo cresce 5 s; use `tokio::time::pause`), `device_poll_cancel_stops`, `device_poll_expired_stops`.
-- [ ] **Step 2–4:** FAIL → implementar (base `talune-api/src/auth/device.rs`) → PASS.
-- [ ] **Step 5: Commit** `feat(tidal): login por device code`.
+- [x] **Step 1: Testes que falham**: `device_start_omits_secret`, `device_uri_gets_scheme`, `device_poll_waits_through_pending`, `device_poll_slow_down_backs_off` (intervalo cresce 5 s; use `tokio::time::pause`), `device_poll_cancel_stops`, `device_poll_expired_stops`.
+- [x] **Step 2–4:** FAIL → implementar (base `talune-api/src/auth/device.rs`) → PASS.
+- [x] **Step 5: Commit** `feat(tidal): login por device code`.
 
 ### Task 6: Tokens e pipeline HTTP do TIDAL (N4, GLM 5.3)
 
@@ -147,7 +147,7 @@
   - `tokens.rs`: `pub type PersistGrant = Arc<dyn Fn(&TidalGrant) + Send + Sync>`; `pub struct Tokens` com `Tokens::new(grant: TidalGrant, http: reqwest::Client, ep: Endpoints, persist: PersistGrant) -> Arc<Tokens>`; `async fn access_token(&self, rejected: Option<&str>) -> Result<String, ApiError>` (refresh quando `needs_refresh` ou quando `rejected` é o token atual; um único refresh por vez com `tokio::sync::Mutex` e comparação do token; grant novo vai para `persist`; `Rejected` → `ApiError::SignInExpired`); `fn user_id(&self) -> u64`; `fn country_code(&self) -> String`; `fn set_country_code(&self, cc: &str)` (persiste).
   - `error.rs`: `pub enum ApiError { NotSignedIn, SignInExpired, RateLimited, Status { status: u16, sub_status: Option<u32>, message: String }, Network(String), Decode(String) }` (thiserror; `message` legível por subStatus: 4010 limite mensal, 4032/4035 região, 4033 assinatura, 4005 indisponível, 404 não encontrado, 403 não permitido; senão `userMessage`; senão `"TIDAL respondeu HTTP {status}"`).
   - `api.rs`: `pub struct TidalApi { … }` com `TidalApi::new(http: reqwest::Client, ep: Endpoints, tokens: Arc<Tokens>) -> TidalApi`; `pub async fn get_json<T: DeserializeOwned>(&self, base: Base, path: &str, query: &[(&str, String)]) -> Result<T, ApiError>`; `pub enum Base { V1, V2, OpenApi }`. Regras: `Authorization: Bearer`, `x-tidal-client-version: 2025.7.16`, `countryCode` na query; semáforo de 6; GET com até 3 tentativas em erro de rede, corpo truncado ou 5xx, espera `500ms * 2^(n-1)`; 429 lê `Retry-After` (teto 30 s), arma uma espera compartilhada por todas as requisições e tenta de novo, esgotado → `RateLimited`; 401 com subStatus 11002/11003 ou `userMessage` começando com "The token has expired" (expirado) ou 11001/11004/11005/1001 (inválido) → refresh único e repete, falhando de novo → `SignInExpired`; outro 401 (ex.: 4005) → `Status`, sem refresh. Log só método, caminho sem query, status e ms.
-- [ ] **Step 1: Testes que falham** (servidor local; `tokio::time::pause` onde houver espera):
+- [x] **Step 1: Testes que falham** (servidor local; `tokio::time::pause` onde houver espera):
   - `requests_carry_bearer_version_and_country`.
   - `a_burst_of_401s_costs_one_refresh` (10 GETs simultâneos com token vencido no servidor → 1 POST no `/token`, todos terminam com 200).
   - `availability_401_is_not_expiry` (401 subStatus 4005 → `Status`, nenhum refresh).
@@ -155,8 +155,8 @@
   - `get_retries_5xx_then_succeeds`; `truncated_json_is_retried_once`.
   - `refresh_rejected_becomes_sign_in_expired`; `refreshed_grant_is_persisted`.
   - `invalid_socks_proxy_is_an_error`.
-- [ ] **Step 2–4:** FAIL → implementar → PASS (`cargo test -p tidalgpui-tidal`).
-- [ ] **Step 5: Commits** `feat(tidal): cliente HTTP e proxy`, `feat(tidal): tokens com refresh único`, `feat(tidal): pipeline de requisições do TIDAL`.
+- [x] **Step 2–4:** FAIL → implementar → PASS (`cargo test -p tidalgpui-tidal`).
+- [x] **Step 5: Commits** `feat(tidal): cliente HTTP e proxy`, `feat(tidal): tokens com refresh único`, `feat(tidal): pipeline de requisições do TIDAL`.
 
 ### Task 7: Conta: sessão, usuário e assinatura (N2, GLM Flash)
 
@@ -165,9 +165,9 @@
 **Interfaces:**
 - Consumes: `TidalApi::get_json`, `Base` (T6); `model::{User, UserId, Subscription, AudioQuality, Image}` (T3).
 - Produces: métodos em `impl TidalApi`: `pub async fn session(&self) -> Result<SessionInfo, ApiError>` (`GET v1/sessions`; `pub struct SessionInfo { pub user_id: u64, pub country_code: String }`); `pub async fn me(&self) -> Result<model::User, ApiError>` (`GET v1/users/{id}`; nome = `firstName`+`lastName`, senão `username`, senão `email` antes do `@`; `picture` → `Image`); `pub async fn subscription(&self) -> Result<model::Subscription, ApiError>` (`GET v1/users/{id}/subscription`). DTOs privados com `#[serde(rename_all = "camelCase")]`, campos opcionais com `default`.
-- [ ] **Step 1: Testes que falham**: `session_fixture_parses` (valores da fixture), `me_fixture_maps_to_user`, `subscription_fixture_maps` (servidor local servindo as fixtures).
-- [ ] **Step 2–4:** FAIL → implementar → PASS.
-- [ ] **Step 5: Commit** `feat(tidal): sessão, usuário e assinatura`.
+- [x] **Step 1: Testes que falham**: `session_fixture_parses` (valores da fixture), `me_fixture_maps_to_user`, `subscription_fixture_maps` (servidor local servindo as fixtures).
+- [x] **Step 2–4:** FAIL → implementar → PASS.
+- [x] **Step 5: Commit** `feat(tidal): sessão, usuário e assinatura`.
 
 ### Task 8: Catálogo: faixa, álbum, artista, playlist e mix (N2, GLM Flash)
 
@@ -176,9 +176,9 @@
 **Interfaces:**
 - Consumes: T6, T3.
 - Produces em `impl TidalApi`: `track(TrackId) -> Track` (`v1/tracks/{id}`); `album(AlbumId) -> Album` (`v1/albums/{id}`); `album_tracks(AlbumId, offset: u32, limit: u32) -> Page<Track>` (`v1/albums/{id}/tracks`); `artist(ArtistId) -> Artist` (`v1/artists/{id}`); `artist_top_tracks(ArtistId, offset, limit) -> Page<Track>` (`v1/artists/{id}/toptracks`); `playlist(&PlaylistId) -> Playlist` (`v1/playlists/{uuid}`); `playlist_items(&PlaylistId, offset, limit ≤ 100) -> Page<Track>` (`v1/playlists/{uuid}/items?order=INDEX&orderDirection=ASC`; itens que não são faixa são pulados nesta fase); `mix_items(&MixId, offset, limit) -> Page<Track>` (`v1/mixes/{id}/items`). Conversão DTO → model num só lugar (`dto/catalog.rs`), reutilizada por T9. `audioQuality` via `AudioQuality::from_api`; `duration` em segundos; `streamReady`/`allowStreaming` → `streamable`.
-- [ ] **Step 1: Testes que falham**: um por endpoint, checando campos concretos da fixture (título, id, número de faixas, primeiro artista, qualidade) e `Page::total`.
-- [ ] **Step 2–4:** FAIL → implementar → PASS.
-- [ ] **Step 5: Commits** `feat(tidal): faixa, álbum e artista` e `feat(tidal): playlist e mix`.
+- [x] **Step 1: Testes que falham**: um por endpoint, checando campos concretos da fixture (título, id, número de faixas, primeiro artista, qualidade) e `Page::total`.
+- [x] **Step 2–4:** FAIL → implementar → PASS.
+- [x] **Step 5: Commits** `feat(tidal): faixa, álbum e artista` e `feat(tidal): playlist e mix`.
 
 ### Task 9: Busca (N2, GLM Flash)
 
@@ -187,9 +187,9 @@
 **Interfaces:**
 - Consumes: conversões de `dto/catalog.rs` (T8), T6.
 - Produces: `pub async fn search(&self, query: &str, limit: u32) -> Result<model::SearchResults, ApiError>` (`GET v1/search?query=&types=ARTISTS,ALBUMS,TRACKS,PLAYLISTS&limit=`); consulta vazia ou só espaços → `SearchResults` vazio sem requisição.
-- [ ] **Step 1: Testes que falham**: `search_fixture_maps_four_kinds`; `blank_query_makes_no_request` (servidor não recebe nada).
-- [ ] **Step 2–4:** FAIL → implementar → PASS.
-- [ ] **Step 5: Commit** `feat(tidal): busca`.
+- [x] **Step 1: Testes que falham**: `search_fixture_maps_four_kinds`; `blank_query_makes_no_request` (servidor não recebe nada).
+- [x] **Step 2–4:** FAIL → implementar → PASS.
+- [x] **Step 5: Commit** `feat(tidal): busca`.
 
 ### Task 10: Configurações do app (N2, GLM Flash)
 
@@ -198,9 +198,9 @@
 **Interfaces:**
 - Consumes: `desktop_platform::{AppDirs, write_atomic}` (T1); `model::AudioQuality` (T3).
 - Produces: `#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)] #[serde(default)] pub struct Settings { pub version: u32, pub tidal_client_id: Option<String>, pub tidal_client_secret: Option<String>, pub tidal_pkce_client_id: Option<String>, pub tidal_quality: AudioQuality, pub proxy_mode: ProxyMode, pub proxy_host: Option<String>, pub proxy_port: Option<u16>, pub proxy_username: Option<String> }` com `Default` (`version: 1`, `tidal_quality: Lossless`, `proxy_mode: System`); `pub enum ProxyMode { Off, System, Http, Socks }` (serde minúsculo); `Settings::load(dirs: &AppDirs) -> Settings` (`config/settings.json`; ausente → padrão; inválido → padrão e log de aviso sem conteúdo, sem sobrescrever o arquivo); `Settings::save(&self, dirs: &AppDirs) -> io::Result<()>` (`write_atomic`, JSON com indentação); `fn client_ids(&self) -> tidal::ClientIds`; `fn http_config(&self, user_agent: &str) -> tidal::HttpConfig` (senha do proxy fica para F7: `password: None`). `Debug` manual que esconde `tidal_client_secret`.
-- [ ] **Step 1: Testes que falham**: `missing_file_gives_defaults`, `roundtrip_save_load`, `unknown_fields_are_ignored`, `invalid_json_gives_defaults_and_keeps_file`, `debug_hides_client_secret`.
-- [ ] **Step 2–4:** FAIL → implementar → PASS.
-- [ ] **Step 5: Commit** `feat(app): configurações em settings.json`.
+- [x] **Step 1: Testes que falham**: `missing_file_gives_defaults`, `roundtrip_save_load`, `unknown_fields_are_ignored`, `invalid_json_gives_defaults_and_keeps_file`, `debug_hides_client_secret`.
+- [x] **Step 2–4:** FAIL → implementar → PASS.
+- [x] **Step 5: Commit** `feat(app): configurações em settings.json`.
 
 ### Task 11: Runtime e sessão no app (N4, GLM 5.3)
 
