@@ -243,10 +243,13 @@ Regras:
   `docs/superpowers/ledger.md`.
 - Entrega ruim volta ao mesmo modelo uma vez com o motivo; falhando de novo,
   sobe um nível. Nível 4 falhando, Opus faz.
-- Limite do Antigravity: quando Hydrogen ou Neon retornarem erro de cota ou
-  limite de uso, a tarefa vai para `mistral/mistral-large-4` no mesmo nível,
-  com o mesmo prompt, até a cota voltar. O ledger registra o substituto.
-- Commit em `main` por tarefa aprovada.
+- Limite do Antigravity: quando um modelo Antigravity retornar erro de cota ou
+  limite de uso, a tarefa vai para o reserva do mesmo nível, com o mesmo
+  prompt, até a cota voltar. O ledger registra o substituto.
+  - N3 `antigravity/gemini-4-hydrogen` → reserva `mistral/mistral-large-4`
+  - N4 `antigravity/gemini-4-neon` → reserva `mistral/zai-glm-5-3` (GLM, não Flash)
+- Commits sempre atômicos em `main`: uma mudança lógica por commit, cada um
+  compilando sozinho; uma tarefa aprovada pode ter vários.
 - Tarefas independentes rodam em paralelo; nunca dois subagentes no mesmo crate
   ao mesmo tempo.
 
