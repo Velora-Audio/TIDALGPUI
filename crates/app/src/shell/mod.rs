@@ -5,14 +5,20 @@
 //! regiões sem mudar essa composição.
 
 mod sidebar;
+mod top_bar;
 
 pub use sidebar::Sidebar;
+pub use top_bar::TopBar;
 
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
-use gpui_kit::{Context, FontWeight, IntoElement, ParentElement, Render, Styled, Window, px};
+use gpui_kit::{
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
+    div, px,
+};
 
 use crate::theme::hsla;
-use crate::theme::tokens::{color, typography};
+use crate::theme::tokens::{color, layout, space, typography};
 
 /// Aplica um `TextStyle` de `theme::tokens::typography` a qualquer elemento
 /// `Styled` (tamanho, altura de linha e peso; o tracking não existe no gpui).
@@ -51,8 +57,29 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .child(Sidebar)
-                    // Coluna principal (top bar + conteúdo), vazia por enquanto.
-                    .child(v_flex().flex_1().min_w_0().min_h_0()),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(TopBar)
+                            .child(content_area()),
+                    ),
             )
     }
+}
+
+/// Área de conteúdo rolável da coluna principal: inset lateral de
+/// `PAGE_SIDE_INSET`, padding inferior de `CONTENT_BOTTOM_PADDING` (para o
+/// conteúdo rolar acima do player bar) e o título da página em `PAGE_TITLE`.
+fn content_area() -> impl IntoElement {
+    v_flex()
+        .id("content")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .px(px(layout::PAGE_SIDE_INSET))
+        .pt(px(space::SCALE[6]))
+        .pb(px(layout::CONTENT_BOTTOM_PADDING))
+        .child(with_text_style(div().child("Home"), typography::PAGE_TITLE))
 }
