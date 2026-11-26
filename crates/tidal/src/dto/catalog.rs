@@ -206,6 +206,86 @@ impl<T> PageDto<T> {
     }
 }
 
+/// A playlist (`v1/playlists/{uuid}`): o uuid é o id e as capas
+/// (`image`/`squareImage`) são uuids de imagem.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct PlaylistDto {
+    pub uuid: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub creator: Option<CreatorDto>,
+    pub image: Option<String>,
+    pub square_image: Option<String>,
+    pub number_of_tracks: Option<u32>,
+    /// Segundos.
+    pub duration: Option<u32>,
+}
+
+/// O criador da playlist (`{id, name}`); playlists de usuário nem sempre
+/// trazem o nome.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct CreatorDto {
+    pub name: Option<String>,
+}
+
+impl PlaylistDto {
+    pub(crate) fn into_playlist(self) -> model::Playlist {
+        model::Playlist {
+            id: model::PlaylistId(text(&self.uuid).unwrap_or_default().to_string()),
+            title: text(&self.title).unwrap_or_default().to_string(),
+            description: text(&self.description).map(str::to_string),
+            creator_name: self
+                .creator
+                .and_then(|creator| text(&creator.name).map(str::to_string)),
+            image: text(&self.image).map(|uuid| model::Image(uuid.to_string())),
+            square_image: text(&self.square_image).map(|uuid| model::Image(uuid.to_string())),
+            number_of_tracks: self.number_of_tracks.unwrap_or(0),
+            duration_secs: self.duration.unwrap_or(0),
+        }
+    }
+}
+
+/// `{ "item": {…faixa…}, "type": "track" }`: como as listas de itens de
+/// playlist e mix embrulham cada entrada (vídeos entram como `video`).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct WrappedTrackDto {
+    pub item: Option<TrackDto>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+}
+
+impl WrappedTrackDto {
+    /// Vídeos andam junto nas listas; este cliente toca só faixa.
+    fn is_track(&self) -> bool {
+        self.kind
+            .as_deref()
+            .is_none_or(|kind| kind.eq_ignore_ascii_case("track"))
+    }
+}
+
+/// A página de itens embrulhados: só faixas seguem; o `total` é o do
+/// envelope, que conta tudo.
+pub(crate) fn into_track_page(page: PageDto<WrappedTrackDto>) -> model::Page<model::Track> {
+    let offset = page.offset.unwrap_or(0);
+    let limit = page.limit.unwrap_or(0);
+    let total = page.total_number_of_items.unwrap_or(0);
+    model::Page {
+        items: page
+            .items
+            .into_iter()
+            .filter(WrappedTrackDto::is_track)
+            .filter_map(|entry| entry.item)
+            .map(TrackDto::into_track)
+            .collect(),
+        offset,
+        limit,
+        total,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +348,40 @@ mod tests {
         let page: PageDto<u32> = serde_json::from_str(r#"{}"#).expect("vazia");
         let mapped = page.into_page(|number| number);
         assert_eq!(mapped, model::Page::empty());
+    }
+
+    #[test]
+    fn playlist_without_creator_name_maps_none() {
+        let dto: PlaylistDto = serde_json::from_str(
+            r#"{"uuid":"p-1","title":"Minha","numberOfTracks":2,"creator":{"id":7}}"#,
+        )
+        .expect("playlist");
+        let playlist = dto.into_playlist();
+        assert_eq!(playlist.id, model::PlaylistId("p-1".into()));
+        assert_eq!(playlist.title, "Minha");
+        assert_eq!(playlist.creator_name, None);
+        assert_eq!(playlist.number_of_tracks, 2);
+
+        // Com nome no criador, ele segue.
+        let dto: PlaylistDto = serde_json::from_str(r#"{"uuid":"p-1","creator":{"name":"Ada"}}"#)
+            .expect("playlist com criador");
+        assert_eq!(dto.into_playlist().creator_name.as_deref(), Some("Ada"));
+    }
+
+    #[test]
+    fn non_track_entries_are_skipped() {
+        let page: PageDto<WrappedTrackDto> = serde_json::from_str(
+            r#"{"limit":10,"offset":0,"totalNumberOfItems":2,"items":[
+                {"item":{"id":1,"title":"Faixa","duration":60,"allowStreaming":true,
+                         "streamReady":true},"type":"track"},
+                {"item":{"id":2,"title":"Vídeo","duration":30},"type":"video"}
+            ]}"#,
+        )
+        .expect("página");
+        let mapped = into_track_page(page);
+        assert_eq!(mapped.total, 2);
+        assert_eq!(mapped.items.len(), 1, "o vídeo é pulado");
+        assert_eq!(mapped.items[0].id, model::TrackId(1));
+        assert!(mapped.items[0].streamable);
     }
 }

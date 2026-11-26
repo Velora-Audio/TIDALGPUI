@@ -68,6 +68,54 @@ impl TidalApi {
             .await?;
         Ok(dto.into_page(dto::catalog::TrackDto::into_track))
     }
+
+    /// A playlist pelo uuid.
+    pub async fn playlist(&self, id: &model::PlaylistId) -> Result<model::Playlist, ApiError> {
+        let dto: dto::catalog::PlaylistDto = self
+            .get_json(Base::V1, &format!("playlists/{}", id.0), &[])
+            .await?;
+        Ok(dto.into_playlist())
+    }
+
+    /// Os itens da playlist, na ordem em que foram adicionados; o que não
+    /// é faixa (vídeo, por ora) é pulado.
+    pub async fn playlist_items(
+        &self,
+        id: &model::PlaylistId,
+        offset: u32,
+        limit: u32,
+    ) -> Result<model::Page<model::Track>, ApiError> {
+        let dto: dto::catalog::PageDto<dto::catalog::WrappedTrackDto> = self
+            .get_json(
+                Base::V1,
+                &format!("playlists/{}/items", id.0),
+                &[
+                    ("offset", offset.to_string()),
+                    ("limit", limit.min(100).to_string()),
+                    ("order", "INDEX".into()),
+                    ("orderDirection", "ASC".into()),
+                ],
+            )
+            .await?;
+        Ok(dto::catalog::into_track_page(dto))
+    }
+
+    /// Os itens do mix; o que não é faixa é pulado.
+    pub async fn mix_items(
+        &self,
+        id: &model::MixId,
+        offset: u32,
+        limit: u32,
+    ) -> Result<model::Page<model::Track>, ApiError> {
+        let dto: dto::catalog::PageDto<dto::catalog::WrappedTrackDto> = self
+            .get_json(
+                Base::V1,
+                &format!("mixes/{}/items", id.0),
+                &[("offset", offset.to_string()), ("limit", limit.to_string())],
+            )
+            .await?;
+        Ok(dto::catalog::into_track_page(dto))
+    }
 }
 
 #[cfg(test)]
@@ -80,6 +128,9 @@ mod tests {
     const TRACK: &str = include_str!("../tests/fixtures/track.json");
     const ALBUM: &str = include_str!("../tests/fixtures/album.json");
     const ALBUM_TRACKS: &str = include_str!("../tests/fixtures/album_tracks.json");
+    const PLAYLIST: &str = include_str!("../tests/fixtures/playlist.json");
+    const PLAYLIST_ITEMS: &str = include_str!("../tests/fixtures/playlist_items.json");
+    const MIX_ITEMS: &str = include_str!("../tests/fixtures/mix_items.json");
 
     /// O artista, com os mesmos campos dos objetos de artista que vêm
     /// dentro das fixtures de faixa e álbum (não há fixture de artista).
@@ -235,5 +286,125 @@ mod tests {
         assert_eq!(gets.len(), 1);
         assert!(gets[0].path.contains("offset=0"), "{}", gets[0].path);
         assert!(gets[0].path.contains("limit=5"), "{}", gets[0].path);
+    }
+
+    #[tokio::test]
+    async fn playlist_fixture_maps() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003",
+            ScriptedResponse::json(200, PLAYLIST),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let id = model::PlaylistId("11111111-aaaa-4bbb-8ccc-000000000003".into());
+        let playlist = api.playlist(&id).await.expect("playlist");
+        assert_eq!(
+            playlist,
+            model::Playlist {
+                id: id.clone(),
+                title: "My Friday".into(),
+                description: Some("Songs for Friday".into()),
+                creator_name: None, // a fixture só traz o id do criador
+                image: Some(model::Image("4261748a-4475-4829-bb02-d0a7c16bb7e6".into())),
+                square_image: Some(model::Image("a9e0c3fa-a1d4-4d17-94d7-a0d1ec1f6e3d".into())),
+                number_of_tracks: 3,
+                duration_secs: 900,
+            }
+        );
+        assert_eq!(
+            testing::gets_to(
+                &server,
+                "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003"
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn playlist_items_skip_videos() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003/items",
+            ScriptedResponse::json(200, PLAYLIST_ITEMS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let id = model::PlaylistId("11111111-aaaa-4bbb-8ccc-000000000003".into());
+        let page = api
+            .playlist_items(&id, 0, 100)
+            .await
+            .expect("itens da playlist");
+        assert_eq!(page.total, 4, "o total é o do envelope, com o vídeo");
+        assert_eq!(page.items.len(), 3, "o vídeo é pulado");
+        assert_eq!(page.items[0].id, model::TrackId(77_646_168));
+        assert_eq!(page.items[0].title, "Get Lucky");
+        assert_eq!(page.items[1].id, model::TrackId(77_646_169));
+        assert_eq!(page.items[1].title, "Contact");
+        let gets = testing::gets_to(
+            &server,
+            "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003/items",
+        );
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("offset=0"), "{path}");
+        assert!(path.contains("limit=100"), "{path}");
+        assert!(path.contains("order=INDEX"), "{path}");
+        assert!(path.contains("orderDirection=ASC"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn playlist_items_cap_limit_at_100() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003/items",
+            ScriptedResponse::json(200, PLAYLIST_ITEMS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let id = model::PlaylistId("11111111-aaaa-4bbb-8ccc-000000000003".into());
+        let page = api
+            .playlist_items(&id, 0, 500)
+            .await
+            .expect("itens da playlist");
+        assert_eq!(page.limit, 100);
+        let path = &testing::gets_to(
+            &server,
+            "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003/items",
+        )[0]
+        .path;
+        assert!(path.contains("limit=100"), "{path}");
+        assert!(!path.contains("limit=500"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn mix_items_skip_videos() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/mixes/000ec0b01da1ddd752ec5dee553d48/items",
+            ScriptedResponse::json(200, MIX_ITEMS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let page = api
+            .mix_items(
+                &model::MixId("000ec0b01da1ddd752ec5dee553d48".into()),
+                0,
+                100,
+            )
+            .await
+            .expect("itens do mix");
+        assert_eq!(page.total, 3, "o total é o do envelope, com o vídeo");
+        assert_eq!(page.items.len(), 2, "o vídeo é pulado");
+        assert_eq!(page.items[0].id, model::TrackId(77_646_168));
+        assert_eq!(page.items[0].title, "Get Lucky");
+        assert_eq!(page.items[1].id, model::TrackId(77_646_169));
+        // O `streamReady` true vence o `allowStreaming` false.
+        assert!(page.items[1].streamable);
+        assert_eq!(
+            testing::gets_to(&server, "/v1/mixes/000ec0b01da1ddd752ec5dee553d48/items").len(),
+            1
+        );
     }
 }
