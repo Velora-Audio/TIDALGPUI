@@ -57,6 +57,11 @@ impl TidalApi {
         }
     }
 
+    /// Os tokens da sessão, para os endpoints da conta (`users/{id}`).
+    pub(crate) fn tokens(&self) -> &Tokens {
+        &self.tokens
+    }
+
     /// GET decodificado com as regras do TIDAL. `path` é relativo à base e
     /// não leva query; ela vem em `query` (o `countryCode` é acrescentado).
     pub async fn get_json<T: DeserializeOwned>(
@@ -310,6 +315,66 @@ impl ErrorBody {
     /// O token não vale de jeito nenhum (revogado, de outro client).
     fn token_invalid(&self) -> bool {
         matches!(self.sub_status, Some(11001 | 11004 | 11005 | 1001))
+    }
+}
+
+/// Sessão de teste compartilhada pelos endpoints do crate (`account.rs`,
+/// `catalog.rs`, …): um grant válido por uma hora do usuário das fixtures
+/// e uma API apontada para o servidor local, com persistência nula.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use crate::auth::{TidalGrant, now_secs};
+    use crate::config::Flow;
+    use crate::http::{HttpConfig, ProxyConfig, build_client};
+    use crate::test_server::{RecordedRequest, TestServer};
+    use crate::tokens::{PersistGrant, Tokens};
+
+    /// O usuário das fixtures: `me()` pede `users/{este id}`.
+    pub(crate) const FIXTURE_USER_ID: u64 = 12_345_678;
+
+    /// Grant válido por uma hora, do usuário das fixtures.
+    pub(crate) fn grant() -> TidalGrant {
+        TidalGrant {
+            flow: Flow::Device,
+            client_id: "dev-client".into(),
+            client_secret: "dev-secret".into(),
+            access_token: "stale-access".into(),
+            refresh_token: "dev-refresh".into(),
+            expires_at: now_secs() + 3600,
+            user_id: FIXTURE_USER_ID,
+            country_code: "BR".into(),
+            client_unique_key: String::new(),
+            scope: "r_usr".into(),
+        }
+    }
+
+    /// A API de teste e os tokens dela (para conferir o país aprendido).
+    pub(crate) fn api(server: &TestServer) -> (Arc<Tokens>, Arc<TidalApi>) {
+        let http = build_client(&HttpConfig {
+            proxy: ProxyConfig::Off,
+            user_agent: "TidalGPUI-test/0.1".into(),
+        })
+        .expect("client");
+        let base = server.base_url();
+        let ep = Endpoints {
+            auth: format!("{base}/oauth2"),
+            v1: format!("{base}/v1"),
+            ..Endpoints::default()
+        };
+        let persist: PersistGrant = Arc::new(|_: &TidalGrant| {});
+        let tokens = Tokens::new(grant(), http.clone(), ep.clone(), persist);
+        let api = Arc::new(TidalApi::new(http, ep, tokens.clone()));
+        (tokens, api)
+    }
+
+    /// Os GETs de um caminho (a query vem junto no registro).
+    pub(crate) fn gets_to(server: &TestServer, prefix: &str) -> Vec<RecordedRequest> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "GET" && request.path.starts_with(prefix))
+            .collect()
     }
 }
 
