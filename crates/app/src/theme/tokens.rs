@@ -5,44 +5,47 @@
 //! As constantes passam a ser usadas pelos temas e pela UI nas tarefas seguintes.
 
 pub mod color {
-    //! Cores no formato `0xRRGGBBAA`.
+    //! Cores no formato `0xRRGGBBAA`, agrupadas por tema.
 
-    pub const WINDOW_BG: u32 = 0x000000ff;
-    pub const SURFACE_5: u32 = 0x080808ff;
-    pub const SURFACE_10: u32 = 0x141414ff;
-    pub const SURFACE_20: u32 = 0x1c1c1cff;
-    pub const SURFACE_30: u32 = 0x2d2d2dff;
-    pub const WAVE_BRIGHT: u32 = 0x18181bff;
-    pub const WAVE_BRIGHTER: u32 = 0x242429ff;
-    pub const WAVE_BRIGHTEST: u32 = 0x303036ff;
-    pub const IMAGE_PLACEHOLDER: u32 = 0x242429ff;
-    pub const FILL_WHITE: u32 = 0xffffffff;
-    pub const FILL_30: u32 = 0xffffff26;
-    pub const FILL_40: u32 = 0xffffff14;
-    pub const FILL_50: u32 = 0xffffff0d;
-    pub const ROW_HOVER: u32 = 0xffffff1a;
-    pub const DIVIDER_20: u32 = 0xffffff14;
-    pub const DIVIDER_10: u32 = 0xffffff4d;
-    pub const FROSTED_NAV: u32 = 0x0000008c;
-    pub const FLOATING_SURFACE: u32 = 0x282828bf;
-    pub const HEADER_CHIP: u32 = 0x282828bf;
-    pub const SMALL_HEADER_BG: u32 = 0x0000008c;
-    pub const TEXT_10: u32 = 0xffffffff;
-    pub const TEXT_20: u32 = 0xffffff8c;
-    pub const TEXT_30: u32 = 0xffffff4d;
-    pub const TEXT_DESCRIPTION: u32 = 0xafafb6ff;
-    pub const TEXT_TERTIARY: u32 = 0x787887ff;
-    pub const INDEX_NUMBER: u32 = 0x79777fff;
-    pub const TABLE_HEADER: u32 = 0xffffff99;
-    pub const BUTTON_PRIMARY_LABEL: u32 = 0x101010ff;
-    pub const ACCENT: u32 = 0x33ffeeff;
-    pub const ACCENT_DARK: u32 = 0x3d8f88ff;
-    pub const WARNING: u32 = 0xff3269ff;
-    pub const RED: u32 = 0xff4242ff;
-    pub const YELLOW: u32 = 0xffd432ff;
-    pub const GREEN: u32 = 0x33ffa9ff;
-    pub const BLUE_FOCUS: u32 = 0x006affff;
-    pub const HEADLINERS: u32 = 0xc0ff00ff;
+    /// Tema escuro (padrão do app): cores no formato `0xRRGGBBAA`.
+    pub mod dark {
+        pub const WINDOW_BG: u32 = 0x000000ff;
+        pub const SURFACE_5: u32 = 0x080808ff;
+        pub const SURFACE_10: u32 = 0x141414ff;
+        pub const SURFACE_20: u32 = 0x1c1c1cff;
+        pub const SURFACE_30: u32 = 0x2d2d2dff;
+        pub const WAVE_BRIGHT: u32 = 0x18181bff;
+        pub const WAVE_BRIGHTER: u32 = 0x242429ff;
+        pub const WAVE_BRIGHTEST: u32 = 0x303036ff;
+        pub const IMAGE_PLACEHOLDER: u32 = 0x242429ff;
+        pub const FILL_WHITE: u32 = 0xffffffff;
+        pub const FILL_30: u32 = 0xffffff26;
+        pub const FILL_40: u32 = 0xffffff14;
+        pub const FILL_50: u32 = 0xffffff0d;
+        pub const ROW_HOVER: u32 = 0xffffff1a;
+        pub const DIVIDER_20: u32 = 0xffffff14;
+        pub const DIVIDER_10: u32 = 0xffffff4d;
+        pub const FROSTED_NAV: u32 = 0x0000008c;
+        pub const FLOATING_SURFACE: u32 = 0x282828bf;
+        pub const HEADER_CHIP: u32 = 0x282828bf;
+        pub const SMALL_HEADER_BG: u32 = 0x0000008c;
+        pub const TEXT_10: u32 = 0xffffffff;
+        pub const TEXT_20: u32 = 0xffffff8c;
+        pub const TEXT_30: u32 = 0xffffff4d;
+        pub const TEXT_DESCRIPTION: u32 = 0xafafb6ff;
+        pub const TEXT_TERTIARY: u32 = 0x787887ff;
+        pub const INDEX_NUMBER: u32 = 0x79777fff;
+        pub const TABLE_HEADER: u32 = 0xffffff99;
+        pub const BUTTON_PRIMARY_LABEL: u32 = 0x101010ff;
+        pub const ACCENT: u32 = 0x33ffeeff;
+        pub const ACCENT_DARK: u32 = 0x3d8f88ff;
+        pub const WARNING: u32 = 0xff3269ff;
+        pub const RED: u32 = 0xff4242ff;
+        pub const YELLOW: u32 = 0xffd432ff;
+        pub const GREEN: u32 = 0x33ffa9ff;
+        pub const BLUE_FOCUS: u32 = 0x006affff;
+        pub const HEADLINERS: u32 = 0xc0ff00ff;
+    }
 
     /// Canal alfa de uma cor `0xRRGGBBAA` normalizado para `0.0..=1.0`.
     pub const fn alpha(c: u32) -> f32 {
@@ -222,12 +225,12 @@ mod tests {
     #[test]
     fn alpha_tokens_match_spec() {
         let close = |c: u32, a: f32| (color::alpha(c) - a).abs() <= 1.0 / 255.0;
-        assert!(close(color::TEXT_20, 0.55));
-        assert!(close(color::TEXT_30, 0.30));
-        assert!(close(color::DIVIDER_20, 0.08));
-        assert!(close(color::ROW_HOVER, 0.10));
-        assert!(close(color::FLOATING_SURFACE, 0.75));
-        assert!(close(color::TABLE_HEADER, 0.60));
+        assert!(close(color::dark::TEXT_20, 0.55));
+        assert!(close(color::dark::TEXT_30, 0.30));
+        assert!(close(color::dark::DIVIDER_20, 0.08));
+        assert!(close(color::dark::ROW_HOVER, 0.10));
+        assert!(close(color::dark::FLOATING_SURFACE, 0.75));
+        assert!(close(color::dark::TABLE_HEADER, 0.60));
     }
 
     #[test]

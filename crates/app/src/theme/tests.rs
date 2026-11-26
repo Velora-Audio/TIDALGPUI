@@ -8,12 +8,12 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::{AssetSource, SharedString};
 
 use super::tokens::color;
-use super::{AppAssets, hex, hsla, init};
+use super::{ActiveTidalTheme, AppAssets, hex, hsla, init};
 
 #[test]
 fn hex_is_rrggbbaa() {
-    assert_eq!(hex(color::TEXT_20), "#ffffff8c");
-    assert_eq!(hex(color::ACCENT), "#33ffeeff");
+    assert_eq!(hex(color::dark::TEXT_20), "#ffffff8c");
+    assert_eq!(hex(color::dark::ACCENT), "#33ffeeff");
 }
 
 #[test]
@@ -70,7 +70,19 @@ fn applies_tidal_dark(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let theme = cx.theme();
         assert_eq!(&*theme.font_family, "Hanken Grotesk");
-        assert_eq!(theme.background, hsla(color::WINDOW_BG));
+        assert_eq!(theme.background, hsla(color::dark::WINDOW_BG));
         assert!(theme.mode.is_dark());
+    });
+}
+
+#[gpui_kit::test]
+fn palette_follows_init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        init(cx);
+    });
+    cx.update(|cx| {
+        assert_eq!(cx.tidal().window_bg, hsla(color::dark::WINDOW_BG));
+        assert_eq!(cx.tidal().accent, hsla(color::dark::ACCENT));
     });
 }

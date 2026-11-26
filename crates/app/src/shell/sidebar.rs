@@ -7,8 +7,8 @@ use gpui_kit::{
     App, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px,
 };
 
-use crate::theme::hsla;
-use crate::theme::tokens::{color, layout, radius, space, typography};
+use crate::theme::ActiveTidalTheme;
+use crate::theme::tokens::{layout, radius, space, typography};
 
 use super::{icon, with_text_style};
 
@@ -38,14 +38,15 @@ const NAV_ITEM_HEIGHT: f32 = 40.0;
 pub struct Sidebar;
 
 impl RenderOnce for Sidebar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
         v_flex()
             .w(px(layout::SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .bg(hsla(color::WINDOW_BG))
+            .bg(tidal.window_bg)
             .border_r_1()
-            .border_color(hsla(color::DIVIDER_20))
+            .border_color(tidal.divider_20)
             // Topo: marca à esquerda centrada na linha de 56 e, à direita, o
             // botão recolher. No macOS os semáforos ficam sobre a sidebar.
             .child(
@@ -65,7 +66,7 @@ impl RenderOnce for Sidebar {
                             .tooltip("Collapse sidebar")
                             .icon(
                                 icon("icons/arrow-left-to-line.svg", 16.0)
-                                    .text_color(hsla(color::TEXT_30)),
+                                    .text_color(tidal.text_30),
                             )
                             .h(px(32.0))
                             .w(px(32.0))
@@ -102,9 +103,7 @@ impl RenderOnce for Sidebar {
                             icon("icons/library.svg", 24.0),
                             "Collection",
                         )
-                        .trailing(
-                            icon("icons/arrow-right.svg", 16.0).text_color(hsla(color::TEXT_30)),
-                        ),
+                        .trailing(icon("icons/arrow-right.svg", 16.0).text_color(tidal.text_30)),
                     ),
             )
             // 24 de espaço e a linha "All playlists".
@@ -117,20 +116,14 @@ impl RenderOnce for Sidebar {
                     .justify_between()
                     .child(
                         with_text_style(div().child("All playlists"), SECTION_LABEL)
-                            .text_color(hsla(color::TEXT_30)),
+                            .text_color(tidal.text_30),
                     )
                     .child(
                         h_flex()
                             .items_center()
                             .gap(px(space::SCALE[2]))
-                            .child(
-                                icon("icons/circle-plus.svg", 16.0)
-                                    .text_color(hsla(color::TEXT_30)),
-                            )
-                            .child(
-                                icon("icons/arrow-up-down.svg", 16.0)
-                                    .text_color(hsla(color::TEXT_30)),
-                            ),
+                            .child(icon("icons/circle-plus.svg", 16.0).text_color(tidal.text_30))
+                            .child(icon("icons/arrow-up-down.svg", 16.0).text_color(tidal.text_30)),
                     ),
             )
     }
@@ -171,7 +164,8 @@ impl NavItem {
 }
 
 impl RenderOnce for NavItem {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
         let selected = self.selected;
 
         h_flex()
@@ -182,22 +176,18 @@ impl RenderOnce for NavItem {
             .gap(px(space::SCALE[2]))
             .px(px(space::SCALE[2]))
             .rounded(px(radius::REGULAR))
-            .bg(hsla(if selected {
-                color::FILL_30
+            .bg(if selected {
+                tidal.fill_30
             } else {
-                color::WINDOW_BG
-            }))
-            .text_color(hsla(if selected {
-                color::TEXT_10
+                tidal.window_bg
+            })
+            .text_color(if selected {
+                tidal.text_10
             } else {
-                color::TEXT_20
-            }))
+                tidal.text_20
+            })
             .when(!selected, |this| {
-                this.hover(|style| {
-                    style
-                        .bg(hsla(color::SURFACE_10))
-                        .text_color(hsla(color::TEXT_10))
-                })
+                this.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
             })
             .child(self.icon)
             .child(with_text_style(div().child(self.label), NAV_LABEL))

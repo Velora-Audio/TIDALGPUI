@@ -20,8 +20,8 @@ use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, px,
 };
 
-use crate::theme::hsla;
-use crate::theme::tokens::{color, layout, typography};
+use crate::theme::ActiveTidalTheme;
+use crate::theme::tokens::{layout, typography};
 
 /// Aplica um `TextStyle` de `theme::tokens::typography` a qualquer elemento
 /// `Styled` (tamanho, altura de linha e peso; o tracking não existe no gpui).
@@ -47,7 +47,8 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
         // Uma única linha superior, desenhada pelo app: a barra de título
         // dentro da coluna principal contém a top bar e os controles de janela
         // do GPUI-KIT no fim à direita; a linha inteira arrasta a janela.
@@ -55,8 +56,8 @@ impl Render for Shell {
             .relative()
             .items_stretch()
             .size_full()
-            .bg(hsla(color::WINDOW_BG))
-            .text_color(hsla(color::TEXT_10))
+            .bg(tidal.window_bg)
+            .text_color(tidal.text_10)
             .child(Sidebar)
             .child(
                 v_flex()
