@@ -22,3 +22,4 @@
 - Pendente na F1: conferir se os pesos 500/600/700 da Hanken variável renderizam distintos; senão, instâncias estáticas.
 - macOS/Windows: roteiro em docs/testing/f0-macos-windows.md, a cargo do autor.
 | 2026-11-26 | F1/T1 diretórios+gravação atômica | N2 zai-glm-5-3-flash | 1 | BOM | TDD ok; temp limpo em erro |
+| 2026-11-26 | F1/T2 cofre de segredos | N3 mistral-large-4 | 1 | BOM | backends por alvo, thread dedicada, verificação por releitura, teste ao vivo no KWallet |
