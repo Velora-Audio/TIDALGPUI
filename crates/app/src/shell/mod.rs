@@ -15,7 +15,6 @@ pub use top_bar::TopBar;
 
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, px,
 };
@@ -70,11 +69,11 @@ impl Render for Shell {
                     .child(
                         TitleBar::new()
                             .h(px(layout::HEADER_HEIGHT))
-                            // No macOS os semáforos ficam à esquerda, sobre a
-                            // sidebar; no Linux/Windows a pílula começa 16px
-                            // depois da borda da coluna.
-                            .when(cfg!(target_os = "macos"), |bar| bar.pl(px(80.0)))
-                            .when(!cfg!(target_os = "macos"), |bar| bar.pl(px(16.0)))
+                            // Em todas as plataformas a pílula começa 16px
+                            // depois da borda da coluna; no macOS os
+                            // semáforos ficam sobre a sidebar (a 16,20), não
+                            // sobre a coluna.
+                            .pl(px(16.0))
                             .child(TopBar),
                     )
                     .child(content_area()),

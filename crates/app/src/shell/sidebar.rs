@@ -4,7 +4,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px,
+    App, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Styled, Window,
+    div, px,
 };
 
 use crate::theme::ActiveTidalTheme;
@@ -48,14 +49,24 @@ impl RenderOnce for Sidebar {
             .border_r_1()
             .border_color(tidal.divider_20)
             // Topo: marca à esquerda centrada na linha de 56 e, à direita, o
-            // botão recolher. No macOS os semáforos ficam sobre a sidebar.
+            // botão recolher. No macOS os semáforos ficam sobre a sidebar e a
+            // marca começa em x=80 para não ficar sob eles. A linha inteira
+            // arrasta a janela em todas as plataformas.
             .child(
                 h_flex()
+                    .id("sidebar-header")
                     .h(px(layout::HEADER_HEIGHT))
                     .items_center()
                     .justify_between()
                     .px(px(space::SCALE[4]))
                     .when(cfg!(target_os = "macos"), |row| row.pl(px(80.0)))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        // Um controle que prevent_default (o botão recolher)
+                        // continua tratando o próprio clique.
+                        if !window.default_prevented() {
+                            window.start_window_move();
+                        }
+                    })
                     .child(with_text_style(
                         div().child("TIDAL"),
                         typography::SMALL_HEADER_TITLE,

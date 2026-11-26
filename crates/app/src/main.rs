@@ -3,7 +3,8 @@ mod theme;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px, size,
+    AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, px,
+    size,
 };
 
 use shell::Shell;
@@ -36,6 +37,9 @@ fn main() {
                 )),
                 titlebar: Some(TitlebarOptions {
                     title: Some("TidalGPUI".into()),
+                    // Semáforos do macOS centrados na linha de 56 da janela,
+                    // a 16px da borda esquerda (sobre a sidebar).
+                    traffic_light_position: Some(point(px(16.), px(20.))),
                     ..TitleBar::title_bar_options()
                 }),
                 // Decoração client-side: sem barra do sistema no Linux/Windows;
