@@ -1,0 +1,859 @@
+//! A tabela de faixas compartilhada (T11): a mesma tabela serve a página
+//! de álbum, a de playlist, as recomendações no fim da playlist e as
+//! seções finais da Home (forma compacta).
+//!
+//! Colunas: # (ou capa, nos itens de playlist/seções da Home), título com
+//! a tag explícita, artista (cada nome abre a rota do artista), duração
+//! m:ss e o menu `…` (Play, Go to album, Go to artist, Copy link). O ícone
+//! de tocando marca a faixa em curso (`Player`).
+//!
+//! **Tocar da página**: duplo clique (ou Play no menu) chama
+//! [`TrackTable::play_from`], que entrega ao `Player::play_ids` os ids
+//! carregados da linha clicada até o fim do que está carregado — a janela
+//! em voo não entra na fila. Uma faixa morta pula com aviso no player
+//! (Review Focus 1, coberto no motor da F2); a página não trava, só
+//! chama `play_ids`.
+//!
+//! **Scroll fundo**: no layout [`TableLayout::Virtual`] a tabela é uma
+//! `v_virtual_list` sobre a lista janelada ([`WindowedList`]) da rota no
+//! [`Pages`]; a cada quadro a visão visível (mais um bloco à frente) chama
+//! [`TrackTable::request_windows_for_range`], que repassa a
+//! [`Pages::request_window`] — o store garante que cada janela sai UMA
+//! vez e a resposta só entra na geração que a pediu. Linhas de janelas
+//! ainda desconhecidas renderizam como placeholder da mesma altura.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui_kit::base::{InteractiveElementExt, TestSupportExt, v_virtual_list};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    div, px, size,
+};
+use tidalgpui_model as model;
+use tidalgpui_model::WindowedList;
+
+use super::home::cover_image;
+use crate::pages::store::{Loadable, PageData, Pages};
+use crate::player::{Player, PlayerState};
+use crate::router::{Route, Router};
+use crate::shell::{icon, with_text_style};
+use crate::theme::ActiveTidalTheme;
+use crate::theme::palette::Palette;
+use crate::theme::tokens::{space, typography};
+
+/// A altura da linha da tabela.
+const ROW_HEIGHT: f32 = 48.0;
+/// A janela pedida ao `Pages` por faixa de rolagem (o `WINDOW` do store:
+/// é o que a API pagina por vez).
+const WINDOW: u32 = 100;
+/// Quantas linhas além do fim da visão visível o scroll já pede (um bloco
+/// à frente — a janela seguinte começa a carregar antes de aparecer).
+const PREFETCH_ROWS: u32 = 100;
+/// A capa da 1ª coluna nos itens de playlist e nas seções da Home.
+const ROW_COVER: f32 = 32.0;
+/// A largura da coluna do artista.
+const ARTIST_COL: f32 = 240.0;
+
+/// Como a tabela se apresenta.
+///
+/// O `Compact` ainda não tem chamador neste commit (entra com a página de
+/// playlist e as seções da Home, no commit seguinte da T11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum TableLayout {
+    /// A tabela rola sozinha, virtualizada (páginas de álbum/playlist):
+    /// só a visão visível renderiza e o scroll fundo pede as janelas.
+    Virtual,
+    /// Linhas simples no fluxo da página (seções compactas da Home,
+    /// recomendações): a lista é curta e a página rola como um todo.
+    Compact,
+}
+
+/// De onde vêm as faixas da tabela.
+///
+/// O `Owned` ainda não tem chamador neste commit (entra com as seções da
+/// Home e as recomendações da playlist, no commit seguinte da T11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum TableSource {
+    /// A lista da rota corrente no roteador (álbum/playlist/mix): janelada
+    /// no [`Pages`], com scroll fundo.
+    CurrentRoute,
+    /// Uma lista própria, entregue por [`TrackTable::set_owned`] (seções da
+    /// Home, recomendações da playlist): sem janelas.
+    Owned,
+}
+
+/// A configuração de uma tabela.
+#[derive(Debug, Clone, Copy)]
+pub struct TableConfig {
+    /// O prefixo dos ids de teste dos elementos (ex.: `"album"` →
+    /// `album-row-0`).
+    pub prefix: &'static str,
+    pub layout: TableLayout,
+    /// A 1ª coluna mostra a capa (itens de playlist, seções da Home) em
+    /// vez do número.
+    pub covers: bool,
+    /// O menu `…` traz "Go to album" (contexto de playlist/Home — na
+    /// página de álbum as linhas já são o álbum).
+    pub album_links: bool,
+}
+
+/// A tabela de faixas compartilhada.
+pub struct TrackTable {
+    pages: Entity<Pages>,
+    player: Entity<Player>,
+    router: Entity<Router>,
+    source: TableSource,
+    config: TableConfig,
+    /// A lista própria (fonte [`TableSource::Owned`]).
+    owned: Option<Vec<model::Track>>,
+    handle: WeakEntity<Self>,
+    _pages: Subscription,
+    _player: Subscription,
+    _router: Subscription,
+}
+
+impl TrackTable {
+    pub fn new(
+        pages: Entity<Pages>,
+        player: Entity<Player>,
+        router: Entity<Router>,
+        source: TableSource,
+        config: TableConfig,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
+        let _player = cx.observe(&player, |_, _, cx| cx.notify());
+        let _router = cx.observe(&router, |_, _, cx| cx.notify());
+        Self {
+            pages,
+            player,
+            router,
+            source,
+            config,
+            owned: None,
+            handle: cx.weak_entity(),
+            _pages,
+            _player,
+            _router,
+        }
+    }
+
+    /// Entrega a lista própria (seções da Home, recomendações): a tabela
+    /// re-renderiza com as faixas dadas. Ainda sem chamador neste commit
+    /// (seções da Home, no commit seguinte da T11).
+    #[allow(dead_code)]
+    pub fn set_owned(&mut self, tracks: Vec<model::Track>, cx: &mut Context<Self>) {
+        self.owned = Some(tracks);
+        cx.notify();
+    }
+
+    /// A rota cuja lista a tabela mostra (fonte [`TableSource::CurrentRoute`]).
+    fn route(&self, cx: &App) -> Option<Route> {
+        match self.source {
+            TableSource::CurrentRoute => Some(self.router.read(cx).current().clone()),
+            TableSource::Owned => None,
+        }
+    }
+
+    /// Aplica `f` à lista janelada da rota, se a página já está pronta.
+    fn with_list<R>(
+        &self,
+        cx: &App,
+        f: impl FnOnce(&WindowedList<model::Track>) -> R,
+    ) -> Option<R> {
+        let route = self.route(cx)?;
+        let pages = self.pages.read(cx);
+        let Some(Loadable::Ready { data, .. }) = pages.page(&route) else {
+            return None;
+        };
+        let list = match data {
+            PageData::Album(page) => &page.tracks,
+            PageData::Playlist(page) => &page.tracks,
+            PageData::Artist(page) => &page.top_tracks,
+            PageData::ArtistTopTracks(page) => &page.tracks,
+            PageData::Mix(page) => &page.tracks,
+            PageData::Home(_) | PageData::Shelf(_) => return None,
+        };
+        Some(f(list))
+    }
+
+    /// O total de linhas da tabela.
+    fn total(&self, cx: &App) -> usize {
+        match self.source {
+            TableSource::CurrentRoute => self
+                .with_list(cx, |list| list.total() as usize)
+                .unwrap_or(0),
+            TableSource::Owned => self.owned.as_ref().map_or(0, Vec::len),
+        }
+    }
+
+    /// A faixa no índice, ou `None` (janela ainda desconhecida).
+    fn track_at(&self, index: usize, cx: &App) -> Option<model::Track> {
+        match self.source {
+            TableSource::CurrentRoute => self
+                .with_list(cx, |list| list.item_at(index).cloned())
+                .flatten(),
+            TableSource::Owned => self.owned.as_ref()?.get(index).cloned(),
+        }
+    }
+
+    /// Os ids carregados a partir de `index` até o fim do que está
+    /// carregado (a primeira janela desconhecida para a fila).
+    fn loaded_ids_from(&self, index: usize, cx: &App) -> Vec<model::TrackId> {
+        match self.source {
+            TableSource::CurrentRoute => self
+                .with_list(cx, |list| {
+                    let mut ids = Vec::new();
+                    let mut current = index;
+                    while let Some(track) = list.item_at(current) {
+                        ids.push(track.id);
+                        current += 1;
+                    }
+                    ids
+                })
+                .unwrap_or_default(),
+            TableSource::Owned => self
+                .owned
+                .as_ref()
+                .map(|tracks| tracks.iter().skip(index).map(|track| track.id).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Toca a partir da linha `index`: o `Player::play_ids` recebe os ids
+    /// carregados dela ao fim do que está carregado (a janela em voo não
+    /// entra — a fila é o que a página já tem). Uma faixa morta pula com
+    /// aviso no player (Review Focus 1); a página segue viva.
+    pub fn play_from(&mut self, index: usize, cx: &mut Context<Self>) {
+        let ids = self.loaded_ids_from(index, cx);
+        if ids.is_empty() {
+            return;
+        }
+        self.player
+            .update(cx, |player, cx| player.play_ids(&ids, cx));
+    }
+
+    /// Pede ao [`Pages`] as janelas que cobrem `[range.start, range.end +
+    /// PREFETCH_ROWS)`: é o que o scroll fundo da tabela chama a cada
+    /// quadro (no teste, o scroll é simulado chamando isto direto). O
+    /// store garante que cada janela sai UMA vez — o pedido em voo cobre
+    /// as visões repetidas — e sem pular itens.
+    pub fn request_windows_for_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let Some(route) = self.route(cx) else {
+            return;
+        };
+        let total = self.total(cx) as u32;
+        if total == 0 {
+            return;
+        }
+        let start = u32::try_from(range.start).unwrap_or(u32::MAX);
+        let end = u32::try_from(range.end)
+            .unwrap_or(u32::MAX)
+            .saturating_add(PREFETCH_ROWS)
+            .min(total);
+        let mut offset = start / WINDOW * WINDOW;
+        while offset < end {
+            let limit = WINDOW.min(total - offset);
+            self.pages.update(cx, |pages, cx| {
+                pages.request_window(&route, offset, limit, cx)
+            });
+            offset += WINDOW;
+        }
+    }
+
+    /// Uma linha da tabela.
+    fn row(
+        &mut self,
+        index: usize,
+        tidal: &Palette,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let prefix = self.config.prefix;
+        let id = format!("{prefix}-row-{index}");
+        let Some(track) = self.track_at(index, cx) else {
+            // A janela ainda não é conhecida: placeholder da mesma altura.
+            return div()
+                .id(id)
+                .test_support()
+                .w_full()
+                .h(px(ROW_HEIGHT))
+                .into_any_element();
+        };
+        let playing = matches!(
+            self.player.read(cx).state(),
+            PlayerState::Playing { id, .. } | PlayerState::Loading { id } if *id == track.id
+        );
+        let table = self
+            .handle
+            .upgrade()
+            .expect("a tabela vive enquanto a página");
+        let mut row = h_flex()
+            .id(id.clone())
+            // Duplo clique toca DA LINHA: play_ids com os ids carregados
+            // dela ao fim do carregado (ver play_from). Antes do
+            // `test_support()` (o `Observed` não é stateful).
+            .on_double_click(move |_, _, cx| table.update(cx, |this, cx| this.play_from(index, cx)))
+            .test_support()
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .items_center()
+            .px(px(space::SCALE[2]))
+            .gap(px(space::SCALE[4]))
+            .cursor_pointer()
+            .hover(|style| style.bg(tidal.fill_30));
+        // 1ª coluna: capa (playlist/Home) ou o número — e o ícone de tocando.
+        if self.config.covers {
+            let cover = track
+                .album
+                .as_ref()
+                .and_then(|album| album.cover.as_ref())
+                .map(|image| image.url(80, 80));
+            row = row.child(cover_image(&cover, ROW_COVER, false, tidal));
+        } else {
+            row = row.child(div().w(px(32.0)).flex_shrink_0().child(if playing {
+                icon("audio-lines", 16.0)
+                    .text_color(tidal.accent)
+                    .into_any_element()
+            } else {
+                with_text_style(
+                    div().child(format!("{}", index + 1)),
+                    typography::PARAGRAPH_10,
+                )
+                .text_color(tidal.text_30)
+                .into_any_element()
+            }));
+        }
+        // Título (com a versão) + a tag explícita.
+        let mut title = track.title.clone();
+        if let Some(version) = &track.version {
+            title.push_str(&format!(" {version}"));
+        }
+        let mut title_cell = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(space::SCALE[2]))
+            .child(
+                with_text_style(div().child(title), typography::BODY)
+                    .text_color(if playing { tidal.accent } else { tidal.text_10 })
+                    .overflow_hidden()
+                    .text_ellipsis(),
+            );
+        if track.explicit {
+            title_cell = title_cell.child(icon("square-e", 12.0).text_color(tidal.text_30));
+        }
+        row = row.child(title_cell);
+        // Artista(s): cada nome abre a rota do artista.
+        let artists = track.artists.clone();
+        let mut artist_cell = h_flex()
+            .w(px(ARTIST_COL))
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(space::SCALE[1]))
+            .overflow_hidden();
+        for (position, artist) in artists.iter().enumerate() {
+            if position > 0 {
+                artist_cell = artist_cell.child(
+                    with_text_style(div().child(", "), typography::PARAGRAPH_10)
+                        .text_color(tidal.text_30),
+                );
+            }
+            let router = self.router.clone();
+            let route = Route::Artist(artist.id);
+            artist_cell = artist_cell.child(
+                with_text_style(
+                    div()
+                        .id(format!("{prefix}-row-{index}-artist-{position}"))
+                        .child(artist.name.clone()),
+                    typography::PARAGRAPH_10,
+                )
+                .text_color(tidal.text_20)
+                .cursor_pointer()
+                .hover(|style| style.text_color(tidal.text_10))
+                .overflow_hidden()
+                .text_ellipsis()
+                .on_click(move |_, _, cx| {
+                    router.update(cx, |router, cx| router.open(route.clone(), cx))
+                }),
+            );
+        }
+        row = row.child(artist_cell);
+        // Duração, à direita.
+        row = row.child(
+            h_flex().w(px(56.0)).flex_shrink_0().justify_end().child(
+                with_text_style(
+                    div().child(format_duration(track.duration_secs)),
+                    typography::PARAGRAPH_10,
+                )
+                .text_color(tidal.text_30),
+            ),
+        );
+        // O menu `…` da linha.
+        row = row.child(self.row_menu(&id, index, &track, tidal));
+        row.into_any_element()
+    }
+
+    /// O menu `…` da linha: Play (da linha), Go to album (no contexto de
+    /// playlist/Home), Go to artist e Copy link
+    /// (`tidal.com/browse/track/<id>`, via clipboard do gpui).
+    fn row_menu(
+        &mut self,
+        row_id: &str,
+        index: usize,
+        track: &model::Track,
+        tidal: &Palette,
+    ) -> AnyElement {
+        let menu_id = format!("{row_id}-menu");
+        let table = self
+            .handle
+            .upgrade()
+            .expect("a tabela vive enquanto a página");
+        let router = self.router.clone();
+        let album_route = if self.config.album_links {
+            track.album.as_ref().map(|album| Route::Album(album.id))
+        } else {
+            None
+        };
+        let artist_route = track.artists.first().map(|artist| Route::Artist(artist.id));
+        let track_id = track.id;
+        Popover::new(menu_id.clone())
+            .trigger(
+                Button::new(format!("{menu_id}-button"))
+                    .ghost()
+                    .icon(
+                        Icon::new(IconName::Ellipsis)
+                            .with_size(px(16.0))
+                            .text_color(tidal.text_30),
+                    )
+                    .h(px(28.0))
+                    .w(px(28.0))
+                    .p_0()
+                    .rounded_full(),
+            )
+            .content(move |_, _, _cx| {
+                let mut column = v_flex().w(px(200.0));
+                // Play: toca da linha (os ids carregados dela ao fim).
+                column = column.child(
+                    Button::new(format!("{menu_id}-play"))
+                        .ghost()
+                        .label("Play")
+                        .w_full()
+                        .on_click({
+                            let table = table.clone();
+                            move |_, _, cx| table.update(cx, |this, cx| this.play_from(index, cx))
+                        }),
+                );
+                if let Some(route) = album_route.clone() {
+                    column = column.child(
+                        Button::new(format!("{menu_id}-album"))
+                            .ghost()
+                            .label("Go to album")
+                            .w_full()
+                            .on_click({
+                                let router = router.clone();
+                                move |_, _, cx| {
+                                    router.update(cx, |router, cx| router.open(route.clone(), cx))
+                                }
+                            }),
+                    );
+                }
+                if let Some(route) = artist_route.clone() {
+                    column = column.child(
+                        Button::new(format!("{menu_id}-artist"))
+                            .ghost()
+                            .label("Go to artist")
+                            .w_full()
+                            .on_click({
+                                let router = router.clone();
+                                move |_, _, cx| {
+                                    router.update(cx, |router, cx| router.open(route.clone(), cx))
+                                }
+                            }),
+                    );
+                }
+                column = column.child(
+                    Button::new(format!("{menu_id}-copy"))
+                        .ghost()
+                        .label("Copy link")
+                        .w_full()
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                "https://tidal.com/browse/track/{}",
+                                track_id.0
+                            )));
+                        }),
+                );
+                column
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for TrackTable {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        let total = self.total(cx);
+        match self.config.layout {
+            TableLayout::Virtual => {
+                let sizes = Rc::new(vec![size(px(0.), px(ROW_HEIGHT)); total]);
+                let view = self
+                    .handle
+                    .upgrade()
+                    .expect("a tabela vive enquanto a página");
+                v_virtual_list(
+                    view,
+                    format!("{}-table", self.config.prefix),
+                    sizes,
+                    move |this, range, window, cx| {
+                        // O scroll fundo: a visão visível (mais o prefetch)
+                        // vira pedidos de janela no `Pages`.
+                        this.request_windows_for_range(range.clone(), cx);
+                        range
+                            .map(|index| this.row(index, &tidal, window, cx))
+                            .collect()
+                    },
+                )
+                .w_full()
+                .into_any_element()
+            }
+            TableLayout::Compact => v_flex()
+                .id(format!("{}-table", self.config.prefix))
+                .test_support()
+                .w_full()
+                .children((0..total).map(|index| self.row(index, &tidal, window, cx)))
+                .into_any_element(),
+        }
+    }
+}
+
+/// A duração como o desktop do TIDAL: m:ss (h:mm:ss acima de uma hora).
+pub fn format_duration(secs: u32) -> String {
+    let hours = secs / 3600;
+    let mins = secs % 3600 / 60;
+    let secs = secs % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins}:{secs:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `deep_scroll_loads_windows_without_gaps`: o scroll fundo da TABELA
+    //! (simulado chamando `request_windows_for_range`) manda os pedidos de
+    //! janela ao `Pages` — cada janela sai UMA vez, sem overlap e sem
+    //! buraco (Review Focus 2: a fusão é do `WindowedList`, o disparo é da
+    //! tabela). A rede é só contra o servidor HTTP local do `tidal`.
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use desktop_platform::paths::AppDirs;
+    use desktop_platform::secrets::{MemoryStore, SecretStore};
+    use gpui_kit::{AppContext, Entity, TestAppContext};
+    use tidalgpui_engine::{Fetch, FetchError};
+    use tidalgpui_model::AudioQuality;
+    use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+    use audio_out::{Output, OutputError, OutputFactory};
+
+    use super::*;
+    use crate::pages::store::Pages;
+    use crate::router::Router;
+    use crate::session::tests::{USER_JSON, endpoints, local_server, until};
+    use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+    use crate::settings::{ProxyMode, Settings};
+
+    /// O álbum do catálogo (`v1/albums/{id}`).
+    fn album_json(id: u64, title: &str) -> String {
+        format!(
+            r#"{{"id":{id},"title":"{title}","artists":[{{"id":8847,"name":"Daft Punk"}}],"numberOfTracks":300,"duration":3600}}"#
+        )
+    }
+
+    /// A página de faixas com `total` no envelope: a mesma resposta serve
+    /// qualquer janela (o teste conta as requisições; a fusão é do
+    /// `WindowedList`).
+    fn tracks_json(offset: u32, total: u32) -> String {
+        let end = (offset + 100).min(total);
+        let items: Vec<String> = (offset..end)
+            .map(|index| {
+                format!(
+                    r#"{{"id":{},"title":"Track {index}","duration":200}}"#,
+                    100_000 + index
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"limit":100,"offset":{offset},"totalNumberOfItems":{total},"items":[{}]}}"#,
+            items.join(",")
+        )
+    }
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("relógio do sistema")
+            .as_secs()
+    }
+
+    /// O grant no cofre, válido por uma hora: o restore não refresca.
+    fn grant_json() -> String {
+        format!(
+            r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#,
+            now_secs() + 3600
+        )
+    }
+
+    /// A sessão logada no servidor local — a conta 12345678 do `USER_JSON`.
+    async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(VAULT_KEY, &grant_json())
+            .expect("grant no cofre de teste");
+        let session = cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        });
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+        .await;
+        session
+    }
+
+    /// Diretórios de teste isolados por teste.
+    fn test_dirs() -> (tempfile::TempDir, AppDirs) {
+        let dir = tempfile::tempdir().expect("diretório temporário");
+        let dirs = AppDirs::under(dir.path());
+        (dir, dirs)
+    }
+
+    /// A fábrica de saída falsa do teste (nada é tocado aqui).
+    struct FakeFactory;
+
+    impl OutputFactory for FakeFactory {
+        fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+            let (output, _stats) = audio_out::fake::FakeOutput::shared();
+            Ok(output)
+        }
+
+        fn name(&self) -> &'static str {
+            "teste"
+        }
+    }
+
+    /// Um fetch que não serve nada (nada é tocado neste teste).
+    struct NoFetch;
+
+    impl Fetch for NoFetch {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            Err(FetchError::Permanent("sem stream nos testes".into()))
+        }
+    }
+
+    /// GETs de um caminho exato (a query fica de fora do casamento).
+    fn gets_to(server: &TestServer, path: &str) -> Vec<String> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|request| {
+                request.method == "GET" && request.path.split('?').next() == Some(path)
+            })
+            .map(|request| request.path)
+            .collect()
+    }
+
+    /// GETs de um caminho com a query dada (ex.: `offset=100`).
+    fn gets_with(server: &TestServer, path: &str, query: &str) -> Vec<String> {
+        gets_to(server, path)
+            .into_iter()
+            .filter(|full| full.contains(query))
+            .collect()
+    }
+
+    /// Espera a página da rota ficar pronta.
+    async fn wait_ready(cx: &mut TestAppContext, pages: &Entity<Pages>, route: &Route) {
+        cx.condition(pages, |pages, _| {
+            matches!(pages.page(route), Some(Loadable::Ready { .. }))
+        })
+        .await;
+    }
+
+    #[gpui_kit::test]
+    async fn deep_scroll_loads_windows_without_gaps(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        // Álbum de 300 faixas: só a primeira janela vem com a página.
+        server.on(
+            "GET",
+            "/v1/albums/1",
+            ScriptedResponse::json(200, &album_json(1, "Deep Cuts")),
+        );
+        // Uma resposta por janela (na ordem: a página pede offset=0, o
+        // scroll fundo pede 100 e 200 — a última resposta se repetiria).
+        server.on(
+            "GET",
+            "/v1/albums/1/tracks",
+            ScriptedResponse::json(200, &tracks_json(0, 300)),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/1/tracks",
+            ScriptedResponse::json(200, &tracks_json(100, 300)),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/1/tracks",
+            ScriptedResponse::json(200, &tracks_json(200, 300)),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let pages = cx.new(|cx| Pages::new(session.clone(), test_dirs().1, cx));
+        let route = Route::Album(model::AlbumId(1));
+        let router = cx.new(|cx| Router::new(route.clone(), cx));
+        let player = cx.new(|cx| {
+            Player::with_parts(
+                Box::new(FakeFactory),
+                Arc::new(NoFetch),
+                session,
+                AudioQuality::Lossless,
+                cx,
+            )
+        });
+        let table = cx.new(|cx| {
+            TrackTable::new(
+                pages.clone(),
+                player,
+                router,
+                TableSource::CurrentRoute,
+                TableConfig {
+                    prefix: "album",
+                    layout: TableLayout::Virtual,
+                    covers: false,
+                    album_links: false,
+                },
+                cx,
+            )
+        });
+        pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+        wait_ready(cx, &pages, &route).await;
+
+        // Scroll no topo (visão 0..20): a janela 0 já é conhecida (só a
+        // carga da página a pediu); o prefetch pede a 100.
+        table.update(cx, |table, cx| table.request_windows_for_range(0..20, cx));
+        // Scroll fundo (visão 150..170): blocos 100 e 200.
+        table.update(cx, |table, cx| {
+            table.request_windows_for_range(150..170, cx)
+        });
+        // A mesma região de novo (visão 160..175): o pedido em voo cobre.
+        table.update(cx, |table, cx| {
+            table.request_windows_for_range(160..175, cx)
+        });
+
+        // As janelas chegam e são absorvidas.
+        until(cx, Duration::from_secs(3), || {
+            pages.read_with(cx, |pages, _| {
+                matches!(
+                    pages.page(&route),
+                    Some(Loadable::Ready {
+                        data: PageData::Album(album),
+                        ..
+                    }) if album.tracks.item_at(250).is_some()
+                )
+            })
+        })
+        .await;
+        // Cada janela saiu UMA vez só: sem duplicar o pedido em voo.
+        assert_eq!(
+            gets_with(&server, "/v1/albums/1/tracks", "offset=100").len(),
+            1,
+            "a janela 100 foi pedida uma vez"
+        );
+        assert_eq!(
+            gets_with(&server, "/v1/albums/1/tracks", "offset=200").len(),
+            1,
+            "a janela 200 foi pedida uma vez"
+        );
+        assert_eq!(
+            gets_with(&server, "/v1/albums/1/tracks", "offset=0").len(),
+            1,
+            "a janela inicial só a carga da página a pediu"
+        );
+
+        // Sem buraco: as três janelas fundiram numa só, e todas as 300
+        // posições são conhecidas.
+        pages.read_with(cx, |pages, _| match pages.page(&route) {
+            Some(Loadable::Ready {
+                data: PageData::Album(album),
+                ..
+            }) => {
+                assert_eq!(album.tracks.windows().len(), 1, "as janelas fundiram");
+                for index in 0..300 {
+                    assert!(
+                        album.tracks.item_at(index).is_some(),
+                        "buraco no índice {index}"
+                    );
+                }
+            }
+            other => panic!("a página não está pronta: {other:?}"),
+        });
+
+        // Scroll mais fundo (visão 250..270): a janela 200 já é conhecida
+        // e a 300 não existe (total 300) — nenhum pedido novo.
+        table.update(cx, |table, cx| {
+            table.request_windows_for_range(250..270, cx)
+        });
+        table.update(cx, |table, cx| {
+            table.request_windows_for_range(280..300, cx)
+        });
+        assert_eq!(
+            gets_with(&server, "/v1/albums/1/tracks", "offset=100").len(),
+            1,
+            "janela conhecida não pede de novo"
+        );
+        assert_eq!(
+            gets_with(&server, "/v1/albums/1/tracks", "offset=200").len(),
+            1,
+            "janela conhecida não pede de novo"
+        );
+        assert_eq!(
+            gets_to(&server, "/v1/albums/1/tracks").len(),
+            3,
+            "só as três janelas (0 da página, 100 e 200 do scroll)"
+        );
+    }
+
+    #[test]
+    fn duration_is_m_ss_or_h_mm_ss() {
+        assert_eq!(format_duration(0), "0:00");
+        assert_eq!(format_duration(65), "1:05");
+        assert_eq!(format_duration(3599), "59:59");
+        assert_eq!(format_duration(3600), "1:00:00");
+        assert_eq!(format_duration(4473), "1:14:33");
+    }
+}

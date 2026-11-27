@@ -674,8 +674,14 @@ fn is_editorial(shelf: &model::Shelf) -> bool {
         .any(|card| matches!(card.item, model::ShelfItem::Promo { .. }))
 }
 
-/// O elemento da capa: `img()` com a URL, ou o placeholder.
-fn cover_image(cover: &Option<String>, size: f32, round: bool, tidal: &Palette) -> AnyElement {
+/// O elemento da capa: `img()` com a URL, ou o placeholder. `pub(crate)`
+/// porque a tabela de faixas (T11) reuse a capa das linhas.
+pub(crate) fn cover_image(
+    cover: &Option<String>,
+    size: f32,
+    round: bool,
+    tidal: &Palette,
+) -> AnyElement {
     let corner = if round {
         px(radius::FULL)
     } else {

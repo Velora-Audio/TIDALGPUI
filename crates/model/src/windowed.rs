@@ -143,22 +143,20 @@ impl<T> WindowedList<T> {
                 *items = other;
                 return;
             }
+            // `from` é onde a nova começa dentro da antiga (<= other_len,
+            // senão o laço quebraria antes).
             let from = usize::try_from(*start - other_start).unwrap_or(usize::MAX);
-            if from > items.len() {
-                *items = other;
-                *start = other_start;
-                continue;
-            }
-            if from == items.len() {
-                // A nova começa exatamente no fim da antiga: contíguas.
+            if from >= other_len {
+                // A nova começa exatamente no fim da antiga (contíguas,
+                // inclusive depois de uma janela já fundida): anexa tudo.
                 other.append(items);
                 *items = other;
                 *start = other_start;
                 continue;
             }
-            // A nova começa dentro da antiga: só os itens depois do que já se
-            // conhece são novos.
-            let skip = from + (items.len() - from).min(other_len - from);
+            // A nova começa dentro da antiga: só os itens depois do fim do
+            // que já se conhece são novos (o conhecido nunca é sobrescrito).
+            let skip = (other_len - from).min(items.len());
             other.extend(items.drain(skip..));
             *items = other;
             *start = other_start;
@@ -301,6 +299,42 @@ mod tests {
         assert_eq!(list.total(), 50);
         list.absorb(20, (20..30).collect(), 60);
         assert_eq!(list.total(), 60);
+    }
+
+    #[test]
+    fn window_absorbs_after_merged_prefix() {
+        // Janelas alinhadas de 100 que vão fundindo: a terceira começa
+        // exatamente no fim da janela fundida [0,200) — tem que anexar, não
+        // descartar (scroll fundo numa lista de milhares de faixas).
+        let mut list: WindowedList<u32> = WindowedList::new();
+        list.absorb(0, (0..100).collect(), 300);
+        list.absorb(100, (100..200).collect(), 300);
+        assert_eq!(list.windows().len(), 1, "as duas primeiras fundiram");
+        list.absorb(200, (200..300).collect(), 300);
+        assert_eq!(list.windows().len(), 1, "a terceira fundiu também");
+        assert_eq!(list.item_at(199), Some(&199));
+        assert_eq!(list.item_at(200), Some(&200));
+        assert_eq!(list.item_at(250), Some(&250));
+        assert_eq!(list.item_at(299), Some(&299));
+        assert_eq!(list.total(), 300);
+    }
+
+    #[test]
+    fn window_absorb_overlap_keeps_only_the_new_tail() {
+        // A nova começa DENTRO da antiga e passa do fim dela: só o rabo
+        // novo entra; o conhecido não é sobrescrito.
+        let mut list: WindowedList<u32> = WindowedList::new();
+        list.absorb(0, (0..100).collect(), 200);
+        list.absorb(50, (50..150).collect(), 200);
+        assert_eq!(list.windows().len(), 1);
+        assert_eq!(list.item_at(49), Some(&49));
+        assert_eq!(list.item_at(50), Some(&50), "o conhecido vence");
+        assert_eq!(list.item_at(120), Some(&120), "o rabo novo entrou");
+        assert_eq!(list.item_at(149), Some(&149));
+        // Nova entièrement dentro da conhecida: nada muda.
+        list.absorb(60, (1000..1050).collect(), 200);
+        assert_eq!(list.item_at(60), Some(&60), "não sobrescreve o conhecido");
+        assert_eq!(list.item_at(120), Some(&120));
     }
 
     #[test]
