@@ -29,12 +29,17 @@ pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
 pub use top_bar::{SearchBar, TopBar};
 
+use std::collections::{HashMap, VecDeque};
+
 use desktop_platform::paths::AppDirs;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{InteractiveElementExt, ScrollBounce};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, Styled, Subscription, Window, actions, px,
+    KeyBinding, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
+    Subscription, Window, actions, div, px,
 };
 
 use crate::pages::store::Pages;
@@ -47,6 +52,10 @@ use crate::theme::tokens::{layout, typography};
 
 // Recolher/expandir a sidebar (Ctrl+B, ligado em `init`).
 actions!(shell, [ToggleSidebar]);
+
+/// Quantos handles de rolagem ficam retidos (o teto do histórico: um
+/// handle por rota visitada, o mais antigo cai).
+const SCROLL_HANDLES_CAP: usize = 60;
 
 /// Liga o Ctrl+B da shell (recolher a sidebar). Chame uma vez ao abrir o
 /// app, depois de `gpui_kit::init` e antes de abrir janelas — como
@@ -114,6 +123,14 @@ pub struct Shell {
     search_page: Entity<SearchView>,
     /// A página da shelf (T12), despachada em `Route::Shelf`.
     shelf: Entity<ShelfView>,
+    /// A rolagem do conteúdo, por rota (a chave é [`Route::encode`]): o
+    /// handle mora na SHELL porque o estado de scroll do GPUI morre com o
+    /// elemento ausente — voltar para uma rota reatacha o handle DELA e a
+    /// rolagem volta onde estava (Review Focus 4).
+    scroll_handles: HashMap<String, ScrollHandle>,
+    /// A ordem de uso dos handles (o fim é o mais recente; o começo cai
+    /// no teto).
+    scroll_order: VecDeque<String>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -228,6 +245,8 @@ impl Shell {
             liked_songs,
             search_page,
             shelf,
+            scroll_handles: HashMap::new(),
+            scroll_order: VecDeque::new(),
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _router_subscription: router_subscription,
@@ -301,9 +320,49 @@ impl Shell {
         }
     }
 
+    /// O handle de rolagem da rota — criado na primeira visita, reatado em
+    /// todas as outras (a rolagem é da ROTA, não da janela). No teto, o
+    /// handle menos usado recentemente cai (a rota volta ao topo quando
+    /// voltar a ser visitada, como o histórico inteiro).
+    fn scroll_handle_for(&mut self, route: &Route) -> ScrollHandle {
+        let key = route.encode();
+        if let Some(handle) = self.scroll_handles.get(&key) {
+            let position = self
+                .scroll_order
+                .iter()
+                .position(|used| used == &key)
+                .expect("handle na fila de uso");
+            self.scroll_order.remove(position);
+            self.scroll_order.push_back(key);
+            return handle.clone();
+        }
+        if self.scroll_order.len() >= SCROLL_HANDLES_CAP
+            && let Some(oldest) = self.scroll_order.pop_front()
+        {
+            self.scroll_handles.remove(&oldest);
+        }
+        let handle = ScrollHandle::new();
+        self.scroll_handles.insert(key.clone(), handle.clone());
+        self.scroll_order.push_back(key);
+        handle
+    }
+
+    /// O handle de rolagem da rota (o teste define e confere o offset por
+    /// aqui — é o seam da restauração).
+    #[cfg(test)]
+    pub fn scroll_handle_for_test(&mut self, route: &Route) -> ScrollHandle {
+        self.scroll_handle_for(route)
+    }
+
     /// A página da rota corrente: o despacho da coluna principal — cada
-    /// rota resolve na sua tela, nenhuma fica em branco.
-    fn content_area(&self, route: &Route) -> AnyElement {
+    /// rota resolve na sua tela, nenhuma fica em branco. A área que rola
+    /// carrega o handle DA ROTA: o `overflow_y_scrollbar` do kit guardaria
+    /// o offset no estado da janela, que morre com o elemento ausente —
+    /// aqui o handle sobrevive na shell e o voltar/avançar restaura a
+    /// rolagem (a estrutura espelha o do kit: wrapper → bounce → área →
+    /// conteúdo de altura mínima cheia, scrollbar sobreposto).
+    fn content_area(&mut self, route: &Route) -> AnyElement {
+        let handle = self.scroll_handle_for(route);
         let page: AnyElement = match route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Album(_) => self.album.clone().into_any_element(),
@@ -315,14 +374,41 @@ impl Shell {
             Route::Search { .. } => self.search_page.clone().into_any_element(),
             Route::Shelf { .. } => self.shelf.clone().into_any_element(),
         };
+        let area = div()
+            .id(format!("scroll-{}", route.encode()))
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .lock_scroll_axis()
+            .track_scroll(&handle)
+            .child(
+                v_flex()
+                    .id("page-column")
+                    .test_support()
+                    // `flex_none`: sem isso o item flex encolhe de volta à
+                    // altura da área e nada transborda (o mesmo que o
+                    // `overflow_y_scrollbar` do kit faz no conteúdo dele).
+                    .flex_none()
+                    .h_auto()
+                    .min_h_full()
+                    .w_full()
+                    .px(px(layout::PAGE_SIDE_INSET))
+                    .pb(px(layout::CONTENT_BOTTOM_PADDING))
+                    .child(page),
+            );
         v_flex()
-            .id("content")
+            .id("content-area")
             .flex_1()
             .min_h_0()
-            .overflow_y_scrollbar()
-            .px(px(layout::PAGE_SIDE_INSET))
-            .pb(px(layout::CONTENT_BOTTOM_PADDING))
-            .child(page)
+            .relative()
+            // O eixo rolado do wrapper também fica recortado: sem isso o
+            // item flex não abre mão do mínimo do conteúdo e a área não
+            // transborda (o mesmo que o `overflow_y_scrollbar` do kit
+            // faz no wrapper dele).
+            .overflow_hidden()
+            .child(ScrollBounce::new("content-bounce", &handle, area))
+            .vertical_scrollbar(&handle)
             .into_any_element()
     }
 }

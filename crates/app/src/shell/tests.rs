@@ -600,3 +600,161 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
         .unwrap();
     }
 }
+
+/// O álbum do catálogo (`v1/albums/{id}`).
+fn album_json(id: u64, title: &str) -> String {
+    format!(
+        r#"{{"id":{id},"title":"{title}","artists":[{{"id":8847,"name":"Daft Punk"}}],"numberOfTracks":300,"duration":36000}}"#
+    )
+}
+
+/// A página de faixas do álbum com 100 itens (a página fica alta — o
+/// suficiente para rolar bem além da dobra).
+fn tracks_json(offset: u32, total: u32) -> String {
+    let end = (offset + 100).min(total);
+    let items: Vec<String> = (offset..end)
+        .map(|index| {
+            format!(
+                r#"{{"id":{},"title":"Track {index}","duration":200}}"#,
+                100_000 + index
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"limit":100,"offset":{offset},"totalNumberOfItems":{total},"items":[{}]}}"#,
+        items.join(",")
+    )
+}
+
+/// `back_forward_restores_scroll`: a rolagem do conteúdo é da ROTA —
+/// rolar a Home, abrir um álbum e voltar devolve a Home com a rolagem
+/// onde estava (Review Focus 4: o dado é reusado E a rolagem volta).
+#[gpui_kit::test]
+async fn back_forward_restores_scroll(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A Home: uma shelf no feed e as seções finais com muitas linhas —
+    // a página fica alta, bem além da dobra (é ela que rola a área de
+    // conteúdo; a página de álbum é `h_full` e rola lá dentro).
+    server.on(
+        "GET",
+        "/v2/home/feed/static",
+        ScriptedResponse::json(
+            200,
+            r#"{"page":{"cursor":null},"items":[{"type":"HORIZONTAL_LIST","title":"For you","items":[{"type":"PLAYLIST","data":{"uuid":"bbbbbbbb-0000-4000-8000-000000000004","title":"Sample Pick","squareImage":"cccc1111-2222-3333-4444-555566667780","numberOfTracks":30,"duration":1800}}]}]}"#,
+        ),
+    );
+    server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+    let recent_items: Vec<String> = (0..20)
+        .map(|index| {
+            format!(
+                r#"{{"type":"track","item":{{"id":{index},"title":"Recent {index}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}]}},"playedAt":"2026-11-27T10:00:00Z"}}"#
+            )
+        })
+        .collect();
+    let recent_page = format!(r#"{{"items":[{}]}}"#, recent_items.join(","));
+    server.on(
+        "GET",
+        "/v1/me/player/recently-played",
+        ScriptedResponse::json(200, &recent_page),
+    );
+    server.on(
+        "GET",
+        "/v1/me/toptracks",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678/favorites/artists",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+        ),
+    );
+    // O álbum (a rota do meio).
+    server.on(
+        "GET",
+        "/v1/albums/2",
+        ScriptedResponse::json(200, &album_json(2, "Album Two")),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/2/tracks",
+        ScriptedResponse::json(200, &tracks_json(0, 300)),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    let b = Route::Album(model::AlbumId(2));
+
+    // A Home carrega com as seções (a página fica alta).
+    until_visible(cx, window, "home-recently-section").await;
+    let unscrolled_top = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("home-feed").bounds().top()
+        })
+        .unwrap();
+
+    // Rola a Home pelo seam da shell (o handle da rota): 400px.
+    shell.update(cx, |shell, _| {
+        shell
+            .scroll_handle_for_test(&Route::Home)
+            .set_offset(point(px(0.), px(-400.)));
+    });
+    let scrolled_top = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("home-feed").bounds().top()
+        })
+        .unwrap();
+    assert_eq!(
+        scrolled_top,
+        unscrolled_top - px(400.),
+        "a Home está 400px acima: {scrolled_top:?}"
+    );
+
+    // Abre o álbum e volta: a rolagem da Home volta onde estava.
+    router.update(cx, |router, cx| router.open(b.clone(), cx));
+    until_visible(cx, window, "album-hero").await;
+    router.update(cx, |router, cx| {
+        router.back(cx);
+    });
+    until_visible(cx, window, "home-recently-section").await;
+    let back_top = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("home-feed").bounds().top()
+        })
+        .unwrap();
+    assert_eq!(
+        back_top, scrolled_top,
+        "voltar restaurou a rolagem da Home ({back_top:?} == {scrolled_top:?})"
+    );
+    // E o handle segue na posição (não zerou ao trocar de rota).
+    shell.update(cx, |shell, _| {
+        assert_eq!(
+            shell.scroll_handle_for_test(&Route::Home).offset().y,
+            px(-400.),
+            "o offset da Home sobreviveu à ida ao álbum e à volta"
+        );
+    });
+
+    // A rota do álbum tem rolagem PRÓPRIA: nasce no topo, não na da Home.
+    shell.update(cx, |shell, _| {
+        assert_eq!(
+            shell.scroll_handle_for_test(&b).offset().y,
+            px(0.),
+            "a rota do álbum nasce no topo (não herda a rolagem da Home)"
+        );
+    });
+}
