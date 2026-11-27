@@ -52,7 +52,7 @@ pub fn register(handler: &SchemeHandler<'_>) {
 
 /// `$APPIMAGE` (o executável de dentro do AppImage some ao sair) ou o
 /// executável atual — trocando o binário embrulhado do Nix pelo wrapper.
-fn program() -> Option<PathBuf> {
+pub(crate) fn program() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
@@ -66,8 +66,9 @@ fn program() -> Option<PathBuf> {
 /// O `wrapProgram` do nixpkgs move o binário para `.<nome>-wrapped` e põe no
 /// lugar um script que monta o ambiente (bibliotecas, Vulkan, ALSA). O
 /// `current_exe` aponta para o embrulhado; o `.desktop` precisa do wrapper
-/// irmão, senão o app abre sem esse ambiente.
-fn unwrap_nix_wrapper(exe: &Path) -> PathBuf {
+/// irmão, senão o app abre sem esse ambiente. Compartilhado com o autostart
+/// (a entrada de login segue o mesmo executável).
+pub(crate) fn unwrap_nix_wrapper(exe: &Path) -> PathBuf {
     let wrapper = exe
         .file_name()
         .and_then(|name| name.to_str())
@@ -117,7 +118,8 @@ fn desktop_entry(handler: &SchemeHandler<'_>, program: &Path) -> String {
 
 /// O programa como argumento de `Exec`: entre aspas, com `"`, `` ` ``, `$` e
 /// `\` escapados e `%` dobrado (senão um `%u` no caminho viraria a URL).
-fn exec_quote(program: &Path) -> String {
+/// Compartilhado com o autostart (a entrada de login usa a mesma regra).
+pub(crate) fn exec_quote(program: &Path) -> String {
     let mut quoted = String::from("\"");
     for c in program.to_string_lossy().chars() {
         match c {

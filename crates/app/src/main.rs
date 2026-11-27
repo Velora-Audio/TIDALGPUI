@@ -126,6 +126,15 @@ fn main() {
             // A entidade de configurações: a shell lê (e o toggle da
             // sidebar grava) por ela.
             let settings_entity = cx.new(|_| settings.clone());
+            // Autostart XDG: a preferência gravada vale no início — ligada,
+            // a entrada é atualizada (segue o executável); desligada, uma
+            // entrada órfã é removida. A entrada carrega `--minimized` (a
+            // F7 dá o interruptor; um login que inicia o app escondido é o
+            // esperado).
+            #[cfg(target_os = "linux")]
+            if let Err(error) = desktop_platform::autostart::sync(settings.autostart, true, "") {
+                log::warn!("não foi possível aplicar o autostart: {error}");
+            }
             let deps = SessionDeps {
                 store: Arc::new(KeyringStore::new("tidalgpui")),
                 settings: settings.clone(),

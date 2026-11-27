@@ -99,6 +99,12 @@ pub struct Settings {
     /// O fundo do now playing (`Blur`, o padrão do TIDAL, ou `Color`).
     #[serde(default)]
     pub player_background: PlayerBackground,
+    /// Iniciar com o sistema (autostart XDG). Padrão DESLIGADO; arquivos
+    /// antigos, sem o campo, carregam com `false`. Aplicado a cada início:
+    /// ligada, a entrada é atualizada (segue o executável); desligada, uma
+    /// entrada órfã é removida. A interface do interruptor chega na F7.
+    #[serde(default)]
+    pub autostart: bool,
 }
 
 /// Teto do crossfade em segundos (`MAX_CROSSFADE_MS`/1000 do motor): o
@@ -130,6 +136,7 @@ impl Default for Settings {
             allow_ai: true,
             crossfade_secs: 0,
             player_background: PlayerBackground::Blur,
+            autostart: false,
         }
     }
 }
@@ -164,6 +171,7 @@ impl fmt::Debug for Settings {
             .field("allow_ai", &self.allow_ai)
             .field("crossfade_secs", &self.crossfade_secs)
             .field("player_background", &self.player_background)
+            .field("autostart", &self.autostart)
             .finish()
     }
 }
