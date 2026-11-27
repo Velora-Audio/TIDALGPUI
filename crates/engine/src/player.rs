@@ -1,4 +1,4 @@
-//! Motor de reprodução: uma thread de comandos com fila simples.
+//! Motor de reprodução: uma thread de comandos dirigida pela fila.
 //!
 //! Porta a estrutura do `talune-player` (mesmo autor): a thread do motor
 //! empurra PCM do anel para a [`Output`] em blocos, processa comandos
@@ -12,6 +12,11 @@
 //! Volume: software, aplicado no caminho anel→saída, com teto de avanço
 //! de 150 ms sobre o que já foi ouvido (porta do Talune) — `SetVolume(1.0)`
 //! é passthrough bit-perfect.
+//!
+//! Fila (F4): o modelo é o [`Queue`] (contexto + ordem + fila manual +
+//! shuffle/repeat, as regras de `queue.md`); o manifesto de cada faixa
+//! resolve SOB DEMANDA pela costura [`Resolver`] ao iniciar a faixa —
+//! nunca a fila inteira de uma vez (ruling da F4).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,8 +26,10 @@ use std::time::{Duration, Instant};
 
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
-use crate::queue::Queue;
-use crate::source::{Fetch, LoadError, LoadPhase, LoadShared, PlayRequest, spawn_load};
+use crate::queue::{Advance, BlockedSet, Queue, QueueView, RepeatMode, Start, Track};
+use crate::source::{
+    Fetch, FetchError, LoadError, LoadPhase, LoadShared, ManifestSpec, Resolver, spawn_load,
+};
 
 /// Espera da thread do motor quando não há o que escrever (decodificando).
 const STARVED_WAIT: Duration = Duration::from_millis(5);
@@ -44,20 +51,44 @@ const PRELOAD_REMAINING_SECS: f64 = 15.0;
 const HOLD_BACKOFF_BASE: Duration = Duration::from_secs(2);
 /// …com teto de 15 s (porta do TidalFast).
 const HOLD_BACKOFF_MAX: Duration = Duration::from_secs(15);
+/// Quantas linhas de *Next up* o retrato da fila carrega (o painel é a
+/// Task 10; 100 casa com o máximo de History dele).
+const QUEUE_VIEW_LIMIT: usize = 100;
 
-/// Comando para o motor (a fila de reprodução vem no `Play`).
+/// Comando para o motor. A fila vem no `Load` (contexto + começo); o
+/// resto dos comandos muda o modelo [`Queue`] de dentro.
 #[derive(Debug, Clone)]
 pub enum Command {
-    /// Troca a fila e começa em `index`.
-    Play {
-        /// A fila completa de pedidos.
-        queue: Vec<PlayRequest>,
-        /// Índice da faixa inicial.
-        index: usize,
+    /// Troca o contexto e começa em `start` — a fila manual FICA
+    /// (regra 6 do queue.md).
+    Load {
+        /// De onde o contexto veio ("Playing from" nomeia).
+        context_uri: String,
+        /// As faixas do contexto, na ordem dele.
+        tracks: Vec<Track>,
+        /// Onde começar.
+        start: Start,
     },
-    /// Acrescenta uma faixa ao fim da fila.
-    AppendNext(PlayRequest),
-    /// Pula para a próxima faixa.
+    /// (regra 2) Enfileira à mão: entra DEPOIS das que já estão, antes
+    /// do contexto; duplicatas valem.
+    AddToQueue(Track),
+    /// (regra 7) Esvazia SÓ a fila manual.
+    ClearQueue,
+    /// (regra 11) Remove uma ocorrência futura do contexto (`Next up`).
+    RemoveFromQueue {
+        /// A faixa a tirar.
+        id: u64,
+        /// Qual ocorrência, na ordem do painel (de 0).
+        occurrence: usize,
+    },
+    /// (regra 8) Shuffle on/off: a tocando lidera a ordem nova, na hora.
+    Shuffle(bool),
+    /// Modo de repetição.
+    Repeat(RepeatMode),
+    /// (regra 13) As listas de bloqueio: passadas na vez, nunca tocadas
+    /// da fila — nada é removido.
+    SetBlocked(BlockedSet),
+    /// Pula para a próxima faixa (a fila anda NA HORA — regra 4).
     Next,
     /// Volta uma faixa (recomeça a atual além de 3 s ouvidos).
     Prev,
@@ -110,9 +141,11 @@ pub enum Event {
     },
     /// A fila acabou: a saída foi drenada e liberada.
     QueueEnded,
+    /// A fila mudou: o retrato dela para a UI (regra 8 — as mudanças
+    /// aparecem na hora; o painel é a Task 10).
+    QueueChanged(QueueView),
 }
 
-/// Posição partilhada com o app: frames da faixa corrente + taxa.
 /// Posição partilhada com o app: frames e taxa da faixa corrente em
 /// UMA palavra atômica — trocar de faixa nunca emparelha taxa nova com
 /// frames velhos.
@@ -203,14 +236,17 @@ impl Drop for EngineHandle {
 
 /// Sobe o motor: a thread de comandos, a fila e a saída.
 ///
-/// O `on_event` é chamado NA thread do motor; o app decide para onde vai
+/// O `resolver` é a costura da F4: resolve o manifesto de uma faixa NA
+/// HORA de tocá-la (o app implementa sobre `playback_info`). O
+/// `on_event` é chamado NA thread do motor; o app decide para onde vai
 /// (a ponte do F2 usa um canal).
 pub fn start_engine(
     factory: Box<dyn OutputFactory>,
     fetch: Arc<dyn Fetch>,
+    resolver: Arc<dyn Resolver>,
     on_event: Box<dyn Fn(Event) + Send>,
 ) -> EngineHandle {
-    start_with(factory, fetch, on_event, Arc::new(RealClock))
+    start_with(factory, fetch, resolver, on_event, Arc::new(RealClock))
 }
 
 /// `start_engine` com relógio injetado — os testes avançam o tempo em vez
@@ -219,15 +255,17 @@ pub fn start_engine(
 pub(crate) fn start_engine_with_clock(
     factory: Box<dyn OutputFactory>,
     fetch: Arc<dyn Fetch>,
+    resolver: Arc<dyn Resolver>,
     on_event: Box<dyn Fn(Event) + Send>,
     clock: Arc<dyn Clock>,
 ) -> EngineHandle {
-    start_with(factory, fetch, on_event, clock)
+    start_with(factory, fetch, resolver, on_event, clock)
 }
 
 fn start_with(
     factory: Box<dyn OutputFactory>,
     fetch: Arc<dyn Fetch>,
+    resolver: Arc<dyn Resolver>,
     on_event: Box<dyn Fn(Event) + Send>,
     clock: Arc<dyn Clock>,
 ) -> EngineHandle {
@@ -236,6 +274,7 @@ fn start_with(
     let engine = Engine::new(
         factory,
         fetch,
+        resolver,
         on_event,
         clock,
         tx.clone(),
@@ -296,8 +335,10 @@ enum Status {
 
 /// A faixa corrente: o anel que alimenta a saída e sua contabilidade.
 struct Current {
-    index: usize,
-    request: PlayRequest,
+    /// A faixa tocando (o modelo leve da fila).
+    track: Track,
+    /// O manifesto resolvido NA HORA de começar (costura `Resolver`).
+    manifest: ManifestSpec,
     shared: Arc<LoadShared>,
     /// Parâmetros do PCM (definitivos no primeiro bloco).
     params: Option<StreamParams>,
@@ -322,8 +363,10 @@ struct Current {
 /// Faixa transitória segurada: o motor espera o backoff e recarrega a
 /// MESMA faixa na posição ouvida.
 struct Hold {
-    index: usize,
-    request: PlayRequest,
+    track: Track,
+    /// O manifesto, quando já resolveu (o retry do hold resolve de novo
+    /// quando nem isso tinha chegado).
+    manifest: Option<ManifestSpec>,
     /// Posição (segundos) onde retomar.
     base_secs: f64,
     /// Tentativa que vai rodar (conta os `Held` já emitidos).
@@ -338,29 +381,23 @@ struct Hold {
 enum NextSlot {
     /// Carregando (params ainda desconhecidos).
     Loading {
-        index: usize,
-        request: PlayRequest,
+        track: Track,
+        manifest: ManifestSpec,
         shared: Arc<LoadShared>,
     },
     /// Pronto: anel enchendo com esses params.
     Ready {
-        index: usize,
-        request: PlayRequest,
+        track: Track,
+        manifest: ManifestSpec,
         shared: Arc<LoadShared>,
         params: StreamParams,
     },
 }
 
 impl NextSlot {
-    fn index(&self) -> usize {
+    fn track_id(&self) -> u64 {
         match self {
-            NextSlot::Loading { index, .. } | NextSlot::Ready { index, .. } => *index,
-        }
-    }
-
-    fn request_id(&self) -> u64 {
-        match self {
-            NextSlot::Loading { request, .. } | NextSlot::Ready { request, .. } => request.id,
+            NextSlot::Loading { track, .. } | NextSlot::Ready { track, .. } => track.id,
         }
     }
 
@@ -403,10 +440,14 @@ struct PendingFinish {
 struct Engine {
     factory: Box<dyn OutputFactory>,
     fetch: Arc<dyn Fetch>,
+    resolver: Arc<dyn Resolver>,
     on_event: Box<dyn Fn(Event) + Send>,
     clock: Arc<dyn Clock>,
     tx: Sender<Msg>,
     queue: Queue,
+    /// As listas de bloqueio vigentes (regra 13): passadas ao modelo nas
+    /// decisões — nada é removido.
+    blocked: BlockedSet,
     status: Status,
     volume: f32,
     output: Option<Box<dyn Output>>,
@@ -432,6 +473,7 @@ impl Engine {
     fn new(
         factory: Box<dyn OutputFactory>,
         fetch: Arc<dyn Fetch>,
+        resolver: Arc<dyn Resolver>,
         on_event: Box<dyn Fn(Event) + Send>,
         clock: Arc<dyn Clock>,
         tx: Sender<Msg>,
@@ -440,10 +482,12 @@ impl Engine {
         Self {
             factory,
             fetch,
+            resolver,
             on_event,
             clock,
             tx,
             queue: Queue::new(),
+            blocked: BlockedSet::default(),
             status: Status::Idle,
             volume: 1.0,
             output: None,
@@ -531,8 +575,42 @@ impl Engine {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::Play { queue, index } => self.play(queue, index),
-            Command::AppendNext(request) => self.queue.append(request),
+            Command::Load {
+                context_uri,
+                tracks,
+                start,
+            } => self.load(context_uri, tracks, start),
+            Command::AddToQueue(track) => {
+                // (regra 2)
+                self.queue.add(track);
+                self.queue_changed();
+            }
+            Command::ClearQueue => {
+                // (regra 7)
+                self.queue.clear_queued();
+                self.queue_changed();
+            }
+            Command::RemoveFromQueue { id, occurrence } => {
+                // (regra 11 — a linha de Next up; o X da fila manual
+                // vem com o painel, Task 10)
+                self.queue.skip_context(id, occurrence);
+                self.queue_changed();
+            }
+            Command::Shuffle(on) => {
+                // (regra 8)
+                self.queue.set_shuffle(on);
+                self.queue_changed();
+            }
+            Command::Repeat(repeat) => {
+                self.queue.set_repeat(repeat);
+                self.queue_changed();
+            }
+            Command::SetBlocked(blocked) => {
+                // (regra 13) nada é removido: as decisões passam a ver
+                // o conjunto novo
+                self.blocked = blocked;
+                self.queue_changed();
+            }
             Command::Next => self.next_track(),
             Command::Prev => self.prev_track(),
             Command::Pause => self.pause(),
@@ -543,42 +621,96 @@ impl Engine {
         }
     }
 
-    fn play(&mut self, tracks: Vec<PlayRequest>, index: usize) {
-        if index >= tracks.len() {
-            return; // fila vazia ou índice fora dela: ignora
-        }
-        self.queue.replace(tracks, index);
-        self.begin_index(index, 0.0, true);
+    /// O retrato da fila para a UI, em toda mudança (regra 8).
+    fn queue_changed(&mut self) {
+        let view = self.queue.view(QUEUE_VIEW_LIMIT, &self.blocked);
+        self.emit(Event::QueueChanged(view));
     }
 
-    /// Começa a faixa `index` da fila na posição `base_secs`.
-    fn begin_index(&mut self, index: usize, base_secs: f64, announce: bool) {
-        self.abandon_current();
-        self.cancel_next_slot();
-        self.queue.begin(index);
-        let Some(request) = self.queue.current().cloned() else {
+    /// Troca o contexto e começa em `start` (regra 6: a fila manual
+    /// fica e toca antes de o contexto seguir; regra 13: sem começo
+    /// nomeado, a primeira desbloqueada).
+    fn load(&mut self, context_uri: String, tracks: Vec<Track>, start: Start) {
+        if tracks.is_empty() {
+            return; // contexto vazio: nada muda (a fila manual segue)
+        }
+        let Some(track) = self.queue.load(context_uri, tracks, start, &self.blocked) else {
             return;
         };
+        self.begin_track(&track);
+        self.queue_changed();
+    }
+
+    /// Começa a faixa: resolve o manifesto NA HORA (costura `Resolver`)
+    /// e abre o anel dela. A resolução falhou? Transitória segura a
+    /// faixa (hold resolve de novo); definitiva pula para a próxima.
+    fn begin_track(&mut self, track: &Track) {
+        self.abandon_current();
+        self.cancel_next_slot();
         self.position.clear();
-        let parked = self.status == Status::Paused;
-        let shared = spawn_load(&request, base_secs, &self.fetch, parked);
+        // o pedido já está em curso: a bomba roda enquanto a resolução
+        // e a carga acontecem (como o Play da F2, que tocava antes de
+        // qualquer manifest)
+        self.status = Status::Playing;
+        let manifest = match self.resolver.resolve(track) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                self.on_resolve_failed(track, error);
+                return;
+            }
+        };
+        // o status virou Playing: a carga nasce solta (o Load/Next/Prev
+        // da F2 também desapausavam)
+        let shared = spawn_load(&manifest, 0.0, &self.fetch, false);
         self.current = Some(Current {
-            index,
-            request,
+            track: track.clone(),
+            manifest,
             shared,
             params: None,
             origin: 0,
             base: 0,
-            base_secs,
+            base_secs: 0.0,
             written: 0,
             ended: false,
-            announce_at_ready: announce,
+            announce_at_ready: true,
             ever_started: false,
             attempts: 0,
         });
-        self.status = Status::Playing;
     }
 
+    /// A resolução do manifesto falhou: transitória segura a MESMA
+    /// faixa (o hold resolve de novo no prazo); definitiva pula.
+    fn on_resolve_failed(&mut self, track: &Track, error: FetchError) {
+        match error {
+            FetchError::Transient => {
+                let attempt = 1;
+                self.hold = Some(Hold {
+                    track: track.clone(),
+                    manifest: None,
+                    base_secs: 0.0,
+                    attempt,
+                    retry_at: self.clock.now() + hold_backoff(attempt),
+                    ever_started: false,
+                });
+                // o despertar ANTES do evento: quem vê o `Held` pode
+                // adiantar o relógio com a garantia de que o prazo já
+                // está registrado
+                self.schedule_retry();
+                self.emit(Event::Held {
+                    id: track.id,
+                    attempt,
+                });
+                // o status não muda: a thread espera o prazo no run()
+            }
+            FetchError::Permanent(reason) => {
+                if self.register_skip(track.id, reason) {
+                    self.stop_after_skips();
+                    return;
+                }
+                self.advance_play(false);
+            }
+        }
+    }
     /// Cancela a carga corrente, a fronteira pendente e o hold (a saída
     /// fica; a pré-carga é decisão de quem chama).
     fn abandon_current(&mut self) {
@@ -596,54 +728,57 @@ impl Engine {
         }
     }
 
-    /// `Next`: abandona a atual e consome a próxima candidata.
+    /// `Next`: abandona a atual e anda a fila (a linha de cima sai NA
+    /// HORA — regra 4; Repeat track não replaya no salto manual — regra 3).
     fn next_track(&mut self) {
         if self.status == Status::Idle {
             return;
         }
         self.abandon_current();
-        self.advance_track();
+        self.advance_play(false);
     }
 
-    /// Consome a próxima da fila — adota a pré-carga se for ela, ou
-    /// encerra quando acabou.
-    fn advance_track(&mut self) {
-        if let Some(slot) = self.take_slot_for_candidate() {
-            self.adopt_manual(slot);
-            return;
-        }
-        match self.queue.consume_candidate().map(|(index, _)| index) {
-            Some(index) => self.begin_index(index, 0.0, true),
-            None => self.end_queue(),
+    /// Anda a fila e troca para o que vem (Next, fim natural, recusa):
+    /// `ended` distingue o fim natural, onde Repeat track replaya.
+    /// A pré-carga é adotada quando é a mesma faixa (gapless).
+    fn advance_play(&mut self, ended: bool) {
+        match self.queue.advance(ended, &self.blocked) {
+            Advance::Track(track, _origin) => {
+                if let Some(slot) = self.take_slot_for(&track) {
+                    self.adopt_slot(slot);
+                } else {
+                    self.begin_track(&track);
+                }
+                self.queue_changed();
+            }
+            Advance::NeedAutoplay => self.end_queue(),
         }
     }
 
-    /// Tira a pré-carga se ela for a candidata da fila; senão a cancela.
-    fn take_slot_for_candidate(&mut self) -> Option<NextSlot> {
-        let candidate = self.queue.candidate().map(|(index, _)| index);
-        match (self.next.take(), candidate) {
-            (Some(slot), Some(index)) if slot.index() == index => Some(slot),
-            (Some(slot), _) => {
+    /// Tira a pré-carga quando ela é a faixa que vem; senão a cancela.
+    fn take_slot_for(&mut self, track: &Track) -> Option<NextSlot> {
+        match self.next.take() {
+            Some(slot) if slot.track_id() == track.id => Some(slot),
+            Some(slot) => {
                 slot.cancel();
                 None
             }
-            (None, _) => None,
+            None => None,
         }
     }
 
     /// Adota a pré-carga como faixa corrente (comando manual ou avanço):
     /// sem buscar de novo — pronto toca na hora, carregando segue.
-    fn adopt_manual(&mut self, slot: NextSlot) {
-        self.queue.consume_candidate();
-        let index = slot.index();
-        self.queue.begin(index);
+    fn adopt_slot(&mut self, slot: NextSlot) {
         match slot {
             NextSlot::Loading {
-                request, shared, ..
+                track,
+                manifest,
+                shared,
             } => {
                 self.current = Some(Current {
-                    index,
-                    request,
+                    track,
+                    manifest,
                     shared,
                     params: None,
                     origin: 0,
@@ -657,14 +792,14 @@ impl Engine {
                 });
             }
             NextSlot::Ready {
-                request,
+                track,
+                manifest,
                 shared,
                 params,
-                ..
             } => {
                 self.current = Some(Current {
-                    index,
-                    request,
+                    track,
+                    manifest,
                     shared,
                     params: None,
                     origin: 0,
@@ -682,19 +817,20 @@ impl Engine {
         self.status = Status::Playing;
     }
 
-    /// `Prev`: recomeça a atual além de 3 s ouvidos; senão volta uma.
+    /// `Prev`: recomeça a atual além de 3 s ouvidos; senão volta uma
+    /// (nada antes = recomeça a atual também).
     fn prev_track(&mut self) {
         let position = self.position.position_secs().unwrap_or(0.0);
-        let Some(index) = self.current.as_ref().map(|current| current.index) else {
-            return;
-        };
-        if position > PREVIOUS_RESTART_SECS || index == 0 {
+        if position > PREVIOUS_RESTART_SECS {
             self.seek(0.0);
             return;
         }
-        self.queue.rewind();
-        if let Some(target) = self.queue.current_index() {
-            self.begin_index(target, 0.0, true);
+        match self.queue.previous() {
+            Some((track, _origin)) => {
+                self.begin_track(&track);
+                self.queue_changed();
+            }
+            None => self.seek(0.0),
         }
     }
 
@@ -770,23 +906,27 @@ impl Engine {
     fn seek(&mut self, secs: f64) {
         let info = self.current.as_ref().map(|current| {
             (
-                current.index,
-                current.request.clone(),
+                current.track.clone(),
+                current.manifest.clone(),
                 current.ever_started,
                 current.params.map(|params| params.sample_rate),
             )
         });
+        // Uma faixa segurada cujo manifesto nem resolveu não tem o que
+        // recarregar: o retry do hold resolve de novo.
         let info = info.or_else(|| {
-            self.hold
-                .as_ref()
-                .map(|hold| (hold.index, hold.request.clone(), hold.ever_started, None))
+            self.hold.as_ref().and_then(|hold| {
+                hold.manifest
+                    .clone()
+                    .map(|manifest| (hold.track.clone(), manifest, hold.ever_started, None))
+            })
         });
-        let Some((index, request, ever_started, rate)) = info else {
+        let Some((track, manifest, ever_started, rate)) = info else {
             return;
         };
         let mut target = secs.max(0.0);
-        if request.duration_secs > 0 {
-            target = target.min(f64::from(request.duration_secs));
+        if track.duration_secs > 0 {
+            target = target.min(f64::from(track.duration_secs));
         }
         self.abandon_current();
         self.position.clear();
@@ -796,10 +936,10 @@ impl Engine {
                 .set((target * f64::from(rate)).round() as u64, rate);
         }
         let parked = self.status == Status::Paused;
-        let shared = spawn_load(&request, target, &self.fetch, parked);
+        let shared = spawn_load(&manifest, target, &self.fetch, parked);
         self.current = Some(Current {
-            index,
-            request,
+            track,
+            manifest,
             shared,
             params: None,
             origin: 0,
@@ -876,23 +1016,23 @@ impl Engine {
     /// Pré-carga com o primeiro PCM: vira `Ready`.
     fn promote_next(&mut self, params: StreamParams) {
         if let Some(NextSlot::Loading {
-            index,
-            request,
+            track,
+            manifest,
             shared,
         }) = self.next.take()
         {
             self.next = Some(NextSlot::Ready {
-                index,
-                request,
+                track,
+                manifest,
                 shared,
                 params,
             });
         }
     }
 
-    /// A pré-carga morreu: transitória é solta (a fronteira carrega a
-    /// faixa como corrente e aí vale o hold); definitiva é pulada e a
-    /// seguinte é pré-carregada no lugar.
+    /// A pré-carga morreu: transitória é solta na hora (o avanço real
+    /// trata); definitiva consome a linha dela (regra 3) e a seguinte é
+    /// pré-carregada no lugar.
     fn on_next_failed(&mut self, error: LoadError) {
         let Some(slot) = self.next.take() else {
             return;
@@ -900,19 +1040,21 @@ impl Engine {
         match error {
             LoadError::Transient(_) => {} // solta sem evento
             LoadError::Permanent(reason) => {
-                let id = slot.request_id();
+                let id = slot.track_id();
                 if self.register_skip(id, reason) {
                     self.stop_after_skips();
                     return;
                 }
-                self.queue.consume_candidate();
+                self.queue.skip_upcoming(id);
+                self.queue_changed();
                 self.maybe_preload();
             }
         }
     }
 
-    /// Faltando ≤ 15 s para o fim, pré-carrega a próxima da fila num
-    /// segundo anel (gapless).
+    /// Faltando ≤ 15 s para o fim, pré-carrega o que a fila diz que vem
+    /// num segundo anel (gapless) — o manifesto resolve na hora, como
+    /// o da faixa corrente.
     fn maybe_preload(&mut self) {
         if self.next.is_some() {
             return;
@@ -923,7 +1065,7 @@ impl Engine {
         let Some(params) = current.params else {
             return;
         };
-        let duration = f64::from(current.request.duration_secs);
+        let duration = f64::from(current.track.duration_secs);
         if duration <= 0.0 {
             return;
         }
@@ -938,17 +1080,17 @@ impl Engine {
         if duration - position_secs > PRELOAD_REMAINING_SECS {
             return;
         }
-        let Some((index, request)) = self
-            .queue
-            .candidate()
-            .map(|(index, request)| (index, request.clone()))
-        else {
-            return;
+        let track = match self.queue.peek(&self.blocked) {
+            Advance::Track(track, _) => track,
+            Advance::NeedAutoplay => return, // a Task 2 pede a rádio aqui
         };
-        let shared = spawn_load(&request, 0.0, &self.fetch, false);
+        let Ok(manifest) = self.resolver.resolve(&track) else {
+            return; // sem pré-carga; o avanço real trata a falha
+        };
+        let shared = spawn_load(&manifest, 0.0, &self.fetch, false);
         self.next = Some(NextSlot::Loading {
-            index,
-            request,
+            track,
+            manifest,
             shared,
         });
     }
@@ -972,7 +1114,7 @@ impl Engine {
         if current.params.is_some() {
             return;
         }
-        let id = current.request.id;
+        let id = current.track.id;
         let base = (current.base_secs.max(0.0) * f64::from(params.sample_rate)).round() as u64;
         let announce = current.announce_at_ready;
         if let Some(current) = self.current.as_mut() {
@@ -1055,12 +1197,14 @@ impl Engine {
     }
 
     /// O anel da faixa corrente esvaziou e a carga acabou: troca de faixa
-    /// (gapless quando a pré-carga está pronta), avança ou encerra a fila.
+    /// (gapless quando a pré-carga da MESMA faixa está pronta), avança
+    /// ou encerra a fila. Fim natural: `advance(true)` — Repeat track
+    /// replaya a mesma (regra 3).
     fn on_ring_drained(&mut self) {
         let Some(current) = self.current.as_ref() else {
             return;
         };
-        let (cur_id, cur_params) = (current.request.id, current.params);
+        let (cur_id, cur_params) = (current.track.id, current.params);
         let at_heard = current.origin + current.written;
         let pending = PendingFinish {
             id: cur_id,
@@ -1072,79 +1216,53 @@ impl Engine {
             prev_rate: current.params.map(|params| params.sample_rate).unwrap_or(1),
         };
 
-        // 1) pré-carga pronta: troca de anéis SEM stop/start nos mesmos params
-        if let Some(NextSlot::Ready {
-            index,
-            request,
-            shared,
-            params,
-        }) = self.next.take()
-        {
-            // a candidata virou corrente: o cursor anda junto
-            self.queue.consume_candidate();
-            if cur_params == Some(params) {
-                // gapless: a mesma saída segue noutro anel; Finished e
-                // Started disparam na fronteira ouvida
-                self.pending_finished = Some(PendingFinish {
-                    start_next: Some((request.id, params)),
-                    ..pending
-                });
-                self.install_ready(index, request, shared, params, at_heard);
-                return;
-            }
-            // params diferentes: drena (a atual é ouvida até o fim), reabre
-            // no formato novo e recomeça a contagem
-            self.close_stream();
-            self.emit(Event::Finished { id: cur_id });
-            if !self.ensure_output(params) {
-                return;
-            }
-            let origin = self.install_played + self.enqueued;
-            let next_id = request.id;
-            self.install_ready(index, request, shared, params, origin);
-            self.emit(Event::Started {
-                id: next_id,
-                params,
-            });
-            return;
-        }
-
-        // 2) pré-carga ainda carregando: adota como corrente (o anel dela
-        // já está enchendo); o Started vem na fronteira ou depois dela
-        if let Some(NextSlot::Loading {
-            index,
-            request,
-            shared,
-        }) = self.next.take()
-        {
-            self.queue.consume_candidate();
-            self.pending_finished = Some(pending);
-            self.queue.begin(index);
-            self.current = Some(Current {
-                index,
-                request,
-                shared,
-                params: None,
-                origin: 0,
-                base: 0,
-                base_secs: 0.0,
-                written: 0,
-                ended: false,
-                announce_at_ready: true,
-                ever_started: false,
-                attempts: 0,
-            });
-            return;
-        }
-
-        // 3) próxima da fila: carrega como corrente
-        match self.queue.consume_candidate().map(|(index, _)| index) {
-            Some(index) => {
-                // o Finished da atual dispara na fronteira ouvida
-                self.begin_index(index, 0.0, true);
-                self.pending_finished = Some(pending);
-            }
-            None => {
+        match self.queue.advance(true, &self.blocked) {
+            Advance::Track(track, _) => match self.take_slot_for(&track) {
+                Some(NextSlot::Ready {
+                    track,
+                    manifest,
+                    shared,
+                    params,
+                }) => {
+                    if cur_params == Some(params) {
+                        // gapless: a mesma saída segue noutro anel;
+                        // Finished e Started disparam na fronteira ouvida
+                        self.pending_finished = Some(PendingFinish {
+                            start_next: Some((track.id, params)),
+                            ..pending
+                        });
+                        self.install_ready(track, manifest, shared, params, at_heard);
+                    } else {
+                        // params diferentes: drena (a atual é ouvida até
+                        // o fim), reabre no formato novo e recomeça a contagem
+                        self.close_stream();
+                        self.emit(Event::Finished { id: cur_id });
+                        if !self.ensure_output(params) {
+                            return;
+                        }
+                        let origin = self.install_played + self.enqueued;
+                        let id = track.id;
+                        self.install_ready(track, manifest, shared, params, origin);
+                        self.emit(Event::Started { id, params });
+                    }
+                    self.queue_changed();
+                }
+                Some(slot) => {
+                    // pré-carga ainda carregando: adota como corrente (o
+                    // anel dela já está enchendo); o Started vem na
+                    // fronteira ou depois dela
+                    self.pending_finished = Some(pending);
+                    self.adopt_slot(slot);
+                    self.queue_changed();
+                }
+                None => {
+                    self.begin_track(&track);
+                    self.pending_finished = Some(pending);
+                    self.queue_changed();
+                }
+            },
+            Advance::NeedAutoplay => {
+                self.cancel_next_slot();
                 // fim da fila: quando ouvir tudo, libera
                 self.pending_finished = Some(PendingFinish {
                     queue_ends: true,
@@ -1158,16 +1276,15 @@ impl Engine {
     /// Instala um anel já pronto como faixa corrente (troca gapless).
     fn install_ready(
         &mut self,
-        index: usize,
-        request: PlayRequest,
+        track: Track,
+        manifest: ManifestSpec,
         shared: Arc<LoadShared>,
         params: StreamParams,
         origin: u64,
     ) {
-        self.queue.begin(index);
         self.current = Some(Current {
-            index,
-            request,
+            track,
+            manifest,
             shared,
             params: Some(params),
             origin,
@@ -1187,60 +1304,105 @@ impl Engine {
         let Some(current) = self.current.take() else {
             return;
         };
+        let Current {
+            track,
+            manifest,
+            ever_started,
+            base_secs,
+            attempts,
+            ..
+        } = current;
         match error {
             LoadError::Transient(_) => {
                 // segura: retenta de onde foi ouvido, 2 s dobrando (teto 15 s)
-                let attempt = current.attempts + 1;
-                let heard = self
-                    .position
-                    .position_secs()
-                    .unwrap_or(current.base_secs.max(0.0));
-                self.emit(Event::Held {
-                    id: current.request.id,
-                    attempt,
-                });
+                let attempt = attempts + 1;
+                let heard = self.position.position_secs().unwrap_or(base_secs.max(0.0));
+                let id = track.id;
                 self.hold = Some(Hold {
-                    index: current.index,
-                    request: current.request,
+                    track,
+                    manifest: Some(manifest),
                     base_secs: heard,
                     attempt,
                     retry_at: self.clock.now() + hold_backoff(attempt),
-                    ever_started: current.ever_started,
+                    ever_started,
                 });
+                // o despertar antes do evento (ver on_resolve_failed)
                 self.schedule_retry();
+                self.emit(Event::Held { id, attempt });
                 // o status não muda: a thread espera o prazo no run()
             }
             LoadError::Permanent(reason) => {
-                if self.register_skip(current.request.id, reason) {
+                if self.register_skip(track.id, reason) {
                     self.stop_after_skips();
                     return;
                 }
-                self.advance_track();
+                self.advance_play(false);
             }
         }
     }
 
     /// O prazo do hold chegou: recarrega a mesma faixa na posição ouvida.
+    /// O manifesto que nem tinha resolvido resolve de novo.
     fn retry_hold(&mut self) {
         let Some(hold) = self.hold.take() else {
             return;
         };
+        let Hold {
+            track,
+            manifest: held,
+            base_secs,
+            attempt,
+            retry_at: _,
+            ever_started,
+        } = hold;
+        let hold_id = track.id;
+        let manifest = match held {
+            Some(manifest) => manifest,
+            None => match self.resolver.resolve(&track) {
+                Ok(manifest) => manifest,
+                Err(FetchError::Transient) => {
+                    let attempt = attempt + 1;
+                    self.hold = Some(Hold {
+                        track,
+                        manifest: None,
+                        base_secs,
+                        attempt,
+                        retry_at: self.clock.now() + hold_backoff(attempt),
+                        ever_started,
+                    });
+                    // o despertar antes do evento (ver on_resolve_failed)
+                    self.schedule_retry();
+                    self.emit(Event::Held {
+                        id: hold_id,
+                        attempt,
+                    });
+                    return;
+                }
+                Err(FetchError::Permanent(reason)) => {
+                    if self.register_skip(track.id, reason) {
+                        self.stop_after_skips();
+                        return;
+                    }
+                    self.advance_play(false);
+                    return;
+                }
+            },
+        };
         let parked = self.status == Status::Paused;
-        let shared = spawn_load(&hold.request, hold.base_secs, &self.fetch, parked);
-        self.queue.begin(hold.index);
+        let shared = spawn_load(&manifest, base_secs, &self.fetch, parked);
         self.current = Some(Current {
-            index: hold.index,
-            request: hold.request,
+            track,
+            manifest,
             shared,
             params: None,
             origin: 0,
             base: 0,
-            base_secs: hold.base_secs,
+            base_secs,
             written: 0,
             ended: false,
-            announce_at_ready: !hold.ever_started,
-            ever_started: hold.ever_started,
-            attempts: hold.attempt,
+            announce_at_ready: !ever_started,
+            ever_started,
+            attempts: attempt,
         });
         // o status permanece: tocando segue tocando, pausado espera o Resume
     }

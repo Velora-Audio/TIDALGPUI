@@ -2,8 +2,12 @@
 //!
 //! Este crate não conhece TIDAL (o app é a ponte via traits) nem GPUI: ele
 //! transforma bytes de áudio em PCM [`audio_out`], guarda o que ainda não
-//! coube na saída e, em `player`, mantém a thread de comandos com fila,
-//! troca gapless de faixas e política de falha (segurar vs pular).
+//! coube na saída e, em `queue`, mantém o modelo da fila (contexto +
+//! ordem + fila manual + shuffle/repeat), dirigido em `player` pela
+//! thread de comandos com troca gapless de faixas e política de falha
+//! (segurar vs pular). O manifesto de cada faixa resolve SOB DEMANDA
+//! pela costura [`Resolver`] (ruling da F4) — a fila guarda só a faixa
+//! leve [`Track`].
 
 pub mod dash;
 pub mod decode;
@@ -13,4 +17,5 @@ pub mod ring;
 pub mod source;
 
 pub use player::{Command, EngineHandle, Event, start_engine};
-pub use source::{Fetch, FetchError, ManifestSpec, PlayRequest};
+pub use queue::{Advance, BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
+pub use source::{Fetch, FetchError, ManifestSpec, Resolver};

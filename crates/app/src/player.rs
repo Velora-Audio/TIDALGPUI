@@ -17,9 +17,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::{Context, Entity, Subscription, Task};
+use tidalgpui_engine::Track as EngineTrack;
 use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::{
-    Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, PlayRequest, start_engine,
+    Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Resolver, Start, start_engine,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::{AudioQuality, TrackId};
@@ -72,11 +73,18 @@ struct TrackMeta {
     actual_quality: AudioQuality,
 }
 
-/// O que uma fila resolvida leva para o motor: os pedidos que resolveram
-/// (na ordem pedida), os metadados de cada faixa e o que não pôde ser
-/// tocada, com o aviso legível de cada recusa (id + razão, sem URL).
+/// O que uma fila resolvida leva para o motor: as faixas LEVES que
+/// resolveram (na ordem pedida), os metadados de cada uma e o que não
+/// pôde ser tocada, com o aviso legível de cada recusa (id + razão, sem
+/// URL).
+///
+/// F4: os manifestos não vêm mais aqui — o motor resolve cada faixa na
+/// hora pela costura `Resolver`. A resolução antecipada que sobra
+/// (catálogo + `playbackinfo`) mantém o `actual_quality` visível e a
+/// política de pular-e-continuar; a ligação completa (só catálogo, um
+/// `playbackinfo` por faixa) é tarefa posterior da fase.
 struct Resolved {
-    queue: Vec<PlayRequest>,
+    tracks: Vec<EngineTrack>,
     meta: HashMap<u64, TrackMeta>,
     skipped: Vec<(TrackId, String)>,
 }
@@ -175,10 +183,17 @@ impl Player {
     ) -> Self {
         // A API da sessão, se já houver; o observe mantém o slot a par.
         *api.lock().expect("slot da api") = session.read(cx).api();
+        // A costura da F4: o motor resolve o manifesto de cada faixa NA
+        // HORA de tocá-la, sobre o `playback_info` da sessão.
+        let resolver: Arc<dyn Resolver> = Arc::new(TidalResolver {
+            slot: Arc::clone(&api),
+            quality,
+        });
         let (events_tx, events) = async_channel::unbounded();
         let handle = start_engine(
             factory,
             fetch,
+            resolver,
             Box::new(move |event| {
                 // O canal é sem limites: o motor nunca bloqueia.
                 let _ = events_tx.send_blocking(event);
@@ -274,11 +289,11 @@ impl Player {
         }
         match resolved {
             Ok(Resolved {
-                queue,
+                tracks,
                 meta,
                 skipped,
             }) => {
-                if queue.is_empty() {
+                if tracks.is_empty() {
                     // Tudo falhou: nada entra no motor — e, se a fila
                     // velha ainda toca, o play novo a manda parar: o
                     // pedido do usuário vence o que estava em curso.
@@ -292,12 +307,27 @@ impl Player {
                     // até a faixa que tocou anunciar o `Started`.
                     self.state = if skipped.is_empty() {
                         PlayerState::Loading {
-                            id: TrackId(queue[0].id),
+                            id: TrackId(tracks[0].id),
                         }
                     } else {
                         PlayerState::Notice(skip_notice(&skipped))
                     };
-                    self.handle.send(Command::Play { queue, index: 0 });
+                    // O contexto nomeia a lista pedida ("list:<ids>"):
+                    // a costura completa do contexto (playlist/álbum de
+                    // verdade) é tarefa posterior da fase.
+                    let context_uri = format!(
+                        "list:{}",
+                        tracks
+                            .iter()
+                            .map(|track| track.id.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    );
+                    self.handle.send(Command::Load {
+                        context_uri,
+                        tracks,
+                        start: Start::Beginning,
+                    });
                 }
             }
             Err(notice) => self.state = PlayerState::Notice(notice),
@@ -345,7 +375,8 @@ impl Player {
             }
             // O natural de cada faixa o motor resolve sozinho (o próximo
             // `Started` já atualiza o estado) e o hold é dele também.
-            Event::Finished { .. } | Event::Held { .. } => {}
+            // O retrato da fila (painel da Task 10) chega aqui.
+            Event::Finished { .. } | Event::Held { .. } | Event::QueueChanged(_) => {}
             // Parou (comando ou motor): nada tocando — e o aviso
             // pendente, que explica a parada, permanece visível.
             Event::Stopped => {
@@ -467,31 +498,28 @@ impl Player {
     }
 }
 
-/// Resolve os manifestos de cada id: o catálogo dá título, artista e
-/// duração; o `playbackinfo` dá a qualidade REAL e o stream. Política da
-/// fase (pular e continuar): o id que falhou é pulado com o aviso legível
-/// dele — o resto da fila toca.
+/// Resolve os metadados de cada id (a fila leve para o motor) e o que a
+/// UI precisa: título/artista/duração do catálogo e a qualidade REAL do
+/// `playbackinfo` — o manifesto em si o motor pede na hora de tocar,
+/// pela costura [`Resolver`]. Política da fase (pular e continuar): o id
+/// que falhou é pulado com o aviso legível dele — o resto da fila toca.
 async fn resolve(api: &TidalApi, quality: AudioQuality, ids: &[TrackId]) -> Resolved {
-    let mut queue = Vec::with_capacity(ids.len());
+    let mut tracks = Vec::with_capacity(ids.len());
     let mut meta = HashMap::with_capacity(ids.len());
     let mut skipped = Vec::new();
     for &id in ids {
         match resolve_one(api, quality, id).await {
             Ok((track, info)) => {
                 let actual_quality = info.actual_quality;
-                let manifest = match info.source {
-                    model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
-                        url,
-                        container: container_of(&info.codec),
-                    },
-                    model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
-                };
-                queue.push(PlayRequest {
+                tracks.push(EngineTrack {
                     id: id.0,
                     title: track.title.clone(),
                     artist: artist_names(&track),
                     duration_secs: track.duration_secs,
-                    manifest,
+                    // O catálogo desta fase não traz ISRC; a dedupe por
+                    // gravação (Task 2) preenche quando ele chegar.
+                    isrc: None,
+                    artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
                 });
                 meta.insert(
                     id.0,
@@ -507,7 +535,7 @@ async fn resolve(api: &TidalApi, quality: AudioQuality, ids: &[TrackId]) -> Reso
         }
     }
     Resolved {
-        queue,
+        tracks,
         meta,
         skipped,
     }
@@ -548,6 +576,48 @@ fn container_of(codec: &str) -> Container {
         Container::Flac
     } else {
         Container::Mp4
+    }
+}
+
+/// A costura `Resolver` do motor: o manifesto de uma faixa, na hora de
+/// tocá-la, sai do `playback_info` no runtime tokio da F1 — a thread do
+/// motor só bloqueia até a resposta. A URL assinada carrega token:
+/// nunca logada (o `TidalApi` garante).
+struct TidalResolver {
+    /// O slot da API corrente; o login/logout o troca.
+    slot: Arc<Mutex<Option<Arc<TidalApi>>>>,
+    /// A qualidade pedida (das configurações).
+    quality: AudioQuality,
+}
+
+impl Resolver for TidalResolver {
+    fn resolve(&self, track: &EngineTrack) -> Result<ManifestSpec, FetchError> {
+        // Clone curto dentro do lock; a resolução corre fora dele.
+        let Some(api) = self.slot.lock().expect("slot da api").clone() else {
+            return Err(FetchError::Permanent(
+                "sem sessão do TIDAL; faça login".into(),
+            ));
+        };
+        let manifest = crate::runtime::runtime().block_on(async {
+            let info = api.playback_info(TrackId(track.id), self.quality).await?;
+            Ok(match info.source {
+                model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
+                    url,
+                    container: container_of(&info.codec),
+                },
+                model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
+            })
+        });
+        manifest.map_err(|error: ApiError| match error {
+            // 5xx e 429 são transitórios: o motor segura a faixa e
+            // retenta com backoff (a mesma política do fetch de bytes).
+            ApiError::Status { status, .. } if status == 429 || (500..600).contains(&status) => {
+                FetchError::Transient
+            }
+            ApiError::RateLimited | ApiError::Network(_) => FetchError::Transient,
+            // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
+            error => FetchError::Permanent(error.to_string()),
+        })
     }
 }
 

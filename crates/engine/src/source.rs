@@ -1,8 +1,9 @@
 //! Fontes de faixas: manifestos, busca de bytes e o carregador do anel.
 //!
 //! Este módulo é a costura entre o app e o motor: o app fornece o
-//! [`Fetch`] (bytes por URL, nunca logadas com query) e monta o
-//! [`PlayRequest`] com o manifesto da faixa. O motor abre a fonte
+//! [`Fetch`] (bytes por URL, nunca logadas com query) e resolve o
+//! manifesto da faixa sob demanda pela costura [`Resolver`] (a fila
+//! guarda só a faixa leve — ruling da F4). O motor abre a fonte
 //! (arquivo HTTP único ou DASH), decodifica e alimenta o anel de PCM
 //! [`crate::ring`] em uma thread dedicada — o [`LoadShared`] é o estado
 //! partilhado entre essa thread e a thread de comandos.
@@ -20,6 +21,7 @@ use audio_out::StreamParams;
 
 use crate::dash::{DashError, DashManifest, DashReader, fragment_start_secs, track_timescale};
 use crate::decode::{Container, DecodeError, decode};
+use crate::queue::Track;
 use crate::ring::PcmRing;
 
 /// Espera entre tentativas de empurrar num anel cheio (a faixa está tocando).
@@ -60,33 +62,17 @@ impl fmt::Debug for ManifestSpec {
     }
 }
 
-/// Pedido de reprodução de uma faixa.
-#[derive(Clone)]
-pub struct PlayRequest {
-    /// Id da faixa (o app decide o que é).
-    pub id: u64,
-    /// Título (só para o app; o motor não usa).
-    pub title: String,
-    /// Artista (só para o app; o motor não usa).
-    pub artist: String,
-    /// Duração declarada em segundos — base do agendamento da pré-carga.
-    pub duration_secs: u32,
-    /// Manifesto da faixa.
-    pub manifest: ManifestSpec,
-}
-
-impl fmt::Debug for PlayRequest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // O manifesto imprime pelo Debug dele — sem URLs (veja acima).
-        formatter
-            .debug_struct("PlayRequest")
-            .field("id", &self.id)
-            .field("title", &self.title)
-            .field("artist", &self.artist)
-            .field("duration_secs", &self.duration_secs)
-            .field("manifest", &self.manifest)
-            .finish()
-    }
+/// Resolve o manifesto de uma faixa na hora de tocá-la: a costura do app
+/// sobre o `playback_info` (runtime, geração na entidade). Chamado ao
+/// INICIAR cada faixa — nunca para a fila inteira de uma vez (ruling da
+/// F4: fim do resolve-tudo-antes).
+///
+/// Falha com a mesma classe de [`Fetch`]: transitória segura a faixa
+/// (hold com backoff resolve de novo); definitiva pula para a próxima.
+/// Erros nunca carregam a URL do stream (token na query).
+pub trait Resolver: Send + Sync {
+    /// O manifesto da faixa.
+    fn resolve(&self, track: &Track) -> Result<ManifestSpec, FetchError>;
 }
 
 /// Busca de bytes por URL. O app implementa sobre o pipeline autenticado;
@@ -273,27 +259,32 @@ fn fail_load(shared: &LoadShared, error: LoadError) {
 /// `parked` inicia o carregador estacionado (cargas que nascem durante a
 /// pausa só rodam no `Resume`).
 pub(crate) fn spawn_load(
-    request: &PlayRequest,
+    manifest: &ManifestSpec,
     start_secs: f64,
     fetch: &Arc<dyn Fetch>,
     parked: bool,
 ) -> Arc<LoadShared> {
     let shared = Arc::new(LoadShared::new(parked));
     let thread_shared = Arc::clone(&shared);
-    let thread_request = request.clone();
+    let thread_manifest = manifest.clone();
     let thread_fetch = Arc::clone(fetch);
     thread::Builder::new()
         .name("tidalgpui-engine-load".to_string())
         .spawn(move || {
-            run_load(thread_request, start_secs, thread_fetch, thread_shared);
+            run_load(thread_manifest, start_secs, thread_fetch, thread_shared);
         })
         .expect("thread do carregador");
     shared
 }
 
 /// Corpo da thread carregadora: abre a fonte, decodifica e alimenta o anel.
-fn run_load(request: PlayRequest, start_secs: f64, fetch: Arc<dyn Fetch>, shared: Arc<LoadShared>) {
-    if let Err(error) = feed(&request, start_secs, &fetch, &shared) {
+fn run_load(
+    manifest: ManifestSpec,
+    start_secs: f64,
+    fetch: Arc<dyn Fetch>,
+    shared: Arc<LoadShared>,
+) {
+    if let Err(error) = feed(&manifest, start_secs, &fetch, &shared) {
         fail_load(&shared, error);
     }
 }
@@ -413,7 +404,7 @@ fn decode_or_fetch_error(error: DecodeError, slot: &Arc<Mutex<Option<FetchError>
 
 /// Abre, decodifica e alimenta o anel até o fim da faixa.
 fn feed(
-    request: &PlayRequest,
+    manifest: &ManifestSpec,
     start_secs: f64,
     fetch: &Arc<dyn Fetch>,
     shared: &Arc<LoadShared>,
@@ -421,7 +412,7 @@ fn feed(
     // falhas de busca no meio do DASH aparecem como erro de leitura do
     // leitor de segmentos; o slot guarda a classe para o carregador
     let slot: Arc<Mutex<Option<FetchError>>> = Arc::new(Mutex::new(None));
-    let opened = open_source(&request.manifest, start_secs, fetch, shared, &slot)?;
+    let opened = open_source(manifest, start_secs, fetch, shared, &slot)?;
     let mut stream = match decode(opened.reader, opened.container) {
         Ok(stream) => stream,
         Err(error) => return Err(decode_or_fetch_error(error, &slot)),
