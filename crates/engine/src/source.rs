@@ -1,0 +1,415 @@
+//! Fontes de faixas: manifestos, busca de bytes e o carregador do anel.
+//!
+//! Este módulo é a costura entre o app e o motor: o app fornece o
+//! [`Fetch`] (bytes por URL, nunca logadas com query) e monta o
+//! [`PlayRequest`] com o manifesto da faixa. O motor abre a fonte
+//! (arquivo HTTP único ou DASH), decodifica e alimenta o anel de PCM
+//! [`crate::ring`] em uma thread dedicada — o [`LoadShared`] é o estado
+//! partilhado entre essa thread e a thread de comandos.
+//!
+//! Erros nunca carregam URLs nem bytes de áudio: só a razão curta.
+
+use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use audio_out::StreamParams;
+
+use crate::decode::{Container, DecodeError, decode};
+use crate::ring::PcmRing;
+
+/// Espera entre tentativas de empurrar num anel cheio (a faixa está tocando).
+const FULL_WAIT: Duration = Duration::from_millis(5);
+/// Vigia dos estacionamentos: acorda sozinho se uma notificação escapar.
+const PARK_WATCHDOG: Duration = Duration::from_millis(250);
+
+/// Manifesto de uma faixa: arquivo HTTP único ou DASH (o XML do MPD em si —
+/// não uma URL; o app já o buscou).
+#[derive(Debug, Clone)]
+pub enum ManifestSpec {
+    /// Arquivo único por URL no container dado.
+    HttpFile {
+        /// URL assinada do arquivo (nunca logada com query).
+        url: String,
+        /// Container dos bytes.
+        container: Container,
+    },
+    /// DASH: o XML do MPD com a lista de segmentos.
+    Dash {
+        /// Conteúdo do MPD.
+        mpd: String,
+    },
+}
+
+/// Pedido de reprodução de uma faixa.
+#[derive(Debug, Clone)]
+pub struct PlayRequest {
+    /// Id da faixa (o app decide o que é).
+    pub id: u64,
+    /// Título (só para o app; o motor não usa).
+    pub title: String,
+    /// Artista (só para o app; o motor não usa).
+    pub artist: String,
+    /// Duração declarada em segundos — base do agendamento da pré-carga.
+    pub duration_secs: u32,
+    /// Manifesto da faixa.
+    pub manifest: ManifestSpec,
+}
+
+/// Busca de bytes por URL. O app implementa sobre o pipeline autenticado;
+/// URLs carregam token de query e nunca são logadas.
+///
+/// Classificação: rede indisponível, 5xx e 429 são [`FetchError::Transient`]
+/// (o motor segura a faixa e retenta); 4xx e DRM são
+/// [`FetchError::Permanent`] (o motor pula a faixa).
+pub trait Fetch: Send + Sync {
+    /// Baixa todos os bytes da URL.
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError>;
+}
+
+/// Erro de busca. `Display` nunca mostra a URL — só a razão.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FetchError {
+    /// Rede caiu, 5xx, 429: tenta de novo com backoff.
+    #[error("falha de rede")]
+    Transient,
+    /// Recusa definitiva (4xx, DRM, manifesto protegido): a razão, sem URL.
+    #[error("{0}")]
+    Permanent(String),
+}
+
+/// Falha de uma carga de faixa, já classificada para a política do motor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LoadError {
+    /// Transitória: segurar a mesma faixa e retentar.
+    Transient(String),
+    /// Definitiva: pular para a próxima.
+    Permanent(String),
+}
+
+impl LoadError {
+    /// A razão curta, sem URL e sem bytes.
+    pub(crate) fn reason(&self) -> &str {
+        match self {
+            LoadError::Transient(reason) | LoadError::Permanent(reason) => reason,
+        }
+    }
+}
+
+/// Fase de uma carga: o carregador avança `Opening → Streaming → Ended`,
+/// ou `Failed` de qualquer ponto.
+#[derive(Debug, Clone)]
+pub(crate) enum LoadPhase {
+    /// Decodificando antes do primeiro PCM (params ainda desconhecidos).
+    Opening,
+    /// Alimentando o anel; os params são definitivos.
+    Streaming(StreamParams),
+    /// Todo o PCM foi entregue ao anel.
+    Ended,
+    /// A carga morreu; a razão já classificada.
+    Failed(LoadError),
+}
+
+/// Estado fechado por um `Mutex`: fase da carga e o anel de PCM.
+struct LoadInner {
+    phase: LoadPhase,
+    ring: Option<PcmRing>,
+}
+
+/// Portão da thread de comandos para o carregador.
+struct GateState {
+    parked: bool,
+    cancelled: bool,
+}
+
+/// Estado partilhado entre a thread de comandos e o carregador de uma
+/// faixa: o anel de PCM (3 s), a fase da carga e o portão (estaciona e
+/// cancela).
+pub(crate) struct LoadShared {
+    gate: Mutex<GateState>,
+    gate_cond: Condvar,
+    inner: Mutex<LoadInner>,
+    /// Consulta rápida de cancelamento (o leitor DASH checa entre segmentos).
+    cancelled: AtomicBool,
+}
+
+impl LoadShared {
+    fn new(parked: bool) -> Self {
+        Self {
+            gate: Mutex::new(GateState {
+                parked,
+                cancelled: false,
+            }),
+            gate_cond: Condvar::new(),
+            inner: Mutex::new(LoadInner {
+                phase: LoadPhase::Opening,
+                ring: None,
+            }),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    /// Fase atual da carga (clonada — barata).
+    pub(crate) fn phase(&self) -> LoadPhase {
+        self.inner.lock().expect("anel envenenado").phase.clone()
+    }
+
+    /// Copia até `out.len()` bytes do começo do anel; devolve os bytes tirados.
+    pub(crate) fn pop_into(&self, out: &mut [u8]) -> usize {
+        let mut inner = self.inner.lock().expect("anel envenenado");
+        match &mut inner.ring {
+            Some(ring) => ring.fill(out),
+            None => 0,
+        }
+    }
+
+    /// Estaciona o carregador: pausa sem CPU.
+    pub(crate) fn park(&self) {
+        let mut gate = self.gate.lock().expect("portão envenenado");
+        gate.parked = true;
+        drop(gate);
+        self.gate_cond.notify_all();
+    }
+
+    /// Retoma o carregador estacionado.
+    pub(crate) fn unpark(&self) {
+        let mut gate = self.gate.lock().expect("portão envenenado");
+        gate.parked = false;
+        drop(gate);
+        self.gate_cond.notify_all();
+    }
+
+    /// Cancela a carga: o carregador para na próxima checagem.
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let mut gate = self.gate.lock().expect("portão envenenado");
+        gate.cancelled = true;
+        drop(gate);
+        self.gate_cond.notify_all();
+    }
+
+    /// A carga foi cancelada?
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Parâmetros do PCM (assim que o primeiro bloco chega).
+    pub(crate) fn params(&self) -> Option<StreamParams> {
+        self.inner
+            .lock()
+            .expect("anel envenenado")
+            .ring
+            .as_ref()
+            .map(|ring| ring.params())
+    }
+}
+
+/// Cria o anel com os params e anuncia a fase `Streaming`.
+fn become_streaming(shared: &LoadShared, params: StreamParams) {
+    let mut inner = shared.inner.lock().expect("anel envenenado");
+    inner.ring = Some(PcmRing::new(params));
+    inner.phase = LoadPhase::Streaming(params);
+}
+
+/// Fase final: todo o PCM entregue.
+fn finish_streaming(shared: &LoadShared) {
+    let mut inner = shared.inner.lock().expect("anel envenenado");
+    inner.phase = LoadPhase::Ended;
+}
+
+/// A carga morreu (cargas abandonadas não relatam).
+fn fail_load(shared: &LoadShared, error: LoadError) {
+    if shared.is_cancelled() {
+        return;
+    }
+    let mut inner = shared.inner.lock().expect("anel envenenado");
+    inner.phase = LoadPhase::Failed(error);
+}
+
+/// Dispara a thread carregadora de uma faixa e devolve o estado partilhado.
+///
+/// `parked` inicia o carregador estacionado (cargas que nascem durante a
+/// pausa só rodam no `Resume`).
+pub(crate) fn spawn_load(
+    request: &PlayRequest,
+    start_secs: f64,
+    fetch: &Arc<dyn Fetch>,
+    parked: bool,
+) -> Arc<LoadShared> {
+    let shared = Arc::new(LoadShared::new(parked));
+    let thread_shared = Arc::clone(&shared);
+    let thread_request = request.clone();
+    let thread_fetch = Arc::clone(fetch);
+    thread::Builder::new()
+        .name("tidalgpui-engine-load".to_string())
+        .spawn(move || {
+            run_load(thread_request, start_secs, thread_fetch, thread_shared);
+        })
+        .expect("thread do carregador");
+    shared
+}
+
+/// Corpo da thread carregadora: abre a fonte, decodifica e alimenta o anel.
+fn run_load(request: PlayRequest, start_secs: f64, fetch: Arc<dyn Fetch>, shared: Arc<LoadShared>) {
+    if let Err(error) = feed(&request, start_secs, &fetch, &shared) {
+        fail_load(&shared, error);
+    }
+}
+
+/// O que a abertura da fonte produziu.
+struct Opened {
+    reader: Box<dyn std::io::Read + Send>,
+    container: Container,
+    /// Segundos a descartar na decodificação (seek; no DASH já desconta o
+    /// começo do segmento escolhido).
+    discard_secs: f64,
+}
+
+/// Abre a fonte do manifesto: busca os bytes e prepara o leitor.
+fn open_source(
+    manifest: &ManifestSpec,
+    start_secs: f64,
+    fetch: &Arc<dyn Fetch>,
+    _shared: &LoadShared,
+) -> Result<Opened, LoadError> {
+    match manifest {
+        ManifestSpec::HttpFile { url, container } => {
+            let bytes = fetch.get_bytes(url).map_err(fetch_error)?;
+            Ok(Opened {
+                reader: Box::new(Cursor::new(bytes)),
+                container: *container,
+                discard_secs: start_secs,
+            })
+        }
+        ManifestSpec::Dash { .. } => Err(LoadError::Permanent(
+            "manifesto DASH ainda não suportado".to_string(),
+        )),
+    }
+}
+
+/// [`FetchError`] → [`LoadError`], mantendo a classe.
+fn fetch_error(error: FetchError) -> LoadError {
+    match error {
+        FetchError::Transient => LoadError::Transient("falha de rede".to_string()),
+        FetchError::Permanent(reason) => LoadError::Permanent(reason),
+    }
+}
+
+/// [`DecodeError`] → [`LoadError`].
+///
+/// Com o `Fetch` de corpo inteiro, decodificação que falha é falha de
+/// conteúdo (os bytes vieram completos): recusa definitiva, como o
+/// TidalFast pula a faixa que não decodifica. Falha de rede no meio do DASH
+/// aparece como erro do leitor de segmentos, não como erro de decodificação.
+fn decode_error(error: DecodeError) -> LoadError {
+    LoadError::Permanent(format!("decodificação: {error}"))
+}
+
+/// Abre, decodifica e alimenta o anel até o fim da faixa.
+fn feed(
+    request: &PlayRequest,
+    start_secs: f64,
+    fetch: &Arc<dyn Fetch>,
+    shared: &Arc<LoadShared>,
+) -> Result<(), LoadError> {
+    let opened = open_source(&request.manifest, start_secs, fetch, shared)?;
+    let mut stream = decode(opened.reader, opened.container).map_err(decode_error)?;
+    let params = stream.params();
+    become_streaming(shared, params);
+    let frame_size = params.frame_size();
+
+    // Seek: descarta na decodificação até a amostra-alvo (o HttpFile reabre
+    // do começo e descarta; o DASH começa no segmento certo e desconta o
+    // começo dele).
+    let mut discard_frames =
+        (opened.discard_secs.max(0.0) * f64::from(params.sample_rate)).round() as u64;
+    while discard_frames > 0 {
+        if shared.is_cancelled() {
+            return Ok(());
+        }
+        let Some(chunk) = stream.next_pcm().map_err(decode_error)? else {
+            break; // a faixa acabou antes do alvo: toca o que há
+        };
+        let frames = (chunk.bytes.len() / frame_size) as u64;
+        if frames > discard_frames {
+            let drop = discard_frames as usize * frame_size;
+            push_chunk(shared, &chunk.bytes[drop..], frame_size)?;
+            discard_frames = 0;
+        } else {
+            discard_frames -= frames;
+        }
+    }
+
+    loop {
+        if shared.is_cancelled() {
+            return Ok(());
+        }
+        match stream.next_pcm().map_err(decode_error)? {
+            Some(chunk) => {
+                push_chunk(shared, &chunk.bytes, frame_size)?;
+            }
+            None => break,
+        }
+    }
+    finish_streaming(shared);
+    Ok(())
+}
+
+/// Empurra um bloco no anel com contrapressão: anel cheio espera; carga
+/// estacionada espera sem CPU; cancelada sai.
+fn push_chunk(shared: &Arc<LoadShared>, chunk: &[u8], frame_size: usize) -> Result<(), LoadError> {
+    let frames = chunk.len() / frame_size;
+    loop {
+        {
+            let gate = shared.gate.lock().expect("portão envenenado");
+            if gate.cancelled {
+                return Err(LoadError::Transient("carga cancelada".to_string()));
+            }
+            if gate.parked {
+                let (_gate, _waited) = shared
+                    .gate_cond
+                    .wait_timeout(gate, PARK_WATCHDOG)
+                    .expect("portão envenenado");
+                continue;
+            }
+        }
+        {
+            let mut inner = shared.inner.lock().expect("anel envenenado");
+            if let Some(ring) = &mut inner.ring
+                && ring.capacity_frames() - ring.buffered_frames() >= frames
+            {
+                // cabe por inteiro: o push não pode recusar
+                let pushed = ring.push(chunk);
+                debug_assert!(pushed.is_ok(), "o anel recusou um bloco que cabia");
+                return Ok(());
+            }
+        }
+        // anel cheio e tocando: espera a thread de comandos esvaziar
+        thread::sleep(FULL_WAIT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_error_display_never_shows_the_url() {
+        let transient = FetchError::Transient.to_string();
+        assert_eq!(transient, "falha de rede");
+        let permanent = FetchError::Permanent("HTTP 404".to_string()).to_string();
+        assert_eq!(permanent, "HTTP 404");
+        for text in [transient, permanent] {
+            assert!(!text.contains("http"), "URL vazou: {text}");
+            assert!(!text.contains('?'), "query vazou: {text}");
+        }
+    }
+
+    #[test]
+    fn load_error_reason_is_bare() {
+        assert_eq!(LoadError::Transient("x".into()).reason(), "x");
+        assert_eq!(LoadError::Permanent("DRM".into()).reason(), "DRM");
+    }
+}

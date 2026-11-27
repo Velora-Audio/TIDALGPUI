@@ -10,5 +10,9 @@ symphonia = { workspace = true }
 rusty_aac = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# expõe o `FakeOutput` do `audio-out` para os testes do motor
+audio-out = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
