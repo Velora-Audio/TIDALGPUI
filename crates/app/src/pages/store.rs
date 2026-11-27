@@ -453,9 +453,7 @@ impl Pages {
                     let stale: Vec<Route> = self
                         .pages
                         .keys()
-                        .filter(|other| {
-                            matches!(other, Route::Search { .. }) && *other != &route
-                        })
+                        .filter(|other| matches!(other, Route::Search { .. }) && *other != &route)
                         .cloned()
                         .collect();
                     for evicted in stale {
@@ -593,18 +591,17 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
             // O herói e as top tracks são o núcleo; as seções são esforço
             // melhor: o que falhar soma a seção vazia (como o cabeçalho
             // do mix), e a página segue viva.
-            let (artist, top, followers, bio, albums, singles, compilations, similar, videos) =
-                tokio::join!(
-                    api.artist(*id),
-                    api.artist_top_tracks(*id, 0, WINDOW),
-                    api.artist_followers(*id),
-                    api.artist_bio(*id),
-                    api.artist_albums(*id, model::ReleaseFilter::Albums, 0, ARTIST_ITEMS),
-                    api.artist_albums(*id, model::ReleaseFilter::EpSingles, 0, ARTIST_ITEMS),
-                    api.artist_albums(*id, model::ReleaseFilter::Compilations, 0, ARTIST_ITEMS),
-                    api.similar_artists(*id),
-                    api.artist_videos(*id, 0, ARTIST_ITEMS),
-                );
+            let (artist, top, followers, bio, albums, singles, compilations, similar, videos) = tokio::join!(
+                api.artist(*id),
+                api.artist_top_tracks(*id, 0, WINDOW),
+                api.artist_followers(*id),
+                api.artist_bio(*id),
+                api.artist_albums(*id, model::ReleaseFilter::Albums, 0, ARTIST_ITEMS),
+                api.artist_albums(*id, model::ReleaseFilter::EpSingles, 0, ARTIST_ITEMS),
+                api.artist_albums(*id, model::ReleaseFilter::Compilations, 0, ARTIST_ITEMS),
+                api.similar_artists(*id),
+                api.artist_videos(*id, 0, ARTIST_ITEMS),
+            );
             Ok(PageData::Artist(ArtistData {
                 artist: artist?,
                 top_tracks: windowed(top?),

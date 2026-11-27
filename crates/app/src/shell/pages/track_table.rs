@@ -71,11 +71,15 @@ pub enum TableLayout {
 }
 
 /// De onde vêm as faixas da tabela.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TableSource {
     /// A lista da rota corrente no roteador (álbum/playlist/mix): janelada
     /// no [`Pages`], com scroll fundo.
     CurrentRoute,
+    /// A lista de uma rota fixa (as curtidas da conta: a tabela de
+    /// "Liked Songs" e a seção de faixas da Coleção): janelada no
+    /// [`Pages`] como a corrente, sem seguir a navegação.
+    Route(Route),
     /// Uma lista própria, entregue por [`TrackTable::set_owned`] (seções da
     /// Home, recomendações da playlist, resultados da busca): sem janelas.
     Owned,
@@ -151,10 +155,11 @@ impl TrackTable {
         cx.notify();
     }
 
-    /// A rota cuja lista a tabela mostra (fonte [`TableSource::CurrentRoute`]).
+    /// A rota cuja lista a tabela mostra (fontes de rota).
     fn route(&self, cx: &App) -> Option<Route> {
-        match self.source {
+        match &self.source {
             TableSource::CurrentRoute => Some(self.router.read(cx).current().clone()),
+            TableSource::Route(route) => Some(route.clone()),
             TableSource::Owned => None,
         }
     }
@@ -190,7 +195,7 @@ impl TrackTable {
     /// O total de linhas da tabela (o teto de linhas, quando há).
     fn total(&self, cx: &App) -> usize {
         let total = match self.source {
-            TableSource::CurrentRoute => self
+            TableSource::CurrentRoute | TableSource::Route(_) => self
                 .with_list(cx, |list| list.total() as usize)
                 .unwrap_or(0),
             TableSource::Owned => self.owned.as_ref().map_or(0, Vec::len),
@@ -203,7 +208,7 @@ impl TrackTable {
     /// A faixa no índice, ou `None` (janela ainda desconhecida).
     fn track_at(&self, index: usize, cx: &App) -> Option<model::Track> {
         match self.source {
-            TableSource::CurrentRoute => self
+            TableSource::CurrentRoute | TableSource::Route(_) => self
                 .with_list(cx, |list| list.item_at(index).cloned())
                 .flatten(),
             TableSource::Owned => self.owned.as_ref()?.get(index).cloned(),
@@ -214,7 +219,7 @@ impl TrackTable {
     /// carregado (a primeira janela desconhecida para a fila).
     fn loaded_ids_from(&self, index: usize, cx: &App) -> Vec<model::TrackId> {
         match self.source {
-            TableSource::CurrentRoute => self
+            TableSource::CurrentRoute | TableSource::Route(_) => self
                 .with_list(cx, |list| {
                     let mut ids = Vec::new();
                     let mut current = index;

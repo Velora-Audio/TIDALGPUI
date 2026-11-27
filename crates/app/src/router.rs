@@ -142,8 +142,9 @@ impl Router {
 }
 
 /// Abre um deep link do TIDAL em uma rota: `tidal://album/123`,
-/// `tidal://playlist/<uuid>`, `tidal:album:123`, `tidal://mix/<uuid>` e
-/// os endereços da web `https://tidal.com/browse/album/123` (também
+/// `tidal://playlist/<uuid>`, `tidal:album:123`, `tidal://mix/<uuid>`, a
+/// busca `tidal://search/<q>` (consulta em `%XX`, decodificada) e os
+/// endereços da web `https://tidal.com/browse/album/123` (também
 /// `listen.tidal.com`, com ou sem o degrau `browse`, com query ou
 /// fragmento). Links de FAIXA não viram rota: sem tela de faixa, e achar
 /// o álbum dela exigiria rede — exceto `…/album/ID/track/ID`, que nomeia
@@ -151,6 +152,12 @@ impl Router {
 pub fn parse_tidal_uri(input: &str) -> Option<Route> {
     let input = input.trim();
     let mut segments: Vec<&str> = if let Some(rest) = input.strip_prefix("tidal://") {
+        // A busca: a consulta é o resto do caminho, decodificado (o
+        // deep link do app; na web a consulta viaja na query string,
+        // que o `path_segments` descarta).
+        if let Some(route) = search_route(rest) {
+            return Some(route);
+        }
         let mut segments = path_segments(rest);
         // Um host da web logo depois do esquema (`tidal://tidal.com/…`).
         if segments.first().is_some_and(|host| is_web_host(host)) {
@@ -158,6 +165,9 @@ pub fn parse_tidal_uri(input: &str) -> Option<Route> {
         }
         segments
     } else if let Some(rest) = input.strip_prefix("tidal:") {
+        if let Some(route) = search_route(rest) {
+            return Some(route);
+        }
         // A forma canônica: tidal:kind:id.
         rest.split(':').filter(|part| !part.is_empty()).collect()
     } else {
@@ -206,6 +216,48 @@ fn is_web_host(host: &str) -> bool {
         host.to_ascii_lowercase().as_str(),
         "tidal.com" | "www.tidal.com" | "listen.tidal.com" | "desktop.tidal.com"
     )
+}
+
+/// A rota de busca de um deep link: `search/<consulta>` no esquema do
+/// app (`tidal://search/…`) e na forma canônica (`tidal:search:…`), com a
+/// consulta em `%XX` **decodificada** — a mesma decodificação à mão dos
+/// cursores do crate `tidal` (T3), sem dependência nova. O `+` fica
+/// (consulta não é form-urlencoded); consulta em branco não é rota.
+fn search_route(rest: &str) -> Option<Route> {
+    let query = rest
+        .strip_prefix("search/")
+        .or_else(|| rest.strip_prefix("search:"))?;
+    let query = query.trim();
+    (!query.is_empty()).then(|| Route::Search {
+        query: percent_decode(query),
+    })
+}
+
+/// `%XX` decodificado; o `+` fica (a consulta não é form-urlencoded) e
+/// o que não decodifica segue como veio.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && at + 3 <= bytes.len()
+            && bytes[at + 1..at + 3].iter().all(u8::is_ascii_hexdigit)
+        {
+            out.push(
+                u8::from_str_radix(
+                    std::str::from_utf8(&bytes[at + 1..at + 3]).unwrap_or(""),
+                    16,
+                )
+                .unwrap_or(b'%'),
+            );
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Os segmentos do caminho de um endereço, sem a query (`?`) nem o

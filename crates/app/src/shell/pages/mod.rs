@@ -7,6 +7,10 @@
 pub mod album;
 pub mod artist;
 pub mod cards;
+pub mod collection;
 pub mod home;
+pub mod mix;
 pub mod playlist;
+pub mod search;
+pub mod shelf;
 pub mod track_table;

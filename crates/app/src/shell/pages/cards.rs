@@ -25,7 +25,8 @@ use gpui_kit::{
 use tidalgpui_model as model;
 
 use crate::player::Player;
-use crate::router::{self, Route, Router};use crate::shell::with_text_style;
+use crate::router::{self, Route, Router};
+use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
@@ -144,11 +145,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
         model::ShelfItem::Playlist(playlist) => Some(playlist_card(playlist)),
         model::ShelfItem::Mix(mix) => Some(mix_card(mix)),
         model::ShelfItem::Video(video) => Some(video_card(video)),
-        model::ShelfItem::Promo {
-            title,
-            image,
-            path,
-        } => Some(CardView {
+        model::ShelfItem::Promo { title, image, path } => Some(CardView {
             // Promo só serve 550x400 (único tamanho válido).
             cover: image.as_ref().map(|image| image.url(550, 400)),
             round: false,
@@ -157,11 +154,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             route: path.as_deref().and_then(promo_route),
             play: None,
         }),
-        model::ShelfItem::Shortcut {
-            title,
-            image,
-            path,
-        } => Some(CardView {
+        model::ShelfItem::Shortcut { title, image, path } => Some(CardView {
             cover: image.as_ref().map(cover_url),
             round: path.starts_with("tidal:artist:"),
             title: title.clone(),
@@ -398,8 +391,15 @@ pub(crate) fn shelf_section(
         .iter()
         .enumerate()
         .filter_map(|(card_index, card)| {
-            describe(&card.item)
-                .map(|info| card_element(&format!("card-{slug}-{card_index}"), &info, router, player, tidal))
+            describe(&card.item).map(|info| {
+                card_element(
+                    &format!("card-{slug}-{card_index}"),
+                    &info,
+                    router,
+                    player,
+                    tidal,
+                )
+            })
         })
         .collect();
     let row = h_flex()
@@ -433,9 +433,7 @@ pub(crate) fn card_row(
         .w_full()
         .gap(px(CARD_GAP))
         .overflow_x_scrollbar()
-        .children(
-            cards_row_elements(id, cards, router, player, tidal),
-        )
+        .children(cards_row_elements(id, cards, router, player, tidal))
         .into_any_element()
 }
 

@@ -782,7 +782,10 @@ async fn artist_page_sections_render(cx: &mut TestAppContext) {
             assert_eq!(data.artist.name, "Daft Punk");
             assert_eq!(data.followers, Some(1_951_000), "os seguidores do herói");
             let bio = data.bio.as_deref().expect("a bio chegou");
-            assert!(bio.contains("Thomas Bangalter"), "o rótulo do link veio: {bio}");
+            assert!(
+                bio.contains("Thomas Bangalter"),
+                "o rótulo do link veio: {bio}"
+            );
             assert!(!bio.contains("wimpLink"), "sem marcação crua: {bio}");
             assert!(data.top_tracks.item_at(0).is_some());
             // A discografia: os três grupos preenchidos.

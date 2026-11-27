@@ -224,6 +224,48 @@ fn deep_link_rejects_unknown_and_malformed() {
     assert_eq!(parse_tidal_uri(""), None);
 }
 
+/// `deep_link_search_decodes_percent` (carry-forward do T7, feito no
+/// T12): o deep link da busca (`tidal://search/<q>` e a forma canônica
+/// `tidal:search:<q>`) abre a rota de busca com a consulta
+/// **decodificada** de `%XX` — a mesma decodificação à mão dos cursores
+/// do crate `tidal`, sem dependência nova.
+#[test]
+fn deep_link_search_decodes_percent() {
+    assert_eq!(
+        parse_tidal_uri("tidal://search/daft%20punk"),
+        Some(Route::Search {
+            query: "daft punk".into()
+        }),
+        "o %20 virou espaço"
+    );
+    assert_eq!(
+        parse_tidal_uri("tidal:search:daft%20punk"),
+        Some(Route::Search {
+            query: "daft punk".into()
+        }),
+        "a forma canônica também"
+    );
+    // O que decodifica para caracteres de pontuação segue na consulta.
+    assert_eq!(
+        parse_tidal_uri("tidal://search/AC%2FDC%20%3A%20back"),
+        Some(Route::Search {
+            query: "AC/DC : back".into()
+        }),
+        "%2F e %3A decodificados"
+    );
+    // O que não é %XX válido segue como veio.
+    assert_eq!(
+        parse_tidal_uri("tidal://search/50%off"),
+        Some(Route::Search {
+            query: "50%off".into()
+        }),
+        "%of não é escape hexa: fica como veio"
+    );
+    // Consulta em branco não é rota de busca.
+    assert_eq!(parse_tidal_uri("tidal://search/"), None);
+    assert_eq!(parse_tidal_uri("tidal://search"), None);
+}
+
 /// O wiring da shell: `init` liga Alt+←/→ (sem contexto de teclado — vale
 /// em qualquer foco) e os handlers globais apontam ao roteador. O teste
 /// despacha as ações como a janela faria (sem janela ativa, os handlers

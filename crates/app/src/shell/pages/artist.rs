@@ -211,9 +211,7 @@ impl ArtistView {
                     .primary()
                     .label("Play")
                     .icon(icon("play-filled", 14.0))
-                    .on_click(move |_, _, cx| {
-                        top10.update(cx, |table, cx| table.play_from(0, cx))
-                    }),
+                    .on_click(move |_, _, cx| top10.update(cx, |table, cx| table.play_from(0, cx))),
             );
         let mut column = v_flex()
             .w_full()
@@ -248,9 +246,7 @@ impl ArtistView {
                             .ghost()
                             .label("Show all")
                             .on_click(move |_, _, cx| {
-                                router.update(cx, |router, cx| {
-                                    router.open(show_all.clone(), cx)
-                                })
+                                router.update(cx, |router, cx| router.open(show_all.clone(), cx))
                             }),
                     ),
             )
@@ -259,7 +255,12 @@ impl ArtistView {
         // A discografia: os TRÊS chips do v1 (ruling da revisão do T3) e
         // a grade do grupo ativo — trocar de chip é client-side.
         let groups = [
-            (model::ReleaseFilter::Albums, "Albums", "albums", &data.discography.albums),
+            (
+                model::ReleaseFilter::Albums,
+                "Albums",
+                "albums",
+                &data.discography.albums,
+            ),
             (
                 model::ReleaseFilter::EpSingles,
                 "Singles & EPs",

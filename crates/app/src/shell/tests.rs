@@ -420,3 +420,183 @@ async fn suggestions_dropdown_debounces_and_navigates(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// `every_route_renders_a_view` (T12): o despacho da shell resolve TODA
+/// variante de [`Route`] numa tela — nenhuma rota deixa a área de
+/// conteúdo em branco. Cada rota é aberta no roteador e a sua página
+/// renderiza na janela (o id da raiz de cada tela aparece).
+#[gpui_kit::test]
+async fn every_route_renders_a_view(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    // A conta.
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A Home: um feed v2 vazio (a página renderiza o estado vazio).
+    server.on(
+        "GET",
+        "/v2/home/feed/static",
+        ScriptedResponse::json(200, r#"{"page":{"cursor":null},"items":[]}"#),
+    );
+    // O álbum 1 com duas faixas.
+    server.on(
+        "GET",
+        "/v1/albums/1",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":1,"title":"Album Um","artists":[{"id":8847,"name":"Daft Punk"}],"numberOfTracks":2,"duration":500}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/1/tracks",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":41,"title":"Faixa Um","duration":200},{"id":42,"title":"Faixa Dois","duration":220}]}"#,
+        ),
+    );
+    // A playlist com dois itens.
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{PLAYLIST_UUID}"),
+        ScriptedResponse::json(
+            200,
+            &r#"{"uuid":"PLAYLIST","title":"Minha Lista","numberOfTracks":2,"duration":440,"creator":{"id":12345678,"name":"Ada Lovelace"}}"#
+                .replace("PLAYLIST", PLAYLIST_UUID),
+        ),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{PLAYLIST_UUID}/items"),
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"type":"track","item":{"id":41,"title":"Faixa Um","duration":200}},{"type":"track","item":{"id":42,"title":"Faixa Dois","duration":220}}]}"#,
+        ),
+    );
+    // O artista 5: o núcleo (herói + top tracks); as seções que falharem
+    // somem (404 padrão do servidor) e a página segue.
+    server.on(
+        "GET",
+        "/v1/artists/5",
+        ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/toptracks",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":41,"title":"Faixa Um","duration":200},{"id":42,"title":"Faixa Dois","duration":220}]}"#,
+        ),
+    );
+    // O mix com duas faixas (o cabeçalho pode não vir: a página segue).
+    server.on(
+        "GET",
+        "/v1/mixes/mix-0001/items",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"type":"track","item":{"id":41,"title":"Faixa Um","duration":200}},{"type":"track","item":{"id":42,"title":"Faixa Dois","duration":220}}]}"#,
+        ),
+    );
+    // As curtidas da conta (a rota Liked Songs e a seção Tracks da
+    // Coleção) e os grids da Coleção.
+    server.on(
+        "GET",
+        "/v1/users/12345678/favorites/tracks",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":1,"items":[{"created":"2026-10-01T12:00:00.000+0000","item":{"id":41,"title":"Liked One","duration":200,"artists":[{"id":8847,"name":"Daft Punk"}]}}]}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678/favorites/albums",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{"created":"2026-10-01T12:00:00.000+0000","item":{"id":1,"title":"Album Um","artists":[{"id":8847,"name":"Daft Punk"}]}}]}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678/favorites/artists",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{"created":"2026-10-01T12:00:00.000+0000","item":{"id":5,"name":"Daft Punk"}}]}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678/playlists",
+        ScriptedResponse::json(200, &playlists_json("Minha Lista")),
+    );
+    // A busca v2 com um resultado de cada tipo.
+    server.on(
+        "GET",
+        "/v2/search/",
+        ScriptedResponse::json(
+            200,
+            r#"{"topHits":[{"type":"ARTISTS","value":{"id":5,"name":"Daft Punk"}}],"artists":{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{"id":5,"name":"Daft Punk"}]},"albums":{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]},"tracks":{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]},"playlists":{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]},"videos":{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]},"didYouMean":null}"#,
+        ),
+    );
+    // A página de dados da shelf ("View all").
+    server.on(
+        "GET",
+        "/v1/pages/data/aaaaaaaa-0000-4000-8000-000000000009",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":20,"offset":0,"totalNumberOfItems":1,"title":"Editor's picks","items":[{"uuid":"bbbbbbbb-0000-4000-8000-000000000004","title":"Sample One","squareImage":"cccc1111-2222-3333-4444-555566667780","numberOfTracks":30}]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+    // Cada variante de rota, com o id da raiz da tela que a despacha —
+    // abrir e renderizar SEM pânico, com a página na tela (nada de
+    // conteúdo em branco).
+    let playlist_id = model::PlaylistId(PLAYLIST_UUID.into());
+    let routes: Vec<(Route, &str)> = vec![
+        (Route::Home, "home"),
+        (
+            Route::Search {
+                query: "daft".into(),
+            },
+            "search-page",
+        ),
+        (Route::Collection, "collection-page"),
+        (Route::Album(model::AlbumId(1)), "album-page"),
+        (Route::Artist(model::ArtistId(5)), "artist-page"),
+        (
+            Route::ArtistTopTracks(model::ArtistId(5)),
+            "artist-toptracks-page",
+        ),
+        (Route::Playlist(playlist_id.clone()), "playlist-page"),
+        (Route::Mix(model::MixId("mix-0001".into())), "mix-page"),
+        (
+            Route::Shelf {
+                title: "Para você".into(),
+                path: "pages/data/aaaaaaaa-0000-4000-8000-000000000009".into(),
+            },
+            "shelf-page",
+        ),
+        (Route::LikedSongs, "liked-songs-page"),
+    ];
+    for (route, root) in routes {
+        let route = route.clone();
+        let root = root.to_string();
+        router.update(cx, |router, cx| router.open(route.clone(), cx));
+        until_visible(cx, window, &root).await;
+        // Nada de placeholder: o despacho resolveu a rota numa tela.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("page-placeholder").is_none(),
+                "a rota {route:?} despachou numa tela de verdade"
+            );
+        })
+        .unwrap();
+    }
+}

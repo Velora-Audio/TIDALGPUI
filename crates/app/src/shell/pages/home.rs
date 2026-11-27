@@ -532,14 +532,7 @@ impl HomeView {
         shelf: &model::Shelf,
         tidal: &Palette,
     ) -> Option<AnyElement> {
-        cards::shelf_section(
-            "home",
-            index,
-            shelf,
-            &self.router,
-            &self.player,
-            tidal,
-        )
+        cards::shelf_section("home", index, shelf, &self.router, &self.player, tidal)
     }
 }
 
@@ -644,9 +637,10 @@ fn skeleton_shelves(tidal: &Palette) -> AnyElement {
         .id("home-skeletons")
         .w_full()
         .gap(px(space::SCALE[8]))
-        .children((0..SKELETON_SHELVES).map(|index| {
-            cards::skeleton_row("home", &index.to_string(), tidal)
-        }))
+        .children(
+            (0..SKELETON_SHELVES)
+                .map(|index| cards::skeleton_row("home", &index.to_string(), tidal)),
+        )
         .into_any_element()
 }
 

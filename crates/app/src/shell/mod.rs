@@ -19,8 +19,12 @@ mod top_bar;
 pub use login::LoginView;
 pub use pages::album::AlbumView;
 pub use pages::artist::ArtistView;
+pub use pages::collection::{CollectionView, LikedSongsView};
 pub use pages::home::HomeView;
+pub use pages::mix::MixView;
 pub use pages::playlist::PlaylistView;
+pub use pages::search::SearchView;
+pub use pages::shelf::ShelfView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
 pub use top_bar::{SearchBar, TopBar};
@@ -100,6 +104,16 @@ pub struct Shell {
     /// A página de artista (T12), despachada em `Route::Artist` e
     /// `Route::ArtistTopTracks`.
     artist: Entity<ArtistView>,
+    /// A página de mix (T12), despachada em `Route::Mix`.
+    mix: Entity<MixView>,
+    /// A coleção (T12), despachada em `Route::Collection`.
+    collection: Entity<CollectionView>,
+    /// A página "Liked Songs" (T12), despachada em `Route::LikedSongs`.
+    liked_songs: Entity<LikedSongsView>,
+    /// A página de busca (T12), despachada em `Route::Search`.
+    search_page: Entity<SearchView>,
+    /// A página da shelf (T12), despachada em `Route::Shelf`.
+    shelf: Entity<ShelfView>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -174,9 +188,23 @@ impl Shell {
                 cx,
             )
         });
-        let artist = cx.new(|cx| {
-            ArtistView::new(router.clone(), pages.clone(), player.clone(), cx)
+        let artist =
+            cx.new(|cx| ArtistView::new(router.clone(), pages.clone(), player.clone(), cx));
+        let mix = cx.new(|cx| MixView::new(router.clone(), pages.clone(), player.clone(), cx));
+        let collection = cx.new(|cx| {
+            CollectionView::new(
+                session.clone(),
+                router.clone(),
+                pages.clone(),
+                player.clone(),
+                cx,
+            )
         });
+        let liked_songs =
+            cx.new(|cx| LikedSongsView::new(router.clone(), pages.clone(), player.clone(), cx));
+        let search_page =
+            cx.new(|cx| SearchView::new(router.clone(), pages.clone(), player.clone(), cx));
+        let shelf = cx.new(|cx| ShelfView::new(router.clone(), pages.clone(), player.clone(), cx));
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
         let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
@@ -195,6 +223,11 @@ impl Shell {
             album,
             playlist,
             artist,
+            mix,
+            collection,
+            liked_songs,
+            search_page,
+            shelf,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _router_subscription: router_subscription,
@@ -230,9 +263,8 @@ impl Shell {
     }
 
     /// A cada navegação, garante a página da rota corrente carregada no
-    /// armazenamento (T8) — o seam que as telas observam: a Home (T10),
-    /// o álbum, a playlist (T11) e o artista (T12) são despachados
-    /// aqui; as demais rotas chegam no resto do T12.
+    /// armazenamento (T8) — o seam que as telas observam: todas as
+    /// rotas (T10–T12) são despachadas no [`Shell::content_area`].
     fn route_changed(&mut self, cx: &mut Context<Self>) {
         let current = self.router.read(cx).current().clone();
         self.pages
@@ -258,17 +290,18 @@ impl Shell {
     }
 
     /// A página da rota corrente: o despacho da coluna principal — cada
-    /// rota resolve na sua tela (nenhuma fica em branco).
+    /// rota resolve na sua tela, nenhuma fica em branco.
     fn content_area(&self, route: &Route) -> AnyElement {
         let page: AnyElement = match route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Album(_) => self.album.clone().into_any_element(),
             Route::Playlist(_) => self.playlist.clone().into_any_element(),
-            Route::Artist(_) | Route::ArtistTopTracks(_) => {
-                self.artist.clone().into_any_element()
-            }
-            // T12: mix, shelf, coleção e busca.
-            _ => v_flex().id("page-placeholder").w_full().into_any_element(),
+            Route::Artist(_) | Route::ArtistTopTracks(_) => self.artist.clone().into_any_element(),
+            Route::Mix(_) => self.mix.clone().into_any_element(),
+            Route::Collection => self.collection.clone().into_any_element(),
+            Route::LikedSongs => self.liked_songs.clone().into_any_element(),
+            Route::Search { .. } => self.search_page.clone().into_any_element(),
+            Route::Shelf { .. } => self.shelf.clone().into_any_element(),
         };
         v_flex()
             .id("content")

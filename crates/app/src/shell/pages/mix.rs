@@ -1,0 +1,258 @@
+//! A página de mix (T12): o herói do cabeçalho (`pages/mix`, T4 — imagem
+//! URL pronta, título, subtítulo) com o pill Play e a tabela de faixas
+//! janelada ([`TrackTable`]) de `mix_items` (T4). O cabeçalho é esforço
+//! melhor: se só ele falhar, a página segue com as faixas (o `mix` vem
+//! `Option` do armazenamento, que já degrada).
+//!
+//! **Tocar da página**: o pill Play e o duplo clique numa linha chamam
+//! `Player::play_ids` com as faixas carregadas (da linha clicada ao fim
+//! do carregado) — uma faixa morta pula com aviso no player (Review
+//! Focus 1) e a página segue viva.
+//!
+//! Estados como na Home (T10): `Loading` → esqueleto; `Failed` → aviso
+//! legível + "Try again" (falha de rede → estado vazio offline).
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Window, div, px,
+};
+
+use super::cards::cover_image;
+use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
+use crate::pages::store::{Loadable, MixData, PageData, Pages};
+use crate::player::Player;
+use crate::router::Router;
+use crate::shell::{icon, with_text_style};
+use crate::theme::ActiveTidalTheme;
+use crate::theme::palette::Palette;
+use crate::theme::tokens::{radius, space, typography};
+
+/// Teto da coluna da página (como a Home, recon §2).
+const PAGE_CAP: f32 = 1500.0;
+/// A capa do herói (a imagem do mix é URL pronta, já no tamanho que o
+/// TIDAL serve — não é uuid de `Image`).
+const HERO_COVER: f32 = 320.0;
+
+/// A página de mix, despachada em `Route::Mix`.
+pub struct MixView {
+    router: Entity<Router>,
+    pages: Entity<Pages>,
+    /// A tabela de faixas do mix (janelada; ela guarda o player para o
+    /// play da página).
+    table: Entity<TrackTable>,
+    _router: Subscription,
+    _pages: Subscription,
+}
+
+impl MixView {
+    pub fn new(
+        router: Entity<Router>,
+        pages: Entity<Pages>,
+        player: Entity<Player>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let table = cx.new(|cx| {
+            TrackTable::new(
+                pages.clone(),
+                player.clone(),
+                router.clone(),
+                TableSource::CurrentRoute,
+                TableConfig {
+                    prefix: "mix",
+                    layout: TableLayout::Virtual,
+                    covers: true,
+                    album_links: true,
+                    hearts: false,
+                    row_cap: None,
+                },
+                cx,
+            )
+        });
+        let _router = cx.observe(&router, |_, _, cx| cx.notify());
+        let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
+        Self {
+            router,
+            pages,
+            table,
+            _router,
+            _pages,
+        }
+    }
+
+    /// O "tentar de novo" do aviso de falha: re-emite a página da rota.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        let route = self.router.read(cx).current().clone();
+        self.pages
+            .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    }
+
+    /// A página pronta: o herói (cabeçalho do mix, quando veio) + Play +
+    /// a tabela.
+    fn page(&mut self, data: &MixData, tidal: &Palette) -> AnyElement {
+        let (title, subtitle, image) = match &data.mix {
+            // O cabeçalho é esforço melhor: sem ele, a página segue com
+            // as faixas e um título genérico.
+            Some(mix) => (
+                mix.title.clone(),
+                mix.subtitle.clone().unwrap_or_default(),
+                mix.image_url.clone(),
+            ),
+            None => ("Mix".into(), String::new(), None),
+        };
+        let count = data.tracks.total();
+        let hero = h_flex()
+            .id("mix-hero")
+            .test_support()
+            .w_full()
+            .items_end()
+            .gap(px(space::SCALE[6]))
+            .child(cover_image(&image, HERO_COVER, false, tidal))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(space::SCALE[2]))
+                    .child(
+                        with_text_style(div().child(subtitle), typography::PARAGRAPH_20)
+                            .text_color(tidal.text_30),
+                    )
+                    .child(
+                        with_text_style(div().child(title), typography::PAGE_TITLE)
+                            .text_color(tidal.text_10),
+                    )
+                    .child(
+                        with_text_style(
+                            div().child(format!("{count} tracks")),
+                            typography::PARAGRAPH_20,
+                        )
+                        .text_color(tidal.text_30),
+                    ),
+            );
+        let table = self.table.clone();
+        let actions = h_flex()
+            .id("mix-actions")
+            .test_support()
+            .w_full()
+            .pt(px(space::SCALE[4]))
+            .child(
+                Button::new("mix-play")
+                    .primary()
+                    .label("Play")
+                    .icon(icon("play-filled", 14.0))
+                    .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_from(0, cx))),
+            );
+        v_flex()
+            .id("mix-page-body")
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(hero)
+            .child(actions)
+            .child(self.table.clone())
+            .into_any_element()
+    }
+}
+
+impl Render for MixView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        let route = self.router.read(cx).current().clone();
+        let state = self.pages.read(cx).page(&route).cloned();
+        let body: AnyElement = match &state {
+            None | Some(Loadable::Loading) => skeleton(&tidal),
+            Some(Loadable::Failed {
+                notice, offline, ..
+            }) => {
+                if *offline {
+                    offline_blank(&tidal)
+                } else {
+                    v_flex()
+                        .id("mix-failed")
+                        .test_support()
+                        .w_full()
+                        .items_center()
+                        .gap(px(space::SCALE[3]))
+                        .py(px(space::SCALE[10]))
+                        .child(
+                            with_text_style(div().child(notice.clone()), typography::PARAGRAPH_20)
+                                .text_color(tidal.text_20),
+                        )
+                        .child(
+                            Button::new("mix-retry")
+                                .ghost()
+                                .label("Try again")
+                                .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                        )
+                        .into_any_element()
+                }
+            }
+            Some(Loadable::Ready { data, .. }) => match data {
+                PageData::Mix(page) => self.page(page, &tidal),
+                // A rota Mix só traz `PageData::Mix`.
+                _ => skeleton(&tidal),
+            },
+        };
+        v_flex()
+            .id("mix-page")
+            .test_support()
+            .w_full()
+            .max_w(px(PAGE_CAP))
+            .mx_auto()
+            .h_full()
+            .pt(px(space::SCALE[6]))
+            .child(body)
+    }
+}
+
+/// O esqueleto enquanto a página carrega: capa + linhas de texto + as
+/// linhas da tabela.
+fn skeleton(tidal: &Palette) -> AnyElement {
+    v_flex()
+        .id("mix-skeleton")
+        .test_support()
+        .w_full()
+        .gap(px(space::SCALE[4]))
+        .child(
+            h_flex().w_full().gap(px(space::SCALE[6])).child(
+                div()
+                    .w(px(HERO_COVER))
+                    .h(px(HERO_COVER))
+                    .rounded(px(radius::EXTRA_SMALL))
+                    .bg(tidal.surface_10),
+            ),
+        )
+        .children((0..5).map(|_| {
+            div()
+                .w_full()
+                .h(px(48.0))
+                .rounded(px(radius::EXTRA_SMALL))
+                .bg(tidal.surface_10)
+        }))
+        .into_any_element()
+}
+
+/// O estado vazio offline (sem cache de página): texto curto, sem spinner.
+fn offline_blank(tidal: &Palette) -> AnyElement {
+    v_flex()
+        .id("mix-offline")
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[4]))
+        .py(px(space::SCALE[11]))
+        .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
+        .child(
+            with_text_style(div().child("You're offline"), typography::HEADING_20)
+                .text_color(tidal.text_10),
+        )
+        .child(
+            with_text_style(
+                div().child("This mix will be here when you're back online."),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_30),
+        )
+        .into_any_element()
+}
