@@ -112,8 +112,10 @@ pub struct HomeView {
     top_artists: Vec<model::Artist>,
     /// A geração das seções finais em voo.
     sections_era: u64,
-    /// Se as seções finais já foram pedidas nesta sessão.
-    sections_started: bool,
+    /// A conta dona das seções finais carregadas: trocou de conta (ou
+    /// saiu), as seções caem e a próxima conta recomeça do zero — o
+    /// dado de uma conta nunca sobra na tela da outra.
+    account_id: Option<String>,
     _tasks: Vec<Task<()>>,
     /// Re-renderiza quando os dados da página mudam (cache → vivo → …).
     _pages: Subscription,
@@ -187,7 +189,7 @@ impl HomeView {
             top_count: 0,
             top_artists: Vec::new(),
             sections_era: 0,
-            sections_started: false,
+            account_id: None,
             _tasks: Vec::new(),
             _pages: pages_sub,
             _router: router_sub,
@@ -199,17 +201,33 @@ impl HomeView {
         this
     }
 
-    /// A sessão mudou: no `SignedIn`, as seções finais (T6) são pedidas
-    /// uma vez — `recently_played` e `user_top_tracks`, atrás de geração.
+    /// A sessão mudou: as seções finais são da conta corrente — trocou
+    /// de conta (entrou outra, ou saiu), elas caem e a conta nova recomeça
+    /// do zero; a MESMA conta seguida não re-pede (a observação dispara
+    /// para mais que trocas de estado).
     fn session_changed(&mut self, cx: &mut Context<Self>) {
-        if self.sections_started {
+        let account = match self.session.read(cx).state() {
+            AuthState::SignedIn { user } => Some(user.id.to_string()),
+            _ => None,
+        };
+        if self.account_id.as_deref() == account.as_deref() {
             return;
         }
-        if !matches!(self.session.read(cx).state(), AuthState::SignedIn { .. }) {
-            return;
+        self.account_id = account.clone();
+        // O que é de uma conta não sobra para a outra: as seções caem, a
+        // geração mata as respostas em voo e a próxima conta re-pede.
+        self.sections_era = self.sections_era.wrapping_add(1);
+        self.recent_count = 0;
+        self.top_count = 0;
+        self.top_artists = Vec::new();
+        self.recent_table
+            .update(cx, |table, cx| table.set_owned(Vec::new(), cx));
+        self.top_table
+            .update(cx, |table, cx| table.set_owned(Vec::new(), cx));
+        if account.is_some() {
+            self.fetch_sections(cx);
         }
-        self.sections_started = true;
-        self.fetch_sections(cx);
+        cx.notify();
     }
 
     /// Pede as seções finais no runtime e aplica pela geração.
@@ -273,6 +291,20 @@ impl HomeView {
     fn retry(&mut self, cx: &mut Context<Self>) {
         self.pages
             .update(cx, |pages, cx| pages.ensure_loaded(&Route::Home, cx));
+    }
+
+    /// As seções finais como os testes leem (recentes, top tracks e top
+    /// artists de UMA conta — nunca sobra o de outra).
+    #[cfg(test)]
+    pub(crate) fn sections_snapshot(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> (Vec<model::Track>, Vec<model::Track>, Vec<model::Artist>) {
+        (
+            self.recent_table.read(cx).owned().to_vec(),
+            self.top_table.read(cx).owned().to_vec(),
+            self.top_artists.clone(),
+        )
     }
 
     /// Aba clicada.
@@ -1101,5 +1133,217 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    /// A página de `me/player/recently-played` com uma faixa (o mesmo
+    /// caminho serve as duas contas: a fila do script responde A, B).
+    fn recent_json(track_id: u64, title: &str) -> String {
+        format!(
+            r#"{{"items":[{{"type":"track","item":{{"id":{track_id},"title":"{title}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}],"album":{{"id":1,"title":"Album Um"}}}},"playedAt":"2026-11-27T10:00:00Z"}}]}}"#
+        )
+    }
+
+    /// A página de `me/toptracks` com uma faixa.
+    fn top_json(track_id: u64, title: &str) -> String {
+        format!(
+            r#"{{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{{"id":{track_id},"title":"{title}","duration":210,"artists":[{{"id":8847,"name":"Daft Punk"}}],"album":{{"id":1,"title":"Album Um"}}}}]}}"#
+        )
+    }
+
+    /// A página de artistas favoritos com um artista (o caminho é por
+    /// conta: cada uma tem a sua resposta; os favoritos vêm embrulhados
+    /// em `{item}`, como os curtidos).
+    fn artists_json(artist_id: u64, name: &str) -> String {
+        format!(
+            r#"{{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{{"item":{{"id":{artist_id},"name":"{name}"}}}}]}}"#
+        )
+    }
+
+    /// O grant no cofre para a conta dada (id do usuário), válido por uma
+    /// hora: o restore não refresca.
+    fn grant_json_user(user_id: u64) -> String {
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("relógio do sistema")
+            .as_secs()
+            + 3600;
+        format!(
+            r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{expires},"user_id":{user_id},"country_code":"BR","scope":"r_usr"}}}}"#
+        )
+    }
+
+    /// A sessão sobre o cofre dado (o teste troca de conta guardando
+    /// grants nele, como o app faz com o cofre do sistema).
+    fn session_with_store(
+        cx: &mut TestAppContext,
+        server: &TestServer,
+        store: Arc<MemoryStore>,
+    ) -> Entity<Session> {
+        cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        })
+    }
+
+    /// `home_sections_reset_between_accounts`: o que a conta A carregou
+    /// nas seções finais NÃO sobra na Home da conta B (logout → login B):
+    /// as seções são re-pedidas e mostram o dado de B, nunca o de A
+    /// (Review Focus: uma conta não vê o que é da outra).
+    #[gpui_kit::test]
+    async fn home_sections_reset_between_accounts(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        // As duas contas: A é a 12345678, B é a 87654321.
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/users/87654321",
+            ScriptedResponse::json(
+                200,
+                r#"{"id":87654321,"firstName":"Grace","lastName":"Hopper","countryCode":"BR"}"#,
+            ),
+        );
+        // A Home pronta (vazia): o feed renderiza e as seções aparecem.
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, r#"{"items":[]}"#),
+        );
+        server.on(
+            "GET",
+            "/v1/pages/home",
+            ScriptedResponse::json(200, r#"{"rows":[]}"#),
+        );
+        // As seções de A… (o caminho `me/...` é o mesmo para as duas
+        // contas: a fila do script responde A primeiro, B depois)
+        server.on(
+            "GET",
+            "/v1/me/player/recently-played",
+            ScriptedResponse::json(200, &recent_json(31, "Recent A")),
+        );
+        server.on(
+            "GET",
+            "/v1/me/player/recently-played",
+            ScriptedResponse::json(200, &recent_json(41, "Recent B")),
+        );
+        server.on(
+            "GET",
+            "/v1/me/toptracks",
+            ScriptedResponse::json(200, &top_json(32, "Top A")),
+        );
+        server.on(
+            "GET",
+            "/v1/me/toptracks",
+            ScriptedResponse::json(200, &top_json(42, "Top B")),
+        );
+        // …e os artistas de cada conta (caminho por conta).
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/artists",
+            ScriptedResponse::json(200, &artists_json(11, "Artist A")),
+        );
+        server.on(
+            "GET",
+            "/v1/users/87654321/favorites/artists",
+            ScriptedResponse::json(200, &artists_json(22, "Artist B")),
+        );
+
+        // Entra a conta A.
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(VAULT_KEY, &grant_json_user(12345678))
+            .expect("grant A no cofre");
+        let session = session_with_store(cx, &server, store.clone());
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+        .await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (_window, shell) = open_shell(cx, session.clone(), player, dirs);
+
+        // As seções finais de A chegam.
+        until(cx, Duration::from_secs(4), || {
+            shell.read_with(cx, |shell, cx| {
+                let (recent, top, artists) = shell.home_view().read(cx).sections_snapshot(cx);
+                !recent.is_empty() && !top.is_empty() && !artists.is_empty()
+            })
+        })
+        .await;
+        shell.read_with(cx, |shell, cx| {
+            let (recent, top, artists) = shell.home_view().read(cx).sections_snapshot(cx);
+            assert_eq!(recent[0].id, model::TrackId(31), "recentes de A");
+            assert_eq!(top[0].id, model::TrackId(32), "top tracks de A");
+            assert_eq!(artists[0].id, model::ArtistId(11), "top artists de A");
+        });
+
+        // Sai da conta A — o cofre esvazia antes do próximo login.
+        session.update(cx, |session, cx| session.sign_out(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedOut { .. })
+        })
+        .await;
+        until(cx, Duration::from_secs(2), || {
+            store.load(VAULT_KEY).unwrap().is_none()
+        })
+        .await;
+
+        // Entra a conta B — o usuário é outro.
+        store
+            .save(VAULT_KEY, &grant_json_user(87654321))
+            .expect("grant B no cofre");
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { user } if user.id.0 == 87654321)
+        })
+        .await;
+
+        // As seções são RE-PEDIDAS e mostram B — nada de A sobra na tela.
+        until(cx, Duration::from_secs(4), || {
+            shell.read_with(cx, |shell, cx| {
+                let (recent, _top, artists) = shell.home_view().read(cx).sections_snapshot(cx);
+                recent.first().map(|track| track.id.0) == Some(41)
+                    && artists.first().map(|artist| artist.id.0) == Some(22)
+            })
+        })
+        .await;
+        shell.read_with(cx, |shell, cx| {
+            let (recent, top, artists) = shell.home_view().read(cx).sections_snapshot(cx);
+            assert_eq!(
+                recent[0].id,
+                model::TrackId(41),
+                "recentes de B (o de A não sobrou)"
+            );
+            assert_eq!(recent[0].title, "Recent B");
+            assert_eq!(top[0].id, model::TrackId(42), "top tracks de B");
+            assert_eq!(artists[0].id, model::ArtistId(22), "top artists de B");
+        });
+        assert_eq!(
+            gets_to(&server, "/v1/me/player/recently-played").len(),
+            2,
+            "as seções foram re-pedidas para a conta B"
+        );
     }
 }

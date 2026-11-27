@@ -135,17 +135,19 @@ impl AlbumView {
     }
 
     /// Busca review + créditos (T4) no runtime, aplicando pela geração.
+    /// Só marca "pedido" DEPOIS de ter API na mão: sem sessão, a página
+    /// aberta não trava o pedido — o login que chega busca os extras.
     fn fetch_extras(&mut self, id: model::AlbumId, cx: &mut Context<Self>) {
         if self.extras_for == Some(id) {
             return;
         }
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
         self.extras_for = Some(id);
         self.extras = None;
         self.era = self.era.wrapping_add(1);
         let era = self.era;
-        let Some(api) = self.session.read(cx).api() else {
-            return;
-        };
         let load = crate::runtime::spawn(async move {
             let (review, credits) = tokio::join!(api.album_review(id), api.album_credits(id));
             // Falha de um dos dois não derruba o outro: o que veio, entra.
@@ -486,6 +488,29 @@ mod tests {
         )
     }
 
+    /// A sessão sobre o cofre dado (o teste entra na conta depois, como o
+    /// app faz com o cofre do sistema).
+    fn session_with_store(
+        cx: &mut TestAppContext,
+        server: &TestServer,
+        store: Arc<MemoryStore>,
+    ) -> Entity<Session> {
+        cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        })
+    }
+
     /// A sessão logada no servidor local — a conta 12345678 do `USER_JSON`.
     async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
         let store = Arc::new(MemoryStore::default());
@@ -755,5 +780,103 @@ mod tests {
                 "a página segue pronta no armazenamento"
             );
         });
+    }
+
+    /// `extras_fetch_after_sign_in`: a página aberta SEM sessão não marca
+    /// os extras como pedidos — quando o login chega, review e créditos
+    /// são buscados (nada fica preso no esqueleto para sempre).
+    #[gpui_kit::test]
+    async fn extras_fetch_after_sign_in(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/9",
+            ScriptedResponse::json(
+                200,
+                r#"{"id":9,"title":"Album Nine","artists":[{"id":8847,"name":"Daft Punk"}],"numberOfTracks":2,"duration":600}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/9/tracks",
+            ScriptedResponse::json(200, ALBUM_TRACKS_TWO),
+        );
+        // Os extras: resenha 404 (não há) e um crédito.
+        server.on(
+            "GET",
+            "/v1/albums/9/review",
+            ScriptedResponse::json(404, "{}"),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/9/credits",
+            ScriptedResponse::json(
+                200,
+                r#"[{"type":"Producer","contributors":[{"name":"Thomas Bangalter"}]}]"#,
+            ),
+        );
+
+        // A sessão começa FORA: a página abre sem API.
+        let store = Arc::new(MemoryStore::default());
+        let session = session_with_store(cx, &server, store.clone());
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedOut { .. })
+        })
+        .await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (_window, shell) = open_shell(cx, session.clone(), player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| {
+            router.open(Route::Album(model::AlbumId(9)), cx)
+        });
+        cx.executor().timer(Duration::from_millis(100)).await;
+
+        // O login chega (grant no cofre + restore).
+        store
+            .save(VAULT_KEY, &grant_json())
+            .expect("grant no cofre de teste");
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+        .await;
+
+        // Os extras são buscados AGORA (nada de esqueleto para sempre).
+        crate::session::tests::until(cx, Duration::from_secs(4), || {
+            shell.read_with(cx, |shell, cx| shell.album_view().read(cx).extras.is_some())
+        })
+        .await;
+        shell.read_with(cx, |shell, cx| {
+            let extras = shell.album_view().read(cx).extras.as_ref().unwrap();
+            assert_eq!(extras.review, None, "a resenha 404 é None");
+            assert_eq!(extras.credits.len(), 1);
+            assert_eq!(extras.credits[0].name, "Thomas Bangalter");
+        });
+        assert_eq!(
+            server
+                .requests()
+                .into_iter()
+                .filter(|request| {
+                    request.method == "GET"
+                        && request.path.split('?').next() == Some("/v1/albums/9/credits")
+                })
+                .count(),
+            1,
+            "os créditos foram pedidos uma vez, depois do login"
+        );
     }
 }

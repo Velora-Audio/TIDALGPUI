@@ -155,6 +155,13 @@ impl TrackTable {
         cx.notify();
     }
 
+    /// As faixas próprias da tabela (os testes das seções conferem por
+    /// aqui o que cada conta carregou).
+    #[cfg(test)]
+    pub(crate) fn owned(&self) -> &[model::Track] {
+        self.owned.as_deref().unwrap_or(&[])
+    }
+
     /// A rota cuja lista a tabela mostra (fontes de rota).
     fn route(&self, cx: &App) -> Option<Route> {
         match &self.source {

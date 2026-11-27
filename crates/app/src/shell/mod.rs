@@ -262,6 +262,18 @@ impl Shell {
         &self.playlist
     }
 
+    /// A Home da shell (os testes conferem as seções finais por ela).
+    #[cfg(test)]
+    pub fn home_view(&self) -> &Entity<HomeView> {
+        &self.home
+    }
+
+    /// A Coleção da shell (os testes conferem os grids por ela).
+    #[cfg(test)]
+    pub fn collection_view(&self) -> &Entity<CollectionView> {
+        &self.collection
+    }
+
     /// A cada navegação, garante a página da rota corrente carregada no
     /// armazenamento (T8) — o seam que as telas observam: todas as
     /// rotas (T10–T12) são despachadas no [`Shell::content_area`].

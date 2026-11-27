@@ -147,18 +147,21 @@ impl PlaylistView {
     }
 
     /// Busca as recomendações (T4) no runtime, aplicando pela geração.
+    /// Só marca "pedido" DEPOIS de ter API na mão: sem sessão, a página
+    /// aberta não trava o pedido — o login que chega busca as
+    /// recomendações.
     fn fetch_recommendations(&mut self, id: model::PlaylistId, cx: &mut Context<Self>) {
         if self.recs_for.as_ref() == Some(&id) {
             return;
         }
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
         self.recs_for = Some(id.clone());
         self.era = self.era.wrapping_add(1);
         let era = self.era;
         let recs = self.recs.clone();
         recs.update(cx, |recs, cx| recs.set_owned(Vec::new(), cx));
-        let Some(api) = self.session.read(cx).api() else {
-            return;
-        };
         let load = crate::runtime::spawn(async move {
             api.playlist_recommendations(&id, 0, RECOMMENDATIONS_WINDOW)
                 .await

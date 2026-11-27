@@ -90,16 +90,23 @@ pub struct CollectionView {
     /// A tabela das curtidas (a página de `Route::LikedSongs` no
     /// armazenamento, sem seguir a navegação).
     tracks: Entity<TrackTable>,
-    /// Os grids de Álbuns/Artistas/Playlists (uma busca por sessão).
+    /// Os grids de Álbuns/Artistas/Playlists (uma busca por conta).
     grids: Option<CollectionGrids>,
     /// A geração dos grids em voo.
     era: u64,
-    /// Os grids já foram pedidos nesta sessão?
+    /// Os grids já foram pedidos para a conta corrente?
     started: bool,
+    /// A conta dona dos grids carregados: trocou de conta (ou saiu), os
+    /// grids caem e a conta nova recomeça do zero — o dado de uma conta
+    /// nunca sobra na tela da outra.
+    account_id: Option<String>,
     _tasks: Vec<Task<()>>,
     _router: Subscription,
     _pages: Subscription,
     _tracks: Subscription,
+    /// Observa a sessão: o login chegando com a Coleção aberta carrega
+    /// os grids da conta nova (nada fica preso no esqueleto).
+    _session: Subscription,
 }
 
 /// Os grids da Coleção.
@@ -137,6 +144,7 @@ impl CollectionView {
         let _router = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _tracks = cx.observe(&tracks, |_, _, cx| cx.notify());
+        let _session = cx.observe(&session, |this, _, cx| this.session_changed(cx));
         let mut this = Self {
             session,
             router,
@@ -147,18 +155,21 @@ impl CollectionView {
             grids: None,
             era: 0,
             started: false,
+            account_id: None,
             _tasks: Vec::new(),
             _router,
             _pages,
             _tracks,
+            _session,
         };
         this.route_changed(cx);
+        this.session_changed(cx);
         this
     }
 
     /// A rota mudou (ou a sessão chegou): na Coleção, garante a página
     /// das curtidas carregada (é a lista da seção Tracks) e pede os
-    /// grids uma vez por sessão, atrás de geração.
+    /// grids da conta corrente, atrás de geração.
     fn route_changed(&mut self, cx: &mut Context<Self>) {
         if *self.router.read(cx).current() != Route::Collection {
             cx.notify();
@@ -166,11 +177,48 @@ impl CollectionView {
         }
         self.pages
             .update(cx, |pages, cx| pages.ensure_loaded(&Route::LikedSongs, cx));
-        if !self.started {
-            self.started = true;
-            self.fetch_grids(cx);
+        self.start_grids(cx);
+        cx.notify();
+    }
+
+    /// A sessão mudou: os grids são da conta corrente — trocou de conta
+    /// (entrou outra, ou saiu), eles caem e a conta nova re-pede; a
+    /// MESMA conta seguida não re-pede (a observação dispara para mais
+    /// que trocas de estado).
+    fn session_changed(&mut self, cx: &mut Context<Self>) {
+        let account = match self.session.read(cx).state() {
+            crate::session::AuthState::SignedIn { user } => Some(user.id.to_string()),
+            _ => None,
+        };
+        if self.account_id.as_deref() == account.as_deref() {
+            cx.notify();
+            return;
+        }
+        self.account_id = account;
+        // O que é de uma conta não sobra para a outra: os grids caem, a
+        // geração mata as respostas em voo e a conta nova re-pede.
+        self.era = self.era.wrapping_add(1);
+        self.started = false;
+        self.grids = None;
+        // Com a Coleção aberta (ou vindo a abrir), a conta nova carrega
+        // agora que há API — nada fica preso no esqueleto.
+        if *self.router.read(cx).current() == Route::Collection {
+            self.pages
+                .update(cx, |pages, cx| pages.ensure_loaded(&Route::LikedSongs, cx));
+            self.start_grids(cx);
         }
         cx.notify();
+    }
+
+    /// Pede os grids UMA vez por conta — só marca "pedido" DEPOIS de ter
+    /// API na mão: sem sessão, a página aberta não trava o pedido (o
+    /// login que chega re-pede).
+    fn start_grids(&mut self, cx: &mut Context<Self>) {
+        if self.started || self.session.read(cx).api().is_none() {
+            return;
+        }
+        self.started = true;
+        self.fetch_grids(cx);
     }
 
     /// Pede os grids no runtime e aplica pela geração (o que falha soma
@@ -807,5 +855,230 @@ mod tests {
                     .map(|page| matches!(page, Loadable::Loading))
             );
         });
+    }
+
+    /// O grant no cofre para a conta dada (id do usuário), válido por uma
+    /// hora: o restore não refresca.
+    fn grant_json_user(user_id: u64) -> String {
+        format!(
+            r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{},"user_id":{user_id},"country_code":"BR","scope":"r_usr"}}}}"#,
+            now_secs() + 3600
+        )
+    }
+
+    /// A sessão sobre o cofre dado (o teste troca de conta guardando
+    /// grants nele, como o app faz com o cofre do sistema).
+    fn session_with_store(
+        cx: &mut TestAppContext,
+        server: &TestServer,
+        store: Arc<MemoryStore>,
+    ) -> Entity<Session> {
+        cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        })
+    }
+
+    /// GETs de um caminho exato (a query fica de fora do casamento).
+    fn gets_to(server: &TestServer, path: &str) -> Vec<String> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|request| {
+                request.method == "GET" && request.path.split('?').next() == Some(path)
+            })
+            .map(|request| request.path)
+            .collect()
+    }
+
+    /// A página de uma lista com um álbum (o caminho de `favorites` é por
+    /// conta: cada uma tem a sua resposta; os favoritos vêm embrulhados
+    /// em `{item}`, como os curtidos).
+    fn albums_json(album_id: u64, title: &str) -> String {
+        format!(
+            r#"{{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{{"item":{{"id":{album_id},"title":"{title}","artists":[{{"id":8847,"name":"Daft Punk"}}],"numberOfTracks":10,"duration":600}}}}]}}"#
+        )
+    }
+
+    /// `collection_resets_between_accounts`: os grids da Coleção são da
+    /// conta corrente — depois do logout da A e do login da B (com a
+    /// Coleção ABERTA na tela), os grids são re-pedidos e mostram o dado
+    /// de B, nunca o de A (uma conta não vê o que é da outra; e o login
+    /// chegando com a tela parada carrega as seções — nada fica preso).
+    #[gpui_kit::test]
+    async fn collection_resets_between_accounts(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        // As duas contas: A é a 12345678, B é a 87654321.
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/users/87654321",
+            ScriptedResponse::json(
+                200,
+                r#"{"id":87654321,"firstName":"Grace","lastName":"Hopper","countryCode":"BR"}"#,
+            ),
+        );
+        // Os grids de cada conta (caminhos por conta).
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/albums",
+            ScriptedResponse::json(200, &albums_json(501, "Album A")),
+        );
+        server.on(
+            "GET",
+            "/v1/users/87654321/favorites/albums",
+            ScriptedResponse::json(200, &albums_json(601, "Album B")),
+        );
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/artists",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{"item":{"id":11,"name":"Artist A"}}]}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            "/v1/users/87654321/favorites/artists",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{"item":{"id":22,"name":"Artist B"}}]}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            "/v1/users/12345678/playlists",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            "/v1/users/87654321/playlists",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+            ),
+        );
+        // As curtidas (a seção Tracks): página vazia para as duas.
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/tracks",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":100,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            "/v1/users/87654321/favorites/tracks",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":100,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+            ),
+        );
+
+        // Entra a conta A e abre a Coleção.
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(VAULT_KEY, &grant_json_user(12345678))
+            .expect("grant A no cofre");
+        let session = session_with_store(cx, &server, store.clone());
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+        .await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session.clone(), player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+
+        // Os grids de A chegam.
+        crate::session::tests::until(cx, Duration::from_secs(4), || {
+            shell.read_with(cx, |shell, cx| {
+                shell
+                    .collection_view()
+                    .read(cx)
+                    .grids
+                    .as_ref()
+                    .is_some_and(|grids| grids.albums.first().map(|a| a.id.0) == Some(501))
+            })
+        })
+        .await;
+        shell.read_with(cx, |shell, cx| {
+            let grids = shell.collection_view().read(cx).grids.as_ref().unwrap();
+            assert_eq!(grids.albums[0].id, model::AlbumId(501), "albums de A");
+            assert_eq!(grids.artists[0].id, model::ArtistId(11), "artistas de A");
+        });
+
+        // Sai da conta A — o cofre esvazia antes do próximo login.
+        session.update(cx, |session, cx| session.sign_out(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedOut { .. })
+        })
+        .await;
+        crate::session::tests::until(cx, Duration::from_secs(2), || {
+            store.load(VAULT_KEY).unwrap().is_none()
+        })
+        .await;
+
+        // Entra a conta B SEM SAIR da Coleção: a tela está parada na
+        // rota — os grids são re-pedidos e mostram B.
+        store
+            .save(VAULT_KEY, &grant_json_user(87654321))
+            .expect("grant B no cofre");
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { user } if user.id.0 == 87654321)
+        })
+        .await;
+        crate::session::tests::until(cx, Duration::from_secs(4), || {
+            shell.read_with(cx, |shell, cx| {
+                shell
+                    .collection_view()
+                    .read(cx)
+                    .grids
+                    .as_ref()
+                    .is_some_and(|grids| grids.albums.first().map(|a| a.id.0) == Some(601))
+            })
+        })
+        .await;
+        shell.read_with(cx, |shell, cx| {
+            let grids = shell.collection_view().read(cx).grids.as_ref().unwrap();
+            assert_eq!(
+                grids.albums[0].id,
+                model::AlbumId(601),
+                "albums de B (o de A não sobrou)"
+            );
+            assert_eq!(grids.artists[0].id, model::ArtistId(22), "artistas de B");
+            assert!(
+                !grids.albums.iter().any(|album| album.id.0 == 501),
+                "nada de A nos grids de B"
+            );
+        });
+        assert_eq!(
+            gets_to(&server, "/v1/users/87654321/favorites/albums").len(),
+            1,
+            "os grids foram re-pedidos para a conta B"
+        );
     }
 }
