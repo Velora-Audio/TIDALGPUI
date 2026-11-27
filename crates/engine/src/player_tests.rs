@@ -1034,6 +1034,85 @@ fn state_dir_remember_recent_plays() {
     assert!(!text.contains("faixa"), "sem títulos: {text}");
 }
 
+/// (autoplay, queue.md §76-77) A exaustão pede a rádio com a semente —
+/// a pré-carga pergunta ANTES do fim — e a resposta (`ContinueWith`)
+/// troca o contexto pela estação SEM encerrar a fila no meio: o fim
+/// natural pega a primeira da estação (gapless). O pedido não se repete
+/// para a mesma exaustão.
+#[test]
+fn exhaustion_asks_autoplay_and_the_station_continues() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[1, 7, 8], URL_A);
+    let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
+    harness.send(load(&[1]));
+    wait_for(&harness.events, started(1));
+    // a pré-carga vê a exaustão vindo e pede a rádio antes do fim
+    let ask = wait_for(&harness.events, |event| {
+        matches!(event, Event::NeedAutoplay { .. })
+    });
+    match ask {
+        Event::NeedAutoplay { seed } => assert_eq!(seed.id, 1, "a semente é a tocando"),
+        _ => unreachable!("o wait_for só devolve o que casou"),
+    }
+    // a resposta chega com a última ainda tocando: a estação entra na
+    // ordem e a fila NÃO encerra no meio
+    harness.send(Command::ContinueWith {
+        tracks: vec![track(7), track(8)],
+        station_uri: Some("tidal:station:1".into()),
+    });
+    wait_for(&harness.events, started(7));
+    let view = last_view(&harness.seen(), |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 7)
+    });
+    assert_eq!(
+        view.context_uri, "tidal:station:1",
+        "a estação virou o contexto"
+    );
+    assert_eq!(ids(&view.next_up), vec![8], "a ordem da estação segue");
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::QueueEnded)),
+        "a estação entrou sem encerrar a fila"
+    );
+    // o pedido não se repete para a mesma exaustão
+    let asks = harness
+        .seen()
+        .iter()
+        .filter(|event| matches!(event, Event::NeedAutoplay { .. }))
+        .count();
+    assert_eq!(asks, 1, "um pedido por exaustão");
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
+/// (autoplay) Resposta atrasada: a fila JÁ tinha encerrado quando o
+/// `ContinueWith` chega — a primeira da estação toca a partir do Idle.
+#[test]
+fn continue_with_after_the_queue_ended_restarts_playback() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[1, 7], URL_A);
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[1]));
+    wait_for(&harness.events, started(1));
+    wait_for(&harness.events, queue_ended);
+    harness.send(Command::ContinueWith {
+        tracks: vec![track(7)],
+        station_uri: Some("tidal:station:9".into()),
+    });
+    wait_for(&harness.events, started(7));
+    let view = last_view(&harness.seen(), |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 7)
+    });
+    assert_eq!(view.context_uri, "tidal:station:9");
+    assert!(view.next_up.is_empty());
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
 // ============================== Reprodução ===============================
 
 /// Pausa: nenhuma escrita depois (a thread estaciona; o fake registra os

@@ -636,6 +636,70 @@ impl Queue {
         self.skip_context(id, 0)
     }
 
+    /// Continua além do fim do contexto com as faixas do autoplay
+    /// (queue.md §76-77 + r. 13): a ESTAÇÃO vira o contexto ("Playing
+    /// from" nomeia a rádio; `None` mantém o que exauriu), o próximo
+    /// `advance` toca a primeira. As que tocaram nas últimas
+    /// [`recent::AUTOPLAY_WINDOW`], as bloqueadas, as duplicadas e a
+    /// atual ficam fora ([`Queue::autoplay_fresh`]). `false`, e nada
+    /// muda, quando não sobra nada.
+    pub fn continue_with(
+        &mut self,
+        tracks: Vec<Track>,
+        station: Option<String>,
+        blocked: &BlockedSet,
+    ) -> bool {
+        let tracks = self.autoplay_fresh(tracks, blocked);
+        if tracks.is_empty() {
+            return false;
+        }
+        if let Some(station) = station {
+            self.context_uri = Some(station);
+        }
+        self.context = tracks;
+        self.order = (0..self.context.len()).collect();
+        self.recent_from = self.order.len();
+        self.pos = None;
+        self.autoplay = true;
+        self.partial = None;
+        self.next_round = None;
+        true
+    }
+
+    /// `tracks` sem as tocadas ultimamente (as últimas
+    /// [`recent::AUTOPLAY_WINDOW`] no total), sem as bloqueadas (r. 13),
+    /// sem duplicatas (uma gravação por vez) e sem a atual.
+    pub fn autoplay_fresh(&self, tracks: Vec<Track>, blocked: &BlockedSet) -> Vec<Track> {
+        let lately = self.recent.overall(recent::AUTOPLAY_WINDOW);
+        let mut seen = Dedupe::default();
+        if let Some(track) = self.current() {
+            seen.admit(track);
+        }
+        tracks
+            .into_iter()
+            .filter(|track| !is_blocked(track, blocked) && !lately.hit(track) && seen.admit(track))
+            .collect()
+    }
+
+    /// A última faixa do contexto alcançada, a semente do autoplay.
+    pub fn seed(&self) -> Option<&Track> {
+        self.seed_back(0)
+    }
+
+    /// A faixa do contexto `back` posições antes da última alcançada:
+    /// outra semente quando a rádio da primeira não responde.
+    pub fn seed_back(&self, back: usize) -> Option<&Track> {
+        let reached = self
+            .pos
+            .and_then(|pos| pos.checked_sub(back))
+            .and_then(|pos| self.order.get(pos))
+            .map(|index| &self.context[*index]);
+        match back {
+            0 => reached.or_else(|| self.current()),
+            _ => reached,
+        }
+    }
+
     /// (regra 8) Os detalhes que a fila já tem da faixa: uma cópia na
     /// fila manual, uma tirada por um Clear (o painel reordena limpando
     /// e re-adicionando — re-adicionar restaura sem busca nova), a
@@ -1693,5 +1757,99 @@ mod tests {
             );
         }
         assert!(value.get("contexts").is_some(), "por contexto também");
+    }
+
+    // ======================= Task 2: autoplay por estação ======================
+
+    /// (queue.md §76-77 + r. 13) O autoplay traz só o fresco: as
+    /// últimas 100 tocadas, as bloqueadas (por faixa E por artista), as
+    /// duplicadas e a atual ficam fora.
+    #[test]
+    fn autoplay_filters_blocked_and_recent() {
+        let blocked = blocking(&[7], &[77]);
+        let mut queue = Queue::seeded(7);
+        queue.load(
+            "tidal:album:f".into(),
+            album(5),
+            Start::Beginning,
+            &unblocked(),
+        );
+        let played = play_all(&mut queue);
+        assert_eq!(played.len(), 5, "1..=5 tocaram agora");
+        let station = vec![
+            track(3),     // tocada há pouco
+            track(6),     // fresca
+            by(7, &[1]),  // bloqueada por id
+            track(6),     // duplicada
+            by(9, &[77]), // bloqueada por artista
+            track(4),     // tocada há pouco
+            track(8),     // fresca
+            track(5),     // tocada há pouco E a atual
+        ];
+        assert_eq!(
+            ids(&queue.autoplay_fresh(station, &blocked)),
+            vec![6, 8],
+            "só as frescas sobrevivem"
+        );
+    }
+
+    /// (queue.md §76-77) A resposta do autoplay troca o contexto pela
+    /// ESTAÇÃO (autoplay ligado, ordem reta, recentes de fora), a fila
+    /// manual continua na frente (r. 2) — e nada fresco não muda nada.
+    #[test]
+    fn continue_with_becomes_station_context() {
+        let mut queue = Queue::seeded(5);
+        queue.load(
+            "tidal:album:c".into(),
+            album(5),
+            Start::Beginning,
+            &unblocked(),
+        );
+        play_all(&mut queue);
+        // a semente é a última alcançada
+        assert!(queue.seed().is_some_and(|track| track.id == 5));
+        let station: Vec<Track> = (3..=9).map(track).collect();
+        assert!(queue.continue_with(station, Some("tidal:station:42".into()), &unblocked()));
+        assert_eq!(queue.context_uri(), Some("tidal:station:42"));
+        assert!(queue.is_autoplay());
+        assert_eq!(
+            ids(&queue.view(100, &unblocked()).next_up),
+            vec![6, 7, 8, 9],
+            "3, 4 e 5 tocaram agora: ficam de fora"
+        );
+        assert_eq!(
+            queue.advance(true, &unblocked()),
+            Advance::Track(track(6), Origin::Context)
+        );
+        // a fila manual continua na frente (r. 2)
+        queue.add(track(9));
+        match queue.peek(&unblocked()) {
+            Advance::Track(track, Origin::Queued) => assert_eq!(track.id, 9),
+            _ => panic!("a enfileirada vem antes da estação"),
+        }
+        // sem estação: o contexto que exauriu fica (continuação simples)
+        let mut plain = Queue::seeded(6);
+        plain.load(
+            "tidal:album:e".into(),
+            album(2),
+            Start::Beginning,
+            &unblocked(),
+        );
+        play_all(&mut plain);
+        assert!(plain.continue_with(vec![track(30), track(31)], None, &unblocked()));
+        assert_eq!(plain.context_uri(), Some("tidal:album:e"));
+        assert!(plain.is_autoplay());
+        // nada fresco: nada muda, e o autoplay não liga
+        let mut again = Queue::seeded(5);
+        again.load(
+            "tidal:album:d".into(),
+            album(5),
+            Start::Beginning,
+            &unblocked(),
+        );
+        play_all(&mut again);
+        assert!(!again.continue_with(album(5), Some("tidal:station:1".into()), &unblocked()));
+        assert!(!again.is_autoplay());
+        assert_eq!(again.context_uri(), Some("tidal:album:d"), "nada mudou");
     }
 }

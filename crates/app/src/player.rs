@@ -393,6 +393,13 @@ impl Player {
                     self.state = PlayerState::Idle;
                 }
             }
+            // (autoplay, queue.md §76-77) O contexto exauriu e o motor
+            // semeia a rádio. POR ENQUANTO o app ignora: buscar as
+            // faixas da estação (`tracks/{id}/radio` — crate `tidal`,
+            // Task 4) e responder com `Command::ContinueWith` é a
+            // ligação de rádio desta fase; sem resposta, a fila
+            // encerra como antes (o motor já emitiu o `QueueEnded`).
+            Event::NeedAutoplay { .. } => {}
             // O natural de cada faixa o motor resolve sozinho (o próximo
             // `Started` já atualiza o estado) e o hold é dele também.
             // O retrato da fila (painel da Task 10) chega aqui.

@@ -92,6 +92,18 @@ pub enum Command {
     /// (regra 13) As listas de bloqueio: passadas na vez, nunca tocadas
     /// da fila — nada é removido.
     SetBlocked(BlockedSet),
+    /// (autoplay, queue.md §76-77) A resposta ao `Event::NeedAutoplay`:
+    /// as faixas da rádio da semente. `station_uri` (`tidal:station:…`)
+    /// vira o contexto — "Playing from" passa a nomear a rádio; a fila
+    /// manual continua na frente (r. 2). Se a faixa que exauriu ainda
+    /// toca, a estação só entra na ordem: o próximo fim natural pega a
+    /// primeira (a pré-carga mira nela — gapless).
+    ContinueWith {
+        /// As faixas da estação, na ordem que a rádio deu.
+        tracks: Vec<Track>,
+        /// A estação que virou o contexto; `None` mantém o que exauriu.
+        station_uri: Option<String>,
+    },
     /// Pula para a próxima faixa (a fila anda NA HORA — regra 4).
     Next,
     /// Volta uma faixa (recomeça a atual além de 3 s ouvidos).
@@ -145,6 +157,15 @@ pub enum Event {
     },
     /// A fila acabou: a saída foi drenada e liberada.
     QueueEnded,
+    /// (autoplay, queue.md §76-77) O contexto exauriu: a semente para a
+    /// rádio — o app busca as faixas da estação (`tracks/{id}/radio`) e
+    /// responde com [`Command::ContinueWith`]. Emitido UMA vez por
+    /// exaustão (a pré-carga pergunta ANTES do fim, para a estação
+    /// entrar gapless; o fim de fato não repete o pedido).
+    NeedAutoplay {
+        /// A semente: a última faixa do contexto alcançada.
+        seed: Track,
+    },
     /// A fila mudou: o retrato dela para a UI (regra 8 — as mudanças
     /// aparecem na hora; o painel é a Task 10).
     QueueChanged(QueueView),
@@ -492,6 +513,9 @@ struct Engine {
     position: Arc<PositionShared>,
     /// Bloco de trabalho reutilizado entre writes.
     scratch: Vec<u8>,
+    /// O autoplay desta exaustão já foi pedido (o `NeedAutoplay` não se
+    /// repete: a pré-carga pergunta, o fim de fato não pergunta de novo).
+    need_autoplay_asked: bool,
 }
 
 impl Engine {
@@ -533,6 +557,7 @@ impl Engine {
             consecutive_skips: 0,
             position,
             scratch: Vec::new(),
+            need_autoplay_asked: false,
         }
     }
 
@@ -645,6 +670,23 @@ impl Engine {
                 self.blocked = blocked;
                 self.queue_changed();
             }
+            Command::ContinueWith {
+                tracks,
+                station_uri,
+            } => {
+                // (autoplay) a resposta à rádio pedida
+                if self.queue.continue_with(tracks, station_uri, &self.blocked) {
+                    if self.current.is_none() && self.hold.is_none() {
+                        // a fila já tinha parado antes da resposta: a
+                        // primeira da estação toca AGORA
+                        self.advance_play(false);
+                    } else {
+                        // ainda toca: a estação entra na ordem, o fim
+                        // natural pega a primeira (pré-carga mira nela)
+                        self.queue_changed();
+                    }
+                }
+            }
             Command::Next => self.next_track(),
             Command::Prev => self.prev_track(),
             Command::Pause => self.pause(),
@@ -686,6 +728,8 @@ impl Engine {
         // e a carga acontecem (como o Play da F2, que tocava antes de
         // qualquer manifest)
         self.status = Status::Playing;
+        // uma faixa nova: uma exaustão futura pode pedir a rádio de novo
+        self.need_autoplay_asked = false;
         let manifest = match self.resolver.resolve(track) {
             Ok(manifest) => manifest,
             Err(error) => {
@@ -785,8 +829,27 @@ impl Engine {
                 }
                 self.queue_changed();
             }
-            Advance::NeedAutoplay => self.end_queue(),
+            // a exaustão pede a rádio (a resposta pode religar a
+            // reprodução) e encerra: a saída é drenada e liberada
+            Advance::NeedAutoplay => {
+                self.ask_autoplay();
+                self.end_queue();
+            }
         }
+    }
+
+    /// Pede a rádio do autoplay para a semente — UMA vez por exaustão
+    /// (queue.md §76-77): a pré-carga pergunta ANTES do fim para a
+    /// estação entrar gapless; sem semente (nada tocou), só encerra.
+    fn ask_autoplay(&mut self) {
+        if self.need_autoplay_asked {
+            return;
+        }
+        let Some(seed) = self.queue.seed().cloned() else {
+            return;
+        };
+        self.need_autoplay_asked = true;
+        self.emit(Event::NeedAutoplay { seed });
     }
 
     /// Tira a pré-carga quando ela é a faixa que vem; senão a cancela.
@@ -1116,7 +1179,13 @@ impl Engine {
         }
         let track = match self.queue.peek(&self.blocked) {
             Advance::Track(track, _) => track,
-            Advance::NeedAutoplay => return, // a Task 2 pede a rádio aqui
+            Advance::NeedAutoplay => {
+                // a exaustão pede a rádio ANTES do fim: a resposta
+                // (ContinueWith) entra na ordem e o fim natural pega a
+                // primeira da estação — gapless (queue.md §76-77)
+                self.ask_autoplay();
+                return;
+            }
         };
         let Ok(manifest) = self.resolver.resolve(&track) else {
             return; // sem pré-carga; o avanço real trata a falha
@@ -1297,6 +1366,9 @@ impl Engine {
             },
             Advance::NeedAutoplay => {
                 self.cancel_next_slot();
+                // o pedido da rádio vem ANTES de largar a faixa: a
+                // semente ainda é a última alcançada
+                self.ask_autoplay();
                 // fim da fila: quando ouvir tudo, libera
                 self.pending_finished = Some(PendingFinish {
                     queue_ends: true,
