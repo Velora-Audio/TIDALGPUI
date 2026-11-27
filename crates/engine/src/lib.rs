@@ -5,6 +5,7 @@
 //! coube na saída e, em `player`, mantém a thread de comandos com fila,
 //! troca gapless de faixas e política de falha (segurar vs pular).
 
+pub mod dash;
 pub mod decode;
 pub mod player;
 pub mod queue;

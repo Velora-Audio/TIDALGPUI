@@ -30,6 +30,76 @@ const URL_A: &str = "https://teste/audio/a.mp4";
 const URL_B: &str = "https://teste/audio/b.mp4";
 const URL_LONG: &str = "https://teste/audio/long.mp4";
 const URL_FLAC: &str = "https://teste/audio/hires.flac";
+const URL_INIT: &str = "https://dash.test/init.mp4";
+const URL_SEG: [&str; 3] = [
+    "https://dash.test/1.m4s",
+    "https://dash.test/2.m4s",
+    "https://dash.test/3.m4s",
+];
+
+/// O MPD do fixture fragmentado: 3 segmentos de 89 088 (2,02 s) na
+/// timescale 44 100 — o que o `tfdt` de cada moof diz de verdade.
+fn dash_mpd() -> String {
+    r#"<MPD mediaPresentationDuration="PT6.06S"><Period><AdaptationSet>
+<Representation id="audio" codecs="mp4a.40.2" audioSamplingRate="44100" bandwidth="128000">
+<SegmentTemplate initialization="https://dash.test/init.mp4" media="https://dash.test/$Number$.m4s" startNumber="1" timescale="44100">
+<SegmentTimeline><S t="0" d="89088" r="2"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+        .to_string()
+}
+
+/// MPD com `ContentProtection` (Widevine): DRM.
+fn protected_mpd() -> String {
+    r#"<MPD><Period><AdaptationSet>
+<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>
+<Representation id="audio" codecs="mp4a.40.2">
+<SegmentTemplate initialization="https://dash.test/init.mp4" media="https://dash.test/$Number$.m4s" timescale="44100">
+<SegmentTimeline><S t="0" d="89088"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+        .to_string()
+}
+
+fn dash_request(id: u64, mpd: &str, duration_secs: u32) -> PlayRequest {
+    PlayRequest {
+        id,
+        title: format!("faixa {id}"),
+        artist: "artista".to_string(),
+        duration_secs,
+        manifest: ManifestSpec::Dash {
+            mpd: mpd.to_string(),
+        },
+    }
+}
+
+/// Recorta o fixture fragmentado em init (até o primeiro moof) e
+/// segmentos ([moof .. próximo moof|mfra)).
+fn dash_parts() -> (Vec<u8>, Vec<Vec<u8>>) {
+    let bytes = fixture("frag.mp4");
+    let mut edges = Vec::new();
+    let mut at = 0usize;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().expect("caixa")) as usize;
+        let kind = &bytes[at + 4..at + 8];
+        if kind == b"moof" || kind == b"mfra" {
+            edges.push(at);
+        }
+        let size = if size == 0 { bytes.len() - at } else { size };
+        at += size;
+    }
+    let init = bytes[..edges[0]].to_vec();
+    let mut segments = Vec::new();
+    for (index, start) in edges.iter().enumerate() {
+        let end = edges.get(index + 1).copied().unwrap_or(bytes.len());
+        if kind_at(&bytes, *start) == b"moof" {
+            segments.push(bytes[*start..end].to_vec());
+        }
+    }
+    (init, segments)
+}
+
+fn kind_at(bytes: &[u8], at: usize) -> &[u8] {
+    &bytes[at + 4..at + 8]
+}
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -786,6 +856,131 @@ fn hold_backoff_doubles_to_the_cap() {
     assert_eq!(hold_backoff(4), Duration::from_secs(15));
     assert_eq!(hold_backoff(5), Duration::from_secs(15));
     assert_eq!(hold_backoff(9), Duration::from_secs(15));
+}
+
+/// MPD protegido (ContentProtection): recusado ANTES de qualquer busca —
+/// nada além do próprio MPD (que aqui é inline) é baixado — e a faixa é
+/// pulada; a próxima toca.
+#[test]
+fn protected_track_is_skipped_to_next() {
+    let good = fixture("gapless.mp4");
+    let (_, _, frames) = decoded(good.clone(), Container::Mp4);
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_B, good));
+    let calls = Arc::clone(&fetch);
+    let (harness, stats) = Harness::on_fake(fetch);
+    harness.send(Command::Play {
+        queue: vec![
+            dash_request(1, &protected_mpd(), 6),
+            mp4_request(2, URL_B, 1),
+        ],
+        index: 0,
+    });
+    let skipped = wait_for(&harness.events, |event| {
+        matches!(event, Event::Skipped { id: 1, .. })
+    });
+    match skipped {
+        Event::Skipped { reason, .. } => {
+            assert!(reason.contains("DRM"), "a razão deve dizer DRM: {reason}");
+            assert!(!reason.contains("https://"), "URL vazou na razão");
+        }
+        _ => unreachable!("já conferido no wait_for"),
+    }
+    wait_for(&harness.events, started(2));
+    wait_for(&harness.events, queue_ended);
+    // nada do manifeste protegido foi baixado: nenhum init, nenhum segmento
+    let mut calls = calls.calls();
+    calls.retain(|url| url != URL_B);
+    assert!(
+        calls.is_empty(),
+        "o MPD protegido não pode baixar nada: {calls:?}"
+    );
+    assert_eq!(stats.played_frames(), frames);
+}
+
+/// DASH ponta a ponta: init + segmentos buscados em SÉRIE pelo Fetch,
+/// decodificados como um fluxo só até o fim da fila.
+#[test]
+fn dash_track_plays_segments_serially() {
+    let (init, segments) = dash_parts();
+    assert_eq!(segments.len(), 3, "o fixture tem 3 fragmentos");
+    let mut whole = init.clone();
+    for segment in &segments {
+        whole.extend_from_slice(segment);
+    }
+    let (params, _, frames) = decoded(whole, Container::Mp4);
+    assert_eq!(params.sample_rate, 44_100);
+
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_INIT, init)
+            .with_file(URL_SEG[0], segments[0].clone())
+            .with_file(URL_SEG[1], segments[1].clone())
+            .with_file(URL_SEG[2], segments[2].clone()),
+    );
+    let calls = Arc::clone(&fetch);
+    let (harness, stats) = Harness::on_fake(fetch);
+    harness.send(Command::Play {
+        queue: vec![dash_request(4, &dash_mpd(), 6)],
+        index: 0,
+    });
+    let started = wait_for(&harness.events, started(4));
+    match started {
+        Event::Started { params, .. } => assert_eq!(params.sample_rate, 44_100),
+        _ => unreachable!("já conferido no wait_for"),
+    }
+    wait_for(&harness.events, queue_ended);
+    assert_eq!(
+        stats.played_frames(),
+        frames,
+        "o DASH tocou menos que o fluxo"
+    );
+    // buscas em série: init e os segmentos na ordem
+    assert_eq!(
+        calls.calls(),
+        vec![
+            URL_INIT.to_string(),
+            URL_SEG[0].to_string(),
+            URL_SEG[1].to_string(),
+            URL_SEG[2].to_string(),
+        ]
+    );
+}
+
+/// Seek no DASH: o segmento certo via MPD refinado pelo `tfdt`, e a
+/// posição cai no alvo (±1 s).
+#[test]
+fn dash_seek_lands_within_one_second() {
+    let (init, segments) = dash_parts();
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_INIT, init)
+            .with_file(URL_SEG[0], segments[0].clone())
+            .with_file(URL_SEG[1], segments[1].clone())
+            .with_file(URL_SEG[2], segments[2].clone()),
+    );
+    let calls = Arc::clone(&fetch);
+    let (harness, _stats) = Harness::on_fake(fetch);
+    harness.send(Command::Play {
+        queue: vec![dash_request(8, &dash_mpd(), 6)],
+        index: 0,
+    });
+    wait_for(&harness.events, started(8));
+    // 5 s: dentro do terceiro segmento (tfdt 4,04 s)
+    harness.send(Command::Seek(5.0));
+    wait_until(|| {
+        harness
+            .position()
+            .is_some_and(|position| (position - 5.0).abs() <= 1.0)
+    });
+    wait_for(&harness.events, queue_ended);
+    // o seek rebuscou o init e o segmento certo (3.m4s), não os anteriores
+    let calls = calls.calls();
+    assert_eq!(calls.iter().filter(|url| *url == URL_INIT).count(), 2);
+    assert!(
+        calls.iter().filter(|url| *url == URL_SEG[2]).count() >= 2,
+        "o seek precisa rebuscar o segmento do alvo: {calls:?}"
+    );
+    assert_eq!(calls.iter().filter(|url| *url == URL_SEG[0]).count(), 1);
 }
 
 #[test]

@@ -12,6 +12,11 @@ Dados de teste pequenos, sem conteúdo de terceiros salvo indicação.
 - `long.mp4` — AAC-LC 44,1 kHz estéreo, ~6 s de tom senoidal (ffmpeg
   `sine` + `aac -b:a 128k -movflags +faststart`), para seek/pausa/fila no
   motor sem ficar longo demais.
+- `frag.mp4` — AAC-LC 44,1 kHz estéreo fragmentado (fMP4), ~6 s em 3
+  fragmentos de ~2 s com `tfdt` (ffmpeg `-movflags
+  +frag_keyframe+empty_moov+default_base_moof -frag_duration 2000000`),
+  base dos testes de DASH: init e segmentos são recortados dele em tempo
+  de teste.
 - `gapless.mp4` — AAC-LC 44,1 kHz estéreo fragmentado com tag `iTunSMPB`
   (priming 1024, 30_000 amostras tocáveis; o stream carrega 46_080):
   gerado com ffmpeg e a tag injetada por script (mesmo autor do projeto),

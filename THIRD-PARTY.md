@@ -45,6 +45,12 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
   https://github.com/diwic/alsa-rs). A biblioteca C `alsa-lib` vem do sistema
   (`alsa-lib` no `flake.nix`).
 
+### quick-xml (Apache-2.0/MIT)
+
+- Crate `quick-xml` 0.38: leitura do MPD (manifesto DASH) no
+  `tidalgpui-engine` (Apache-2.0/MIT, ver https://github.com/tafia/quick-xml).
+  Uso por dependência do Cargo.
+
 ## Código e dados de referência
 
 ### TidalFast (MIT)

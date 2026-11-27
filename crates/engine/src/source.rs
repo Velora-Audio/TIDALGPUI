@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use audio_out::StreamParams;
 
+use crate::dash::{DashError, DashManifest, DashReader, fragment_start_secs, track_timescale};
 use crate::decode::{Container, DecodeError, decode};
 use crate::ring::PcmRing;
 
@@ -186,6 +187,24 @@ impl LoadShared {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    /// Espera (sem CPU) enquanto estacionado; `false` quando cancelado.
+    pub(crate) fn wait_unparked(&self) -> bool {
+        let mut gate = self.gate.lock().expect("portão envenenado");
+        loop {
+            if gate.cancelled {
+                return false;
+            }
+            if !gate.parked {
+                return true;
+            }
+            let (guard, _waited) = self
+                .gate_cond
+                .wait_timeout(gate, PARK_WATCHDOG)
+                .expect("portão envenenado");
+            gate = guard;
+        }
+    }
+
     /// Parâmetros do PCM (assim que o primeiro bloco chega).
     pub(crate) fn params(&self) -> Option<StreamParams> {
         self.inner
@@ -263,7 +282,8 @@ fn open_source(
     manifest: &ManifestSpec,
     start_secs: f64,
     fetch: &Arc<dyn Fetch>,
-    _shared: &LoadShared,
+    shared: &Arc<LoadShared>,
+    slot: &Arc<Mutex<Option<FetchError>>>,
 ) -> Result<Opened, LoadError> {
     match manifest {
         ManifestSpec::HttpFile { url, container } => {
@@ -274,9 +294,52 @@ fn open_source(
                 discard_secs: start_secs,
             })
         }
-        ManifestSpec::Dash { .. } => Err(LoadError::Permanent(
-            "manifesto DASH ainda não suportado".to_string(),
-        )),
+        ManifestSpec::Dash { mpd } => {
+            // DRM: recusado ANTES de qualquer busca — defesa em
+            // profundidade (o app já recusa na fronteira dele)
+            let manifest = DashManifest::parse(mpd).map_err(dash_error)?;
+            let urls = manifest.segment_urls();
+            if urls.is_empty() {
+                return Err(LoadError::Permanent("MPD sem segmentos".to_string()));
+            }
+            let init = fetch.get_bytes(&manifest.init_url).map_err(fetch_error)?;
+            let mut discard_secs = start_secs;
+            let mut next_index = 0;
+            let mut prefix = init.clone();
+            if start_secs > 0.0 {
+                // seek: o segmento do alvo pela linha do tempo do MPD,
+                // confirmado pelo `tfdt` do fragmento (porta do TidalFast)
+                let timescale = track_timescale(&init)
+                    .ok_or_else(|| LoadError::Permanent("init sem timescale".to_string()))?;
+                let mut candidate = manifest.segment_for_time(start_secs).unwrap_or(0);
+                loop {
+                    let url = urls.get(candidate).ok_or_else(|| {
+                        LoadError::Permanent("seek fora dos segmentos".to_string())
+                    })?;
+                    let segment = fetch.get_bytes(url).map_err(fetch_error)?;
+                    let start = fragment_start_secs(&segment, timescale).unwrap_or(0.0);
+                    if start <= start_secs || candidate == 0 {
+                        discard_secs = (start_secs - start).max(0.0);
+                        prefix.extend_from_slice(&segment);
+                        next_index = candidate + 1;
+                        break;
+                    }
+                    candidate -= 1; // a linha do tempo errou para a frente
+                }
+            }
+            Ok(Opened {
+                reader: Box::new(DashReader::new(
+                    Arc::clone(fetch),
+                    prefix,
+                    urls,
+                    next_index,
+                    Arc::clone(shared),
+                    Arc::clone(slot),
+                )),
+                container: Container::Mp4,
+                discard_secs,
+            })
+        }
     }
 }
 
@@ -288,14 +351,34 @@ fn fetch_error(error: FetchError) -> LoadError {
     }
 }
 
+/// [`DashError`] → [`LoadError`]: o protegido é recusa definitiva de DRM.
+fn dash_error(error: DashError) -> LoadError {
+    match error {
+        DashError::Protected => LoadError::Permanent("manifesto DASH protegido (DRM)".to_string()),
+        DashError::Malformed(reason) => LoadError::Permanent(reason),
+    }
+}
+
 /// [`DecodeError`] → [`LoadError`].
 ///
 /// Com o `Fetch` de corpo inteiro, decodificação que falha é falha de
 /// conteúdo (os bytes vieram completos): recusa definitiva, como o
-/// TidalFast pula a faixa que não decodifica. Falha de rede no meio do DASH
-/// aparece como erro do leitor de segmentos, não como erro de decodificação.
+/// TidalFast pula a faixa que não decodifica. Falha de rede no meio do
+/// DASH fica registrada no slot do leitor: vale a classe da busca —
+/// transitória segura a faixa.
 fn decode_error(error: DecodeError) -> LoadError {
     LoadError::Permanent(format!("decodificação: {error}"))
+}
+
+/// Erro de decodificação com o slot do leitor DASH: a busca mandou a
+/// classe, e ela vence.
+fn decode_or_fetch_error(error: DecodeError, slot: &Arc<Mutex<Option<FetchError>>>) -> LoadError {
+    if let Ok(mut slot) = slot.lock()
+        && let Some(error) = slot.take()
+    {
+        return fetch_error(error);
+    }
+    decode_error(error)
 }
 
 /// Abre, decodifica e alimenta o anel até o fim da faixa.
@@ -305,8 +388,14 @@ fn feed(
     fetch: &Arc<dyn Fetch>,
     shared: &Arc<LoadShared>,
 ) -> Result<(), LoadError> {
-    let opened = open_source(&request.manifest, start_secs, fetch, shared)?;
-    let mut stream = decode(opened.reader, opened.container).map_err(decode_error)?;
+    // falhas de busca no meio do DASH aparecem como erro de leitura do
+    // leitor de segmentos; o slot guarda a classe para o carregador
+    let slot: Arc<Mutex<Option<FetchError>>> = Arc::new(Mutex::new(None));
+    let opened = open_source(&request.manifest, start_secs, fetch, shared, &slot)?;
+    let mut stream = match decode(opened.reader, opened.container) {
+        Ok(stream) => stream,
+        Err(error) => return Err(decode_or_fetch_error(error, &slot)),
+    };
     let params = stream.params();
     become_streaming(shared, params);
     let frame_size = params.frame_size();
@@ -320,7 +409,10 @@ fn feed(
         if shared.is_cancelled() {
             return Ok(());
         }
-        let Some(chunk) = stream.next_pcm().map_err(decode_error)? else {
+        let Some(chunk) = stream
+            .next_pcm()
+            .map_err(|error| decode_or_fetch_error(error, &slot))?
+        else {
             break; // a faixa acabou antes do alvo: toca o que há
         };
         let frames = (chunk.bytes.len() / frame_size) as u64;
@@ -337,7 +429,10 @@ fn feed(
         if shared.is_cancelled() {
             return Ok(());
         }
-        match stream.next_pcm().map_err(decode_error)? {
+        match stream
+            .next_pcm()
+            .map_err(|error| decode_or_fetch_error(error, &slot))?
+        {
             Some(chunk) => {
                 push_chunk(shared, &chunk.bytes, frame_size)?;
             }
