@@ -47,3 +47,4 @@
 | 2026-11-27 | F3/T1 janelas + shelves + video | N1 deepseek-v4-1-flash-1017 | 1 | BOM | absorb sem buraco; pending sem duplicar; conhecido-vence anotado |
 | 2026-11-27 | F3/T7 roteador | N2 zai-glm-5-3-flash | 1 | BOM | cap 60; encode estável; deep-link tidal:// sem rede |
 | 2026-11-27 | F3/T2 home + shelves (+fix marcas) | N3 mistral-large-4 + N1 fix | 1 (+1 fix) | BOM | v2 cursor + fallback v1; badges preservados via ShelfCard |
+| 2026-11-27 | F3/T3 artista completo | N2 zai-glm-5-3-flash | 1 | BOM | dedupe 1-versão-por-título; 3 filtros reais da v1 documentados; followers extra |
