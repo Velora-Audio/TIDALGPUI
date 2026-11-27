@@ -13,7 +13,7 @@
 //! clique numa sugestão abre a rota do item (faixa/vídeo ainda não têm
 //! tela própria: vai para a busca). Escape fecha o dropdown.
 //!
-//! No `SignedIn` o avatar mostra a foto do usuário (`Image::url(100, 100)`)
+//! No `SignedIn` o avatar mostra a foto do usuário (`Image::url(80, 80)`)
 //! ou a inicial do nome sobre `IMAGE_PLACEHOLDER`, com o nome no tooltip, e
 //! abre um menu com "Log out" (`Session::sign_out`).
 
@@ -486,12 +486,12 @@ fn account(session: &Entity<Session>, cx: &mut App) -> AnyElement {
     }
 }
 
-/// Avatar circular 32x32 com a foto do usuário (`Image::url(100, 100)` via
+/// Avatar circular 32x32 com a foto do usuário (`Image::url(80, 80)` via
 /// `img()`), ou a inicial do nome sobre `IMAGE_PLACEHOLDER` quando não há
 /// foto.
 fn avatar_visual(user: &model::User, tidal: &Palette) -> impl IntoElement {
     match &user.picture {
-        Some(picture) => img(picture.url(100, 100))
+        Some(picture) => img(picture.url(80, 80))
             .w(px(32.0))
             .h(px(32.0))
             .rounded_full()

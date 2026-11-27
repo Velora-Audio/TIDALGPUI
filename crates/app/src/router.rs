@@ -87,13 +87,16 @@ impl Router {
     /// todo navegador), empurra a rota e apara o histórico pelo começo
     /// quando passa do teto.
     ///
-    /// Reabrir a rota CORRENTE também empurra — o TidalFast recarrega a
-    /// página no lugar, mas aqui recarregar é do armazenamento de páginas
-    /// (T8), que observa o `Router` e dispara por qualquer `open`.
-    /// Empurrar mantém um único caminho de código e a rota reaberta no
-    /// topo; como a chave de rolagem é a mesma, recarregar no lugar
-    /// preserva a rolagem.
+    /// Reabrir a rota CORRENTE não empurra: a página viva fica onde está
+    /// (60 cliques no mesmo item não enchem a pilha de duplicatas) — o
+    /// recarregar é do armazenamento de páginas (T8), que NUNCA re-busca
+    /// uma página `Ready`, e a rolagem é da rota (o handle sobrevive na
+    /// shell), então ficar no lugar é o comportamento certo.
     pub fn open(&mut self, route: Route, cx: &mut Context<Self>) {
+        // A rota corrente reaberta fica: sem duplicatas no histórico.
+        if self.history[self.index] == route {
+            return;
+        }
         self.history.truncate(self.index + 1);
         self.history.push(route);
         if self.history.len() > HISTORY_CAP {

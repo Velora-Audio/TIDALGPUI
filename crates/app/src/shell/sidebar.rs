@@ -643,7 +643,9 @@ fn rail_row(
 }
 
 /// Linha de playlist do usuário: capa quadrada 24 (ou o placeholder), o
-/// título e o clique abre a página da playlist no roteador.
+/// título e o clique abre a página da playlist no roteador. A capa pede
+/// 160 — o menor tamanho quadrado de playlist válido no TIDAL (80 dá
+/// 403; recon §6).
 fn playlist_row(
     playlist: &model::Playlist,
     router: &Entity<Router>,
@@ -668,7 +670,7 @@ fn playlist_row(
         .hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
         .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
         .child(match cover {
-            Some(image) => img(image.url(80, 80))
+            Some(image) => img(image.url(160, 160))
                 .w(px(24.0))
                 .h(px(24.0))
                 .flex_shrink_0()

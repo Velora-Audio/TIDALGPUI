@@ -477,7 +477,7 @@ impl Pages {
             // último. Falha de geração velha nem chega aqui — o guarda
             // acima já a descartou.
             Err((notice, offline)) => {
-                log::warn!("a página {} não carregou: {}", route.encode(), notice);
+                log::warn!("a página {} não carregou: {}", log_key(&route), notice);
                 if matches!(self.pages.get(&route), Some(Loadable::Loading)) {
                     self.pages.insert(
                         route.clone(),
@@ -551,7 +551,7 @@ impl Pages {
                 log::warn!(
                     "a janela {offset}..{} de {} não veio: {}",
                     offset.saturating_add(limit),
-                    route.encode(),
+                    log_key(&route),
                     notice
                 );
             }
@@ -679,6 +679,16 @@ async fn load_window(
 /// (`Route::LikedSongs`), que a tela garante carregada.
 fn has_page(route: &Route) -> bool {
     !matches!(route, Route::Collection)
+}
+
+/// A chave da rota para o LOG: a rota inteira, MENOS a consulta do
+/// usuário — a busca loga só o tipo (`search:*`), nunca o que o usuário
+/// digitou.
+fn log_key(route: &Route) -> String {
+    match route {
+        Route::Search { .. } => "search:*".into(),
+        other => other.encode(),
+    }
 }
 
 /// A primeira janela de uma lista como `WindowedList`.

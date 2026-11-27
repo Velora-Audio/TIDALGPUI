@@ -87,23 +87,27 @@ async fn back_forward_restore(cx: &mut TestAppContext) {
     });
 }
 
-/// Reabrir a rota CORRENTE empurra uma entrada nova — o TidalFast
-/// recarrega a página no lugar; aqui o recarregar é do armazenamento de
-/// páginas (T8), que observa o `Router`. Empurrar mantém `open` num
-/// único caminho de código e a rota reaberta no topo, e a chave de
-/// rolagem (`encode`) é a mesma, então a rolagem volta onde estava.
+/// Reabrir a rota CORRENTE fica no lugar: sem push, o histórico não
+/// enche de duplicatas (60 cliques no mesmo item seguem sendo uma
+/// entrada) — e o armazenamento de páginas nunca re-busca uma página
+/// `Ready`, então reabrir também não recarrega (a rolagem, guardada por
+/// rota, segue onde estava).
 #[gpui_kit::test]
-async fn reopening_current_route_pushes(cx: &mut TestAppContext) {
+async fn reopen_current_does_not_push(cx: &mut TestAppContext) {
     let router = cx.new(|cx| Router::new(Route::Home, cx));
     router.update(cx, |router, cx| {
         router.open(Route::Album(AlbumId(7)), cx);
         router.open(Route::Album(AlbumId(7)), cx);
     });
     router.update(cx, |router, cx| {
-        // Duas entradas do mesmo álbum: reabrir empurrou.
-        assert_eq!(router.back(cx), Some(Route::Album(AlbumId(7))));
-        assert_eq!(router.back(cx), Some(Route::Home));
-        assert!(!router.can_back());
+        // Uma entrada do álbum só: reabrir não empurrou duplicata —
+        // voltar cai DIRETO na Home, sem o degrau repetido no meio.
+        assert_eq!(
+            router.back(cx),
+            Some(Route::Home),
+            "sem duplicata: uma entrada do álbum"
+        );
+        assert!(!router.can_back(), "o histórico segue mínimo");
     });
 }
 
