@@ -5,3 +5,4 @@
 //! coube na saída.
 
 pub mod decode;
+pub mod ring;

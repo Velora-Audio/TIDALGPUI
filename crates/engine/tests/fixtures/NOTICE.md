@@ -9,3 +9,7 @@ Dados de teste pequenos, sem conteúdo de terceiros salvo indicação.
 - `he-aac.mp4` — HE-AAC v1 44,1 kHz estéreo, 6,3 kB, copiado dos fixtures do
   TidalFast (`labs/TidalFast/src/tidal_engine/fixtures/`, licença MIT — ver
   THIRD-PARTY.md); os mesmos bytes existem nos testes do Talune.
+- `gapless.mp4` — AAC-LC 44,1 kHz estéreo fragmentado com tag `iTunSMPB`
+  (priming 1024, 30_000 amostras tocáveis; o stream carrega 46_080):
+  gerado com ffmpeg e a tag injetada por script (mesmo autor do projeto),
+  para testar o corte gapless.

@@ -83,6 +83,21 @@ fn aac_adts_decodes() {
 }
 
 #[test]
+fn mp4_trim_follows_itunswmpb() {
+    // O iTunSMPB do fixture declara 1024 frames de priming e 30_000
+    // tocáveis; o stream carrega 46_080 — o total só bate se o corte
+    // (começo e fim) for aplicado.
+    let mut stream = decode(fixture("gapless.mp4"), Container::Mp4).expect("decodifica MP4");
+    assert_eq!(stream.params().sample_rate, 44_100);
+    let total = drain(&mut stream);
+    let tolerance = 44_100 / 10; // ±1 chunk de ~100 ms
+    assert!(
+        total.abs_diff(30_000) <= tolerance as u64,
+        "total {total} não segue o iTunSMPB (30_000 ± {tolerance})"
+    );
+}
+
+#[test]
 fn he_aac_mp4_decodes_at_the_sbr_rate() {
     let mut stream = decode(fixture("he-aac.mp4"), Container::Mp4).expect("decodifica HE-AAC");
     let params = stream.params();
