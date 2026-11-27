@@ -25,6 +25,7 @@ use super::{
     Clock, Command, EngineHandle, EngineSnapshot, Event, POSITION_MAX_FRAMES, POSITION_RATE_MASK,
     PositionShared, apply_volume, hold_backoff, start_engine_with_clock,
 };
+use crate::crossfade::{MAX_CROSSFADE_MS, gains};
 use crate::dash::DashManifest;
 use crate::decode::{Container, decode};
 use crate::queue::{BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
@@ -43,6 +44,11 @@ const URL_A: &str = "https://teste/audio/a.mp4";
 const URL_B: &str = "https://teste/audio/b.mp4";
 const URL_LONG: &str = "https://teste/audio/long.mp4";
 const URL_FLAC: &str = "https://teste/audio/hires.flac";
+const URL_FADE_A: &str = "https://teste/audio/fade-a.mp4";
+const URL_FADE_B: &str = "https://teste/audio/fade-b.mp4";
+const URL_FADE_INIT: &str = "https://dash.test/fade/init.mp4";
+/// 8 ms de look-ahead do limiter a 44,1 kHz: o atraso do primeiro bloco.
+const LIMITER_DELAY: usize = 353;
 const URL_INIT: &str = "https://dash.test/init.mp4";
 const URL_SEG: [&str; 3] = [
     "https://dash.test/1.m4s",
@@ -59,6 +65,23 @@ fn dash_mpd() -> String {
 <SegmentTimeline><S t="0" d="89088" r="2"/></SegmentTimeline>
 </SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
         .to_string()
+}
+
+/// O MPD do `fade.mp4`: 8 fragmentos (7 × 89 088 + 38 912 na timescale
+/// 44 100) — o bastante para o crossfade longo puxar os últimos durante o
+/// fade.
+fn fade_mpd() -> String {
+    r#"<MPD mediaPresentationDuration="PT15.023S"><Period><AdaptationSet>
+<Representation id="audio" codecs="mp4a.40.2" audioSamplingRate="44100" bandwidth="128000">
+<SegmentTemplate initialization="https://dash.test/fade/init.mp4" media="https://dash.test/fade/$Number$.m4s" startNumber="1" timescale="44100">
+<SegmentTimeline><S t="0" d="89088" r="6"/><S t="623616" d="38912"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+        .to_string()
+}
+
+/// A URL do segmento `index` (1-based) do `fade.mp4` no DASH de teste.
+fn fade_seg(index: usize) -> String {
+    format!("https://dash.test/fade/{index}.m4s")
 }
 
 /// MPD com `ContentProtection` (Widevine): DRM.
@@ -179,6 +202,14 @@ fn long_track(id: u64) -> Track {
     }
 }
 
+/// Faixa de 15 s de teste (o `fade.mp4`).
+fn fade_track(id: u64) -> Track {
+    Track {
+        duration_secs: 15,
+        ..track(id)
+    }
+}
+
 /// O comando `Load` de uma lista de ids começando no início.
 fn load(ids: &[u64]) -> Command {
     load_tracks(ids.iter().map(|id| track(*id)).collect())
@@ -203,7 +234,12 @@ fn load_tracks(tracks: Vec<Track>) -> Command {
 /// Recorta o fixture fragmentado em init (até o primeiro moof) e
 /// segmentos ([moof .. próximo moof|mfra)).
 fn dash_parts() -> (Vec<u8>, Vec<Vec<u8>>) {
-    let bytes = fixture("frag.mp4");
+    dash_parts_of("frag.mp4")
+}
+
+/// Recorta qualquer fixture fragmentado em init e segmentos.
+fn dash_parts_of(name: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let bytes = fixture(name);
     let mut edges = Vec::new();
     let mut at = 0usize;
     while at + 8 <= bytes.len() {
@@ -427,6 +463,9 @@ struct Record {
 /// Saída que grava os bytes recebidos — para conferir passthrough.
 struct RecordingOutput {
     state: Arc<Mutex<Record>>,
+    /// µs de sono por frame (0 = sem passinho): sem ele o recorder aceita
+    /// a faixa inteira em microssegundos, mais rápido que a decodificação.
+    pace_us: u64,
 }
 
 impl Output for RecordingOutput {
@@ -438,6 +477,10 @@ impl Output for RecordingOutput {
         Ok(())
     }
     fn write(&mut self, buf: &PcmBuffer) -> Result<(), OutputError> {
+        if self.pace_us > 0 {
+            let frames = (buf.bytes.len() / buf.params.frame_size()) as u64;
+            thread::sleep(Duration::from_micros(frames * self.pace_us));
+        }
         let mut state = self.state.lock().expect("mutex");
         let ativos = state
             .params
@@ -539,9 +582,22 @@ impl Harness {
         resolver: FakeResolver,
         crossfade_secs: u32,
     ) -> (Self, Arc<Mutex<Record>>) {
+        Self::on_recording_paced(fetch, resolver, crossfade_secs, 0)
+    }
+
+    /// A gravação com o crossfade pedido e um passinho por frame
+    /// (`pace_us` µs): o consumo acompanha o som, e o decodificador da
+    /// antiga tem tempo de continuar enchendo o anel durante o fade.
+    fn on_recording_paced(
+        fetch: Arc<FakeFetch>,
+        resolver: FakeResolver,
+        crossfade_secs: u32,
+        pace_us: u64,
+    ) -> (Self, Arc<Mutex<Record>>) {
         let state = Arc::new(Mutex::new(Record::default()));
         let output = RecordingOutput {
             state: Arc::clone(&state),
+            pace_us,
         };
         let factory = FakeFactory {
             slot: Mutex::new(Some(Box::new(output))),
@@ -2452,56 +2508,118 @@ fn play_pair(
     pcm16(&record.lock().expect("mutex").bytes)
 }
 
-/// Crossfade de 1 s entre a `gapless.mp4` e a `long.mp4`, no volume 0.5:
-/// o fim NATURAL mistura as duas em potência igual — antes da junção só
-/// a antiga (no volume), o meio da sobreposição não é nem uma nem outra,
-/// depois só a nova (no volume) — pela saída sem reiniciar, e o limiter
-/// `catch_overs` não reescreve o que cabe no fundo de escala. O pedido
-/// de 13 s vale 12 (o teto).
+/// O fetch das duas faixas do `fade.mp4` (15 s), cada uma no seu URL.
+fn fade_pair() -> FakeFetch {
+    FakeFetch::new()
+        .with_file(URL_FADE_A, fixture("fade.mp4"))
+        .with_file(URL_FADE_B, fixture("fade.mp4"))
+}
+
+/// O par (faixa 1, faixa 2) do `fade.mp4` no resolver.
+fn fade_resolver() -> FakeResolver {
+    FakeResolver::new()
+        .file(1, URL_FADE_A, Container::Mp4)
+        .file(2, URL_FADE_B, Container::Mp4)
+}
+
+/// Toca as duas faixas de 15 s até o fim, com o crossfade pedido, volume
+/// 0.5 e um passinho de ~11× tempo real (o decodificador acompanha o som)
+/// — devolve o PCM S16 que chegou à saída.
+fn play_fades(crossfade_secs: u32) -> Vec<i16> {
+    let (harness, record) =
+        Harness::on_recording_paced(Arc::new(fade_pair()), fade_resolver(), crossfade_secs, 2);
+    harness.send(Command::SetVolume(0.5));
+    harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
+    wait_for(&harness.events, started(2));
+    wait_for(&harness.events, queue_ended);
+    pcm16(&record.lock().expect("mutex").bytes)
+}
+
+/// Confere a sobreposição EXATA: `w` frames da antiga já saíram quando a
+/// nova entra; o fade dura `fade` frames, e cada frame é
+/// `nova·sin + antiga·cos` (a antiga no volume, a nova já escalada). O
+/// limiter atrasa tudo em [`LIMITER_DELAY`] frames (e devolve a cauda no
+/// fechamento) — abaixo do fundo de escala ele não reescreve nada.
+fn check_fade_window(
+    out: &[i16],
+    outgoing: &[i16],
+    incoming: &[i16],
+    w: usize,
+    fade: usize,
+    volume: f32,
+) {
+    let mut bad = None;
+    for k in 0..fade {
+        let (rise, fall) = gains(k, fade);
+        for channel in 0..2 {
+            let new = (f64::from(incoming[2 * k + channel]) * f64::from(volume)).round();
+            let old = f64::from(outgoing[2 * (w + k) + channel]) * f64::from(volume);
+            let want = (new * rise + old * fall).round() as i16;
+            let got = out[2 * (LIMITER_DELAY + w + k) + channel];
+            if got != want {
+                bad = Some((k, channel, got, want));
+                break;
+            }
+        }
+        if bad.is_some() {
+            break;
+        }
+    }
+    assert!(
+        bad.is_none(),
+        "a sobreposição diverge (frame, canal, saída, esperado): {bad:?}"
+    );
+}
+
+/// Crossfade de 10 s entre duas faixas de 15 s: a nova entra aos 5 s da
+/// antiga e a antiga continua decodificando, por baixo, até o fim natural
+/// dela — a sobreposição inteira é a soma de potência igual, exata. O
+/// pedido de 13 s vale 12 (o teto), e o fade começa aos 3 s.
 #[test]
 fn crossfade_equal_power_and_cap() {
-    let (params, plain_a, frames_a) = decoded16("gapless.mp4");
-    let (_, plain_b, frames_b) = decoded16("long.mp4");
+    let (params, plain_a, frames_a) = decoded16("fade.mp4");
+    let (_, plain_b, frames_b) = decoded16("fade.mp4");
+    assert_eq!(frames_a, frames_b, "as duas faixas de 15 s");
     let rate = params.sample_rate as usize;
-    // a antiga toca em 0.5: metade dos samples de `plain_a`
-    let plain_a = scaled(&plain_a, 0.5);
-    let out = play_pair(gapless_then_long(), gapless_long_resolver(), 0.5, 13);
-    assert_eq!(
-        out.len() / 2,
-        frames_a as usize + frames_b as usize,
-        "a sobreposição não soma nem tira frames"
+    // a duração do manifesto é 15 s (inteira, como o TIDAL a dá): o fade
+    // mede o resto por ela, não pelos frames decodificados (que trazem o
+    // priming do AAC)
+    let duration = 15 * rate;
+    assert_eq!(MAX_CROSSFADE_MS, 12_000);
+
+    // a curva de potência igual: quadrados somam 1 em todo ponto
+    for k in [0, 1, 441, rate / 2, rate - 1, 10 * rate - 1] {
+        let (rise, fall) = gains(k, 10 * rate);
+        assert!((rise * rise + fall * fall - 1.0).abs() < 1e-12);
+    }
+
+    let out = play_fades(10);
+    let recorded = out.len() / 2;
+    let mixed = recorded - LIMITER_DELAY;
+    let w = mixed - frames_b as usize;
+    let fade = duration - w;
+    assert!(
+        (10 * rate - 4096..=10 * rate).contains(&fade),
+        "o fade dura ~10 s (o resto da antiga): {fade}"
     );
-    let start = out.len() / 2 - frames_b as usize;
-    let half_b = scaled(&plain_b, 0.5);
-    // antes da junção: só a antiga, no volume
-    assert_eq!(
-        window(&out, 0, rate / 4),
-        window(&plain_a, 0, rate / 4),
-        "antes da junção, só a antiga em 0.5"
-    );
-    // a sobreposição mistura as duas em potência igual: o meio da curva
-    // não é nem a antiga nem a nova sós (os quadrados dos ganhos somam 1
-    // — o `crossfade::gains`, o pino da curva)
-    let frames = rate; // 1 s (o pedido de 13 s vale o teto de 12, não o
-    // fixture de 1,02 s)
-    let at = start + frames / 2;
-    let o = window(&out, at, 64);
-    assert_ne!(
-        o,
-        window(&scaled(&half_b, 1.0), 0, 64),
-        "no meio, a nova não está sozinha"
-    );
-    assert_ne!(
-        o,
-        window(&plain_a, plain_a.len() / 2 - 64, 64),
-        "e nem a antiga sozinha"
-    );
-    // depois da sobreposição (12 s de teto ≥ 1 s): só a nova, no volume
-    let tail = rate * 2;
-    assert_eq!(
-        window(&out, out.len() / 2 - tail, tail),
-        window(&half_b, frames_b as usize - tail, tail),
-        "depois da sobreposição, só a nova em 0.5, exata"
+    check_fade_window(&out, &plain_a, &plain_b, w, fade, 0.5);
+    // a energia não some em nenhum ponto da janela
+    for k in [0, fade / 4, fade / 2, 3 * fade / 4, fade - 1] {
+        let at = 2 * (LIMITER_DELAY + w + k);
+        assert!(
+            out[at] != 0 || out[at + 1] != 0,
+            "silêncio no frame {k} da sobreposição"
+        );
+    }
+
+    // 13 s segurados no teto de 12: o fade começa aos 3 s e a saída
+    // encurta 12 s (não 13)
+    let capped = play_fades(13);
+    let recorded = capped.len() / 2;
+    let expected = 3 * rate + frames_b as usize + LIMITER_DELAY;
+    assert!(
+        recorded.abs_diff(expected) <= 4096,
+        "o teto de 12 s vale (saída {recorded}, esperado ~{expected})"
     );
 }
 
@@ -2510,16 +2628,13 @@ fn crossfade_equal_power_and_cap() {
 /// outra taxa (FLAC 96 kHz) entra por gapless seco — a saída reabre.
 #[test]
 fn crossfade_only_natural_and_equal_rate() {
-    // skip manual (crossfade pedido na montagem): nada da antiga por
-    // baixo da nova
-    let (_, plain_b, _) = decoded16("long.mp4");
-    let (harness, record) = Harness::on_recording_with_crossfade(
-        Arc::new(gapless_then_long()),
-        gapless_long_resolver(),
-        2,
-    );
+    // skip manual (crossfade pedido na montagem, o fade só engataria aos
+    // 10 s): nada da antiga por baixo da nova
+    let (_, plain_b, _) = decoded16("fade.mp4");
+    let (harness, record) =
+        Harness::on_recording_paced(Arc::new(fade_pair()), fade_resolver(), 5, 2);
     harness.send(Command::SetVolume(0.5));
-    harness.send(load_tracks(vec![track(1), long_track(2)]));
+    harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
     wait_for(&harness.events, started(1));
     harness.send(Command::Next);
     wait_for(&harness.events, started(2));
@@ -2555,7 +2670,8 @@ fn crossfade_only_natural_and_equal_rate() {
 }
 
 /// Sem a próxima PRONTA (contexto de uma faixa só), o fim natural não tem
-/// com o que misturar: a faixa toca inteira, sem sobreposição.
+/// com o que misturar: a faixa toca inteira, sem sobreposição (só o
+/// atraso de 8 ms do look-ahead do limiter).
 #[test]
 fn crossfade_engages_only_preloaded_ready() {
     let (bytes, fetch) = {
@@ -2566,10 +2682,15 @@ fn crossfade_engages_only_preloaded_ready() {
     let resolver = FakeResolver::new().mp4s(&[1], URL_A);
     let (harness, stats) = Harness::on_fake(Arc::new(fetch), resolver);
     harness.send(Command::SetVolume(0.5));
+    harness.send(Command::SetCrossfade(2));
     harness.send(load(&[1]));
     wait_for(&harness.events, started(1));
     wait_for(&harness.events, queue_ended);
-    assert_eq!(stats.played_frames(), frames, "a faixa tocou inteira");
+    assert_eq!(
+        stats.played_frames(),
+        frames + LIMITER_DELAY as u64,
+        "a faixa tocou inteira (nada consumido por uma sobreposição)"
+    );
     assert_eq!(stats.starts().len(), 1);
 }
 
@@ -2600,26 +2721,37 @@ fn bit_perfect_disables_crossfade_and_limiter() {
     assert_eq!(out, expected, "bit-perfect: bytes idênticos ao anel");
 }
 
+/// O limiter `catch_overs` na cadeia do motor: abaixo do fundo de escala
+/// a saída continua bit-exata (o volume de software, a sobreposição e o
+/// atraso do look-ahead são as únicas mudanças) — nenhum sample reescrito
+/// pelo limitador.
+#[test]
+fn limiter_passthrough_below_full_scale() {
+    let (_, plain_b, _) = decoded16("long.mp4");
+    let out = play_pair(gapless_then_long(), gapless_long_resolver(), 0.5, 1);
+    let half = scaled(&plain_b, 0.5);
+    let tail = 4410;
+    assert_eq!(
+        window(&out, out.len() / 2 - tail, tail),
+        window(&half, half.len() / 2 - tail, tail),
+        "abaixo do fundo de escala o limiter não reescreve um byte"
+    );
+}
+
 /// Skip manual (Next) com o crossfade ligado: a antiga é derrubada na
-/// hora, sem sobreposição — a mesma saída de um toque limpo.
+/// hora, sem sobreposição — a faixa nova sai limpa, do começo ao fim.
 #[test]
 fn manual_skip_drops_crossfade() {
-    let (_, plain_b, _) = decoded16("long.mp4");
-    let (harness, record) = Harness::on_recording_with_crossfade(
-        Arc::new(gapless_then_long()),
-        gapless_long_resolver(),
-        2,
-    );
+    let (_, plain_b, _) = decoded16("fade.mp4");
+    let (harness, record) =
+        Harness::on_recording_paced(Arc::new(fade_pair()), fade_resolver(), 5, 2);
     harness.send(Command::SetVolume(0.5));
-    harness.send(load_tracks(vec![track(1), long_track(2)]));
+    harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
     wait_for(&harness.events, started(1));
     harness.send(Command::Next);
     wait_for(&harness.events, queue_ended);
     let out = pcm16(&record.lock().expect("mutex").bytes);
     let half = scaled(&plain_b, 0.5);
-    // o Next chega no meio de uma volta da bomba: o resto da antiga que
-    // ainda estava no bloco sai antes da faixa 2 (um salto manual não
-    // sobrepõe) — a faixa 2 começa do começo, limpa
     let at = find_frames(&out, &window(&half, 0, 4410), 0).expect("a faixa 2 na saída");
     let tail = half.len() / 2 - 4410;
     assert_eq!(
@@ -2627,4 +2759,69 @@ fn manual_skip_drops_crossfade() {
         window(&half, 0, tail),
         "o skip manual não misturou a antiga"
     );
+}
+
+/// Crossfade LONGO (10 s) com a antiga decodificando durante o fade: o
+/// anel dela guarda 3 s, então o fade só fica audível até o fim se o
+/// decodificador continuar enchendo o anel DURANTE a sobreposição.
+/// Pino: a janela de 10 s é a soma de potência igual exata, inclusive
+/// depois dos 3 s do anel — se a antiga tivesse parado no começo do fade,
+/// o resto da janela seria silêncio e a soma divergiria.
+#[test]
+fn long_crossfade_stays_audible() {
+    let (init, segments) = dash_parts_of("fade.mp4");
+    let whole = {
+        let mut all = init.clone();
+        for segment in &segments {
+            all.extend_from_slice(segment);
+        }
+        all
+    };
+    let (params, plain_a, frames_a) = decoded(whole, Container::Mp4);
+    let plain_a = pcm16(&plain_a);
+    let (_, plain_b, frames_b) = decoded(fixture("fade.mp4"), Container::Mp4);
+    let plain_b = pcm16(&plain_b);
+    assert_eq!(frames_a, frames_b);
+    let rate = params.sample_rate as usize;
+    // a antiga vem de um DASH de 8 segmentos (o caminho real de stream)
+    let mut fetch = FakeFetch::new().with_file(URL_FADE_INIT, init);
+    for (index, segment) in segments.iter().enumerate() {
+        fetch = fetch.with_file(&fade_seg(index + 1), segment.clone());
+    }
+    let fetch = fetch.with_file(URL_FADE_B, fixture("fade.mp4"));
+    let resolver = FakeResolver::new()
+        .dash(1, &fade_mpd())
+        .file(2, URL_FADE_B, Container::Mp4);
+    let (harness, record) = Harness::on_recording_paced(Arc::new(fetch), resolver, 10, 2);
+    harness.send(Command::SetVolume(0.5));
+    harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
+    wait_for(&harness.events, started(2));
+    wait_for(&harness.events, queue_ended);
+
+    let out = pcm16(&record.lock().expect("mutex").bytes);
+    let mixed = out.len() / 2 - LIMITER_DELAY;
+    let w = mixed - frames_b as usize;
+    let fade = 15 * rate - w;
+    assert!(
+        (10 * rate - 4096..=10 * rate).contains(&fade),
+        "o fade corre os 10 s inteiros: {fade}"
+    );
+    // a sobreposição inteira é a soma de potência igual exata; além dos
+    // 3 s do anel, ela só existe se a antiga continuou decodificando
+    check_fade_window(&out, &plain_a, &plain_b, w, fade, 0.5);
+    // e a antiga ainda CONTRIBUI de verdade depois dos 3 s do anel (não é
+    // a nova sozinha): 3,5 s e o meio do fade
+    for k in [3 * rate + rate / 2, fade / 2] {
+        let at = 2 * (LIMITER_DELAY + w + k);
+        let (rise, fall) = gains(k, fade);
+        let new = (f64::from(plain_b[2 * k]) * 0.5).round();
+        let old = f64::from(plain_a[2 * (w + k)]) * 0.5;
+        let want = (new * rise + old * fall).round() as i16;
+        assert_eq!(out[at], want, "a antiga ainda soa no frame {k}");
+        // a contribuição da antiga é audível (bem acima do arredondamento)
+        assert!(
+            (f64::from(out[at]) - (new * rise).round()).abs() > 100.0,
+            "no frame {k} a antiga deixou de contribuir"
+        );
+    }
 }

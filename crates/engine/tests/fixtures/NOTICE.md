@@ -17,6 +17,11 @@ Dados de teste pequenos, sem conteúdo de terceiros salvo indicação.
   +frag_keyframe+empty_moov+default_base_moof -frag_duration 2000000`),
   base dos testes de DASH: init e segmentos são recortados dele em tempo
   de teste.
+- `fade.mp4` — AAC-LC 44,1 kHz estéreo fragmentado, 15 s de tom senoidal
+  (330 Hz) em 8 fragmentos de ~2 s com `tfdt` (ffmpeg `sine` + `aac
+  -b:a 128k -movflags +frag_keyframe+empty_moov+default_base_moof
+  -frag_duration 2000000`), para o crossfade longo: a antiga continua
+  decodificando durante o fade (os segmentos são buscados um a um).
 - `gapless.mp4` — AAC-LC 44,1 kHz estéreo fragmentado com tag `iTunSMPB`
   (priming 1024, 30_000 amostras tocáveis; o stream carrega 46_080):
   gerado com ffmpeg e a tag injetada por script (mesmo autor do projeto),

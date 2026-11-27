@@ -78,6 +78,17 @@ impl Crossfade {
         self.done >= self.frames
     }
 
+    /// Pausa a decodificação da faixa que sai (a thread do carregador
+    /// estaciona, sem CPU) — junto com a corrente e a pré-carga.
+    pub(crate) fn park(&self) {
+        self.shared.park();
+    }
+
+    /// Retoma a decodificação da faixa que sai.
+    pub(crate) fn unpark(&self) {
+        self.shared.unpark();
+    }
+
     /// Mixa a faixa que sai em `incoming` (PCM intercalado no formato da
     /// sobreposição, com o volume da faixa NOVA já aplicado): `incoming`
     /// entra e a antiga sai em curvas de potência igual. Uma antiga que
@@ -86,12 +97,11 @@ impl Crossfade {
     /// (`catch_overs`) depois; o formato continua o do fluxo.
     pub(crate) fn mix(&mut self, incoming: &mut [u8]) {
         let frame_size = self.params.frame_size();
-        let mut outgoing = Vec::new();
-        let mut scratch = vec![0u8; incoming.len()];
-        let took = self.shared.pop_into(&mut scratch);
-        outgoing.extend_from_slice(&scratch[..took]);
-        // o que falta (a antiga atrasou) é silêncio
-        outgoing.resize(incoming.len(), 0);
+        // o que a antiga já decodificou; o que falta (o decodificador
+        // ainda não alcançou) é silêncio — a antiga continua enchendo o
+        // anel DELA até o fim natural, e o fade a puxa no ritmo do som
+        let mut outgoing = vec![0u8; incoming.len()];
+        let _took = self.shared.pop_into(&mut outgoing);
         let pairs = (incoming.len() / frame_size).min(self.remaining_frames());
         let sample_size = self.params.format.bytes_per_sample();
         for frame in 0..pairs {
@@ -110,6 +120,15 @@ impl Crossfade {
             }
         }
         self.done += pairs;
+    }
+}
+
+/// O crossfade acabou (ou foi derrubado): a faixa que saía não tem mais
+/// quem a puxe — a decodificação dela para AQUI (o que sobrar do anel não
+/// é mais ouvido).
+impl Drop for Crossfade {
+    fn drop(&mut self) {
+        self.shared.cancel();
     }
 }
 

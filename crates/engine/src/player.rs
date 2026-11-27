@@ -627,10 +627,14 @@ struct Engine {
     /// A faixa que sai, ainda esvaziando o anel por baixo da que entra
     /// (crossfade de potência igual).
     outgoing: Option<crate::crossfade::Crossfade>,
-    /// Ganho do limitador `catch_overs` — **diferente de `1.0` só depois
-    /// de um over** (um sinal acima do fundo de escala, a soma de um
-    /// crossfade). Em `1.0` ele não paga o custo por sample.
-    limiter_gain: f64,
+    /// O limitador `catch_overs` da cadeia, vivo enquanto o crossfade
+    /// está configurado (o único caminho que pode estourar o fundo de
+    /// escala). O estado do look-ahead atravessa os blocos — criar um
+    /// por bloco cortaria os 8 ms dele em cada um.
+    limiter: Option<Limiter>,
+    /// Os params do fluxo a que o limitador pertence (troca de taxa =
+    /// limitador novo).
+    limiter_params: Option<StreamParams>,
 }
 
 impl Engine {
@@ -677,7 +681,8 @@ impl Engine {
             restoring: None,
             crossfade_ms: 0,
             outgoing: None,
-            limiter_gain: 1.0,
+            limiter: None,
+            limiter_params: None,
         }
     }
 
@@ -1340,6 +1345,9 @@ impl Engine {
         if let Some(slot) = &self.next {
             slot.park();
         }
+        if let Some(fade) = &self.outgoing {
+            fade.park();
+        }
         if self.output_params.is_some()
             && let Some(output) = self.output.as_mut()
             && let Err(error) = output.pause()
@@ -1361,6 +1369,9 @@ impl Engine {
         }
         if let Some(slot) = &self.next {
             slot.unpark();
+        }
+        if let Some(fade) = &self.outgoing {
+            fade.unpark();
         }
         if self.output_params.is_some()
             && let Some(output) = self.output.as_mut()
@@ -1455,6 +1466,7 @@ impl Engine {
         if self.status != Status::Playing {
             return;
         }
+        self.maybe_crossfade();
         let wrote = self.write_chunk();
         if !wrote {
             thread::sleep(STARVED_WAIT);
@@ -1508,18 +1520,22 @@ impl Engine {
 
     /// Pré-carga com o primeiro PCM: vira `Ready`.
     fn promote_next(&mut self, params: StreamParams) {
+        // Um slot já pronto FICA como está: o `Streaming` continua
+        // chegando a cada pump, e um `take` cego o derrubaria — a
+        // pré-carga recomeçaria a cada volta (e a prontidão piscaria).
         if let Some(NextSlot::Loading {
             track,
             manifest,
             shared,
-        }) = self.next.take()
+        }) = self.next.as_mut()
         {
-            self.next = Some(NextSlot::Ready {
-                track,
-                manifest,
-                shared,
+            let ready = NextSlot::Ready {
+                track: track.clone(),
+                manifest: manifest.clone(),
+                shared: Arc::clone(shared),
                 params,
-            });
+            };
+            self.next = Some(ready);
         }
     }
 
@@ -1708,8 +1724,10 @@ impl Engine {
         let Some(current) = self.current.as_ref() else {
             return;
         };
+        // a corrente acabou (a que entrou num crossfade também): a antiga
+        // que ainda estivesse por baixo não pertence mais a esta junção
+        self.outgoing = None;
         let (cur_id, cur_params) = (current.track.id, current.params);
-        let cur_track = current.track.clone();
         let at_heard = current.origin + current.written;
         let pending = PendingFinish {
             id: cur_id,
@@ -1730,23 +1748,13 @@ impl Engine {
                     params,
                 }) => {
                     if cur_params == Some(params) {
-                        // gapless de MESMOS params: a mesma saída segue
-                        // noutro anel; Finished e Started disparam na
-                        // fronteira ouvida — e, pedido o crossfade, a
-                        // antiga continua por baixo (potência igual)
+                        // gapless: a mesma saída segue noutro anel;
+                        // Finished e Started disparam na fronteira ouvida
                         self.pending_finished = Some(PendingFinish {
                             start_next: Some((track.id, params)),
                             ..pending
                         });
-                        let mixed = self.mix_outgoing(&cur_track, params, &shared, &track);
                         self.install_ready(track, manifest, shared, params, at_heard);
-                        if mixed {
-                            // a primeira escrita que mistura é o Started
-                            self.pending_finished
-                                .as_mut()
-                                .expect("a fronteira pendente")
-                                .start_next = None;
-                        }
                     } else {
                         // params diferentes: drena (a atual é ouvida até
                         // o fim), reabre no formato novo e recomeça a contagem
@@ -1804,56 +1812,103 @@ impl Engine {
         }
     }
 
-    /// O fim NATURAL de uma faixa com a próxima pronta: o crossfade
-    /// engata? Só com crossfade pedido, fora do bit-perfect (volume
-    /// `1.0`/bit-perfect → 0), com a próxima PRONTA e fresta suficiente
-    /// (≥ 50 ms); a faixa que sai fica em `outgoing`, misturada por baixo
-    /// até a sobreposição acabar. Taxa diferente (ou a MESMA faixa de
-    /// novo — Repeat track, contexto que a repete —, cujo anel ainda
-    /// guarda o começo dela) vai para o gapless seco. Devolve `true`
-    /// quando a primeira escrita já mistura (segura o `Started` da nova
-    /// até o som sair).
-    fn mix_outgoing(
-        &mut self,
-        from: &Track,
-        params: StreamParams,
-        next: &Arc<LoadShared>,
-        to: &Track,
-    ) -> bool {
-        if self.crossfade_ms == 0 || (self.volume - 1.0).abs() <= f32::EPSILON {
-            // desligado — ou bit-perfect (volume 1.0): nunca mistura
-            return false;
+    /// (crossfade, porta do TidalFast) A faixa corrente está a ≤ crossfade
+    /// do fim natural dela: a PRÓXIMA pré-carga (pronta, nos MESMOS
+    /// params) vira a tocando AGORA e a antiga fica no `outgoing`, no anel
+    /// DELA — o decodificador da antiga continua enchendo esse anel até o
+    /// fim natural, e o fade o puxa no ritmo do som. O fade dura o que
+    /// resta da antiga (≤ crossfade; ≥ 50 ms). Bit-perfect (volume 1.0)
+    /// não mistura: misturar duas faixas altera as duas.
+    fn maybe_crossfade(&mut self) {
+        if self.outgoing.is_some() || self.crossfade_ms == 0 {
+            return;
         }
-        if from.id == to.id {
-            // a mesma faixa de novo: o anel ainda guarda o começo dela
-            // sob a faixa que sai — misturar repetiria o início
-            return false;
+        if self.pending_finished.is_some() {
+            // a fronteira de uma troca anterior ainda não foi ouvida: os
+            // eventos daquela junção vêm primeiro (e ela cai em ≤ 150 ms)
+            return;
         }
+        if (self.volume - 1.0).abs() <= f32::EPSILON {
+            return; // bit-perfect
+        }
+        let Some(NextSlot::Ready {
+            track: next_track,
+            params: next_params,
+            ..
+        }) = self.next.as_ref()
+        else {
+            return; // sem a próxima PRONTA: gapless seco
+        };
+        let (next_track, next_params) = (next_track.clone(), *next_params);
         let Some(current) = self.current.as_ref() else {
-            return false;
+            return;
         };
-        let Some(cur_params) = current.params else {
-            return false;
+        let Some(params) = current.params else {
+            return;
         };
-        if cur_params.sample_rate != params.sample_rate {
-            // outra taxa não se mistura: o fim natural vira gapless seco
-            return false;
+        if params != next_params {
+            return; // outra taxa: o fim natural junta gapless seco
         }
-        let rate = f64::from(params.sample_rate);
-        let window = f64::from(self.crossfade_ms);
-        // o que a próxima já tem no anel, em ms (o anel guarda 3 s)
-        let remaining_ms = next.buffered_frames() as f64 * 1000.0 / rate;
-        if remaining_ms < MIN_CROSSFADE_MS {
-            return false;
+        if next_track.id == current.track.id {
+            // a mesma faixa de novo (Repeat track/contexto repetido): o
+            // anel dela ainda guarda o começo — misturar repetiria o início
+            return;
         }
-        let frames = (window / 1000.0 * rate).round() as usize;
+        let Advance::Track(peeked, _) = self.queue.peek(&self.blocked) else {
+            return;
+        };
+        if peeked.id != next_track.id {
+            return; // a pré-carga não é mais a que a fila dá
+        }
+        let rate = u64::from(params.sample_rate);
+        let position = current.base + current.written;
+        let remaining = match current.shared.total_frames() {
+            // a faixa inteira decodificada: o que resta dela é exato
+            Some(total) => total.saturating_sub(position),
+            // ainda decodificando: a duração do manifesto (como o TidalFast)
+            None => u64::from(current.track.duration_secs)
+                .saturating_mul(rate)
+                .saturating_sub(position),
+        };
+        let cap = u64::from(self.crossfade_ms) * rate / 1000;
+        let floor = (MIN_CROSSFADE_MS / 1000.0 * rate as f64).round() as u64;
+        if remaining > cap || remaining < floor {
+            return;
+        }
+        // A troca: a nova é a tocando; a antiga continua no anel dela.
+        let (old_id, old_shared, origin) = {
+            let current = self.current.as_ref().expect("a corrente");
+            (
+                current.track.id,
+                Arc::clone(&current.shared),
+                current.origin + current.written,
+            )
+        };
+        let Advance::Track(track, _) = self.queue.advance(true, &self.blocked) else {
+            return;
+        };
+        let Some(NextSlot::Ready {
+            track: loaded,
+            manifest,
+            shared,
+            params: loaded_params,
+        }) = self.take_slot_for(&track)
+        else {
+            return;
+        };
         self.outgoing = Some(crate::crossfade::Crossfade::new(
-            Arc::clone(&current.shared),
+            old_shared,
             params,
             self.volume,
-            frames,
+            remaining as usize,
         ));
-        true
+        self.install_ready(loaded, manifest, shared, loaded_params, origin);
+        self.emit(Event::Finished { id: old_id });
+        self.emit(Event::Started {
+            id: next_track.id,
+            params,
+        });
+        self.queue_changed();
     }
 
     /// Instala um anel já pronto como faixa corrente (troca gapless).
@@ -1865,9 +1920,6 @@ impl Engine {
         params: StreamParams,
         origin: u64,
     ) {
-        // faixa nova, cadeia nova: o limiter não carrega ganho nem
-        // look-ahead de da outra (bit-perfect desde o primeiro sample)
-        self.limiter_gain = 1.0;
         self.current = Some(Current {
             track,
             manifest,
@@ -2064,32 +2116,30 @@ impl Engine {
             apply_volume(&mut self.scratch, params.format, self.volume);
         }
         // crossfade: a faixa que saía por baixo, em potência igual (o
-        // `outgoing` só existe no fim natural com a próxima pronta)
-        if let Some(fade) = self.outgoing.as_mut()
-            && self
-                .current
-                .as_ref()
-                .is_some_and(|current| current.params.is_some())
-        {
+        // `outgoing` só existe depois do fim natural dela começar)
+        if let Some(fade) = self.outgoing.as_mut() {
             fade.mix(&mut self.scratch);
             if fade.finished() {
-                self.outgoing = None;
+                self.outgoing = None; // o Drop cancela a decodificação dela
             }
-        } else if self.limiter_gain != 1.0 {
-            // limiter (`catch_overs`): em `1.0` não toca na cadeia —
-            // passthrough bit-exato. Só um over (a soma do crossfade)
-            // liga a cadeia, até o ganho voltar a 1. O look-ahead roda
-            // num limitador do bloco com o ganho guardado: sem estado
-            // entre blocos, e os bytes só são reescritos com ganho
-            // diferente de um (abaixo do fundo de escala, exatos).
-            let mut limiter = Limiter::new(f64::from(params.sample_rate));
-            limiter.restore_gain(self.limiter_gain);
+        }
+        // limiter (`catch_overs`): anel → volume → crossfade → limiter →
+        // saída. Só roda quando o crossfade está configurado (o único
+        // caminho que pode passar do fundo de escala; sem ele, nada muda e
+        // o custo por sample não existe). O estado do look-ahead atravessa
+        // os blocos: um limitador por bloco cortaria 8 ms em cada um.
+        if self.crossfade_ms > 0 && (self.volume - 1.0).abs() > f32::EPSILON {
+            let limiter = match self.limiter.as_mut() {
+                Some(limiter) if self.limiter_params == Some(params) => limiter,
+                _ => {
+                    self.limiter_params = Some(params);
+                    self.limiter
+                        .insert(Limiter::new(f64::from(params.sample_rate)))
+                }
+            };
             let mut samples = decode_samples(&self.scratch, params.format);
             limiter.catch_overs(&mut samples, 1.0);
-            if limiter.gain() != 1.0 {
-                encode_samples(&mut self.scratch, params.format, &samples);
-            }
-            self.limiter_gain = limiter.gain();
+            encode_samples(&mut self.scratch, params.format, &samples);
         }
         let buffer = PcmBuffer {
             params,
@@ -2171,10 +2221,46 @@ impl Engine {
 
     /// Drena e fecha o fluxo da saída (o dispositivo é liberado).
     fn close_stream(&mut self) {
+        // o look-ahead ainda segura os últimos ~8 ms da faixa: vão para a
+        // saída ANTES de fechar (nada se perde na troca de taxa nem no fim)
+        self.drain_limiter();
         if let Some(output) = self.output.as_mut() {
             let _ = output.stop();
         }
         self.output_params = None;
+        self.limiter = None;
+        self.limiter_params = None;
+    }
+
+    /// Escreve na saída os frames que o look-ahead do limitador ainda
+    /// segurava (no ganho corrente), para o fechamento não cortar o fim.
+    fn drain_limiter(&mut self) {
+        let (Some(limiter), Some(params), Some(output)) = (
+            self.limiter.as_mut(),
+            self.limiter_params,
+            self.output.as_mut(),
+        ) else {
+            return;
+        };
+        let samples = limiter.drain();
+        if samples.is_empty() {
+            return;
+        }
+        let mut bytes = vec![0u8; samples.len() * params.format.bytes_per_sample()];
+        encode_samples(&mut bytes, params.format, &samples);
+        // `encode_samples` escreve em chunks do formato; o buffer tem o
+        // tamanho certinho (2 canais)
+        let buffer = PcmBuffer {
+            params,
+            bytes: std::mem::take(&mut bytes),
+        };
+        if output.write(&buffer).is_ok() {
+            let frames = (buffer.bytes.len() / params.frame_size()) as u64;
+            self.enqueued += frames;
+            if let Some(current) = self.current.as_mut() {
+                current.written += frames;
+            }
+        }
     }
 
     fn emit(&self, event: Event) {
@@ -2207,31 +2293,43 @@ fn apply_volume(bytes: &mut [u8], format: PcmFormat, volume: f32) {
     }
 }
 
-/// Amostras PCM little-endian como f64 na escala do formato (`i16`/`i32`
-/// como estão): a entrada do limitador.
+/// Fundo de escala do formato (o divisor que normaliza para ±1): a
+/// entrada do limitador, que trabalha como a referência, em [-1, 1].
+fn full_scale(format: PcmFormat) -> f64 {
+    match format {
+        PcmFormat::S16Le => 32_768.0,
+        PcmFormat::S32Le => 2_147_483_648.0,
+    }
+}
+
+/// Amostras PCM little-endian normalizadas para [-1, 1] (a escala do
+/// limitador da referência) — divisão por potência de dois, exata.
 fn decode_samples(bytes: &[u8], format: PcmFormat) -> Vec<f64> {
+    let scale = full_scale(format);
     match format {
         PcmFormat::S16Le => bytes
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|chunk| f64::from(i16::from_le_bytes(*chunk)))
+            .map(|chunk| f64::from(i16::from_le_bytes(*chunk)) / scale)
             .collect(),
         PcmFormat::S32Le => bytes
             .as_chunks::<4>()
             .0
             .iter()
-            .map(|chunk| f64::from(i32::from_le_bytes(*chunk)))
+            .map(|chunk| f64::from(i32::from_le_bytes(*chunk)) / scale)
             .collect(),
     }
 }
 
-/// De volta ao PCM, arredondando e segurando no fundo de escala do formato.
+/// De volta ao PCM, arredondando e segurando no fundo de escala do formato
+/// (a volta é exata para o que não foi limitado).
 fn encode_samples(bytes: &mut [u8], format: PcmFormat, samples: &[f64]) {
+    let scale = full_scale(format);
     match format {
         PcmFormat::S16Le => {
             for (chunk, sample) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
-                let value = sample
+                let value = (sample * scale)
                     .round()
                     .clamp(f64::from(i16::MIN), f64::from(i16::MAX))
                     as i16;
@@ -2240,7 +2338,7 @@ fn encode_samples(bytes: &mut [u8], format: PcmFormat, samples: &[f64]) {
         }
         PcmFormat::S32Le => {
             for (chunk, sample) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(samples) {
-                let value = sample
+                let value = (sample * scale)
                     .round()
                     .clamp(f64::from(i32::MIN), f64::from(i32::MAX))
                     as i32;

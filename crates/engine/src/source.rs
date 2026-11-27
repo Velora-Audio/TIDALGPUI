@@ -124,6 +124,11 @@ pub(crate) enum LoadPhase {
 struct LoadInner {
     phase: LoadPhase,
     ring: Option<PcmRing>,
+    /// Frames já empurrados no anel (a faixa inteira, quando `end_frames`
+    /// responde): o crossfade mede o que ainda resta da faixa por ele.
+    pushed: u64,
+    /// O total de frames da faixa, quando a carga chegou ao fim natural.
+    end_frames: Option<u64>,
 }
 
 /// Portão da thread de comandos para o carregador.
@@ -154,6 +159,8 @@ impl LoadShared {
             inner: Mutex::new(LoadInner {
                 phase: LoadPhase::Opening,
                 ring: None,
+                pushed: 0,
+                end_frames: None,
             }),
             cancelled: AtomicBool::new(false),
         }
@@ -171,18 +178,6 @@ impl LoadShared {
             Some(ring) => ring.fill(out),
             None => 0,
         }
-    }
-
-    /// Frames guardados no anel agora (0 antes do primeiro PCM): a fresta
-    /// que a próxima pré-carga já tem em mãos.
-    pub(crate) fn buffered_frames(&self) -> usize {
-        self.inner
-            .lock()
-            .expect("anel envenenado")
-            .ring
-            .as_ref()
-            .map(PcmRing::buffered_frames)
-            .unwrap_or(0)
     }
 
     /// Estaciona o carregador: pausa sem CPU.
@@ -233,6 +228,12 @@ impl LoadShared {
         }
     }
 
+    /// O total de frames da faixa, quando a carga chegou ao fim natural
+    /// (`None` enquanto o decodificador ainda tem o que empurrar).
+    pub(crate) fn total_frames(&self) -> Option<u64> {
+        self.inner.lock().expect("anel envenenado").end_frames
+    }
+
     /// Parâmetros do PCM (assim que o primeiro bloco chega).
     pub(crate) fn params(&self) -> Option<StreamParams> {
         self.inner
@@ -255,6 +256,7 @@ fn become_streaming(shared: &LoadShared, params: StreamParams) {
 fn finish_streaming(shared: &LoadShared) {
     let mut inner = shared.inner.lock().expect("anel envenenado");
     inner.phase = LoadPhase::Ended;
+    inner.end_frames = Some(inner.pushed);
 }
 
 /// A carga morreu (cargas abandonadas não relatam).
@@ -502,6 +504,7 @@ fn push_chunk(shared: &Arc<LoadShared>, chunk: &[u8], frame_size: usize) -> Resu
                 // cabe por inteiro: o push não pode recusar
                 let pushed = ring.push(chunk);
                 debug_assert!(pushed.is_ok(), "o anel recusou um bloco que cabia");
+                inner.pushed += frames as u64;
                 return Ok(());
             }
         }
