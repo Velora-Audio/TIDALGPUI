@@ -7,6 +7,7 @@
 
 mod login;
 mod player_bar;
+pub mod quality_pill;
 mod sidebar;
 mod top_bar;
 

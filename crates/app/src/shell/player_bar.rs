@@ -2,18 +2,19 @@
 //! na base da janela, largura total, fundo `FLOATING_SURFACE`, hairline
 //! superior. A barra renderiza só do estado do [`Player`] (Task 6):
 //!
-//! - `Idle`: controles desabilitados, sem tempo;
+//! - `Idle`: controles desabilitados, sem tempo, sem pílula;
 //! - `Loading`: spinner no lugar do play;
 //! - `Playing`: play/pause, título/artista da faixa, barra de seek com
 //!   DRAG-PREVIEW (a barra segue o ponteiro enquanto arrasta e o commit
 //!   `Player::seek` acontece só no soltar), tempos `m:ss / m:ss`, volume
-//!   0–100 com commit ao vivo (`SetVolume`) e prev/next;
+//!   0–100 com commit ao vivo (`SetVolume`), prev/next e a pílula de
+//!   qualidade REAL;
 //! - `Notice`: a linha de aviso na área da faixa (estática — o próximo
 //!   evento do player a substitui; sem timer de fade nesta fase).
 //!
 //! Estrutura portada de `labs/TidalFast/src/ui/player_bar.rs` (egui): as três
-//! regiões (info da faixa, transporte com a linha de progresso, utilitários),
-//! o preview do seek (`SliderEvent::Dragging` lá) e o commit no
+//! regiões (info da faixa, transporte com a linha de progresso, utilitários
+//! com a pílula), o preview do seek (`SliderEvent::Dragging` lá) e o commit no
 //! soltar (`SliderEvent::Committed`). O slider do kit não serve à barra fina
 //! de 4px, então seek e volume são `div`s com `on_drag`/`on_drag_move` e
 //! handlers de mouse; o ponteiro é mapeado em fração pelos bounds capturados
@@ -25,17 +26,21 @@ use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, FontFeatures,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     Render, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
+use tidalgpui_model::AudioQuality;
+
 use crate::player::{Player, PlayerState};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
+use super::quality_pill::quality_pill;
 use super::{icon, with_text_style};
 
 /// Título da faixa no player: 14/20 w600 (spec §11).
@@ -89,6 +94,7 @@ struct Playing {
     paused: bool,
     position_secs: f64,
     duration_secs: u32,
+    actual_quality: AudioQuality,
 }
 
 /// Os valores derivados do estado do player que a barra mostra neste frame.
@@ -146,11 +152,13 @@ impl Render for PlayerBar {
                 paused,
                 position_secs,
                 duration_secs,
+                actual_quality,
                 ..
             } => Some(Playing {
                 paused: *paused,
                 position_secs: *position_secs,
                 duration_secs: *duration_secs,
+                actual_quality: *actual_quality,
             }),
             _ => None,
         };
@@ -473,8 +481,9 @@ impl PlayerBar {
         bar
     }
 
-    /// Direita: `player-queue`, `player-output`, volume (ícone + slider) e
-    /// `picture-in-picture` — 24px `TEXT_20`, gap 16 (spec §11 + §15).
+    /// Direita: `player-queue`, `player-output`, volume (ícone + slider),
+    /// `picture-in-picture` — 24px `TEXT_20`, gap 16 — e a pílula de
+    /// qualidade no fim (spec §11 + §15).
     fn utilities(
         &mut self,
         window: &mut Window,
@@ -483,7 +492,8 @@ impl PlayerBar {
         view: BarView,
         volume: f32,
     ) -> impl IntoElement {
-        let enabled = view.playing.is_some();
+        let quality = view.playing.map(|p| p.actual_quality);
+        let enabled = quality.is_some();
         h_flex()
             .flex_shrink_0()
             .items_center()
@@ -508,6 +518,7 @@ impl PlayerBar {
                 "Picture in picture",
                 true,
             ))
+            .when_some(quality, |row, q| row.child(quality_pill(q, tidal)))
     }
 
     /// O controle de volume: ícone conforme o nível e um slider 0–100 que

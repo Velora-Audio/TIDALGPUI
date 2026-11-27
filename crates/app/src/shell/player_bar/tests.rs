@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use desktop_platform::secrets::{MemoryStore, SecretStore};
-use gpui_kit::test::{TestEventExt, TestWindowExt};
+use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Bounds, Entity, MouseButton, TestAppContext, WindowBounds, WindowOptions, point,
     px, size,
@@ -228,6 +228,58 @@ fn serve_track(server: &TestServer, quality: &str) {
             &bts_playbackinfo(TRACK, "https://cdn-teste/a.mp4?token=t1~x", quality),
         ),
     );
+}
+
+/// `pill_shows_actual_quality`: uma entidade com `actual_quality` LOSSLESS
+/// mostra "LOSSLESS" na pílula da barra — e no `Idle` não há pílula.
+#[gpui_kit::test]
+async fn pill_shows_actual_quality(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "LOSSLESS");
+    let factory = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let window = open_shell(cx, session, player.clone());
+
+    // Idle: sem pílula de qualidade.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-pill").is_none(),
+            "sem pílula no Idle"
+        );
+    })
+    .unwrap();
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(
+            player.state(),
+            PlayerState::Playing {
+                actual_quality: AudioQuality::Lossless,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // Playing com a qualidade REAL LOSSLESS: a pílula mostra "LOSSLESS".
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let pill = window.find_by_label("LOSSLESS");
+        assert!(pill.visible(), "a pílula está visível: {pill:?}");
+    })
+    .unwrap();
 }
 
 /// `seek_commit_calls_player`: arrastar a barra de seek mostra o preview sem
