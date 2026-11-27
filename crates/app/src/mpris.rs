@@ -793,4 +793,4 @@ pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: AnyWindowHan
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

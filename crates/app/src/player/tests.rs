@@ -1680,3 +1680,14 @@ async fn radio_keeps_list_context(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// O quit manda o flush do play report pelo runtime tokio do app: o
+/// executor do GPUI não tem contexto tokio, e o `tokio::time::timeout` do
+/// `shutdown` chamado dali panicava ("no reactor running") na saída.
+#[gpui_kit::test]
+async fn quit_flushes_report_outside_tokio_context(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+    let _player = crate::mpris::tests::player_in(cx, Some(dir.path().to_path_buf()));
+
+    cx.update(|cx| cx.shutdown());
+}

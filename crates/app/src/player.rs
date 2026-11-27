@@ -884,8 +884,11 @@ impl Player {
             player.save_queue_session();
             let reporter = player.reporter.clone();
             async move {
-                if let Some(reporter) = &reporter {
-                    reporter.shutdown().await;
+                // O executor do GPUI não tem contexto tokio: o timer do
+                // `shutdown` vive no runtime do app e o quit só espera o
+                // `JoinHandle` (que não precisa de contexto).
+                if let Some(reporter) = reporter {
+                    let _ = crate::runtime::spawn(async move { reporter.shutdown().await }).await;
                 }
             }
         });

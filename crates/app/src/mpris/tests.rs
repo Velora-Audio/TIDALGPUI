@@ -44,7 +44,15 @@ impl Fetch for NoFetch {
     }
 }
 
-fn player(cx: &mut TestAppContext) -> Entity<Player> {
+pub(crate) fn player(cx: &mut TestAppContext) -> Entity<Player> {
+    player_in(cx, None)
+}
+
+/// O mesmo player, com um dir de state (a sessão de fila grava nele).
+pub(crate) fn player_in(
+    cx: &mut TestAppContext,
+    state_dir: Option<std::path::PathBuf>,
+) -> Entity<Player> {
     cx.executor().allow_parking();
     let session = cx.update(|cx| {
         cx.new(|cx| {
@@ -61,11 +69,12 @@ fn player(cx: &mut TestAppContext) -> Entity<Player> {
     });
     cx.update(|cx| {
         cx.new(|cx| {
-            Player::with_parts(
+            Player::with_parts_in(
                 Box::new(FakeFactory),
                 Arc::new(NoFetch),
                 session,
                 AudioQuality::Lossless,
+                state_dir,
                 cx,
             )
         })
@@ -103,7 +112,7 @@ fn track(id: u64, cover: Option<&str>) -> Track {
     }
 }
 
-fn playing(id: u64, paused: bool) -> PlayerState {
+pub(crate) fn playing(id: u64, paused: bool) -> PlayerState {
     PlayerState::Playing {
         id: TrackId(id),
         paused,
