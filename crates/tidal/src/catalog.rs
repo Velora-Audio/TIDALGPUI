@@ -271,6 +271,28 @@ impl TidalApi {
         Ok(dto::catalog::into_track_page(dto, asked_limit))
     }
 
+    /// Uma página das faixas recomendadas para a playlist (as "Recommended
+    /// songs" do fim da página); o que não é faixa é pulado.
+    pub async fn playlist_recommendations(
+        &self,
+        id: &model::PlaylistId,
+        offset: u32,
+        limit: u32,
+    ) -> Result<model::Page<model::Track>, ApiError> {
+        let asked_limit = limit.min(100);
+        let dto: dto::catalog::PageDto<dto::catalog::WrappedTrackDto> = self
+            .get_json(
+                Base::V1,
+                &format!("playlists/{}/recommendations/items", id.0),
+                &[
+                    ("offset", offset.to_string()),
+                    ("limit", asked_limit.to_string()),
+                ],
+            )
+            .await?;
+        Ok(dto::catalog::into_track_page(dto, asked_limit))
+    }
+
     /// Os itens do mix; o que não é faixa é pulado.
     pub async fn mix_items(
         &self,
@@ -287,6 +309,31 @@ impl TidalApi {
             .await?;
         Ok(dto::catalog::into_track_page(dto, limit))
     }
+
+    /// O mix pelo cabeçalho da sua página (`pages/mix?mixId=`, módulo
+    /// MIX_HEADER): título, subtítulo e a imagem maior, já em URL — é a
+    /// página que carrega esses campos, não um endpoint do mix. Cabeçalho
+    /// sem id fica com o pedido (o TIDAL às vezes omite); página sem
+    /// cabeçalho é erro de decodificação.
+    pub async fn mix(&self, id: &model::MixId) -> Result<model::Mix, ApiError> {
+        let page: Value = self
+            .get_json(
+                Base::V1,
+                "pages/mix",
+                &[
+                    ("mixId", id.0.clone()),
+                    ("deviceType", "BROWSER".to_string()),
+                    ("locale", crate::pages::LOCALE.to_string()),
+                ],
+            )
+            .await?;
+        let mut mix = dto::pages::mix_header(&page)
+            .ok_or_else(|| ApiError::Decode("a página do mix não trouxe o cabeçalho".into()))?;
+        if mix.id.0.is_empty() {
+            mix.id = id.clone();
+        }
+        Ok(mix)
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +341,7 @@ mod tests {
     use tidalgpui_model as model;
 
     use crate::api::testing;
+    use crate::error::ApiError;
     use crate::test_server::{ScriptedResponse, TestServer};
 
     const TRACK: &str = include_str!("../tests/fixtures/track.json");
@@ -330,6 +378,16 @@ mod tests {
     /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/page_album.json`
     /// (dados): a página v1 do álbum (`pages/album?albumId=`).
     const ALBUM_PAGE: &str = include_str!("../tests/fixtures/album_page.json");
+    /// Sintética (o TidalFast não tem fixture do cabeçalho): a página v1
+    /// do mix (`pages/mix?mixId=`), módulo MIX_HEADER com o mix na forma
+    /// v1 (`title`, `subTitle`, `images.{SMALL,MEDIUM,LARGE}` — docs
+    /// `tidal-api.md:190,214`), mais o módulo de faixas logo depois.
+    const MIX_HEADER: &str = include_str!("../tests/fixtures/mix_header.json");
+    /// Copiada de
+    /// `labs/TidalFast/src/api/tidal/fixtures/playlist_recommendations.json`
+    /// (dados): uma página de `playlists/{id}/recommendations/items`.
+    const PLAYLIST_RECOMMENDATIONS: &str =
+        include_str!("../tests/fixtures/playlist_recommendations.json");
     /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/openapi_artist.json`
     /// (dados).
     const OPENAPI_ARTIST: &str = include_str!("../tests/fixtures/openapi_artist.json");
@@ -786,6 +844,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playlist_recommendations_page() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003/recommendations/items",
+            ScriptedResponse::json(200, PLAYLIST_RECOMMENDATIONS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let id = model::PlaylistId("11111111-aaaa-4bbb-8ccc-000000000003".into());
+        let page = api
+            .playlist_recommendations(&id, 0, 50)
+            .await
+            .expect("recomendações");
+
+        // O `total` é o do envelope (100 recomendadas); o `limit`, a
+        // janela da resposta (2), que é o que mantém a paginação certa.
+        assert_eq!(page.total, 100);
+        assert_eq!(page.offset, 0);
+        assert_eq!(page.limit, 2);
+        assert!(page.has_more());
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, model::TrackId(332_900_812));
+        assert_eq!(page.items[0].title, "Warrior Song");
+        assert_eq!(page.items[0].duration_secs, 118);
+        assert_eq!(page.items[0].artists[0].name, "An Artist");
+        assert_eq!(page.items[0].artists[1].name, "A Guest");
+        assert_eq!(
+            page.items[0]
+                .album
+                .as_ref()
+                .map(|album| album.title.as_str()),
+            Some("Songs")
+        );
+        assert!(page.items[0].streamable);
+        assert_eq!(page.items[1].id, model::TrackId(72_355_458));
+        assert_eq!(page.items[1].title, "Stereo Test");
+        assert!(page.items[1].explicit);
+        assert_eq!(
+            page.items[1]
+                .album
+                .as_ref()
+                .and_then(|album| album.cover.clone()),
+            None
+        );
+
+        let gets = testing::gets_to(
+            &server,
+            "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003/recommendations/items",
+        );
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("offset=0"), "{path}");
+        assert!(path.contains("limit=50"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn playlist_recommendations_cap_limit_at_100() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003/recommendations/items",
+            ScriptedResponse::json(200, "{}"),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let id = model::PlaylistId("11111111-aaaa-4bbb-8ccc-000000000003".into());
+        api.playlist_recommendations(&id, 100, 500)
+            .await
+            .expect("página vazia");
+        let path = &testing::gets_to(
+            &server,
+            "/v1/playlists/11111111-aaaa-4bbb-8ccc-000000000003/recommendations/items",
+        )[0]
+        .path;
+        assert!(path.contains("limit=100"), "{path}");
+        assert!(!path.contains("limit=500"), "{path}");
+        assert!(path.contains("offset=100"), "{path}");
+    }
+
+    #[tokio::test]
     async fn mix_items_skip_videos() {
         let server = TestServer::start().await;
         server.on(
@@ -813,6 +950,83 @@ mod tests {
             testing::gets_to(&server, "/v1/mixes/000ec0b01da1ddd752ec5dee553d48/items").len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn mix_header_maps() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/pages/mix",
+            ScriptedResponse::json(200, MIX_HEADER),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let mix = api
+            .mix(&model::MixId("0011a3f1f4f6d36dd5a4c2e9a1c6b0".into()))
+            .await
+            .expect("mix");
+
+        assert_eq!(
+            mix.id,
+            model::MixId("0011a3f1f4f6d36dd5a4c2e9a1c6b0".into())
+        );
+        assert_eq!(mix.title, "My Daily Discovery");
+        assert_eq!(mix.subtitle.as_deref(), Some("Daft Punk, Justice and more"));
+        // A imagem maior (LARGE, 1500), já em URL — o mix não dá uuid.
+        assert_eq!(
+            mix.image_url.as_deref(),
+            Some("https://images.tidal.com/mix/daily/l.jpg")
+        );
+
+        let gets = testing::gets_to(&server, "/v1/pages/mix");
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(
+            path.contains("mixId=0011a3f1f4f6d36dd5a4c2e9a1c6b0"),
+            "{path}"
+        );
+        assert!(path.contains("deviceType=BROWSER"), "{path}");
+        assert!(path.contains("locale=en-US"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn mix_header_without_id_uses_the_requested_one() {
+        let server = TestServer::start().await;
+        // O mix do cabeçalho às vezes vem sem id: o pedido entra.
+        server.on(
+            "GET",
+            "/v1/pages/mix",
+            ScriptedResponse::json(
+                200,
+                r#"{"rows":[{"modules":[{"type":"MIX_HEADER","mix":{
+                    "title":"My Mix 1","subTitle":"Daft Punk, Justice and more"}}]}]}"#,
+            ),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let mix = api
+            .mix(&model::MixId("000ec0b01da1ddd752ec5dee553d48".into()))
+            .await
+            .expect("mix");
+        assert_eq!(
+            mix.id,
+            model::MixId("000ec0b01da1ddd752ec5dee553d48".into())
+        );
+        assert_eq!(mix.title, "My Mix 1");
+        assert_eq!(mix.image_url, None);
+    }
+
+    #[tokio::test]
+    async fn mix_page_without_header_is_an_error() {
+        let server = TestServer::start().await;
+        // Página sem MIX_HEADER (o TIDAL mudou a página): erro legível,
+        // não um mix vazio a atravessar o app.
+        server.on("GET", "/v1/pages/mix", ScriptedResponse::json(200, "{}"));
+        let (_tokens, api) = testing::api(&server);
+        let error = api
+            .mix(&model::MixId("0000".into()))
+            .await
+            .expect_err("sem cabeçalho");
+        assert!(matches!(error, ApiError::Decode(_)), "{error:?}");
     }
 
     #[tokio::test]

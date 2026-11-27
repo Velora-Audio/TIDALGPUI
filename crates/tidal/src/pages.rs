@@ -20,7 +20,7 @@ const MAX_FEED_PAGES: u32 = 3;
 /// Itens por página do feed.
 const FEED_LIMIT: u32 = 20;
 /// O locale pedido aos endpoints de página e do feed.
-const LOCALE: &str = "en-US";
+pub(crate) const LOCALE: &str = "en-US";
 
 impl TidalApi {
     /// A Home: o feed v2 `home/feed/static`, seguindo o cursor até 3

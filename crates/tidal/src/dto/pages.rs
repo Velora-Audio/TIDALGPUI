@@ -548,6 +548,20 @@ pub(crate) fn feed_cursor(feed: &Value) -> Option<String> {
     non_empty(feed.get("page").and_then(|page| page.get("cursor")))
 }
 
+/// O mix do cabeçalho da página do mix (`pages/mix`, módulo MIX_HEADER,
+/// chave `mix` — docs `tidal-api.md:214`); `None` quando a página não o
+/// traz ou o mix dele não decodifica.
+pub(crate) fn mix_header(page: &Value) -> Option<model::Mix> {
+    let module = page
+        .get("rows")?
+        .as_array()?
+        .iter()
+        .filter_map(|row| row.get("modules").and_then(Value::as_array))
+        .flatten()
+        .find(|module| module.get("type").and_then(Value::as_str) == Some("MIX_HEADER"))?;
+    Some(decode::<MixDto>(module.get("mix")?)?.into_mix())
+}
+
 /// A adivinhação de forma de uma página de dados (`{items}` sem módulos):
 /// pelo `uuid` é playlist; `numberOfTracks`/`cover` com `duration`+`album`
 /// é faixa, só é álbum; `album` é faixa; `mixType`/`mixImages` é mix;
