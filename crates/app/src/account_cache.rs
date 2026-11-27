@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! O cache em disco de UMA conta TIDAL: snapshots do que o usuário viu
 //! por último, para o app abrir mostrando a Home (e a coleção) na hora
 //! enquanto a resposta viva vem por trás — e para sobreviver offline.
@@ -82,12 +81,18 @@ impl AccountCache {
     }
 
     /// O arquivo do snapshot de Home da conta (`cache/home/<hex>.json`).
+    ///
+    /// O desenho do layout em disco (os testes gravam snapshots por
+    /// aqui); o caminho de produção vem do `AccountCache::new` + leitura
+    /// no runtime — por isso o allow pontual em vez do do módulo.
+    #[allow(dead_code)]
     pub fn home_dir(dirs: &AppDirs, account_id: &str) -> PathBuf {
         snapshot_path(&dirs.cache, "home", account_id)
     }
 
     /// O arquivo do snapshot da coleção da conta
-    /// (`cache/library/<hex>.json`).
+    /// (`cache/library/<hex>.json`) — o mesmo desenho do de Home.
+    #[allow(dead_code)]
     pub fn library_dir(dirs: &AppDirs, account_id: &str) -> PathBuf {
         snapshot_path(&dirs.cache, "library", account_id)
     }

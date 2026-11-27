@@ -292,16 +292,20 @@ async fn sidebar_playlists_cache_first(cx: &mut TestAppContext) {
     let router = cx.new(|cx| Router::new(Route::Home, cx));
     let sidebar = cx.new(|cx| Sidebar::new(session, router, settings, Some(dirs), cx));
 
-    // O cache pintou na hora — a resposta viva (atrasada 800 ms) ainda não
-    // chegou, embora o pedido já tenha saído.
-    cx.run_until_parked();
-    sidebar.read_with(cx, |sidebar, _| {
-        assert!(
-            matches!(sidebar.playlists(), Loadable::Ready { data, .. } if data[0].title == "Do cache"),
-            "o cache pintou antes da resposta viva: {:?}",
-            sidebar.playlists()
-        );
-    });
+    // O cache pinta quando a LEITURA DE FUNDO do disco chega (ms) — a
+    // resposta viva (atrasada 800 ms no servidor) ainda não veio,
+    // embora o pedido já tenha saído.
+    until(cx, Duration::from_secs(2), || {
+        sidebar.read_with(cx, |sidebar, _| {
+            matches!(sidebar.playlists(), Loadable::Ready { data, .. } if data[0].title == "Do cache")
+        })
+    })
+    .await;
+    assert_eq!(
+        gets_to(&server, "/v1/users/12345678/playlists").len(),
+        1,
+        "o pedido vivo saiu uma única vez"
+    );
 
     // A resposta viva chega e troca por cima (geração certa), uma vez só.
     until(cx, Duration::from_secs(5), || {

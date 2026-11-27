@@ -657,15 +657,27 @@ async fn home_cache_renders_offline(cx: &mut TestAppContext) {
     let pages = cx.new(|cx| Pages::new(session, dirs, cx));
 
     pages.update(cx, |pages, cx| pages.ensure_loaded(&Route::Home, cx));
-    // O cache pinta a Home na hora — sem rede, sem espera: se a resposta
-    // viva chegar, vem por cima (mesma geração); se NÃO chegar (offline),
-    // é isto que a tela mostra.
-    pages.read_with(cx, |pages, _| match pages.page(&Route::Home) {
-        Some(Loadable::Ready {
-            data: PageData::Home(home),
-            ..
-        }) => assert_eq!(home.shelves, snapshot.shelves, "o cache pintou a Home"),
-        other => panic!("a Home não saiu do cache: {other:?}"),
+    // O snapshot é lido NO FUNDO (nada de disco na thread da UI): a
+    // leitura pinta a Home — sem rede nenhuma. Se a resposta viva
+    // chegar, vem por cima (mesma geração); se NÃO chegar (offline), é
+    // isto que a tela mostra.
+    until(cx, Duration::from_secs(3), || {
+        pages.read_with(cx, |pages, _| {
+            matches!(
+                pages.page(&Route::Home),
+                Some(Loadable::Ready {
+                    data: PageData::Home(home),
+                    ..
+                }) if home.shelves == snapshot.shelves
+            )
+        })
+    })
+    .await;
+    pages.read_with(cx, |pages, _| {
+        assert!(
+            pages.home_snapshot().is_some(),
+            "o snapshot do disco ficou na memória"
+        );
     });
 
     // A resposta viva foi tentada e falhou (404 no feed v2, 404 na

@@ -157,20 +157,11 @@ impl Sidebar {
                 self.era = self.era.wrapping_add(1);
                 let era = self.era;
                 self.account_id = Some(id.clone());
-                // Cache-first: o snapshot da conta pinta AGORA; a resposta
-                // viva, quando chegar, entra por cima (mesma geração).
-                let cached = self
-                    .dirs
-                    .as_ref()
-                    .map(|dirs| AccountCache::new(dirs, &id).load_library())
-                    .unwrap_or(None);
-                self.playlists = match cached {
-                    Some(library) => Loadable::Ready {
-                        data: library,
-                        generation: era,
-                    },
-                    None => Loadable::Loading,
-                };
+                self.playlists = Loadable::Loading;
+                // Cache-first, com a leitura no FUNDO (nada de disco na
+                // thread da UI): o snapshot da conta pinta quando chega e
+                // a resposta viva, atrás da MESMA geração, entra por cima.
+                self.load_cache(era, id.clone(), cx);
                 self.fetch(era, cx);
             }
             None => {
@@ -180,6 +171,51 @@ impl Sidebar {
                 self.account_id = None;
                 self.playlists = Loadable::Loading;
             }
+        }
+    }
+
+    /// Lê o snapshot da biblioteca da conta no runtime — a leitura de
+    /// disco fica FORA da thread da UI — e pinta ATRÁS DA GERAÇÃO: só se
+    /// a lista ainda está a caminho; a resposta viva, quando chega, vem
+    /// por cima (e grava o snapshot novo).
+    fn load_cache(&mut self, era: u64, id: String, cx: &mut Context<Self>) {
+        let Some(dirs) = self.dirs.clone() else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let read = crate::runtime::spawn(async move {
+                let cache = AccountCache::new(&dirs, &id);
+                tokio::task::spawn_blocking(move || cache.load_library()).await
+            })
+            .await;
+            // Leitura morta é o mesmo que ausente: o esqueleto segue até
+            // a resposta viva.
+            let snapshot = match read {
+                Ok(Ok(snapshot)) => snapshot,
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| this.apply_cache(era, snapshot, cx));
+        });
+        self._tasks.push(task);
+    }
+
+    /// O snapshot leu no fundo: pinta o cache SE a lista ainda está a
+    /// caminho — a resposta viva (mesma geração) vence por cima.
+    fn apply_cache(
+        &mut self,
+        era: u64,
+        snapshot: Option<Vec<model::Playlist>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.era != era || !matches!(self.playlists, Loadable::Loading) {
+            return;
+        }
+        if let Some(library) = snapshot {
+            self.playlists = Loadable::Ready {
+                data: library,
+                generation: era,
+            };
+            cx.notify();
         }
     }
 

@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! O roteador da navegação: a entidade [`Router`] guarda o histórico
 //! voltar/avançar do app (pilha com teto de 60 e índice, como no desktop
 //! do TIDAL) e a rota corrente que as telas observam.
@@ -10,11 +9,6 @@
 //! parse local, sem rede e sem async. As teclas Alt+←/→ produzem as
 //! ações [`Back`]/[`Forward`], ligadas em [`init`] e ligadas ao roteador
 //! pela shell com [`wire_global_actions`].
-//!
-//! Ainda sem chamadores para quase tudo: as setas da top bar e as telas
-//! chegam nas tarefas T9–T12, e o handler de links do sistema numa fase
-//! futura — por isso o `allow(dead_code)` no módulo inteiro, como nos
-//! design tokens.
 
 #[cfg(test)]
 mod tests;

@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! O armazenamento de páginas da navegação: a entidade [`Pages`] guarda,
 //! por [`Route`], os dados de cada página (`PageData`) com a **geração**
 //! que os buscou — resposta atrasada nunca sobrescreve a navegação do
@@ -21,9 +20,6 @@
 //! vem por cima, com a MESMA geração — quem chega primeiro na tela é
 //! substituído por quem chega vivo. A saída da conta purga o cache dela
 //! e derruba as páginas: uma conta não vê o que é da outra.
-//!
-//! Ainda sem chamadores: as telas (T10–T12) observam esta entidade — o
-//! `allow(dead_code)` cobre o interregno, como no roteador.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -223,6 +219,14 @@ pub struct Pages {
     windows_in_flight: HashMap<Route, Vec<(u32, u32)>>,
     /// O cache em disco da conta corrente (no `SignedIn`).
     account: Option<AccountCache>,
+    /// O snapshot da Home da conta, JÁ NA MEMÓRIA: lido no runtime quando
+    /// a conta entra (nada de disco na thread da UI) e daí em diante é
+    /// disto que a Home pinta — offline-first sem rede e sem disco no
+    /// caminho de render.
+    home_snapshot: Option<HomeSnapshot>,
+    /// A geração da leitura do snapshot em voo (a conta trocar durante
+    /// a leitura descarta o que leu).
+    snapshot_era: u64,
     /// Observa a sessão: a conta entra no `SignedIn` e a saída purga o
     /// cache dela e derruba as páginas.
     _observe: Subscription,
@@ -248,6 +252,8 @@ impl Pages {
             used_clock: 0,
             windows_in_flight: HashMap::new(),
             account: None,
+            home_snapshot: None,
+            snapshot_era: 0,
             _observe: observe,
             _tasks: Vec::new(),
         };
@@ -281,23 +287,20 @@ impl Pages {
         self.next_era = self.next_era.wrapping_add(1);
         let era = self.next_era;
         self.era_of.insert(route.clone(), era);
-        // A Home é offline-first: o snapshot da conta pinta a página NA
-        // HORA (a leitura é atrás da geração — a resposta viva vem por
-        // cima, com a MESMA geração: quem chega primeiro na tela é
-        // substituído por quem chega vivo).
-        if route == &Route::Home
-            && let Some(snapshot) = self.account.as_ref().and_then(AccountCache::load_home)
-        {
-            self.pages.insert(
-                route.clone(),
-                Loadable::Ready {
-                    data: PageData::Home(HomeData::from(snapshot)),
-                    generation: era,
-                },
-            );
-        } else {
-            self.pages.insert(route.clone(), Loadable::Loading);
-        }
+        // A Home é offline-first: o snapshot da conta — JÁ NA MEMÓRIA (lido
+        // no runtime quando a conta entrou) — pinta a página NA HORA; a
+        // resposta viva vem por cima, com a MESMA geração: quem chega
+        // primeiro na tela é substituído por quem chega vivo. Antes de o
+        // fundo ler o disco, fica o esqueleto — a leitura pinta em voo.
+        let cached_home = (route == &Route::Home)
+            .then(|| self.home_snapshot.clone())
+            .flatten()
+            .map(|snapshot| Loadable::Ready {
+                data: PageData::Home(HomeData::from(snapshot)),
+                generation: era,
+            });
+        self.pages
+            .insert(route.clone(), cached_home.unwrap_or(Loadable::Loading));
         self.fetch_page(route.clone(), api, era, cx);
     }
 
@@ -369,19 +372,90 @@ impl Pages {
             // A mesma conta seguida: nada a fazer (a observação dispara
             // para mais que trocas de estado).
             Some(id) if self.account.as_ref().is_some_and(|c| c.account_id() == id) => {}
-            Some(id) => self.account = Some(AccountCache::new(&self.dirs, &id)),
+            Some(id) => {
+                self.account = Some(AccountCache::new(&self.dirs, &id));
+                // O snapshot da conta nova é lido no FUNDO (nada de disco
+                // na thread da UI) e fica na memória.
+                self.home_snapshot = None;
+                self.read_home_snapshot(&id, cx);
+            }
             None => {
                 // Saiu (ou nunca entrou): o cache da conta que saiu é
-                // purgado e as páginas caem.
+                // purgado, as páginas caem e o snapshot em memória sai
+                // com elas.
                 if let Some(cache) = self.account.take() {
                     cache.purge();
                 }
+                self.home_snapshot = None;
                 self.pages.clear();
                 self.used.clear();
                 self.era_of.clear();
                 self.windows_in_flight.clear();
             }
         }
+    }
+
+    /// Lê o snapshot da Home da conta no runtime — a leitura de disco
+    /// fica FORA da thread da UI — e o deixa NA MEMÓRIA: daqui em diante
+    /// a Home pinta dele sem tocar o disco de novo. Atrás da geração: a
+    /// conta trocar durante a leitura descarta o que leu.
+    fn read_home_snapshot(&mut self, account: &str, cx: &mut Context<Self>) {
+        self.snapshot_era = self.snapshot_era.wrapping_add(1);
+        let era = self.snapshot_era;
+        let dirs = self.dirs.clone();
+        let account = account.to_string();
+        let task = cx.spawn(async move |this, cx| {
+            let read = crate::runtime::spawn(async move {
+                let cache = AccountCache::new(&dirs, &account);
+                tokio::task::spawn_blocking(move || cache.load_home()).await
+            })
+            .await;
+            // Leitura morta é o mesmo que ausente: como se não houvesse
+            // cache — a Home segue a carga viva.
+            let snapshot = match read {
+                Ok(Ok(snapshot)) => snapshot,
+                _ => None,
+            };
+            let _ = this.update(cx, |pages, cx| pages.apply_home_snapshot(era, snapshot, cx));
+        });
+        self._tasks.push(task);
+    }
+
+    /// O snapshot da Home leu no disco (fundo): fica na memória e, se a
+    /// Home ainda está a caminho, pinta o cache com a geração do pedido
+    /// vivo em voo — a resposta viva vem por cima; offline, o cache fica.
+    fn apply_home_snapshot(
+        &mut self,
+        era: u64,
+        snapshot: Option<HomeSnapshot>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.snapshot_era != era {
+            return; // a conta trocou enquanto o disco era lido
+        }
+        let Some(snapshot) = snapshot else {
+            return; // sem cache: a Home segue a carga viva
+        };
+        self.home_snapshot = Some(snapshot.clone());
+        if let Some(&page_era) = self.era_of.get(&Route::Home)
+            && matches!(self.pages.get(&Route::Home), Some(Loadable::Loading))
+        {
+            self.pages.insert(
+                Route::Home,
+                Loadable::Ready {
+                    data: PageData::Home(HomeData::from(snapshot)),
+                    generation: page_era,
+                },
+            );
+            cx.notify();
+        }
+    }
+
+    /// O snapshot da Home na memória (os testes esperam a leitura de
+    /// fundo por aqui).
+    #[cfg(test)]
+    pub fn home_snapshot(&self) -> Option<&HomeSnapshot> {
+        self.home_snapshot.as_ref()
     }
 
     /// Marca a rota como usada — o relógio do despejo LRU (toda visita

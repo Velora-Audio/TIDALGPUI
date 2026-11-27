@@ -116,6 +116,15 @@ pub struct HomeView {
     /// saiu), as seções caem e a próxima conta recomeça do zero — o
     /// dado de uma conta nunca sobra na tela da outra.
     account_id: Option<String>,
+    /// O snapshot da biblioteca em memória (os atalhos de fallback): lido
+    /// do disco UMA vez por conta, nunca a cada render — a resposta viva
+    /// da Home (geração nova) o renova.
+    library: Option<Vec<model::Playlist>>,
+    /// A conta dona do snapshot em memória.
+    library_for: Option<String>,
+    /// A geração da resposta viva da Home que renovou o snapshot por
+    /// último.
+    library_generation: Option<u64>,
     _tasks: Vec<Task<()>>,
     /// Re-renderiza quando os dados da página mudam (cache → vivo → …).
     _pages: Subscription,
@@ -137,7 +146,7 @@ impl HomeView {
         dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let pages_sub = cx.observe(&pages, |_, _, cx| cx.notify());
+        let pages_sub = cx.observe(&pages, |this, _, cx| this.pages_changed(cx));
         let router_sub = cx.observe(&router, |_, _, cx| cx.notify());
         let recent_table = cx.new(|cx| {
             TrackTable::new(
@@ -190,6 +199,9 @@ impl HomeView {
             top_artists: Vec::new(),
             sections_era: 0,
             account_id: None,
+            library: None,
+            library_for: None,
+            library_generation: None,
             _tasks: Vec::new(),
             _pages: pages_sub,
             _router: router_sub,
@@ -220,12 +232,32 @@ impl HomeView {
         self.recent_count = 0;
         self.top_count = 0;
         self.top_artists = Vec::new();
+        self.library = None;
+        self.library_for = None;
         self.recent_table
             .update(cx, |table, cx| table.set_owned(Vec::new(), cx));
         self.top_table
             .update(cx, |table, cx| table.set_owned(Vec::new(), cx));
         if account.is_some() {
             self.fetch_sections(cx);
+        }
+        cx.notify();
+    }
+
+    /// O armazenamento mudou: quando a resposta VIVA da Home chega
+    /// (geração nova), o snapshot da biblioteca pode ter sido gravado
+    /// junto (a sidebar salva o dela ao vivo) — os atalhos de fallback
+    /// releem UMA vez na próxima render, não a cada render.
+    fn pages_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(Loadable::Ready {
+            generation: page_generation,
+            ..
+        }) = self.pages.read(cx).page(&Route::Home)
+            && self.library_generation != Some(*page_generation)
+        {
+            self.library_generation = Some(*page_generation);
+            self.library = None;
+            self.library_for = None;
         }
         cx.notify();
     }
@@ -522,8 +554,10 @@ impl HomeView {
     }
 
     /// Os atalhos de fallback: as 6 primeiras playlists do snapshot da
-    /// biblioteca da conta (lido do cache em disco, sem rede).
-    fn library_tiles(&self, cx: &mut Context<Self>) -> Vec<CardView> {
+    /// biblioteca da conta. O snapshot vive NA MEMÓRIA — lido do disco
+    /// UMA vez por conta (e renovado quando a resposta viva da Home
+    /// chega), nunca a cada render.
+    fn library_tiles(&mut self, cx: &mut Context<Self>) -> Vec<CardView> {
         let account = match self.session.read(cx).state() {
             AuthState::SignedIn { user } => Some(user.id.to_string()),
             _ => None,
@@ -534,8 +568,14 @@ impl HomeView {
         let Some(account) = account else {
             return Vec::new();
         };
-        AccountCache::new(dirs, &account)
-            .load_library()
+        // Uma leitura por conta — o carimbo `library_for` segura as
+        // renders seguintes.
+        if self.library_for.as_deref() != Some(account.as_str()) {
+            self.library = AccountCache::new(dirs, &account).load_library();
+            self.library_for = Some(account);
+        }
+        self.library
+            .clone()
             .unwrap_or_default()
             .into_iter()
             .take(FALLBACK_TILES)
