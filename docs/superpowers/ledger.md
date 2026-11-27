@@ -64,3 +64,4 @@
 | 2026-11-27 | F4/T3 sessão da fila | N4 zai-glm-5-3 | 1 | BOM | restauração exata; rede fora segura posição; Place p/ T9 |
 | 2026-11-27 | F4/T8 edição de playlist com etag | N3 mistral-large-4 | 1 | BOM | 412 retry 1x; remoção posicional em chunks; capa 256 KB base64; staging seletivo |
 | 2026-11-27 | F4/T5 play report | N3 mistral-large-4 | 1 | BOM | lote SQS ≤10; 30s/meia; fila em disco per-conta; token nunca logado |
+| 2026-11-27 | RULING modelos | autor | — | — | Orçamento $30; só zai-glm-5-3-flash (simples c/ base) e deepseek-v4-1-flash-1017 (longas c/ código de ref); large-4 e glm-5-3 fora, inclusive revisores |
