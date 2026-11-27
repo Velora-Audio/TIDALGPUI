@@ -40,3 +40,4 @@
 | 2026-11-27 | F2/T3 decode + anel de PCM | N4 zai-glm-5-3 | 1 | BOM | symphonia+rusty_aac; 24-bit→S32; trim elst/iTunSMPB/mehd; teto 256 MiB |
 | 2026-11-27 | F2/T2 ALSA Linux | N3 mistral-large-4 | 1 | BOM | EPIPE→prepare; pausa libera o dispositivo; live no PipeWire |
 | 2026-11-27 | F2/T5 engine do player | N4 zai-glm-5-3 | 1 | BOM | gapless sem restart da saída; pausa estaciona; segurar 2s→15s vs pular; DASH recusa ContentProtection |
+| 2026-11-27 | F2/T6 ponte do player + --play | N2 zai-glm-5-3-flash | 1 (+1 fix) | BOM | geração guardada; id morto pula, não mata a fila; get_bytes sem retry |
