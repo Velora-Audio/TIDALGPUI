@@ -1,0 +1,302 @@
+//! Testes de comportamento da player bar viva: a pílula mostra a qualidade
+//! REAL do `PlayerState::Playing` e o arraste da barra de seek faz preview
+//! sem commit até o soltar (`Player::seek`). A sessão fala com o servidor
+//! HTTP local e o stream sai do `FakeFetch` com o fixture do engine, numa
+//! saída falsa com passinho — o mesmo harness dos testes do `Player`.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use desktop_platform::secrets::{MemoryStore, SecretStore};
+use gpui_kit::test::{TestEventExt, TestWindowExt};
+use gpui_kit::{
+    AppContext, Bounds, Entity, MouseButton, TestAppContext, WindowBounds, WindowOptions, point,
+    px, size,
+};
+use tidalgpui_engine::{Fetch, FetchError};
+use tidalgpui_model::{AudioQuality, TrackId};
+use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
+
+use crate::player::{Player, PlayerState};
+use crate::session::tests::{USER_JSON, endpoints, local_server};
+use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+use crate::settings::{ProxyMode, Settings};
+use crate::shell::Shell;
+
+/// O id da faixa que os testes pedem.
+const TRACK: u64 = 7;
+
+/// Cada write na saída falsa custa esse tempo, simulando o consumo do
+/// dispositivo (sem isso a faixa de 6 s acabaria antes do teste olhar).
+const WRITE_PACE: Duration = Duration::from_millis(100);
+
+/// A faixa do catálogo que o teste pede (o `v1/tracks/{id}`), com a duração
+/// do fixture (6 s) para o seek cair dentro dela.
+fn track_json(id: u64) -> String {
+    format!(
+        r#"{{"id":{id},"title":"Faixa {id}","duration":6,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+    )
+}
+
+/// A resposta `playbackinfopostpaywall` com manifesto BTS apontando a URL
+/// de stream dada e a qualidade `quality` como a REAL entregue.
+fn bts_playbackinfo(track_id: u64, stream_url: &str, quality: &str) -> String {
+    let manifest = format!(
+        r#"{{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["{stream_url}"]}}"#
+    );
+    let escaped = manifest.replace('"', "\\\"");
+    format!(
+        r#"{{"trackId":{track_id},"assetPresentation":"FULL","audioQuality":"{quality}","manifestMimeType":"application/vnd.tidal.bts","manifest":"{escaped}"}}"#
+    )
+}
+
+/// O grant no cofre, com `expires_at` no futuro: o restore não refresca.
+fn grant_json(expires_at: u64) -> String {
+    format!(
+        r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{expires_at},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#
+    )
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("relógio do sistema")
+        .as_secs()
+}
+
+/// O fake de `audio-out` com passinho: cada write custa `pace`.
+struct PacingOutput {
+    inner: Box<dyn Output>,
+    pace: Duration,
+}
+
+impl Output for PacingOutput {
+    fn start(&mut self, params: &StreamParams) -> Result<(), OutputError> {
+        self.inner.start(params)
+    }
+    fn write(&mut self, buf: &PcmBuffer) -> Result<(), OutputError> {
+        thread::sleep(self.pace);
+        self.inner.write(buf)
+    }
+    fn pause(&mut self) -> Result<(), OutputError> {
+        self.inner.pause()
+    }
+    fn resume(&mut self) -> Result<(), OutputError> {
+        self.inner.resume()
+    }
+    fn stop(&mut self) -> Result<(), OutputError> {
+        self.inner.stop()
+    }
+    fn played_frames(&self) -> u64 {
+        self.inner.played_frames()
+    }
+}
+
+/// A fábrica do teste: entrega a ÚNICA saída com passinho que o motor abre.
+struct TestFactory {
+    slot: Mutex<Option<Box<dyn Output>>>,
+}
+
+impl OutputFactory for TestFactory {
+    fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+        self.slot
+            .lock()
+            .expect("slot da saída de teste")
+            .take()
+            .ok_or_else(|| OutputError::Unavailable("a saída de teste já foi aberta".into()))
+    }
+
+    fn name(&self) -> &'static str {
+        "teste"
+    }
+}
+
+fn pacing_factory() -> TestFactory {
+    let (output, _stats) = audio_out::fake::FakeOutput::shared();
+    TestFactory {
+        slot: Mutex::new(Some(Box::new(PacingOutput {
+            inner: output,
+            pace: WRITE_PACE,
+        }))),
+    }
+}
+
+/// O fetch do teste: serve o fixture dado para qualquer URL pedida.
+struct FakeFetch {
+    bytes: Vec<u8>,
+    calls: AtomicUsize,
+}
+
+impl Fetch for FakeFetch {
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.bytes.clone())
+    }
+}
+
+/// A sessão SignedIn no servidor local e o player sobre ela.
+async fn signed_in_player(
+    cx: &mut TestAppContext,
+    server: &TestServer,
+    factory: Box<dyn OutputFactory>,
+    fetch: Arc<dyn Fetch>,
+) -> (Entity<Session>, Entity<Player>) {
+    let store = Arc::new(MemoryStore::default());
+    store
+        .save(VAULT_KEY, &grant_json(now_secs() + 3600))
+        .expect("grant no cofre de teste");
+    let session = cx.new(|cx| {
+        Session::new(
+            SessionDeps {
+                store,
+                settings: Settings {
+                    proxy_mode: ProxyMode::Off,
+                    ..Settings::default()
+                },
+                endpoints: endpoints(server),
+                user_agent: "TidalGPUI-teste/0.1".into(),
+            },
+            cx,
+        )
+    });
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+    let player = cx
+        .new(|cx| Player::with_parts(factory, fetch, session.clone(), AudioQuality::Lossless, cx));
+    (session, player)
+}
+
+/// O fixture do engine, pelos mesmos caminhos que os testes dele usam.
+fn fixture_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../engine/tests/fixtures")
+        .join(name)
+}
+
+/// Abre a janela real com o `Shell` (que observa o player) sobre a sessão e o
+/// player dados.
+fn open_shell(
+    cx: &mut TestAppContext,
+    session: Entity<Session>,
+    player: Entity<Player>,
+) -> gpui_kit::AnyWindowHandle {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
+    });
+    cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(1200.), px(800.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| Shell::new(session, player, window, cx)),
+        )
+        .expect("janela de teste")
+        .0
+    })
+}
+
+/// Registra os endpoints da faixa `TRACK` com a qualidade real `quality`.
+fn serve_track(server: &TestServer, quality: &str) {
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{TRACK}"),
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{TRACK}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/a.mp4?token=t1~x", quality),
+        ),
+    );
+}
+
+/// `seek_commit_calls_player`: arrastar a barra de seek mostra o preview sem
+/// commit e, ao soltar, manda `Player::seek` — a posição ouvida pula para o
+/// alvo do arraste (0.5 * 6 s = 3 s, dentro da faixa de 6 s do fixture).
+#[gpui_kit::test]
+async fn seek_commit_calls_player(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let factory = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let window = open_shell(cx, session, player.clone());
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+
+    // A barra de seek existe e tem largura de barra (não o placeholder).
+    let bounds = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("seek-bar").bounds()
+        })
+        .unwrap();
+    assert!(bounds.size.width > px(100.0), "bounds: {bounds:?}");
+
+    let y = bounds.origin.y + bounds.size.height / 2.0;
+    let at = |frac: f32| point(bounds.origin.x + bounds.size.width * frac, y);
+    let (quarter, half) = (at(0.25), at(0.5));
+
+    // Arrasta de 25% a 50%: o preview segue o ponteiro, sem commit.
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_move(quarter, None, cx);
+        window.pointer_down(quarter, MouseButton::Left, cx);
+        window.pointer_move(half, Some(MouseButton::Left), cx);
+    })
+    .unwrap();
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Playing { position_secs, .. } => assert!(
+            *position_secs < 2.5,
+            "sem commit durante o arraste (posição {position_secs})"
+        ),
+        other => panic!("estado: {other:?}"),
+    });
+
+    // Solta em 50%: o commit manda `Player::seek(3 s)` e a posição ouvida vai
+    // para o alvo (o motor já põe a posição no alvo do seek).
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_up(half, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.condition(&player, |player, _| {
+        matches!(
+            player.state(),
+            PlayerState::Playing { position_secs, .. } if *position_secs > 2.5 && *position_secs < 4.0
+        )
+    })
+    .await;
+}

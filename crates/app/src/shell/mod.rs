@@ -47,11 +47,13 @@ pub(crate) fn icon(name: &str, size: f32) -> Icon {
 /// A janela do TIDAL.
 pub struct Shell {
     session: Entity<Session>,
-    /// O player (o dono do motor); a barra viva dele chega na Task 7.
-    _player: Entity<Player>,
+    /// A player bar viva, que renderiza do estado do `Player`.
+    player_bar: Entity<PlayerBar>,
     login: Entity<LoginView>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
+    /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
+    _player_subscription: Subscription,
 }
 
 impl Shell {
@@ -62,12 +64,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let login = cx.new(|cx| LoginView::new(session.clone(), window, cx));
+        let player_bar = cx.new(|cx| PlayerBar::new(player.clone(), cx));
         let session_subscription = cx.observe(&session, |_, _, cx| cx.notify());
+        let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
         Self {
             session,
-            _player: player,
+            player_bar,
             login,
             _session_subscription: session_subscription,
+            _player_subscription: player_subscription,
         }
     }
 }
@@ -112,7 +117,7 @@ impl Render for Shell {
                     .child(content),
             )
             // O player bar flutua sobre a base, largura total.
-            .child(PlayerBar)
+            .child(self.player_bar.clone())
     }
 }
 

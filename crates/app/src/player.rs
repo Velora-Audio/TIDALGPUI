@@ -63,8 +63,11 @@ pub enum PlayerState {
 }
 
 /// Metadados de uma faixa da fila corrente: o que o estado `Playing`
-/// precisa quando o motor anuncia a faixa.
+/// precisa quando o motor anuncia a faixa e o que a barra do player
+/// mostra (título e artista, vindos do `PlayRequest`).
 struct TrackMeta {
+    title: String,
+    artist: String,
     duration_secs: u32,
     actual_quality: AudioQuality,
 }
@@ -92,6 +95,8 @@ pub struct Player {
     meta: HashMap<u64, TrackMeta>,
     /// O estado que a UI observa.
     state: PlayerState,
+    /// O volume de software atual (0.0–1.0), para a barra do player mostrar.
+    volume: f32,
     /// A qualidade pedida ao TIDAL (das configurações).
     quality: AudioQuality,
     /// A geração do último `play_ids`: uma resolução de geração velha é
@@ -215,6 +220,7 @@ impl Player {
             handle,
             meta: HashMap::new(),
             state: PlayerState::Idle,
+            volume: 1.0,
             quality,
             generation: 0,
             pending: None,
@@ -371,13 +377,35 @@ impl Player {
     }
 }
 
-/// Os controles que a barra do player chama — a UI viva deles chega na
-/// Task 7; até lá o binário não os usa (e os testes exercitam todos).
-#[allow(dead_code)]
+/// A superfície que a barra do player (Task 7) chama e observa.
 impl Player {
     /// O estado corrente, para a UI observar.
     pub fn state(&self) -> &PlayerState {
         &self.state
+    }
+
+    /// Título e artista da faixa em curso — ou da que está a caminho no
+    /// `Loading` (os metadados chegam com a resolução). A barra do player
+    /// mostra isso; `None` no `Idle`/`Notice`.
+    ///
+    /// Adicionado na Task 7: a barra precisa dos nomes da faixa, que o
+    /// `PlayRequest` carrega e o estado não.
+    pub fn now_playing(&self) -> Option<(&str, &str)> {
+        let id = match &self.state {
+            PlayerState::Playing { id, .. } | PlayerState::Loading { id } => id.0,
+            PlayerState::Idle | PlayerState::Notice(_) => return None,
+        };
+        self.meta
+            .get(&id)
+            .map(|meta| (meta.title.as_str(), meta.artist.as_str()))
+    }
+
+    /// O volume de software atual, de 0.0 a 1.0 — o que a barra do player
+    /// mostra no slider de volume.
+    ///
+    /// Adicionado na Task 7: o `volume` guarda o valor para a UI.
+    pub fn volume_level(&self) -> f32 {
+        self.volume
     }
 
     /// Pausa: drena e libera o dispositivo, sem gastar CPU.
@@ -408,7 +436,9 @@ impl Player {
 
     /// Volume de software, de 0.0 a 1.0.
     pub fn volume(&mut self, value: f32, cx: &mut Context<Self>) {
-        self.handle.send(Command::SetVolume(value.clamp(0.0, 1.0)));
+        let value = value.clamp(0.0, 1.0);
+        self.volume = value;
+        self.handle.send(Command::SetVolume(value));
         cx.notify();
     }
 
@@ -454,6 +484,8 @@ async fn resolve(api: &TidalApi, quality: AudioQuality, ids: &[TrackId]) -> Reso
                 meta.insert(
                     id.0,
                     TrackMeta {
+                        title: track.title.clone(),
+                        artist: artist_names(&track),
                         duration_secs: track.duration_secs,
                         actual_quality,
                     },

@@ -1,17 +1,37 @@
-//! Player bar do app desktop do TIDAL (spec §11 + §15): sobreposto na base da
-//! janela, largura total, fundo `FLOATING_SURFACE`, hairline superior, capa
-//! placeholder com título/artista/heart/"...", transporte central com barra de
-//! progresso e utilitários à direita.
+//! Player bar funcional do app desktop do TIDAL (spec §11 + §15): sobreposta
+//! na base da janela, largura total, fundo `FLOATING_SURFACE`, hairline
+//! superior. A barra renderiza só do estado do [`Player`] (Task 6):
+//!
+//! - `Idle`: controles desabilitados, sem tempo;
+//! - `Loading`: spinner no lugar do play;
+//! - `Playing`: play/pause, título/artista da faixa, barra de seek com
+//!   DRAG-PREVIEW (a barra segue o ponteiro enquanto arrasta e o commit
+//!   `Player::seek` acontece só no soltar), tempos `m:ss / m:ss`, volume
+//!   0–100 com commit ao vivo (`SetVolume`) e prev/next;
+//! - `Notice`: a linha de aviso na área da faixa (estática — o próximo
+//!   evento do player a substitui; sem timer de fade nesta fase).
+//!
+//! Estrutura portada de `labs/TidalFast/src/ui/player_bar.rs` (egui): as três
+//! regiões (info da faixa, transporte com a linha de progresso, utilitários),
+//! o preview do seek (`SliderEvent::Dragging` lá) e o commit no
+//! soltar (`SliderEvent::Committed`). O slider do kit não serve à barra fina
+//! de 4px, então seek e volume são `div`s com `on_drag`/`on_drag_move` e
+//! handlers de mouse; o ponteiro é mapeado em fração pelos bounds capturados
+//! no `on_prepaint`, como o `SliderIndicator` do GPUI-KIT faz.
 
 use std::sync::Arc;
 
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
-    App, FontFeatures, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled, Window,
-    div, px, relative,
+    AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, FontFeatures,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
+use crate::player::{Player, PlayerState};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
@@ -41,16 +61,141 @@ const TIME_LABEL: typography::TextStyle = typography::TextStyle {
 const PROGRESS_MAX_WIDTH: f32 = 704.0;
 const PROGRESS_WINDOW_SHARE: f32 = 0.37;
 
-/// Fração estática da barra tocada (placeholder).
-const PROGRESS_PLAYED: f32 = 0.4;
+/// Espessura da barra de progresso (spec §11: 4px, raio 2) e a altura da
+/// área de hit dos sliders (16px, como o `railed_slider` do TidalFast).
+const PROGRESS_BAR_HEIGHT: f32 = 4.0;
+const SLIDER_HIT_HEIGHT: f32 = 16.0;
 
-/// O player bar, sobreposto na base da janela.
-#[derive(IntoElement)]
-pub struct PlayerBar;
+/// Largura do slider de volume (utilitários à direita, spec §11).
+const VOLUME_WIDTH: f32 = 80.0;
 
-impl RenderOnce for PlayerBar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+/// A barra do player, sobreposta na base da janela. Vive como entidade para
+/// guardar o preview do arraste e os bounds dos sliders entre os eventos.
+pub struct PlayerBar {
+    player: Entity<Player>,
+    /// Fração (0–1) do arraste em curso na barra de progresso — o preview;
+    /// `None` fora do arraste, quando a barra mostra a posição real.
+    seek_drag: Option<f32>,
+    /// Bounds da barra de progresso, capturados no prepaint para mapear o
+    /// ponteiro em fração no `on_mouse_down`.
+    seek_bounds: Option<Bounds<Pixels>>,
+    /// Bounds do slider de volume, o mesmo para o `on_mouse_down` dele.
+    volume_bounds: Option<Bounds<Pixels>>,
+}
+
+/// Os campos do `PlayerState::Playing` que o transporte usa.
+#[derive(Clone, Copy)]
+struct Playing {
+    paused: bool,
+    position_secs: f64,
+    duration_secs: u32,
+}
+
+/// Os valores derivados do estado do player que a barra mostra neste frame.
+#[derive(Clone, Copy)]
+struct BarView {
+    playing: Option<Playing>,
+    loading: bool,
+    shown_fraction: f32,
+    shown_secs: f64,
+}
+
+impl PlayerBar {
+    pub fn new(player: Entity<Player>, _cx: &mut Context<Self>) -> Self {
+        Self {
+            player,
+            seek_drag: None,
+            seek_bounds: None,
+            volume_bounds: None,
+        }
+    }
+
+    /// O commit do seek acontece só no soltar: manda `Player::seek` com a
+    /// posição da fração arrastada e limpa o preview.
+    fn commit_seek(&mut self, cx: &mut Context<Self>) {
+        let Some(frac) = self.seek_drag.take() else {
+            return;
+        };
+        if let PlayerState::Playing { duration_secs, .. } = self.player.read(cx).state() {
+            let secs = f64::from(frac) * f64::from(*duration_secs);
+            self.player.update(cx, |player, cx| player.seek(secs, cx));
+        }
+        cx.notify();
+    }
+
+    /// O volume commita ao vivo (no pressionar e no arraste): `SetVolume`
+    /// contínuo, como o TidalFast faz no volume local.
+    fn set_volume_fraction(&mut self, frac: f32, cx: &mut Context<Self>) {
+        self.player.update(cx, |player, cx| player.volume(frac, cx));
+    }
+}
+
+impl Render for PlayerBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
+        let state = self.player.read(cx).state().clone();
+        let now_playing = self
+            .player
+            .read(cx)
+            .now_playing()
+            .map(|(title, artist)| (title.to_owned(), artist.to_owned()));
+        let volume = self.player.read(cx).volume_level();
+
+        let playing = match &state {
+            PlayerState::Playing {
+                paused,
+                position_secs,
+                duration_secs,
+                ..
+            } => Some(Playing {
+                paused: *paused,
+                position_secs: *position_secs,
+                duration_secs: *duration_secs,
+            }),
+            _ => None,
+        };
+        let loading = matches!(state, PlayerState::Loading { .. });
+        // O aviso vira a linha de toast na área da faixa (sem auto-fade: o
+        // próximo evento do player substitui o estado).
+        let notice = match &state {
+            PlayerState::Notice(msg) => Some(msg.clone()),
+            _ => None,
+        };
+        let (title, artist) = notice
+            .map(|msg| (msg, String::new()))
+            .or(now_playing)
+            .unwrap_or_else(|| {
+                (
+                    "Nothing playing".to_owned(),
+                    "Pick a track, album, or playlist".to_owned(),
+                )
+            });
+
+        // A fração mostrada na barra: o preview enquanto arrasta, a posição
+        // real fora do arraste.
+        let shown_fraction = self
+            .seek_drag
+            .or(playing.map(|p| {
+                if p.duration_secs > 0 {
+                    (p.position_secs / f64::from(p.duration_secs)).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                }
+            }))
+            .unwrap_or(0.0);
+        // O tempo do lado esquerdo: o preview durante o arraste.
+        let shown_secs = match (self.seek_drag, playing) {
+            (Some(frac), Some(p)) => f64::from(frac) * f64::from(p.duration_secs),
+            (_, Some(p)) => p.position_secs,
+            _ => 0.0,
+        };
+        let view = BarView {
+            playing,
+            loading,
+            shown_fraction,
+            shown_secs,
+        };
+
         h_flex()
             .absolute()
             .bottom_0()
@@ -63,15 +208,16 @@ impl RenderOnce for PlayerBar {
             .bg(tidal.floating_surface)
             .border_t_1()
             .border_color(tidal.divider_20)
-            .child(track_info(&tidal))
-            .child(transport(window, &tidal))
-            .child(utilities(&tidal))
+            .child(track_info(&tidal, &title, &artist, playing.is_some()))
+            .child(self.transport(window, cx, &tidal, view))
+            .child(self.utilities(window, cx, &tidal, view, volume))
     }
 }
 
 /// Esquerda: capa 52x52 raio `COVER`, título 14/20 w600, artista 12/18,
-/// depois `heart` e "..." 20px `TEXT_20` (spec §11).
-fn track_info(tidal: &Palette) -> impl IntoElement {
+/// depois `heart` e "..." 20px `TEXT_20` (spec §11). No `Notice` a linha de
+/// aviso toma o lugar do título.
+fn track_info(tidal: &Palette, title: &str, artist: &str, enabled: bool) -> impl IntoElement {
     h_flex()
         .flex_shrink_0()
         .items_center()
@@ -87,9 +233,12 @@ fn track_info(tidal: &Palette) -> impl IntoElement {
         .child(
             v_flex()
                 .min_w_0()
-                .child(with_text_style(div().child("Track title"), TRACK_TITLE))
+                .child(with_text_style(
+                    div().child(title.to_owned()).text_ellipsis(),
+                    TRACK_TITLE,
+                ))
                 .child(
-                    with_text_style(div().child("Artist"), typography::PARAGRAPH_10)
+                    with_text_style(div().child(artist.to_owned()), typography::PARAGRAPH_10)
                         .text_color(tidal.text_20),
                 ),
         )
@@ -101,6 +250,7 @@ fn track_info(tidal: &Palette) -> impl IntoElement {
                     "like",
                     icon("heart", 20.0).text_color(tidal.text_20),
                     "Like",
+                    !enabled,
                 ))
                 .child(player_button(
                     "track-menu",
@@ -108,52 +258,338 @@ fn track_info(tidal: &Palette) -> impl IntoElement {
                         .with_size(px(20.0))
                         .text_color(tidal.text_20),
                     "More",
+                    !enabled,
                 )),
         )
 }
 
-/// Centro (coluna): transporte shuffle/previous/play/next/repeat com gap 12 —
-/// play é ícone branco simples de 32px, os demais 24px `TEXT_20` — e, abaixo,
-/// a linha de progresso com os tempos dos dois lados (spec §11 + §15).
-fn transport(window: &mut Window, tidal: &Palette) -> impl IntoElement {
-    v_flex()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(px(space::SCALE[2]))
-        .child(
-            h_flex()
+impl PlayerBar {
+    /// Centro (coluna): transporte shuffle/previous/play/next/repeat com gap
+    /// 12 — play é ícone branco simples de 32px, os demais 24px `TEXT_20` —
+    /// e, abaixo, a linha de progresso com os tempos dos dois lados
+    /// (spec §11 + §15).
+    fn transport(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        view: BarView,
+    ) -> impl IntoElement {
+        let BarView {
+            playing, loading, ..
+        } = view;
+        let enabled = playing.is_some();
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(space::SCALE[2]))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(space::SCALE[3]))
+                    // Shuffle/repeat ficam desabilitados: o motor desta fase
+                    // não tem shuffle nem repeat.
+                    .child(player_button(
+                        "shuffle",
+                        icon("player-shuffle", 24.0).text_color(tidal.text_20),
+                        "Shuffle",
+                        true,
+                    ))
+                    .child(
+                        player_button(
+                            "previous",
+                            icon("player-previous", 24.0).text_color(tidal.text_20),
+                            "Previous",
+                            !enabled,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.player.update(cx, |player, cx| player.prev(cx));
+                        })),
+                    )
+                    .child(self.play_slot(cx, tidal, playing, loading))
+                    .child(
+                        player_button(
+                            "next",
+                            icon("player-next", 24.0).text_color(tidal.text_20),
+                            "Next",
+                            !enabled,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.player.update(cx, |player, cx| player.next(cx));
+                        })),
+                    )
+                    .child(player_button(
+                        "repeat",
+                        icon("player-repeat", 24.0).text_color(tidal.text_20),
+                        "Repeat",
+                        true,
+                    )),
+            )
+            .child(self.progress_line(window, cx, tidal, view))
+    }
+
+    /// O slot do play: spinner no `Loading`, botão play/pause no `Playing`
+    /// (ícone branco de 32px, spec §11), desabilitado nos demais estados.
+    fn play_slot(
+        &mut self,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        playing: Option<Playing>,
+        loading: bool,
+    ) -> AnyElement {
+        if loading {
+            div()
+                .h(px(32.0))
+                .w(px(32.0))
+                .flex()
                 .items_center()
-                .gap(px(space::SCALE[3]))
-                .child(player_button(
-                    "shuffle",
-                    icon("player-shuffle", 24.0).text_color(tidal.text_20),
-                    "Shuffle",
+                .justify_center()
+                .child(Spinner::new().with_size(Size::Small).color(tidal.text_10))
+                .into_any_element()
+        } else {
+            let (name, tooltip) = match playing {
+                Some(p) if !p.paused => ("player-pause", "Pause"),
+                _ => ("player-play", "Play"),
+            };
+            player_button("play-toggle", icon(name, 32.0), tooltip, playing.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.player.update(cx, |player, cx| player.toggle(cx));
+                }))
+                .into_any_element()
+        }
+    }
+
+    /// A linha de progresso: tempos `m:ss` dos dois lados (vazios fora do
+    /// `Playing`) e a barra de seek entre eles (spec §11 + §15).
+    fn progress_line(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        view: BarView,
+    ) -> impl IntoElement {
+        let BarView {
+            playing,
+            shown_fraction,
+            shown_secs,
+            ..
+        } = view;
+        let window_width = f32::from(window.viewport_size().width) * PROGRESS_WINDOW_SHARE;
+        let bar_width = px(PROGRESS_MAX_WIDTH.min(window_width));
+        let (elapsed, duration) = match playing {
+            Some(p) => (
+                format_secs(shown_secs),
+                format_secs(f64::from(p.duration_secs)),
+            ),
+            // Sem tempo fora do `Playing`.
+            None => (String::new(), String::new()),
+        };
+        h_flex()
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .child(time_label("elapsed", &elapsed, tidal))
+            .child(self.seek_bar(
+                window,
+                cx,
+                tidal,
+                bar_width,
+                shown_fraction,
+                playing.is_some(),
+            ))
+            .child(time_label("duration", &duration, tidal))
+    }
+
+    /// A barra de seek: área de hit de 16px com a barra de 4px dentro (trilho
+    /// `FILL_30`, tocada `ACCENT`, spec §15). No arraste a barra segue o
+    /// ponteiro (preview, sem commit); no soltar o commit vai para o
+    /// [`Player::seek`] (v. [`PlayerBar::commit_seek`]).
+    fn seek_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        bar_width: Pixels,
+        shown_fraction: f32,
+        enabled: bool,
+    ) -> impl IntoElement {
+        let this = cx.entity();
+        let weak = this.downgrade();
+        let mut bar = div()
+            .id("seek-bar")
+            .test_support()
+            .w(bar_width)
+            .h(px(SLIDER_HIT_HEIGHT))
+            .flex()
+            .items_center()
+            .on_prepaint(move |bounds, _, cx| {
+                let _ = weak.update(cx, |bar, _| bar.seek_bounds = Some(bounds));
+            })
+            .child(
+                div()
+                    .w_full()
+                    .h(px(PROGRESS_BAR_HEIGHT))
+                    .rounded(px(2.0))
+                    .bg(tidal.fill_30)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(shown_fraction))
+                            .rounded(px(2.0))
+                            .bg(tidal.accent),
+                    ),
+            );
+        if enabled {
+            bar = bar
+                .on_mouse_down(
+                    MouseButton::Left,
+                    window.listener_for(&this, |bar, event: &MouseDownEvent, _, cx| {
+                        if let Some(bounds) = bar.seek_bounds {
+                            bar.seek_drag = Some(fraction_at(bounds, event.position));
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_drag(SeekDrag, |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| SeekDrag)
+                })
+                .on_drag_move(window.listener_for(
+                    &this,
+                    |bar, event: &DragMoveEvent<SeekDrag>, _, cx| {
+                        bar.seek_drag = Some(fraction_at(event.bounds, event.event.position));
+                        cx.notify();
+                    },
                 ))
-                .child(player_button(
-                    "previous",
-                    icon("player-previous", 24.0).text_color(tidal.text_20),
-                    "Previous",
-                ))
-                .child(player_button("play", icon("player-play", 32.0), "Play"))
-                .child(player_button(
-                    "next",
-                    icon("player-next", 24.0).text_color(tidal.text_20),
-                    "Next",
-                ))
-                .child(player_button(
-                    "repeat",
-                    icon("player-repeat", 24.0).text_color(tidal.text_20),
-                    "Repeat",
-                )),
-        )
-        .child(progress_line(window, tidal))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    window.listener_for(&this, |bar, _, _, cx| bar.commit_seek(cx)),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    window.listener_for(&this, |bar, _, _, cx| bar.commit_seek(cx)),
+                );
+        }
+        bar
+    }
+
+    /// Direita: `player-queue`, `player-output`, volume (ícone + slider) e
+    /// `picture-in-picture` — 24px `TEXT_20`, gap 16 (spec §11 + §15).
+    fn utilities(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        view: BarView,
+        volume: f32,
+    ) -> impl IntoElement {
+        let enabled = view.playing.is_some();
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(space::SCALE[4]))
+            .child(player_button(
+                "queue",
+                icon("player-queue", 24.0).text_color(tidal.text_20),
+                "Queue",
+                !enabled,
+            ))
+            // Sem backend de dispositivos nesta fase.
+            .child(player_button(
+                "output",
+                icon("player-output", 24.0).text_color(tidal.text_20),
+                "Connect to a device",
+                true,
+            ))
+            .child(self.volume_control(window, cx, tidal, volume, enabled))
+            .child(player_button(
+                "picture-in-picture",
+                icon("picture-in-picture", 24.0).text_color(tidal.text_20),
+                "Picture in picture",
+                true,
+            ))
+    }
+
+    /// O controle de volume: ícone conforme o nível e um slider 0–100 que
+    /// commita ao vivo (`Player::volume` → `SetVolume`).
+    fn volume_control(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        volume: f32,
+        enabled: bool,
+    ) -> impl IntoElement {
+        let this = cx.entity();
+        let weak = this.downgrade();
+        let icon_name = if volume <= 0.0 {
+            "player-volume-mute"
+        } else if volume < 0.5 {
+            "player-volume-mid"
+        } else {
+            "player-volume"
+        };
+        let mut slider = div()
+            .id("volume-slider")
+            .test_support()
+            .w(px(VOLUME_WIDTH))
+            .h(px(SLIDER_HIT_HEIGHT))
+            .flex()
+            .items_center()
+            .on_prepaint(move |bounds, _, cx| {
+                let _ = weak.update(cx, |bar, _| bar.volume_bounds = Some(bounds));
+            })
+            .child(
+                div()
+                    .w_full()
+                    .h(px(PROGRESS_BAR_HEIGHT))
+                    .rounded(px(2.0))
+                    .bg(tidal.fill_30)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(volume.clamp(0.0, 1.0)))
+                            .rounded(px(2.0))
+                            .bg(tidal.text_10),
+                    ),
+            );
+        if enabled {
+            slider = slider
+                .on_mouse_down(
+                    MouseButton::Left,
+                    window.listener_for(&this, |bar, event: &MouseDownEvent, _, cx| {
+                        if let Some(bounds) = bar.volume_bounds {
+                            bar.set_volume_fraction(fraction_at(bounds, event.position), cx);
+                        }
+                    }),
+                )
+                .on_drag(VolumeDrag, |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| VolumeDrag)
+                })
+                .on_drag_move(window.listener_for(
+                    &this,
+                    |bar, event: &DragMoveEvent<VolumeDrag>, _, cx| {
+                        bar.set_volume_fraction(
+                            fraction_at(event.bounds, event.event.position),
+                            cx,
+                        );
+                    },
+                ));
+        }
+        h_flex()
+            .items_center()
+            .gap(px(space::SCALE[2]))
+            .child(icon(icon_name, 24.0).text_color(tidal.text_20))
+            .child(slider)
+    }
 }
 
 /// Botão de ícone do player: ghost, 32x32, sem círculo de fundo.
-fn player_button(id: &'static str, icon: Icon, tooltip: &'static str) -> impl IntoElement {
+fn player_button(id: &'static str, icon: Icon, tooltip: &'static str, disabled: bool) -> Button {
     Button::new(id)
         .ghost()
+        .disabled(disabled)
         .tooltip(tooltip)
         .icon(icon)
         .h(px(32.0))
@@ -162,66 +598,46 @@ fn player_button(id: &'static str, icon: Icon, tooltip: &'static str) -> impl In
         .rounded_full()
 }
 
-/// Linha de progresso: tempo "0:00" dos dois lados, barra de 4px raio 2 com
-/// largura mínima entre 704px e 37% da janela, parte tocada `ACCENT` sobre
-/// trilho `FILL_30` (spec §11 + §15).
-fn progress_line(window: &mut Window, tidal: &Palette) -> impl IntoElement {
-    let window_width = f32::from(window.viewport_size().width) * PROGRESS_WINDOW_SHARE;
-    let bar_width = px(PROGRESS_MAX_WIDTH.min(window_width));
-
-    h_flex()
-        .items_center()
-        .gap(px(space::SCALE[3]))
-        .child(time_label("elapsed", tidal))
-        .child(
-            div()
-                .w(bar_width)
-                .h(px(4.0))
-                .rounded(px(2.0))
-                .bg(tidal.fill_30)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(PROGRESS_PLAYED))
-                        .rounded(px(2.0))
-                        .bg(tidal.accent),
-                ),
-        )
-        .child(time_label("duration", tidal))
-}
-
-/// Rótulo de tempo "0:00" 12/18 `TEXT_20` com números tabulares.
-fn time_label(id: &'static str, tidal: &Palette) -> impl IntoElement {
-    with_text_style(div().id(id).child("0:00"), TIME_LABEL)
+/// Rótulo de tempo `m:ss` 12/18 `TEXT_20` com números tabulares.
+fn time_label(id: &'static str, text: &str, tidal: &Palette) -> impl IntoElement {
+    with_text_style(div().id(id).child(text.to_owned()), TIME_LABEL)
         .text_color(tidal.text_20)
         .font_features(FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])))
 }
 
-/// Direita: `player-queue`, `player-output`, `player-volume`,
-/// `picture-in-picture`, 24px `TEXT_20`, gap 16 (spec §11 + §15).
-fn utilities(tidal: &Palette) -> impl IntoElement {
-    h_flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(space::SCALE[4]))
-        .child(player_button(
-            "queue",
-            icon("player-queue", 24.0).text_color(tidal.text_20),
-            "Queue",
-        ))
-        .child(player_button(
-            "output",
-            icon("player-output", 24.0).text_color(tidal.text_20),
-            "Connect to a device",
-        ))
-        .child(player_button(
-            "volume",
-            icon("player-volume", 24.0).text_color(tidal.text_20),
-            "Volume",
-        ))
-        .child(player_button(
-            "picture-in-picture",
-            icon("picture-in-picture", 24.0).text_color(tidal.text_20),
-            "Picture in picture",
-        ))
+/// `m:ss` de `secs` (arredondado para o segundo), como os tempos da barra.
+fn format_secs(secs: f64) -> String {
+    let secs = secs.max(0.0).round() as u64;
+    format!("{}:{:02}", secs / 60, secs % 60)
 }
+
+/// A fração 0–1 de `position` dentro de `bounds` (eixo x).
+fn fraction_at(bounds: Bounds<Pixels>, position: Point<Pixels>) -> f32 {
+    if bounds.size.width <= px(0.0) {
+        return 0.0;
+    }
+    ((position.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0)
+}
+
+/// O payload do arraste na barra de progresso: o preview é local da barra e
+/// o commit acontece no soltar (v. [`PlayerBar::commit_seek`]).
+struct SeekDrag;
+
+impl Render for SeekDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// O payload do arraste no slider de volume (o volume commita ao vivo, então
+/// só o tipo diferencia o arraste ativo).
+struct VolumeDrag;
+
+impl Render for VolumeDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+#[cfg(test)]
+mod tests;
