@@ -197,10 +197,10 @@ fn snapshot_path(cache: &Path, kind: &str, account_id: &str) -> PathBuf {
         .join(format!("{}.json", hex_account_id(account_id)))
 }
 
-/// O nome do arquivo da conta: o id em hexadecimal — ids do TIDAL são
+/// O nome do arquivo da conta em hexadecimal — ids do TIDAL são
 /// numéricos (`format!("{:x}")`); um id fora do padrão não derruba o
 /// cache (hex dos bytes, sempre seguro para o sistema de arquivos).
-fn hex_account_id(account_id: &str) -> String {
+pub(crate) fn hex_account_id(account_id: &str) -> String {
     match account_id.parse::<u64>() {
         Ok(id) => format!("{id:x}"),
         Err(_) => account_id

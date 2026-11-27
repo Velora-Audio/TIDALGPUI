@@ -14,15 +14,16 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, Entity, Subscription, Task};
-use tidalgpui_engine::Track as EngineTrack;
 use tidalgpui_engine::decode::Container;
+use tidalgpui_engine::player::EngineSnapshot;
 use tidalgpui_engine::{
-    BlockedSet, Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Resolver, Start,
-    SuggestedQuality, start_engine,
+    BlockedSet, Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Origin, Resolver,
+    Start, SuggestedQuality, Track as EngineTrack, start_engine,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::{ArtistId, AudioQuality, TrackId};
@@ -37,11 +38,16 @@ use audio_out::{Output, OutputError};
 
 use crate::blocks::{BLOCK_RETRY, BlockTarget, Blocks, ContentFilter};
 use crate::play_report::{PlayReporter, Playback, Report, ReportTrack};
+use crate::queue_session::{self, Saved};
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 
 /// Intervalo do tique que atualiza a posição ouvida da faixa em curso.
 const POSITION_TICK: Duration = Duration::from_millis(250);
+
+/// (regra 9) A janela do debounce da sessão de fila: a gravação espera
+/// 3 s de silêncio — uma troca de faixa em cima da outra grava UMA vez.
+pub(crate) const QUEUE_SAVE_DEBOUNCE: Duration = Duration::from_secs(3);
 
 /// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem
 /// ecoar a mensagem do pânico.
@@ -200,6 +206,24 @@ pub struct Player {
     _observe: Subscription,
     /// O flush do play report no quit da aplicação.
     _on_quit: Subscription,
+    /// O dir de state do app (o arquivo da sessão de fila mora nele);
+    /// `None` (testes) não grava nada.
+    state_dir: Option<PathBuf>,
+    /// (regra 9) A janela da restauração, vista pelo resolve: aberta do
+    /// `Restore` até o `Place` do contexto (ou a falha dele) — uma
+    /// recusa definitiva do catálogo nesse intervalo segura a faixa em
+    /// vez de pular para uma fila sem contexto.
+    resolver_restoring: Arc<AtomicBool>,
+    /// (regra 9) Se o painel de now playing estava aberto (a sessão de
+    /// fila guarda; o painel é a Task 11 — por ora, o campo existe para
+    /// o envelope).
+    now_playing_open: bool,
+    /// (regra 9) A conta dona da sessão de fila corrente; `None` sem
+    /// conta (nada é gravado nem restaurado fora dela).
+    queue_account: Option<String>,
+    /// (regra 9) A gravação agendada da sessão de fila: uma por janela de
+    /// 3 s sem mudança — uma troca de faixa reagenda a de antes.
+    queue_save: Option<Task<()>>,
 }
 
 impl Player {
@@ -246,6 +270,21 @@ impl Player {
         quality: AudioQuality,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_parts_in(factory, fetch, session, quality, None, cx)
+    }
+
+    /// O mesmo [`Self::with_parts`] com o dir de state — o seam dos
+    /// testes da sessão de fila (regra 9), que precisam do arquivo em
+    /// disco temporário.
+    #[cfg(test)]
+    pub(crate) fn with_parts_in(
+        factory: Box<dyn OutputFactory>,
+        fetch: Arc<dyn Fetch>,
+        session: Entity<Session>,
+        quality: AudioQuality,
+        state_dir: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self::start(
             factory,
             fetch,
@@ -255,7 +294,7 @@ impl Player {
             ContentFilter::default(),
             true,
             0,
-            None,
+            state_dir,
             cx,
         )
     }
@@ -313,9 +352,11 @@ impl Player {
         // o motor manda a direção pela costura `Resolver::apply_quality`
         // no FIM de cada faixa, ANTES de resolver a seguinte.
         let adaptive = Arc::new(Mutex::new(AdaptiveQuality::new(quality)));
+        let resolver_restoring = Arc::new(AtomicBool::new(false));
         let resolver: Arc<dyn Resolver> = Arc::new(TidalResolver {
             slot: Arc::clone(&api),
             adaptive: Arc::clone(&adaptive),
+            restoring: Arc::clone(&resolver_restoring),
         });
         let (events_tx, events) = async_channel::unbounded();
         // O dir de state alimenta também o play report (fila em disco); o
@@ -329,7 +370,7 @@ impl Player {
                 // O canal é sem limites: o motor nunca bloqueia.
                 let _ = events_tx.send_blocking(event);
             }),
-            state_dir,
+            reporter_dir.clone(),
         );
         // O crossfade das configurações vai para o motor AGORA (antes de
         // qualquer faixa: o motor nasce com ele desligado).
@@ -371,6 +412,9 @@ impl Player {
         let reporter =
             reporter_dir.map(|dir| PlayReporter::spawn(dir, report_plays, session.read(cx).api()));
         let on_quit = cx.on_app_quit(|player, _cx| {
+            // (regra 9) O que fecha com o app: o retrato da fila como
+            // ficou — o reporter já mandou o dele antes de o motor cair.
+            player.save_queue_session();
             let reporter = player.reporter.clone();
             async move {
                 if let Some(reporter) = &reporter {
@@ -399,6 +443,11 @@ impl Player {
             _tasks: vec![drain, position],
             _observe: observe,
             _on_quit: on_quit,
+            state_dir,
+            resolver_restoring,
+            now_playing_open: false,
+            queue_account: None,
+            queue_save: None,
         };
         // (regra 13) Sessão já de pé ao abrir: as listas de bloqueio são
         // lidas UMA vez agora; fora do `SignedIn`, o `session_changed` as
@@ -408,6 +457,12 @@ impl Player {
             player.blocked_user = Some(user);
             player.start_block_read(cx);
         }
+        // (regra 9) Sessão já de pé ao abrir: a conta é a dona da sessão
+        // de fila — a que ela mesma salvou por última volta PAUSADA na
+        // posição salva (o `SignedIn` que chegar depois restaura pelo
+        // `session_changed`).
+        player.queue_account = user.map(|id| id.to_string());
+        player.restore_queue_session(cx);
         player
     }
 
@@ -511,8 +566,10 @@ impl Player {
     /// Um evento do motor virou estado da entidade.
     ///
     /// Eventos de uma fila que já não existe (o id saiu dos metadados)
-    /// são ignorados — nunca desfazem o estado atual.
+    /// são ignorados — nunca desfazem o estado atual. Cada um agenda a
+    /// gravação da sessão de fila (o debounce cobre a rajada — regra 9).
     fn apply(&mut self, event: Event, cx: &mut Context<Self>) {
+        self.schedule_queue_save(cx);
         match event {
             Event::Started { id, .. } => {
                 let Some(meta) = self.meta.get(&id) else {
@@ -699,6 +756,162 @@ impl Player {
         if !signed_in && matches!(self.state, PlayerState::Playing { .. }) {
             self.handle.send(Command::Stop);
         }
+        // (regra 9) A sessão de fila é por conta: a que entra restaura o
+        // que ela mesma salvou por última (o logout apaga o arquivo —
+        // o que entra começa da fila que a CONTA deixou, nunca da fila
+        // de outra conta).
+        let queue_account = user.map(|id| id.to_string());
+        if self.queue_account != queue_account {
+            if let (Some(state_dir), Some(previous)) =
+                (self.state_dir.as_deref(), self.queue_account.take())
+            {
+                queue_session::purge(state_dir, &previous);
+            }
+            self.queue_account = queue_account;
+            self.restore_queue_session(cx);
+        }
+        cx.notify();
+    }
+
+    /// (regra 9) A sessão de fila da conta voltou: o motor põe a barra
+    /// pausada na posição salva e o contexto (a ordem exata em volta)
+    /// chega com `Place` quando o catálogo responde. Rede fora segura a
+    /// faixa na posição (a política F2/T3 do motor — nada a fazer aqui).
+    fn restore_queue_session(&mut self, cx: &mut Context<Self>) {
+        let Some(account) = self.queue_account.clone() else {
+            return;
+        };
+        let Some(state_dir) = self.state_dir.as_deref() else {
+            return;
+        };
+        let Some(saved) = queue_session::read(state_dir, &account) else {
+            return;
+        };
+        let snapshot = saved.snapshot;
+        // O volume salvo volta antes do retrato: o primeiro bloco já sai
+        // nele.
+        if (self.volume - saved.volume).abs() > f32::EPSILON {
+            self.volume = saved.volume;
+            self.handle.send(Command::SetVolume(saved.volume));
+        }
+        // A barra mostra a faixa salva pausada na posição (regra 9:
+        // começar o app NÃO toca nada — o Play retoma daqui).
+        if let Some((track, _)) = &snapshot.current {
+            self.meta.insert(
+                track.id,
+                TrackMeta {
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    duration_secs: track.duration_secs,
+                    actual_quality: self.quality,
+                },
+            );
+            self.state = PlayerState::Playing {
+                id: TrackId(track.id),
+                paused: true,
+                position_secs: snapshot.position_secs.unwrap_or(0.0),
+                duration_secs: track.duration_secs,
+                actual_quality: self.quality,
+            };
+        }
+        // (regra 9) A janela da restauração: enquanto o contexto da
+        // sessão está a caminho, uma recusa DEFINITIVA do resolve segura
+        // a faixa (a fila vazia pularia para fora dela).
+        self.resolver_restoring.store(true, Ordering::SeqCst);
+        self.handle.send(Command::Restore(snapshot.clone()));
+        // O contexto (os ids do uri `list:`) vem do catálogo e completa
+        // a ordem exata em volta da faixa da barra (`Place`). A faixa
+        // que o TIDAL não tem mais fica fora e o retrato remapeia — a
+        // barra cede à próxima do contexto (r. 9).
+        if let Some(api) = self.api() {
+            let ids = context_ids(&snapshot.context_uri);
+            if ids.is_empty() {
+                // Sem ids nomeados (contexto que só uma página traz): a
+                // sessão segue parcial — a barra e a fila manual já
+                // estão certas.
+                self.resolver_restoring.store(false, Ordering::SeqCst);
+                return;
+            }
+            let task = cx.spawn(async move |this, cx| {
+                let fetch_ids = ids.clone();
+                let tracks =
+                    crate::runtime::spawn(async move { fetch_context(&api, &fetch_ids).await })
+                        .await
+                        .unwrap_or_default();
+                let _ = this.update(cx, |player, _cx| {
+                    player.resolver_restoring.store(false, Ordering::SeqCst);
+                    if tracks.is_empty() {
+                        // Sem contexto vivo nenhum (rede fora, tudo
+                        // removido): o retrato segue como o Restore o
+                        // pôs — o motor segura a faixa na posição.
+                        return;
+                    }
+                    if remap_snapshot(&snapshot, &ids, &tracks).current != snapshot.current {
+                        // A faixa da barra morreu (ou o contexto mudou):
+                        // o retrato remapeado volta como Restore antes
+                        // do Place — a barra já mostra a faixa certa.
+                        let remapped = remap_snapshot(&snapshot, &ids, &tracks);
+                        if let Some((track, _)) = &remapped.current {
+                            player.meta.insert(
+                                track.id,
+                                TrackMeta {
+                                    title: track.title.clone(),
+                                    artist: track.artist.clone(),
+                                    duration_secs: track.duration_secs,
+                                    actual_quality: player.quality,
+                                },
+                            );
+                            player.state = PlayerState::Playing {
+                                id: TrackId(track.id),
+                                paused: true,
+                                position_secs: remapped.position_secs.unwrap_or(0.0),
+                                duration_secs: track.duration_secs,
+                                actual_quality: player.quality,
+                            };
+                        }
+                        player.handle.send(Command::Restore(remapped));
+                    }
+                    player.handle.send(Command::Place { tracks, at: None });
+                });
+            });
+            self._tasks.push(task);
+        } else {
+            self.resolver_restoring.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// (regra 9) O retrato do motor vai para o arquivo da conta, 3 s
+    /// depois da última mudança (o debounce); o quit grava SEM esperar a
+    /// janela. O arquivo é o envelope do cache de conta.
+    fn save_queue_session(&mut self) {
+        let Some(account) = self.queue_account.clone() else {
+            return;
+        };
+        let Some(state_dir) = self.state_dir.as_deref() else {
+            return;
+        };
+        let saved = Saved {
+            snapshot: self.handle.snapshot(),
+            volume: self.volume,
+            now_playing_open: self.now_playing_open,
+        };
+        if let Err(error) = queue_session::write(state_dir, &account, saved) {
+            log::warn!("a sessão de fila não gravou: {error}");
+        }
+    }
+
+    /// (regra 9) Agenda a gravação: 3 s depois da ÚLTIMA mudança da fila
+    /// o retrato vai para o arquivo — uma gravação por janela de
+    /// silêncio, nunca por evento (o tique do debounce reinicia a janela).
+    fn schedule_queue_save(&mut self, cx: &mut Context<Self>) {
+        if self.state_dir.is_none() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(QUEUE_SAVE_DEBOUNCE).await;
+            let _ = this.update(cx, |player, _cx| player.save_queue_session());
+        });
+        self.queue_save = Some(task);
     }
 }
 
@@ -1167,6 +1380,11 @@ struct TidalResolver {
     /// O degrau escolhido para a PRÓXIMA resolução (o callback do motor
     /// o move no fim de cada faixa); o teto é a qualidade pedida.
     adaptive: Arc<Mutex<AdaptiveQuality>>,
+    /// (regra 9) A janela da restauração: do `Restore` até o `Place` do
+    /// contexto. Aberta, uma recusa definitiva segura a faixa em vez de
+    /// pular para uma fila sem contexto — o retry decide com o contexto
+    /// no lugar (a faixa morta vai para a próxima do contexto dela).
+    restoring: Arc<AtomicBool>,
 }
 
 impl Resolver for TidalResolver {
@@ -1204,6 +1422,11 @@ impl Resolver for TidalResolver {
                 FetchError::Transient
             }
             ApiError::RateLimited | ApiError::Network(_) => FetchError::Transient,
+            // (regra 9) Na janela da restauração a recusa definitiva
+            // segura: o contexto da sessão ainda não chegou e o pulo
+            // sairia para fora dele — o retry (2 s) decide com o
+            // contexto no lugar.
+            _error if self.restoring.load(Ordering::SeqCst) => FetchError::Transient,
             // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
             error => FetchError::Permanent(error.to_string()),
         })
@@ -1218,6 +1441,121 @@ fn artist_names(track: &model::Track) -> String {
         .map(|artist| artist.name.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Os ids de um contexto `list:<ids>` (o que o app nomeia no play). Um
+/// uri de playlist/álbum/estação não se traduz em ids aqui — o contexto
+/// deles volta pela página (a sessão segue parcial, regra 9).
+fn context_ids(context_uri: &str) -> Vec<u64> {
+    match context_uri.strip_prefix("list:") {
+        Some(list) => list.split(',').filter_map(|id| id.parse().ok()).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// As faixas do contexto, do catálogo, na ordem do uri — a sessão
+/// restaurada as entrega ao motor com `Place` para reconstituir a ordem
+/// exata em volta da faixa da barra. A faixa que o TIDAL não tem mais
+/// fica fora (a fila anda por cima dela na vez dela — regra 9).
+async fn fetch_context(api: &TidalApi, ids: &[u64]) -> Vec<EngineTrack> {
+    let mut tracks = Vec::with_capacity(ids.len());
+    for &id in ids {
+        match api.track(TrackId(id)).await {
+            Ok(track) => tracks.push(engine_track(&track)),
+            // Sem a faixa (404/removida) ou sem rede: segue com as que
+            // vieram — o motor segura a que toca se o contexto esvaziar.
+            Err(error) => log::debug!("faixa {id} fora do contexto restaurado: {error}"),
+        }
+    }
+    tracks
+}
+
+/// A faixa leve do motor a partir do catálogo (título, artista, duração,
+/// ISRC — o resolve do manifesto é à parte, na vez da faixa).
+fn engine_track(track: &model::Track) -> EngineTrack {
+    EngineTrack {
+        id: track.id.0,
+        title: track.title.clone(),
+        artist: artist_names(track),
+        duration_secs: track.duration_secs,
+        isrc: track.isrc.clone(),
+        artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
+    }
+}
+
+/// (regra 9) O contexto VIVO da sessão voltou do catálogo e as faixas
+/// mortas saíram dele: o retrato salvo remapeia para o contexto novo —
+/// os índices da ordem apontam para as linhas do contexto COMO O MOTOR
+/// O VIU; no contexto vivo, cada linha viva ocupa a posição do número de
+/// vivas antes dela. A faixa da barra morta cede à PRÓXIMA viva da ordem
+/// salva (pausada no começo — a posição da morta não a acompanha); a
+/// viva fica onde estava, com a posição salva.
+fn remap_snapshot(
+    snapshot: &EngineSnapshot,
+    context_ids: &[u64],
+    live: &[EngineTrack],
+) -> EngineSnapshot {
+    // A linha antiga -> o índice no contexto vivo (a ordem do uri é a
+    // ordem do contexto; as mortas saem e as vivas mantêm a ordem).
+    let live_ids: std::collections::HashSet<u64> = live.iter().map(|track| track.id).collect();
+    let mut line_to_new: Vec<Option<usize>> = Vec::with_capacity(context_ids.len());
+    let mut next_new = 0;
+    for id in context_ids {
+        if live_ids.contains(id) {
+            line_to_new.push(Some(next_new));
+            next_new += 1;
+        } else {
+            line_to_new.push(None);
+        }
+    }
+    // A ordem salva: as linhas vivas, na ordem salva, com os índices
+    // novos; as mortas caem fora (como no follow_order do motor).
+    let order: Vec<usize> = snapshot
+        .order
+        .iter()
+        .filter_map(|line| line_to_new.get(*line).copied().flatten())
+        .collect();
+    // A faixa da barra: a linha salva (order[pos]) é viva? Fica, com a
+    // posição; morta, cede à próxima viva da ordem salva (pausada no
+    // começo) — e sem viva nenhuma, a barra volta vazia.
+    let saved_line = snapshot
+        .pos
+        .and_then(|pos| snapshot.order.get(pos).copied());
+    let saved_alive = saved_line
+        .and_then(|line| line_to_new.get(line).copied().flatten())
+        .is_some();
+    let current = if saved_alive {
+        snapshot.current.clone()
+    } else {
+        let after = snapshot
+            .pos
+            .and_then(|pos| snapshot.order.get(pos + 1..))
+            .unwrap_or(&[]);
+        after
+            .iter()
+            .filter_map(|line| line_to_new.get(*line).copied().flatten())
+            .next()
+            .map(|new_pos| (live[new_pos].clone(), Origin::Context))
+    };
+    // A posição salva acompanha a faixa salva; a que cedeu começa em
+    // zero (a posição da morta não é a dela).
+    let position_secs = if saved_alive {
+        snapshot.position_secs
+    } else {
+        Some(0.0)
+    };
+    EngineSnapshot {
+        context_uri: snapshot.context_uri.clone(),
+        pos: current
+            .as_ref()
+            .and_then(|(track, _)| order.iter().position(|new| live[*new].id == track.id)),
+        order,
+        queued: snapshot.queued.clone(),
+        current,
+        shuffle: snapshot.shuffle,
+        repeat: snapshot.repeat,
+        position_secs,
+    }
 }
 
 /// O fetch do app: os bytes do stream saem pela API da sessão, no runtime

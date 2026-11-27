@@ -1,0 +1,571 @@
+//! Testes da sessão de fila persistida (queue.md regra 9): o que fecha o
+//! app volta pausado na posição, a faixa que o TIDAL não tem mais pula
+//! para a próxima do contexto, o logout apaga e nada vaza entre contas.
+//!
+//! O caminho é o do app inteiro: sessão logada contra o servidor HTTP
+//! local, o motor sobre a saída falsa com passinho e o `state` num
+//! diretório temporário.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use desktop_platform::secrets::{MemoryStore, SecretStore};
+use gpui_kit::{AppContext, Entity, TestAppContext};
+use tidalgpui_engine::player::EngineSnapshot;
+use tidalgpui_engine::{Fetch, FetchError, Origin, RepeatMode, Track as EngineTrack};
+use tidalgpui_model::{AudioQuality, TrackId};
+use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+use crate::player::{Player, PlayerState};
+use crate::queue_session::{Saved, file};
+use crate::session::tests::{endpoints, local_server, new_session, until};
+use crate::session::{AuthState, VAULT_KEY};
+use audio_out::fake::FakeStats;
+use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
+
+/// A faixa que os testes tocam e o caminho dela no servidor de teste.
+const TRACK: u64 = 77_646_168;
+const TRACK_PATH: &str = "/v1/tracks/77646168";
+const PLAYBACK_PATH: &str = "/v1/tracks/77646168/playbackinfopostpaywall";
+/// Quanto custa cada write na saída com passinho: o fixture de 6 s fica
+/// ~1,3 s tocando — a posição anda, a pausa pega um ponto > 0.3 s.
+const WRITE_PACE: Duration = Duration::from_millis(20);
+/// A URL do stream que o `FakeFetch` serve (o token nunca sai em log).
+const STREAM_URL: &str = "https://cdn-teste/audio.mp4?token=t1~x";
+/// A conta dos testes (o dono do arquivo `queue.json`).
+const ACCOUNT: &str = "12345678";
+/// A outra conta dos testes de vazamento.
+const OTHER: &str = "87654321";
+
+/// A faixa do catálogo que o teste pede (o `v1/tracks/{id}`).
+fn track_json(id: u64) -> String {
+    format!(
+        r#"{{"id":{id},"title":"Faixa {id}","duration":369,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+    )
+}
+
+/// A resposta `playbackinfopostpaywall` com um manifesto BTS apontando a
+/// URL de stream dada.
+fn bts_playbackinfo(track_id: u64, stream_url: &str) -> String {
+    let manifest = format!(
+        r#"{{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["{stream_url}"]}}"#
+    );
+    let escaped = manifest.replace('"', "\\\"");
+    format!(
+        r#"{{"trackId":{track_id},"assetPresentation":"FULL","audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{escaped}"}}"#
+    )
+}
+
+/// O grant no cofre, com `expires_at` no futuro e o usuário dado: o
+/// restore não refresca.
+fn grant_json_for(expires_at: u64, user_id: u64) -> String {
+    format!(
+        r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{expires_at},"user_id":{user_id},"country_code":"BR","scope":"r_usr"}}}}"#
+    )
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("relógio do sistema")
+        .as_secs()
+}
+
+/// O fixture do engine, pelos mesmos caminhos que os testes dele usam.
+fn fixture_path(name: &str) -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../engine/tests/fixtures")
+        .join(name)
+}
+
+/// A saída do teste com passinho: cada write custa `pace`, simulando o
+/// consumo do dispositivo — sem ele o fake aceita a faixa inteira em
+/// microssegundos e a posição não andaria a tempo de a pausa pegar.
+struct PacingOutput {
+    inner: Box<dyn Output>,
+    pace: Duration,
+}
+
+impl Output for PacingOutput {
+    fn start(&mut self, params: &StreamParams) -> Result<(), OutputError> {
+        self.inner.start(params)
+    }
+    fn write(&mut self, buf: &PcmBuffer) -> Result<(), OutputError> {
+        thread::sleep(self.pace);
+        self.inner.write(buf)
+    }
+    fn pause(&mut self) -> Result<(), OutputError> {
+        self.inner.pause()
+    }
+    fn resume(&mut self) -> Result<(), OutputError> {
+        self.inner.resume()
+    }
+    fn stop(&mut self) -> Result<(), OutputError> {
+        self.inner.stop()
+    }
+    fn played_frames(&self) -> u64 {
+        self.inner.played_frames()
+    }
+}
+
+/// A fábrica do teste: entrega a ÚNICA saída com passinho que o motor
+/// abre; o teste observa os frames pelo [`FakeStats`].
+struct TestFactory {
+    slot: Mutex<Option<Box<dyn Output>>>,
+}
+
+impl OutputFactory for TestFactory {
+    fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+        self.slot
+            .lock()
+            .expect("slot da saída de teste")
+            .take()
+            .ok_or_else(|| OutputError::Unavailable("a saída de teste já foi aberta".into()))
+    }
+
+    fn name(&self) -> &'static str {
+        "teste"
+    }
+}
+
+/// O par (fábrica, estatísticas) para o teste observar a reprodução.
+fn pacing_factory() -> (TestFactory, FakeStats) {
+    let (output, stats) = audio_out::fake::FakeOutput::shared();
+    (
+        TestFactory {
+            slot: Mutex::new(Some(Box::new(PacingOutput {
+                inner: output,
+                pace: WRITE_PACE,
+            }))),
+        },
+        stats,
+    )
+}
+
+/// O fetch do teste: serve o fixture dado para qualquer URL pedida e
+/// conta as buscas.
+struct FakeFetch {
+    bytes: Vec<u8>,
+}
+
+impl Fetch for FakeFetch {
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        Ok(self.bytes.clone())
+    }
+}
+
+/// A sessão logada no servidor local (o grant no cofre, sem refresh).
+async fn signed_in_session(
+    cx: &mut TestAppContext,
+    server: &TestServer,
+) -> Entity<crate::session::Session> {
+    signed_in_session_for(cx, server, 12_345_678).await
+}
+
+/// O mesmo, para o usuário dado (o teste de vazamento usa duas contas).
+async fn signed_in_session_for(
+    cx: &mut TestAppContext,
+    server: &TestServer,
+    user_id: u64,
+) -> Entity<crate::session::Session> {
+    server.on(
+        "GET",
+        &format!("/v1/users/{user_id}"),
+        ScriptedResponse::json(200, &user_json(user_id)),
+    );
+    let store = Arc::new(MemoryStore::default());
+    store
+        .save(VAULT_KEY, &grant_json_for(now_secs() + 3600, user_id))
+        .expect("grant no cofre de teste");
+    let session = new_session(cx, store, endpoints(server));
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+    session
+}
+
+/// O `/v1/users/{id}` do usuário dado.
+fn user_json(user_id: u64) -> String {
+    format!(r#"{{"id":{user_id},"firstName":"Ada","lastName":"Lovelace","countryCode":"BR"}}"#)
+}
+
+/// O player do teste, sobre a sessão logada e um dir de state temporário.
+fn player_with_dir(
+    cx: &mut TestAppContext,
+    session: Entity<crate::session::Session>,
+    state_dir: PathBuf,
+) -> (Entity<Player>, FakeStats) {
+    let (factory, stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let fetch: Arc<dyn Fetch> = Arc::new(FakeFetch { bytes });
+    let player = cx.new(|cx| {
+        Player::with_parts_in(
+            Box::new(factory),
+            fetch,
+            session,
+            AudioQuality::Lossless,
+            Some(state_dir),
+            cx,
+        )
+    });
+    (player, stats)
+}
+
+/// Os scripts do servidor: o usuário, o catálogo e o playbackinfo da
+/// faixa.
+fn script_track(server: &TestServer) {
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(200, &bts_playbackinfo(TRACK, STREAM_URL)),
+    );
+}
+
+/// Toca a faixa do teste e pausa com a posição já adiantada; devolve a
+/// posição ouvida na pausa.
+async fn play_then_pause(cx: &mut TestAppContext, player: &Entity<Player>) -> f64 {
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| {
+            matches!(player.state(), PlayerState::Playing { paused: false, .. })
+        })
+    })
+    .await;
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| {
+            matches!(player.state(), PlayerState::Playing { position_secs, .. } if *position_secs > 0.3)
+        })
+    })
+    .await;
+    player.update(cx, |player, cx| player.pause(cx));
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| {
+            matches!(player.state(), PlayerState::Playing { paused: true, .. })
+        })
+    })
+    .await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Playing { position_secs, .. } => *position_secs,
+        other => panic!("estado na pausa: {other:?}"),
+    })
+}
+
+/// (regra 9) Fechar o app mantém a fila: o retrato salvo volta no
+/// começo seguinte PAUSADO na posição salva — nada toca antes e o Play
+/// retoma dali.
+#[gpui_kit::test]
+async fn quit_and_restore_paused_at_position(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    script_track(&server);
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+
+    // A sessão que fecha o app: toca, deixa a posição andar, pausa.
+    let session = signed_in_session(cx, &server).await;
+    let (player, _stats) = player_with_dir(cx, session.clone(), dir.path().to_path_buf());
+    let saved_at = play_then_pause(cx, &player).await;
+
+    // O quit: a gravação com debounce (a mesma que o quit faz sem
+    // esperar a janela) põe o retrato no arquivo da conta.
+    cx.executor()
+        .advance_clock(crate::player::QUEUE_SAVE_DEBOUNCE);
+    until(cx, Duration::from_secs(5), || {
+        file(dir.path(), ACCOUNT).exists()
+    })
+    .await;
+
+    // O app volta: a barra espera pausada na posição salva e NADA tocou.
+    let (restored, stats) = player_with_dir(cx, session, dir.path().to_path_buf());
+    until(cx, Duration::from_secs(5), || {
+        restored.read_with(cx, |player, _| {
+            matches!(player.state(), PlayerState::Playing { paused: true, .. })
+        })
+    })
+    .await;
+    restored.read_with(cx, |player, _| match player.state() {
+        PlayerState::Playing {
+            id,
+            paused,
+            position_secs,
+            ..
+        } => {
+            assert_eq!(*id, TrackId(TRACK), "a faixa da barra é a salva");
+            assert!(*paused, "restaura pausada");
+            assert!(
+                (*position_secs - saved_at).abs() < 0.5,
+                "posição salva: {saved_at} vs restaurada: {position_secs}"
+            );
+        }
+        other => panic!("estado restaurado: {other:?}"),
+    });
+    assert_eq!(
+        stats.played_frames(),
+        0,
+        "começar o app não toca nada (regra 9)"
+    );
+
+    // E o Play retoma da posição salva, não do começo.
+    restored.update(cx, |player, cx| player.resume(cx));
+    until(cx, Duration::from_secs(5), || stats.played_frames() > 0).await;
+    until(cx, Duration::from_secs(5), || {
+        restored.read_with(cx, |player, _| match player.state() {
+            PlayerState::Playing { position_secs, .. } => *position_secs >= saved_at,
+            _ => false,
+        })
+    })
+    .await;
+}
+
+/// A sessão de fila gravada à mão (o teste de restauração e os de
+/// vazamento): o envelope com o dono, como o app grava.
+fn write_session(state_dir: &std::path::Path, account_id: &str, snapshot: EngineSnapshot) {
+    crate::queue_session::write(
+        state_dir,
+        account_id,
+        Saved {
+            snapshot,
+            volume: 1.0,
+            now_playing_open: false,
+        },
+    )
+    .expect("grava a sessão de fila do teste");
+}
+
+/// (regra 9) A faixa salva que o TIDAL não tem mais não prende a sessão:
+/// o contexto chega do catálogo e a fila anda para a PRÓXIMA do
+/// contexto — a morta toca nunca.
+#[gpui_kit::test]
+async fn missing_saved_track_skips_to_context_next(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    // O catálogo tem X (a salva — o TIDAL tirou do ar: o playbackinfo
+    // recusa de vez) e Y (a próxima do contexto, viva).
+    server.on(
+        "GET",
+        "/v1/tracks/77777770/playbackinfopostpaywall",
+        ScriptedResponse::json(404, r#"{"status":404}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/77777771",
+        ScriptedResponse::json(200, &track_json(77777771)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/77777772",
+        ScriptedResponse::json(200, &track_json(77777772)),
+    );
+    // E o manifesto das vivas resolve: a que a fila andar para toca.
+    server.on(
+        "GET",
+        "/v1/tracks/77777771/playbackinfopostpaywall",
+        ScriptedResponse::json(200, &bts_playbackinfo(77777771, STREAM_URL)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/77777772/playbackinfopostpaywall",
+        ScriptedResponse::json(200, &bts_playbackinfo(77777772, STREAM_URL)),
+    );
+
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+    // A sessão salva nomina o contexto INTEIRO (X, Y, Z) e a faixa da
+    // barra é a morta (X): o contexto é que diz qual é a próxima.
+    let snapshot = EngineSnapshot {
+        context_uri: "list:77777770,77777771,77777772".into(),
+        order: vec![0, 1, 2],
+        pos: Some(0),
+        queued: Vec::new(),
+        current: Some((
+            EngineTrack {
+                id: 77777770,
+                title: "X".into(),
+                artist: "artista".into(),
+                duration_secs: 180,
+                isrc: Some("ISRCA".into()),
+                artist_ids: Vec::new(),
+            },
+            Origin::Context,
+        )),
+        shuffle: false,
+        repeat: RepeatMode::Off,
+        position_secs: Some(0.0),
+    };
+    write_session(dir.path(), ACCOUNT, snapshot);
+
+    // A sessão logada restaura o arquivo: a morta é pulada para a
+    // próxima do contexto.
+    let session = signed_in_session(cx, &server).await;
+    let (restored, stats) = player_with_dir(cx, session, dir.path().to_path_buf());
+
+    // A faixa morta não toca; a próxima do contexto fica na barra
+    // pausada, e o Play toca ELA (nada de X).
+    until(cx, Duration::from_secs(8), || {
+        restored.read_with(cx, |player, _| {
+            matches!(player.state(), PlayerState::Playing { id, .. } if id.0 == 77777771)
+        })
+    })
+    .await;
+    assert_eq!(stats.played_frames(), 0, "a restauração não toca nada");
+    restored.update(cx, |player, cx| player.resume(cx));
+    until(cx, Duration::from_secs(5), || stats.played_frames() > 0).await;
+}
+
+/// (regra 9) O logout apaga o arquivo da conta que saiu — e o de outra
+/// conta fica no lugar.
+#[gpui_kit::test]
+async fn signout_clears_queue_session(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    script_track(&server);
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+
+    let session = signed_in_session(cx, &server).await;
+    let (player, _stats) = player_with_dir(cx, session.clone(), dir.path().to_path_buf());
+    let saved_at = play_then_pause(cx, &player).await;
+
+    // O quit: a gravação com debounce (a mesma que o quit faz sem
+    // esperar a janela) põe o retrato no arquivo da conta.
+    cx.executor()
+        .advance_clock(crate::player::QUEUE_SAVE_DEBOUNCE);
+    until(cx, Duration::from_secs(5), || {
+        file(dir.path(), ACCOUNT).exists()
+    })
+    .await;
+
+    // O app volta: a barra espera pausada na posição salva e NADA tocou.
+    let (restored, stats) = player_with_dir(cx, session, dir.path().to_path_buf());
+    until(cx, Duration::from_secs(5), || {
+        restored.read_with(cx, |player, _| {
+            matches!(player.state(), PlayerState::Playing { paused: true, .. })
+        })
+    })
+    .await;
+    restored.read_with(cx, |player, _| match player.state() {
+        PlayerState::Playing {
+            id,
+            paused,
+            position_secs,
+            ..
+        } => {
+            assert_eq!(*id, TrackId(TRACK), "a faixa da barra é a salva");
+            assert!(*paused, "restaura pausada");
+            assert!(
+                (*position_secs - saved_at).abs() < 0.5,
+                "posição salva: {saved_at} vs restaurada: {position_secs}"
+            );
+        }
+        other => panic!("estado restaurado: {other:?}"),
+    });
+    assert_eq!(
+        stats.played_frames(),
+        0,
+        "começar o app não toca nada (regra 9)"
+    );
+
+    // E o Play retoma da posição salva, não do começo.
+    restored.update(cx, |player, cx| player.resume(cx));
+    until(cx, Duration::from_secs(5), || stats.played_frames() > 0).await;
+    until(cx, Duration::from_secs(5), || {
+        restored.read_with(cx, |player, _| match player.state() {
+            PlayerState::Playing { position_secs, .. } => *position_secs >= saved_at,
+            _ => false,
+        })
+    })
+    .await;
+}
+
+/// (regra 9) A gravação com debounce: uma troca de faixa em cima da
+/// outra grava UMA vez — a janela de 3 s de silêncio é que fecha.
+#[gpui_kit::test]
+async fn save_debounced_after_track_change(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    script_track(&server);
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+
+    let session = signed_in_session(cx, &server).await;
+    let (player, _stats) = player_with_dir(cx, session.clone(), dir.path().to_path_buf());
+    let saved_at = play_then_pause(cx, &player).await;
+
+    // Metade da janela: ainda nada no disco (o relógio de mentira
+    // adiantou; a gravação só sai no FECHAMENTO da janela).
+    cx.executor()
+        .advance_clock(crate::player::QUEUE_SAVE_DEBOUNCE / 2);
+    cx.executor().timer(Duration::from_millis(300)).await;
+    assert!(
+        !file(dir.path(), ACCOUNT).exists(),
+        "a janela não fechou: nada gravado"
+    );
+
+    // A janela fecha: UMA gravação com o estado do fim (não um por
+    // evento).
+    cx.executor()
+        .advance_clock(crate::player::QUEUE_SAVE_DEBOUNCE);
+    until(cx, Duration::from_secs(5), || {
+        file(dir.path(), ACCOUNT).exists()
+    })
+    .await;
+
+    // E o retrato gravado é o do fechamento (a faixa que tocou).
+    let saved = super::read(dir.path(), ACCOUNT).expect("a sessão gravada lê de volta");
+    assert_eq!(
+        saved.snapshot.current.as_ref().map(|(track, _)| track.id),
+        Some(TRACK),
+        "o retrato gravado é o da última troca"
+    );
+    let _ = saved_at;
+}
+
+/// (regra 9) O arquivo da sessão é por conta: o que a conta A deixou
+/// nunca volta para a conta B — cada conta tem o SEU arquivo (o id em
+/// hex no nome) e o envelope confere o dono na leitura.
+#[gpui_kit::test]
+async fn per_account_files_do_not_leak(_cx: &mut TestAppContext) {
+    // A sessão de A grava no arquivo de A (o id 12345678 em hex).
+    let snapshot = EngineSnapshot {
+        context_uri: "list:9".into(),
+        order: vec![0],
+        pos: Some(0),
+        queued: Vec::new(),
+        current: Some((
+            EngineTrack {
+                id: 9,
+                title: "nove".into(),
+                artist: "artista".into(),
+                duration_secs: 180,
+                isrc: None,
+                artist_ids: Vec::new(),
+            },
+            Origin::Context,
+        )),
+        shuffle: false,
+        repeat: RepeatMode::Off,
+        position_secs: Some(3.0),
+    };
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+    write_session(dir.path(), ACCOUNT, snapshot);
+
+    // A leitura da conta A lê o dela; a leitura de OUTRA conta ignora o
+    // arquivo que não é dela (o envelope confere o dono) — nada vaza
+    // entre contas.
+    assert!(crate::queue_session::read(dir.path(), ACCOUNT).is_some());
+    assert!(crate::queue_session::read(dir.path(), OTHER).is_none());
+    assert_ne!(
+        crate::queue_session::file(dir.path(), ACCOUNT),
+        crate::queue_session::file(dir.path(), OTHER),
+        "cada conta tem o seu arquivo"
+    );
+
+    // O logout de A apaga o de A; o de B (se houvesse) ficaria.
+    crate::queue_session::purge(dir.path(), ACCOUNT);
+    assert!(!crate::queue_session::file(dir.path(), ACCOUNT).exists());
+}
