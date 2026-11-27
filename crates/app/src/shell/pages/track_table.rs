@@ -8,11 +8,13 @@
 //! de tocando marca a faixa em curso (`Player`).
 //!
 //! **Tocar da página**: duplo clique (ou Play no menu) chama
-//! [`TrackTable::play_from`], que entrega ao `Player::play_ids` os ids
-//! carregados da linha clicada até o fim do que está carregado — a janela
-//! em voo não entra na fila. Uma faixa morta pula com aviso no player
-//! (Review Focus 1, coberto no motor da F2); a página não trava, só
-//! chama `play_ids`.
+//! [`TrackTable::play_from`], que entrega ao `Player::play_context` o
+//! CONTEXTO real da rota (`tidal:album/playlist/artist/mix`) e os ids
+//! carregados: a linha clicada começa na hora e o resto do contexto chega
+//! por `Place` (queue.md §21-44). O botão Play da página chama
+//! [`TrackTable::play_all`] (o começo do contexto). Uma faixa morta pula
+//! com aviso no player; a página não trava. As janelas que chegam depois
+//! juntam à fila por `Player::extend_context`.
 //!
 //! **Scroll fundo**: no layout [`TableLayout::Virtual`] a tabela é uma
 //! `v_virtual_list` sobre a lista janelada ([`WindowedList`]) da rota no
@@ -39,7 +41,7 @@ use tidalgpui_model::WindowedList;
 
 use super::cards::cover_image;
 use crate::pages::store::{Loadable, PageData, Pages};
-use crate::player::{Player, PlayerState};
+use crate::player::{PlayContext, Player, PlayerState, StartAt};
 use crate::router::{Route, Router};
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
@@ -107,6 +109,15 @@ pub struct TableConfig {
     pub row_cap: Option<u32>,
 }
 
+/// (queue.md §21-44) A página que está tocando e quantas faixas do início
+/// já foram entregues ao player: as janelas que chegarem depois entram na
+/// fila por `Player::extend_context`.
+#[derive(Clone, Debug)]
+struct ContextFeed {
+    route: Route,
+    fed: usize,
+}
+
 /// A tabela de faixas compartilhada.
 pub struct TrackTable {
     pages: Entity<Pages>,
@@ -116,6 +127,8 @@ pub struct TrackTable {
     config: TableConfig,
     /// A lista própria (fonte [`TableSource::Owned`]).
     owned: Option<Vec<model::Track>>,
+    /// O contexto desta tabela que está tocando (o feed das páginas).
+    feed: Option<ContextFeed>,
     handle: WeakEntity<Self>,
     _pages: Subscription,
     _player: Subscription,
@@ -131,7 +144,10 @@ impl TrackTable {
         config: TableConfig,
         cx: &mut Context<Self>,
     ) -> Self {
-        let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
+        let _pages = cx.observe(&pages, |table, _, cx| {
+            table.feed_late_windows(cx);
+            cx.notify();
+        });
         let _player = cx.observe(&player, |_, _, cx| cx.notify());
         let _router = cx.observe(&router, |_, _, cx| cx.notify());
         Self {
@@ -141,6 +157,7 @@ impl TrackTable {
             source,
             config,
             owned: None,
+            feed: None,
             handle: cx.weak_entity(),
             _pages,
             _player,
@@ -245,10 +262,19 @@ impl TrackTable {
         }
     }
 
-    /// Toca a partir da linha `index`: o `Player::play_ids` recebe os ids
-    /// carregados dela ao fim do que está carregado (a janela em voo não
-    /// entra — a fila é o que a página já tem). Uma faixa morta pula com
-    /// aviso no player (Review Focus 1); a página segue viva.
+    /// Toca o contexto da página desde o começo (o botão Play): o
+    /// `Player::play_context` recebe a família real da rota e os ids
+    /// carregados. A primeira faixa começa na hora; o resto do contexto
+    /// chega por `Place` (§21-44). A janela em voo não entra — as que
+    /// chegarem depois juntam por `extend_context` (`feed`).
+    pub fn play_all(&mut self, cx: &mut Context<Self>) {
+        self.play_from_at(StartAt::Beginning, cx);
+    }
+
+    /// Toca a partir da linha `index`: a ocorrência clicada começa na
+    /// hora com o contexto real da página (os ids carregados do começo ao
+    /// fim do que está carregado). Uma faixa morta pula com aviso no
+    /// player (Review Focus 1); a página segue viva.
     ///
     /// (regra 14) A linha cinza (explícita/IA barrada pelos filtros) não
     /// toca no duplo clique nem no Play do menu: o pedido não sai.
@@ -259,12 +285,115 @@ impl TrackTable {
         {
             return;
         }
-        let ids = self.loaded_ids_from(index, cx);
+        self.play_from_at(StartAt::Index(index), cx);
+    }
+
+    /// O play de verdade: o contexto da rota + os ids carregados.
+    fn play_from_at(&mut self, start: StartAt, cx: &mut Context<Self>) {
+        let ids = self.loaded_ids_from(0, cx);
         if ids.is_empty() {
             return;
         }
+        // Uma lista janelada tem buracos possíveis no meio; a linha
+        // clicada além do primeiro buraco não se traduz num `Index` da
+        // lista carregada. O caso normal (prefixo 0..N carregado) vale;
+        // no buraco, começa na primeira faixa carregada da linha.
+        let start = match start {
+            StartAt::Index(index) if index < ids.len() => StartAt::Index(index),
+            StartAt::Index(index) => {
+                let tail = self.loaded_ids_from(index, cx);
+                if tail.is_empty() {
+                    return;
+                }
+                // `ids` parcial não serve de contexto; o prefixo conhecido
+                // fica de fora e o contexto começa na linha carregada.
+                let (context, name) = self.play_context_for(cx);
+                return self.play_context_with(context, name, &tail, StartAt::Beginning, cx);
+            }
+            StartAt::Beginning => StartAt::Beginning,
+        };
+        let (context, name) = self.play_context_for(cx);
+        self.play_context_with(context, name, &ids, start, cx);
+    }
+
+    fn play_context_with(
+        &mut self,
+        context: PlayContext,
+        name: Option<String>,
+        ids: &[model::TrackId],
+        start: StartAt,
+        cx: &mut Context<Self>,
+    ) {
+        let fed = ids.len();
+        self.player.update(cx, |player, cx| {
+            player.play_context(context, name, ids, start, cx)
+        });
+        self.feed = self.route(cx).map(|route| ContextFeed { route, fed });
+    }
+
+    /// O contexto real da rota corrente (álbum, playlist, artista, mix);
+    /// listas sem página (Home, busca, rádio, Liked Songs) ficam `List`.
+    /// O nome humano vem dos dados já carregados da página.
+    fn play_context_for(&self, cx: &App) -> (PlayContext, Option<String>) {
+        let Some(route) = self.route(cx) else {
+            return (PlayContext::List, None);
+        };
+        let context = match &route {
+            Route::Album(id) => PlayContext::Album(*id),
+            Route::Playlist(id) => PlayContext::Playlist(id.clone()),
+            Route::Artist(id) | Route::ArtistTopTracks(id) => PlayContext::Artist(*id),
+            Route::Mix(id) => PlayContext::Mix(id.clone()),
+            _ => PlayContext::List,
+        };
+        let name = {
+            let pages = self.pages.read(cx);
+            match pages.page(&route) {
+                Some(Loadable::Ready { data, .. }) => match data {
+                    PageData::Album(page) => Some(page.album.title.clone()),
+                    PageData::Playlist(page) => Some(page.playlist.title.clone()),
+                    PageData::Artist(page) => Some(page.artist.name.clone()),
+                    PageData::ArtistTopTracks(page) => Some(page.artist.name.clone()),
+                    PageData::Mix(page) => page.mix.as_ref().map(|mix| mix.title.clone()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        .or_else(|| match route {
+            Route::LikedSongs => Some("Liked Songs".into()),
+            _ => None,
+        });
+        (context, name)
+    }
+
+    /// As janelas que chegaram depois do play: os ids novos (prefixo
+    /// carregado além do que o player já recebeu) vão para
+    /// `Player::extend_context`. A rota trocou durante o play? O feed morre
+    /// (o contexto é outro).
+    fn feed_late_windows(&mut self, cx: &mut Context<Self>) {
+        let Some(feed) = self.feed.clone() else {
+            return;
+        };
+        if self.route(cx).as_ref() != Some(&feed.route) {
+            self.feed = None;
+            return;
+        }
+        let ids = self.loaded_ids_from(0, cx);
+        if ids.len() < feed.fed {
+            // a página recarregou/mudou: o feed antigo não vale mais
+            self.feed = None;
+            return;
+        }
+        if ids.len() == feed.fed {
+            return;
+        }
+        let fresh = ids[feed.fed..].to_vec();
+        self.feed = Some(ContextFeed {
+            route: feed.route,
+            fed: ids.len(),
+        });
         self.player
-            .update(cx, |player, cx| player.play_ids(&ids, cx));
+            .update(cx, |player, cx| player.extend_context(&fresh, cx));
     }
 
     /// Pede ao [`Pages`] as janelas que cobrem `[range.start, range.end +
@@ -622,6 +751,35 @@ mod tests {
         )
     }
 
+    /// Uma faixa do catálogo para o play da página.
+    fn track_json(id: u64) -> String {
+        format!(
+            r#"{{"id":{id},"title":"Track {id}","duration":200,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+        )
+    }
+
+    /// O `playbackinfo` BTS da faixa (o manifesto aponta o fixture).
+    fn bts_playbackinfo(id: u64) -> String {
+        let manifest = format!(
+            r#"{{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["https://cdn-teste/{id}.mp4?token=t1~x"]}}"#
+        );
+        let escaped = manifest.replace('"', "\\\"");
+        format!(
+            r#"{{"trackId":{id},"assetPresentation":"FULL","audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{escaped}"}}"#
+        )
+    }
+
+    /// O fetch de teste que serve o fixture do engine para qualquer URL.
+    struct FixtureFetch {
+        bytes: Vec<u8>,
+    }
+
+    impl Fetch for FixtureFetch {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            Ok(self.bytes.clone())
+        }
+    }
+
     /// A página de faixas com `total` no envelope: a mesma resposta serve
     /// qualquer janela (o teste conta as requisições; a fusão é do
     /// `WindowedList`).
@@ -890,6 +1048,112 @@ mod tests {
             3,
             "só as três janelas (0 da página, 100 e 200 do scroll)"
         );
+    }
+
+    /// A PÁGINA entrega o contexto real ao player: o Play do álbum nomeia
+    /// `tidal:album:<id>` com o título carregado, e o duplo clique na
+    /// linha começa nela (a ordem carregada vira o contexto).
+    #[gpui_kit::test]
+    async fn page_play_names_the_album_context(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/1",
+            ScriptedResponse::json(200, &album_json(1, "Deep Cuts")),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/1/tracks",
+            ScriptedResponse::json(200, &tracks_json(0, 3)),
+        );
+        for index in 0..3 {
+            let id = 100_000 + index;
+            server.on(
+                "GET",
+                &format!("/v1/tracks/{id}"),
+                ScriptedResponse::json(200, &track_json(id)),
+            );
+            server.on(
+                "GET",
+                &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+                ScriptedResponse::json(200, &bts_playbackinfo(id)),
+            );
+        }
+        let session = signed_in_session(cx, &server).await;
+        let pages = cx.new(|cx| Pages::new(session.clone(), test_dirs().1, cx));
+        let route = Route::Album(model::AlbumId(1));
+        let router = cx.new(|cx| Router::new(route.clone(), cx));
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../engine/tests/fixtures/long.mp4"),
+        )
+        .expect("fixture long.mp4");
+        let player = cx.new(|cx| {
+            Player::with_parts(
+                Box::new(FakeFactory),
+                Arc::new(FixtureFetch { bytes }),
+                session,
+                AudioQuality::Lossless,
+                cx,
+            )
+        });
+        let table = cx.new(|cx| {
+            TrackTable::new(
+                pages.clone(),
+                player.clone(),
+                router,
+                TableSource::CurrentRoute,
+                TableConfig {
+                    prefix: "album",
+                    layout: TableLayout::Virtual,
+                    covers: false,
+                    album_links: false,
+                    hearts: false,
+                    row_cap: None,
+                },
+                cx,
+            )
+        });
+        pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+        wait_ready(cx, &pages, &route).await;
+
+        // Duplo clique na linha 1: o contexto é o álbum inteiro e a
+        // ocorrência clicada começa nela.
+        table.update(cx, |table, cx| table.play_from(1, cx));
+        cx.condition(&player, |player, _| {
+            matches!(player.state(), crate::player::PlayerState::Playing { id, .. } if id.0 == 100_001)
+        })
+        .await;
+        player.read_with(cx, |player, _| {
+            assert_eq!(player.queue_view().context_uri, "tidal:album:1");
+            assert_eq!(player.playing_from_name(), Some("Deep Cuts"));
+        });
+        until(cx, Duration::from_secs(5), || {
+            player.read_with(cx, |player, _| {
+                player
+                    .queue_view()
+                    .next_up
+                    .iter()
+                    .any(|track| track.id == 100_002)
+            })
+        })
+        .await;
+
+        // O botão Play da página começa no começo do contexto.
+        table.update(cx, |table, cx| table.play_all(cx));
+        cx.condition(&player, |player, _| {
+            matches!(player.state(), crate::player::PlayerState::Playing { id, .. } if id.0 == 100_000)
+        })
+        .await;
+        player.read_with(cx, |player, _| {
+            assert_eq!(player.queue_view().context_uri, "tidal:album:1");
+        });
     }
 
     #[test]

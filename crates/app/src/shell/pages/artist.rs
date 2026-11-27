@@ -211,7 +211,7 @@ impl ArtistView {
                     .primary()
                     .label("Play")
                     .icon(icon("play-filled", 14.0))
-                    .on_click(move |_, _, cx| top10.update(cx, |table, cx| table.play_from(0, cx))),
+                    .on_click(move |_, _, cx| top10.update(cx, |table, cx| table.play_all(cx))),
             );
         let mut column = v_flex()
             .w_full()
@@ -440,7 +440,7 @@ impl ArtistView {
                     .label("Play")
                     .icon(icon("play-filled", 14.0))
                     .on_click(move |_, _, cx| {
-                        all_tracks.update(cx, |table, cx| table.play_from(0, cx))
+                        all_tracks.update(cx, |table, cx| table.play_all(cx))
                     }),
             )
             .child(self.all_tracks.clone())

@@ -142,7 +142,7 @@ impl MixView {
                     .primary()
                     .label("Play")
                     .icon(icon("play-filled", 14.0))
-                    .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_from(0, cx))),
+                    .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_all(cx))),
             );
         v_flex()
             .id("mix-page-body")

@@ -12,7 +12,7 @@ use std::time::Duration;
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{AppContext, Entity, TestAppContext};
 use tidalgpui_engine::{Fetch, FetchError, SuggestedQuality};
-use tidalgpui_model::{ArtistId, ArtistRef, AudioQuality, Track, TrackId};
+use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::auth::TidalGrant;
 use tidalgpui_tidal::config::{Endpoints, Flow};
@@ -23,7 +23,7 @@ use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
 use audio_out::fake::FakeStats;
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
-use super::{AdaptiveQuality, Player, PlayerState};
+use super::{AdaptiveQuality, PlayContext, Player, PlayerState, StartAt};
 use crate::blocks::{BlockTarget, ContentFilter};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
@@ -1177,6 +1177,41 @@ async fn explicit_filter_greys_and_skips(cx: &mut TestAppContext) {
     );
 }
 
+/// (regra 14 + regra 9) O restore reaplica o filtro de conteúdo: uma
+/// faixa explícita salva ANTES de o ouvinte desligar E não volta na fila
+/// (a limpa ao lado volta).
+#[gpui_kit::test]
+async fn restore_fetch_applies_the_content_filter(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/tracks/1",
+        ScriptedResponse::json(200, &track_json_flags(1, true, false)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/2",
+        ScriptedResponse::json(200, &track_json_flags(2, false, false)),
+    );
+    let api = test_api(&server);
+    let tracks = crate::runtime::spawn(async move {
+        super::fetch_context(
+            &api,
+            ContentFilter {
+                explicit: false,
+                ai: true,
+            },
+            "list:1,2",
+        )
+        .await
+    })
+    .await
+    .expect("fetch do contexto");
+    let ids: Vec<u64> = tracks.iter().map(|track| track.id).collect();
+    assert_eq!(ids, vec![2], "a explícita salva não volta no restore");
+}
+
 /// (regra 13) As listas são lidas UMA vez por sessão: nem o render, nem
 /// uma notificação da sessão da mesma conta, pedem de novo.
 #[gpui_kit::test]
@@ -1355,4 +1390,277 @@ async fn need_autoplay_answers_station_context(cx: &mut TestAppContext) {
         cx.executor().timer(Duration::from_millis(10)).await;
     }
     panic!("o autoplay não continuou a estação: {last:?}");
+}
+
+/// O catálogo e o `playbackinfo` de UMA faixa de contexto; `delay` atrasa
+/// a resposta do catálogo (a resolução da página inteira fica presa nela).
+fn serve_context_track(server: &TestServer, id: u64, delay: Option<Duration>) {
+    let mut catalog = ScriptedResponse::json(200, &track_json(id));
+    if let Some(delay) = delay {
+        catalog = catalog.with_delay(delay);
+    }
+    server.on("GET", &format!("/v1/tracks/{id}"), catalog);
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(id, &format!("https://cdn-teste/{id}.mp4?token=t1~{id}")),
+        ),
+    );
+}
+
+/// (§21-44) A linha clicada numa lista longa começa ANTES de o resto do
+/// contexto resolver: o motor recebe só ela (`Load` cedo) e o manifesto
+/// buscado é o dela; o `Place` das outras chega depois. O contexto real
+/// (`tidal:album:9`) já nomeia "Playing from" desde o começo.
+#[gpui_kit::test]
+async fn play_from_row_starts_immediately(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let ids: Vec<TrackId> = (0..45).map(|index| TrackId(100_000 + index)).collect();
+    // A faixa seguinte à clicada segura a fase 2: o contexto não pode
+    // chegar antes do `Started` da linha 40.
+    for (index, &id) in ids.iter().enumerate() {
+        let delay = (index == 41).then_some(Duration::from_millis(500));
+        serve_context_track(&server, id.0, delay);
+    }
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let fetches = Arc::new(FakeFetch {
+        bytes,
+        calls: AtomicUsize::new(0),
+    });
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::clone(&fetches) as Arc<dyn Fetch>,
+    )
+    .await;
+
+    player.update(cx, |player, cx| {
+        player.play_context(
+            PlayContext::Album(AlbumId(9)),
+            Some("Long Album".into()),
+            &ids,
+            StartAt::Index(40),
+            cx,
+        )
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == ids[40]),
+    )
+    .await;
+
+    // Só o manifesto da clicada foi buscado, e o resto do contexto ainda
+    // não chegou (a faixa 41 está atrasada na fase 2).
+    assert_eq!(
+        fetches.calls.load(Ordering::SeqCst),
+        1,
+        "o som começou sem resolver a lista inteira"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.queue_view().context_uri,
+            "tidal:album:9",
+            "o contexto real nomeia desde o começo"
+        );
+        assert_eq!(player.playing_from_name(), Some("Long Album"));
+        assert!(
+            player.queue_view().next_up.is_empty(),
+            "o resto do contexto ainda não chegou"
+        );
+    });
+
+    // A fase 2 termina: o contexto chega em volta da clicada e o Next up
+    // é o resto da lista, na ordem.
+    until(cx, Duration::from_secs(10), || {
+        player.read_with(cx, |player, _| player.queue_view().next_up.len() == 4)
+    })
+    .await;
+    player.read_with(cx, |player, _| {
+        let next: Vec<u64> = player
+            .queue_view()
+            .next_up
+            .iter()
+            .map(|track| track.id)
+            .collect();
+        assert_eq!(next, ids[41..].iter().map(|id| id.0).collect::<Vec<_>>());
+    });
+}
+
+/// O painel e o play report leem o contexto REAL e o nome que a página
+/// carregou: um play de álbum nomeia `album:<id>` com o título, não um
+/// `list:` nem o rótulo genérico.
+#[gpui_kit::test]
+async fn playing_from_names_the_context(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let ids = [TrackId(201), TrackId(202), TrackId(203)];
+    for &id in &ids {
+        serve_context_track(&server, id.0, None);
+    }
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    player.update(cx, |player, cx| {
+        player.play_context(
+            PlayContext::Album(AlbumId(9)),
+            Some("Abbey Road".into()),
+            &ids,
+            StartAt::Beginning,
+            cx,
+        )
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == ids[0]),
+    )
+    .await;
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| {
+            player.queue_view().context_uri == "tidal:album:9"
+        })
+    })
+    .await;
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.playing_from_name(), Some("Abbey Road"));
+        assert_eq!(
+            crate::play_report::source(&player.queue_view().context_uri),
+            ("ALBUM", "9".to_string()),
+            "o report sai com a fonte real, não TRACK"
+        );
+    });
+}
+
+/// (§21-44) As páginas que chegam depois do play juntam à fila: o
+/// contexto é o da lista, e `extend_context` acrescenta as faixas novas
+/// no fim da ordem (sem duplicar as que já estavam).
+#[gpui_kit::test]
+async fn context_feeds_late_pages(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let ids = [TrackId(301), TrackId(302), TrackId(303)];
+    for &id in &ids {
+        serve_context_track(&server, id.0, None);
+    }
+    serve_context_track(&server, 304, None);
+    serve_context_track(&server, 305, None);
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    player.update(cx, |player, cx| {
+        player.play_context(
+            PlayContext::Album(AlbumId(7)),
+            None,
+            &ids,
+            StartAt::Beginning,
+            cx,
+        )
+    });
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| player.queue_view().next_up.len() == 2)
+    })
+    .await;
+
+    // A janela seguinte da lista chega depois do play.
+    player.update(cx, |player, cx| {
+        player.extend_context(&[TrackId(304), TrackId(305)], cx)
+    });
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| player.queue_view().next_up.len() == 4)
+    })
+    .await;
+    player.read_with(cx, |player, _| {
+        let next: Vec<u64> = player
+            .queue_view()
+            .next_up
+            .iter()
+            .map(|track| track.id)
+            .collect();
+        assert_eq!(next, [302, 303, 304, 305]);
+    });
+}
+
+/// A rádio continua a estação como contexto (`tidal:station:…`) e o play
+/// report usa a SEMENTE; uma lista sem página continua `list:<ids>` e
+/// `TRACK`. O contexto real das páginas não engoliu os dois.
+#[gpui_kit::test]
+async fn radio_keeps_list_context(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_context_track(&server, 401, None);
+    serve_context_track(&server, 402, None);
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    let station = vec![
+        model_track(401, false, false),
+        model_track(402, false, false),
+    ];
+    player.update(cx, |player, cx| {
+        player.play_station("tidal:station:track:401".into(), &station, cx)
+    });
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(401))
+    })
+    .await;
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.queue_view().context_uri,
+            "tidal:station:track:401",
+            "a estação segue sendo o contexto"
+        );
+        assert!(
+            player.playing_from_name().is_none(),
+            "a estação não usa o título de uma página"
+        );
+        assert_eq!(
+            crate::play_report::source(&player.queue_view().context_uri),
+            ("TRACK", "401".to_string()),
+            "a semente da estação é a fonte"
+        );
+    });
+
+    // Uma lista sem página (rádio/sugestões) continua `list:`.
+    player.update(cx, |player, cx| {
+        player.play_context(
+            PlayContext::List,
+            None,
+            &[TrackId(402)],
+            StartAt::Beginning,
+            cx,
+        )
+    });
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| {
+            player.queue_view().context_uri == "list:402"
+        })
+    })
+    .await;
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            crate::play_report::source(&player.queue_view().context_uri),
+            ("TRACK", "402".to_string())
+        );
+    });
 }

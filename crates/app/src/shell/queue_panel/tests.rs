@@ -212,23 +212,37 @@ async fn remove_from_queue_leaves_one_occurrence(_cx: &mut gpui_kit::TestAppCont
 /// Liked Songs têm rota (a estação é texto, como manda o brief).
 #[gpui_kit::test]
 async fn playing_from_links_only_to_real_routes(_cx: &mut gpui_kit::TestAppContext) {
-    assert!(super::context_info("list:1,2,3").is_none());
-    assert!(super::context_info("tidal:station:42").is_some_and(|info| info.route.is_none()));
+    assert!(super::context_info("list:1,2,3", None).is_none());
+    assert!(super::context_info("tidal:station:42", None).is_some_and(|info| info.route.is_none()));
     assert!(
-        super::context_info("tidal:album:9")
+        super::context_info("tidal:album:9", None)
             .is_some_and(|info| matches!(info.route, Some(crate::router::Route::Album(_))))
     );
     assert!(
-        super::context_info("tidal:playlist:p1")
+        super::context_info("tidal:playlist:p1", None)
             .is_some_and(|info| matches!(info.route, Some(crate::router::Route::Playlist(_))))
     );
     assert!(
-        super::context_info("tidal:mix:m1")
+        super::context_info("tidal:mix:m1", None)
             .is_some_and(|info| matches!(info.route, Some(crate::router::Route::Mix(_))))
     );
     assert!(
-        super::context_info("tidal:collection")
+        super::context_info("tidal:collection", None)
             .is_some_and(|info| matches!(info.route, Some(crate::router::Route::LikedSongs)))
+    );
+    // O nome carregado pela página vence o rótulo genérico; uma lista
+    // sem página só aparece quando ganhou nome.
+    assert_eq!(
+        super::context_info("tidal:album:9", Some("Abbey Road"))
+            .expect("o álbum")
+            .name,
+        "Abbey Road"
+    );
+    assert_eq!(
+        super::context_info("list:1,2", Some("Liked Songs"))
+            .expect("a lista nomeada")
+            .name,
+        "Liked Songs"
     );
 }
 

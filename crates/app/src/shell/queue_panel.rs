@@ -644,7 +644,7 @@ impl Render for QueuePanel {
             self.pin_pending = true;
         }
 
-        let context = context_info(&view.context_uri);
+        let context = context_info(&view.context_uri, self.player.read(cx).playing_from_name());
         let clear = !view.queued.is_empty();
         // Como no TidalFast, a linha "Playing from" só aparece com uma
         // faixa tocando; sem contexto nomeável ela ainda aparece quando o
@@ -887,46 +887,56 @@ impl Render for QueuePanel {
 
 /// O contexto que "Playing from" nomeia: a rota quando o TIDAL reporta um
 /// contexto navegável (álbum, playlist, mix, Liked Songs/artista); a
-/// estação e as listas `list:` não têm página nesta fase.
+/// estação e as listas `list:` não têm página nesta fase. O `name` que a
+/// página carregou ("Abbey Road") vence o rótulo genérico.
 #[derive(Debug, Clone)]
 struct ContextInfo {
-    name: &'static str,
+    name: String,
     route: Option<Route>,
 }
 
-fn context_info(uri: &str) -> Option<ContextInfo> {
+fn context_info(uri: &str, loaded_name: Option<&str>) -> Option<ContextInfo> {
     if uri.is_empty() {
         return None;
     }
+    let named = |fallback: &str| loaded_name.unwrap_or(fallback).to_owned();
     if uri.starts_with("tidal:station:") {
         return Some(ContextInfo {
-            name: "Radio",
+            name: named("Radio"),
+            route: None,
+        });
+    }
+    if uri.starts_with("list:") {
+        // As listas sem página (rádio/sugestões) só aparecem quando uma
+        // página lhes deu um nome; o id de faixa não é nome de contexto.
+        return loaded_name.map(|name| ContextInfo {
+            name: name.to_owned(),
             route: None,
         });
     }
     let rest = uri.strip_prefix("tidal:")?;
     if rest == "collection" || rest == "liked" || rest.ends_with(":collection") {
         return Some(ContextInfo {
-            name: "Liked Songs",
+            name: named("Liked Songs"),
             route: Some(Route::LikedSongs),
         });
     }
     let (kind, id) = rest.split_once(':')?;
     match kind {
         "album" => id.parse().ok().map(|id| ContextInfo {
-            name: "Album",
+            name: named("Album"),
             route: Some(Route::Album(model::AlbumId(id))),
         }),
         "artist" => id.parse().ok().map(|id| ContextInfo {
-            name: "Artist",
+            name: named("Artist"),
             route: Some(Route::Artist(model::ArtistId(id))),
         }),
         "playlist" => Some(ContextInfo {
-            name: "Playlist",
+            name: named("Playlist"),
             route: Some(Route::Playlist(model::PlaylistId(id.to_owned()))),
         }),
         "mix" => Some(ContextInfo {
-            name: "Mix",
+            name: named("Mix"),
             route: Some(Route::Mix(model::MixId(id.to_owned()))),
         }),
         _ => None,

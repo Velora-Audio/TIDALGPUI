@@ -116,6 +116,57 @@ fn step_up(quality: AudioQuality) -> AudioQuality {
     }
 }
 
+/// De onde a fila toca — o contexto REAL que "Playing from" nomeia e o
+/// play report mapeia. As páginas entregam a família certa (álbum,
+/// playlist, artista, mix); `List` cobre as listas sem página (rádio,
+/// sugestões, busca) e continua sendo o `list:<ids>` do play direto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayContext {
+    Album(model::AlbumId),
+    Playlist(model::PlaylistId),
+    Artist(model::ArtistId),
+    Mix(model::MixId),
+    List,
+}
+
+impl PlayContext {
+    /// O uri que o motor guarda como contexto e o play report lê
+    /// (`tidal:album:<id>`, `tidal:playlist:<uuid>`, `tidal:artist:<id>`,
+    /// `tidal:mix:<uuid>`, ou `list:<ids>`).
+    pub fn uri(&self, ids: &[TrackId]) -> String {
+        match self {
+            Self::Album(id) => format!("tidal:album:{id}"),
+            Self::Playlist(id) => format!("tidal:playlist:{id}"),
+            Self::Artist(id) => format!("tidal:artist:{id}"),
+            Self::Mix(id) => format!("tidal:mix:{id}"),
+            Self::List => format!(
+                "list:{}",
+                ids.iter()
+                    .map(|id| id.0.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
+}
+
+/// Onde um play de página começa: no começo do contexto (o botão Play) ou
+/// na linha clicada (o duplo clique — a ocorrência certa de uma duplicata).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartAt {
+    Beginning,
+    Index(usize),
+}
+
+/// Um play de página que chegou antes de a sessão ficar de pé (`--play`
+/// não usa: só há página depois do login).
+struct PendingPlay {
+    context: PlayContext,
+    name: Option<String>,
+    ids: Vec<TrackId>,
+    start: StartAt,
+}
+
 /// O que o player está fazendo — o estado que a UI observa.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerState {
@@ -139,6 +190,7 @@ pub enum PlayerState {
 /// Metadados de uma faixa da fila corrente: o que o estado `Playing`
 /// precisa quando o motor anuncia a faixa e o que a barra do player
 /// mostra (título e artista, vindos do `PlayRequest`).
+#[derive(Clone)]
 struct TrackMeta {
     title: String,
     artist: String,
@@ -293,6 +345,9 @@ pub struct Player {
     generation: u64,
     /// Faixas pedidas antes de a sessão ficar de pé (`--play` na largada).
     pending: Option<Vec<TrackId>>,
+    /// O play de página pedido antes de a sessão ficar de pé (o contexto
+    /// real viaja junto — play_ids não o representa).
+    pending_context: Option<PendingPlay>,
     /// O play report (fila em disco + flush a cada 30 s e no quit);
     /// `None` sem dir de state (testes sem persistência).
     reporter: Option<PlayReporter>,
@@ -303,6 +358,12 @@ pub struct Player {
     report_seek: u64,
     /// O contexto de onde a faixa atual toca (vem do `QueueChanged`/`Load`).
     report_context: String,
+    /// O nome humano do contexto, quando a página o carregou ("Abbey
+    /// Road"): o painel mostra ele no lugar do "Album"/"Playlist" fixo.
+    context_name: Option<String>,
+    /// O uri a que o `context_name` pertence: um contexto que o motor
+    /// troca sozinho (autoplay) limpa o nome velho.
+    context_name_uri: String,
     /// (Task 10) O último retrato da fila vindo do motor: o painel mostra
     /// *Playing next* e *Next up* e nomeia "Playing from".
     queue_view: QueueView,
@@ -431,6 +492,7 @@ impl Player {
         if ids.is_empty() {
             return;
         }
+        self.pending_context = None;
         self.generation += 1;
         let era = self.generation;
         self.state = PlayerState::Loading { id: ids[0] };
@@ -440,6 +502,231 @@ impl Player {
             return;
         };
         self.resolve_and_play(api, era, ids.to_vec(), cx);
+    }
+
+    /// Toca uma página com o contexto REAL (queue.md §12-16, §21-44): o
+    /// uri que "Playing from" nomeia e o play report mapeia
+    /// (`tidal:album/playlist/artist/mix`, ou `list:` para as listas sem
+    /// página). `StartAt::Index` é a linha clicada: o motor começa SÓ nela
+    /// (`Load` cedo, `Start::Index(0)` + janela `partial` do T3), o resto
+    /// do contexto chega por `Place` quando a resolução dos outros ids
+    /// volta — o som não espera a playlist inteira (§21-44). A resolução
+    /// é a mesma de sempre (catálogo + `playbackinfo`), agora fora do
+    /// caminho do som.
+    pub fn play_context(
+        &mut self,
+        context: PlayContext,
+        name: Option<String>,
+        ids: &[TrackId],
+        start: StartAt,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        self.pending = None;
+        self.generation += 1;
+        let era = self.generation;
+        let start_index = match start {
+            StartAt::Beginning => 0,
+            StartAt::Index(index) => index.min(ids.len() - 1),
+        };
+        let clicked = ids[start_index];
+        let context_uri = context.uri(ids);
+        // O contexto já nomeia o report; a barra só assume a linha clicada
+        // quando o catálogo confirma que ela existe (a fase 1 abaixo). Um
+        // id morto vira aviso sem pôr uma faixa fantasma no now playing.
+        self.report_context = context_uri.clone();
+        self.context_name = name.clone();
+        self.context_name_uri = context_uri.clone();
+        self.history.start_context();
+        let Some(api) = self.api() else {
+            self.pending_context = Some(PendingPlay {
+                context,
+                name,
+                ids: ids.to_vec(),
+                start,
+            });
+            cx.notify();
+            return;
+        };
+        let quality = self.quality;
+        let content = self.content;
+        let ids = ids.to_vec();
+        let task = cx.spawn(async move |this, cx| {
+            // Fase 1: SÓ a linha pedida — o som começa sem esperar as
+            // outras faixas do contexto chegarem.
+            let early = match crate::runtime::spawn({
+                let api = api.clone();
+                async move { resolve_one(&api, quality, content, clicked).await }
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(CRASH_NOTICE.to_string()),
+            };
+            let early_ok = early.is_ok();
+            let current = this
+                .update(cx, |player, cx| {
+                    if player.generation != era {
+                        return false;
+                    }
+                    if let Ok((track, meta)) = &early {
+                        player.meta.insert(track.id, meta.clone());
+                        player.state = PlayerState::Loading { id: clicked };
+                        player.handle.send(Command::Load {
+                            context_uri: context_uri.clone(),
+                            tracks: vec![track.clone()],
+                            start: Start::Index(0),
+                        });
+                        player.report_seq += 1;
+                        player.report_state(Playback::Loading, 0);
+                    } else if let Err(reason) = &early {
+                        // Política da fase: a linha morta avisa e o resto
+                        // do contexto ainda pode tocar (o play_ids antigo).
+                        player.state =
+                            PlayerState::Notice(skip_notice(&[(clicked, reason.clone())]));
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+            // Fase 2: o resto do contexto, na ordem dele. Os ids que
+            // falharam ficam fora (o motor os pularia de qualquer jeito).
+            let phase2 = crate::runtime::spawn({
+                let api = api.clone();
+                let ids = ids.clone();
+                async move {
+                    let mut slots: Vec<Option<(EngineTrack, TrackMeta)>> =
+                        std::iter::repeat_with(|| None).take(ids.len()).collect();
+                    let mut skipped = Vec::new();
+                    for (index, &id) in ids.iter().enumerate() {
+                        if index == start_index {
+                            continue;
+                        }
+                        match resolve_one(&api, quality, content, id).await {
+                            Ok(item) => slots[index] = Some(item),
+                            Err(reason) => skipped.push((id, reason)),
+                        }
+                    }
+                    (slots, skipped)
+                }
+            })
+            .await;
+            let (mut slots, skipped) = match phase2 {
+                Ok(result) => result,
+                Err(_) => (
+                    std::iter::repeat_with(|| None).take(ids.len()).collect(),
+                    Vec::new(),
+                ),
+            };
+            let _ = this.update(cx, |player, cx| {
+                if player.generation != era {
+                    return;
+                }
+                if let Ok(item) = &early {
+                    slots[start_index] = Some(item.clone());
+                }
+                // O contexto filtrado, na ordem: o índice clicado vira a
+                // ocorrência certa depois das faixas barradas saírem.
+                let mut tracks = Vec::with_capacity(ids.len());
+                let mut at = None;
+                let mut meta = HashMap::with_capacity(ids.len());
+                for (index, slot) in slots.into_iter().enumerate() {
+                    let Some((track, track_meta)) = slot else {
+                        continue;
+                    };
+                    if index == start_index {
+                        at = Some(tracks.len());
+                    }
+                    meta.insert(track.id, track_meta);
+                    tracks.push(track);
+                }
+                if tracks.is_empty() {
+                    player.state = PlayerState::Notice(skip_notice(&skipped));
+                    cx.notify();
+                    return;
+                }
+                player.meta = meta;
+                if early_ok {
+                    // A clicada já está tocando: o contexto assume em
+                    // volta dela (a janela `partial` do motor fecha).
+                    player.handle.send(Command::Place { tracks, at });
+                    if !skipped.is_empty() {
+                        player.state = PlayerState::Notice(skip_notice(&skipped));
+                    }
+                } else {
+                    // A linha pedida não existe mais: o resto do contexto
+                    // toca do começo, como o play_ids sempre fez.
+                    player.state = if skipped.is_empty() {
+                        PlayerState::Loading {
+                            id: TrackId(tracks[0].id),
+                        }
+                    } else {
+                        PlayerState::Notice(skip_notice(&skipped))
+                    };
+                    player.handle.send(Command::Load {
+                        context_uri: context_uri.clone(),
+                        tracks,
+                        start: Start::Beginning,
+                    });
+                    player.report_seq += 1;
+                    player.report_state(Playback::Loading, 0);
+                }
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+        cx.notify();
+    }
+
+    /// (§21-44) As páginas seguintes do contexto chegaram (o scroll fundiu
+    /// outra janela): as faixas novas juntam ao fim da ordem pelo
+    /// `Command::ExtendContext` do motor — sem duplicar e sem tocar de
+    /// novo o que já passou. Uma resposta em voo de um play mais novo é
+    /// descartada pela geração.
+    pub(crate) fn extend_context(&mut self, ids: &[TrackId], cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let Some(api) = self.api() else {
+            return;
+        };
+        let era = self.generation;
+        let quality = self.quality;
+        let content = self.content;
+        let ids = ids.to_vec();
+        let task = cx.spawn(async move |this, cx| {
+            let resolved = crate::runtime::spawn(async move {
+                let mut tracks = Vec::new();
+                let mut meta = HashMap::new();
+                for id in ids {
+                    if let Ok((track, track_meta)) = resolve_one(&api, quality, content, id).await {
+                        meta.insert(track.id, track_meta);
+                        tracks.push(track);
+                    }
+                }
+                (tracks, meta)
+            })
+            .await;
+            let _ = this.update(cx, |player, _cx| {
+                if player.generation != era {
+                    return;
+                }
+                let Ok((tracks, meta)) = resolved else {
+                    return;
+                };
+                if tracks.is_empty() {
+                    return;
+                }
+                player.meta.extend(meta);
+                player.handle.send(Command::ExtendContext { tracks });
+            });
+        });
+        self._tasks.push(task);
     }
 
     /// Monta o motor, a bomba de eventos, o relógio da posição e o play
@@ -550,10 +837,13 @@ impl Player {
             quality,
             generation: 0,
             pending: None,
+            pending_context: None,
             reporter,
             report_seq: 0,
             report_seek: 0,
             report_context: String::new(),
+            context_name: None,
+            context_name_uri: String::new(),
             queue_view: QueueView::default(),
             history: QueueHistory::default(),
             blocks: Blocks::default(),
@@ -667,6 +957,11 @@ impl Player {
                             .join(",")
                     );
                     self.report_context = context_uri.clone();
+                    // O play direto do app é uma lista sem página: não há
+                    // nome humano a mostrar (o painel usa o rótulo
+                    // genérico).
+                    self.context_name = None;
+                    self.context_name_uri = context_uri.clone();
                     // (regra 4) um contexto novo começa com o History
                     // vazio; a faixa que ainda toca é do contexto velho e
                     // não entra nele
@@ -770,6 +1065,12 @@ impl Player {
             // e move a faixa que saiu para o History (regra 4).
             Event::QueueChanged(view) => {
                 self.report_context = view.context_uri.clone();
+                // Um contexto que o motor trocou sozinho (autoplay) não é
+                // o da página que nomeou o play: o nome velho cai.
+                if view.context_uri != self.context_name_uri {
+                    self.context_name = None;
+                    self.context_name_uri = view.context_uri.clone();
+                }
                 self.history
                     .note_change(self.queue_view.current.as_ref(), view.current.as_ref());
                 self.queue_view = view;
@@ -936,8 +1237,18 @@ impl Player {
                 reporter.set_account(None);
             }
         }
-        if signed_in && let Some(ids) = self.pending.take() {
-            self.play_ids(&ids, cx);
+        if signed_in {
+            if let Some(pending) = self.pending_context.take() {
+                self.play_context(
+                    pending.context,
+                    pending.name,
+                    &pending.ids,
+                    pending.start,
+                    cx,
+                );
+            } else if let Some(ids) = self.pending.take() {
+                self.play_ids(&ids, cx);
+            }
         }
         if !signed_in && matches!(self.state, PlayerState::Playing { .. }) {
             self.handle.send(Command::Stop);
@@ -1010,27 +1321,25 @@ impl Player {
         // (regra 9) A janela da restauração: enquanto o contexto da
         // sessão está a caminho, uma recusa DEFINITIVA do resolve segura
         // a faixa (a fila vazia pularia para fora dela).
+        self.context_name = None;
+        self.context_name_uri = snapshot.context_uri.clone();
         self.resolver_restoring.store(true, Ordering::SeqCst);
         self.handle.send(Command::Restore(snapshot.clone()));
-        // O contexto (os ids do uri `list:`) vem do catálogo e completa
-        // a ordem exata em volta da faixa da barra (`Place`). A faixa
-        // que o TIDAL não tem mais fica fora e o retrato remapeia — a
-        // barra cede à próxima do contexto (r. 9).
+        // O contexto REAL (`tidal:album/playlist/artist/mix` ou
+        // `list:<ids>`) volta do catálogo e completa a ordem exata em
+        // volta da faixa da barra (`Place`). A faixa que o TIDAL não tem
+        // mais fica fora e o retrato remapeia — a barra cede à próxima do
+        // contexto (r. 9). O filtro de conteúdo (r. 14) vale no restore:
+        // uma faixa barrada depois de salva não toca.
         if let Some(api) = self.api() {
-            let ids = context_ids(&snapshot.context_uri);
-            if ids.is_empty() {
-                // Sem ids nomeados (contexto que só uma página traz): a
-                // sessão segue parcial — a barra e a fila manual já
-                // estão certas.
-                self.resolver_restoring.store(false, Ordering::SeqCst);
-                return;
-            }
+            let content = self.content;
+            let context_uri = snapshot.context_uri.clone();
             let task = cx.spawn(async move |this, cx| {
-                let fetch_ids = ids.clone();
-                let tracks =
-                    crate::runtime::spawn(async move { fetch_context(&api, &fetch_ids).await })
-                        .await
-                        .unwrap_or_default();
+                let tracks = crate::runtime::spawn(async move {
+                    fetch_context(&api, content, &context_uri).await
+                })
+                .await
+                .unwrap_or_default();
                 let _ = this.update(cx, |player, _cx| {
                     player.resolver_restoring.store(false, Ordering::SeqCst);
                     if tracks.is_empty() {
@@ -1039,11 +1348,19 @@ impl Player {
                         // pôs — o motor segura a faixa na posição.
                         return;
                     }
-                    if remap_snapshot(&snapshot, &ids, &tracks).current != snapshot.current {
+                    // `list:<ids>` guarda as linhas que o motor viu: é com
+                    // elas que o retrato deteta a faixa que morreu. Numa
+                    // lista de página o contexto vivo é a única ordem
+                    // disponível (o índice salvo degrada como o T9 anotou).
+                    let ids: Vec<u64> = match context_source(&snapshot.context_uri) {
+                        ContextSource::List(ids) => ids,
+                        _ => tracks.iter().map(|track| track.id).collect(),
+                    };
+                    let remapped = remap_snapshot(&snapshot, &ids, &tracks);
+                    if remapped.current != snapshot.current {
                         // A faixa da barra morreu (ou o contexto mudou):
                         // o retrato remapeado volta como Restore antes
                         // do Place — a barra já mostra a faixa certa.
-                        let remapped = remap_snapshot(&snapshot, &ids, &tracks);
                         if let Some((track, _)) = &remapped.current {
                             player.meta.insert(
                                 track.id,
@@ -1187,6 +1504,11 @@ impl Player {
             id: TrackId(engine_tracks[0].id),
         };
         self.report_context = context_uri.clone();
+        // A página de rádio tem nome próprio ("Track Radio"); o painel
+        // já rotula o contexto de estação, então não há título de página
+        // a carregar aqui.
+        self.context_name = None;
+        self.context_name_uri = context_uri.clone();
         // (regra 4) um contexto novo começa com o History vazio.
         self.history.start_context();
         self.handle.send(Command::Load {
@@ -1434,6 +1756,13 @@ impl Player {
         &self.queue_view
     }
 
+    /// O nome humano do contexto carregado pela página ("Abbey Road"),
+    /// quando houver: o painel o mostra no "Playing from" no lugar do
+    /// rótulo genérico. O motor só guarda o uri; o nome é do app.
+    pub fn playing_from_name(&self) -> Option<&str> {
+        self.context_name.as_deref()
+    }
+
     /// (Task 10) O History do painel: o que já tocou neste contexto,
     /// mais antigo primeiro.
     pub fn queue_history(&self) -> &[EngineTrack] {
@@ -1648,11 +1977,48 @@ fn signed_in_user(session: &Session) -> Option<u64> {
     }
 }
 
+/// Resolve UMA faixa: catálogo (metadados) + `playbackinfo` (a qualidade
+/// REAL) — o manifesto em si o motor pede na hora de tocar, pela costura
+/// [`Resolver`]. O filtro de conteúdo (regra 14) é aplicado aqui: E/IA
+/// desligados não entram na fila nem tocam. A recusa é a razão legível.
+async fn resolve_one(
+    api: &TidalApi,
+    quality: AudioQuality,
+    content: ContentFilter,
+    id: TrackId,
+) -> Result<(EngineTrack, TrackMeta), String> {
+    let track = api.track(id).await.map_err(|error| error.to_string())?;
+    if let Some(reason) = content.refusal(&track) {
+        return Err(reason.to_string());
+    }
+    let info = api
+        .playback_info(track.id, quality)
+        .await
+        .map_err(|error| error.to_string())?;
+    let actual_quality = info.actual_quality;
+    let engine = EngineTrack {
+        id: id.0,
+        title: track.title.clone(),
+        artist: artist_names(&track),
+        duration_secs: track.duration_secs,
+        // O catálogo traz ISRC desde a F4/T4; a dedupe por gravação
+        // (Task 2) usa.
+        isrc: track.isrc.clone(),
+        artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
+    };
+    let meta = TrackMeta {
+        title: track.title.clone(),
+        artist: artist_names(&track),
+        duration_secs: track.duration_secs,
+        actual_quality,
+    };
+    Ok((engine, meta))
+}
+
 /// Resolve os metadados de cada id (a fila leve para o motor) e o que a
 /// UI precisa: título/artista/duração do catálogo e a qualidade REAL do
-/// `playbackinfo` — o manifesto em si o motor pede na hora de tocar,
-/// pela costura [`Resolver`]. Política da fase (pular e continuar): o id
-/// que falhou é pulado com o aviso legível dele — o resto da fila toca.
+/// `playbackinfo`. Política da fase (pular e continuar): o id que falhou
+/// é pulado com o aviso legível dele — o resto da fila toca.
 async fn resolve(
     api: &TidalApi,
     quality: AudioQuality,
@@ -1663,46 +2029,13 @@ async fn resolve(
     let mut meta = HashMap::with_capacity(ids.len());
     let mut skipped = Vec::new();
     for &id in ids {
-        // (regra 14) O filtro de conteúdo é aplicado no que o app resolve:
-        // E e IA desligados não entram na fila nem tocam.
-        let track = match api.track(id).await {
-            Ok(track) => track,
-            Err(error) => {
-                skipped.push((id, error.to_string()));
-                continue;
+        match resolve_one(api, quality, content, id).await {
+            Ok((track, track_meta)) => {
+                meta.insert(id.0, track_meta);
+                tracks.push(track);
             }
-        };
-        if let Some(reason) = content.refusal(&track) {
-            skipped.push((id, reason.to_string()));
-            continue;
+            Err(reason) => skipped.push((id, reason)),
         }
-        let info = match api.playback_info(track.id, quality).await {
-            Ok(info) => info,
-            Err(error) => {
-                skipped.push((id, error.to_string()));
-                continue;
-            }
-        };
-        let actual_quality = info.actual_quality;
-        tracks.push(EngineTrack {
-            id: id.0,
-            title: track.title.clone(),
-            artist: artist_names(&track),
-            duration_secs: track.duration_secs,
-            // O catálogo traz ISRC desde a F4/T4; a dedupe por gravação
-            // (Task 2) usa.
-            isrc: track.isrc.clone(),
-            artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
-        });
-        meta.insert(
-            id.0,
-            TrackMeta {
-                title: track.title.clone(),
-                artist: artist_names(&track),
-                duration_secs: track.duration_secs,
-                actual_quality,
-            },
-        );
     }
     Resolved {
         tracks,
@@ -1811,31 +2144,116 @@ fn artist_names(track: &model::Track) -> String {
         .join(", ")
 }
 
-/// Os ids de um contexto `list:<ids>` (o que o app nomeia no play). Um
-/// uri de playlist/álbum/estação não se traduz em ids aqui — o contexto
-/// deles volta pela página (a sessão segue parcial, regra 9).
-fn context_ids(context_uri: &str) -> Vec<u64> {
-    match context_uri.strip_prefix("list:") {
-        Some(list) => list.split(',').filter_map(|id| id.parse().ok()).collect(),
-        None => Vec::new(),
+/// O contexto que um uri do motor nomeia (o que o restore busca no
+/// catálogo). `Other` é o que não tem como ser refeito (estação de rádio,
+/// listas antigas sem ids): a sessão volta parcial, como o T9 documentou.
+enum ContextSource {
+    List(Vec<u64>),
+    Album(model::AlbumId),
+    Playlist(model::PlaylistId),
+    Artist(model::ArtistId),
+    Mix(model::MixId),
+    Other,
+}
+
+fn context_source(context_uri: &str) -> ContextSource {
+    if let Some(list) = context_uri.strip_prefix("list:") {
+        return ContextSource::List(list.split(',').filter_map(|id| id.parse().ok()).collect());
     }
+    let Some(rest) = context_uri.strip_prefix("tidal:") else {
+        return ContextSource::Other;
+    };
+    let Some((kind, id)) = rest.split_once(':') else {
+        return ContextSource::Other;
+    };
+    match kind {
+        "album" => id
+            .parse()
+            .map(|id| ContextSource::Album(model::AlbumId(id)))
+            .unwrap_or(ContextSource::Other),
+        "playlist" => ContextSource::Playlist(model::PlaylistId(id.to_owned())),
+        "artist" => id
+            .parse()
+            .map(|id| ContextSource::Artist(model::ArtistId(id)))
+            .unwrap_or(ContextSource::Other),
+        "mix" => ContextSource::Mix(model::MixId(id.to_owned())),
+        _ => ContextSource::Other,
+    }
+}
+
+/// As páginas de uma lista (álbum/playlist/artista/mix), do catálogo, na
+/// ordem dela. Uma página que falha para a leitura no ponto — o que veio
+/// antes ainda completa a ordem em volta da barra (regra 9).
+async fn fetch_all<F, Fut>(mut page: F) -> Vec<model::Track>
+where
+    F: FnMut(u32, u32) -> Fut,
+    Fut: std::future::Future<Output = Result<model::Page<model::Track>, ApiError>>,
+{
+    let mut tracks = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = match page(offset, 100).await {
+            Ok(page) => page,
+            Err(error) => {
+                log::debug!("contexto restaurado parou na página {offset}: {error}");
+                break;
+            }
+        };
+        let total = page.total;
+        let count = page.items.len();
+        tracks.extend(page.items);
+        if count == 0 || offset.saturating_add(100) >= total {
+            break;
+        }
+        offset = offset.saturating_add(100);
+    }
+    tracks
 }
 
 /// As faixas do contexto, do catálogo, na ordem do uri — a sessão
 /// restaurada as entrega ao motor com `Place` para reconstituir a ordem
-/// exata em volta da faixa da barra. A faixa que o TIDAL não tem mais
-/// fica fora (a fila anda por cima dela na vez dela — regra 9).
-async fn fetch_context(api: &TidalApi, ids: &[u64]) -> Vec<EngineTrack> {
-    let mut tracks = Vec::with_capacity(ids.len());
-    for &id in ids {
-        match api.track(TrackId(id)).await {
-            Ok(track) => tracks.push(engine_track(&track)),
-            // Sem a faixa (404/removida) ou sem rede: segue com as que
-            // vieram — o motor segura a que toca se o contexto esvaziar.
-            Err(error) => log::debug!("faixa {id} fora do contexto restaurado: {error}"),
+/// exata em volta da faixa da barra. As faixas que o TIDAL não tem mais
+/// ficam fora (a fila anda por cima delas na vez delas — regra 9) e o
+/// filtro de conteúdo (r. 14) é reaplicado: uma faixa salva antes de o
+/// ouvinte desligar E/IA não toca no restore.
+async fn fetch_context(
+    api: &TidalApi,
+    content: ContentFilter,
+    context_uri: &str,
+) -> Vec<EngineTrack> {
+    let tracks = match context_source(context_uri) {
+        ContextSource::List(ids) => {
+            let mut tracks = Vec::with_capacity(ids.len());
+            for id in ids {
+                match api.track(TrackId(id)).await {
+                    Ok(track) => tracks.push(track),
+                    // Sem a faixa (404/removida) ou sem rede: segue com
+                    // as que vieram — o motor segura a que toca se o
+                    // contexto esvaziar.
+                    Err(error) => log::debug!("faixa {id} fora do contexto restaurado: {error}"),
+                }
+            }
+            tracks
         }
-    }
+        ContextSource::Album(id) => {
+            fetch_all(|offset, limit| api.album_tracks(id, offset, limit)).await
+        }
+        ContextSource::Playlist(id) => {
+            fetch_all(|offset, limit| api.playlist_items(&id, offset, limit)).await
+        }
+        ContextSource::Artist(id) => {
+            fetch_all(|offset, limit| api.artist_top_tracks(id, offset, limit)).await
+        }
+        ContextSource::Mix(id) => {
+            fetch_all(|offset, limit| api.mix_items(&id, offset, limit)).await
+        }
+        ContextSource::Other => Vec::new(),
+    };
     tracks
+        .into_iter()
+        .filter(|track| content.allows(track))
+        .map(|track| engine_track(&track))
+        .collect()
 }
 
 /// A faixa leve do motor a partir do catálogo (título, artista, duração,
