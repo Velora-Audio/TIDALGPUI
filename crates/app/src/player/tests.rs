@@ -4,6 +4,7 @@
 //! fixture do engine, numa saída falsa com passinho — o motor toca em
 //! tempo observável e o teste vê os frames escritos e a posição avançar.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -132,13 +133,17 @@ fn pacing_factory() -> (TestFactory, FakeStats) {
     )
 }
 
-/// O fetch do teste: serve o fixture dado para qualquer URL pedida.
+/// O fetch do teste: serve o fixture dado para qualquer URL pedida e
+/// conta as buscas — zero chamadas prova que o motor não recebeu
+/// `Play` nenhum.
 struct FakeFetch {
     bytes: Vec<u8>,
+    calls: AtomicUsize,
 }
 
 impl Fetch for FakeFetch {
     fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(self.bytes.clone())
     }
 }
@@ -213,7 +218,10 @@ async fn play_ids_starts_and_sets_playing(cx: &mut TestAppContext) {
         cx,
         &server,
         Box::new(factory),
-        Arc::new(FakeFetch { bytes }),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
     )
     .await;
 
@@ -346,7 +354,10 @@ async fn generation_drops_stale_play(cx: &mut TestAppContext) {
         cx,
         &server,
         Box::new(factory),
-        Arc::new(FakeFetch { bytes }),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
     )
     .await;
 
@@ -407,7 +418,10 @@ async fn controls_drive_the_engine(cx: &mut TestAppContext) {
         cx,
         &server,
         Box::new(factory),
-        Arc::new(FakeFetch { bytes }),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
     )
     .await;
 
@@ -459,6 +473,139 @@ async fn controls_drive_the_engine(cx: &mut TestAppContext) {
         assert!(
             matches!(player.state(), PlayerState::Playing { .. }),
             "volume e seek não abandonam a faixa em curso"
+        );
+    });
+}
+
+/// Política da fase (pular e continuar): a faixa que falha na resolução
+/// (404 no catálogo) é pulada com aviso legível e o RESTO da fila toca.
+#[gpui_kit::test]
+async fn resolution_failure_skips_to_next(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A faixa 1 não existe (o catálogo recusa com 404)…
+    server.on(
+        "GET",
+        "/v1/tracks/1",
+        ScriptedResponse::json(404, r#"{"status":404,"subStatus":404}"#),
+    );
+    // …e a faixa 2 resolve e toca o fixture.
+    server.on(
+        "GET",
+        "/v1/tracks/2",
+        ScriptedResponse::json(200, &track_json(2)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/2/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(2, "https://cdn-teste/b.mp4?token=t1~b"),
+        ),
+    );
+    let (factory, stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    // A recusa da faixa 1 aparece como aviso, uma linha só, sem URL…
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Notice(_))
+    })
+    .await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Notice(notice) => {
+            assert_eq!(
+                notice, "1 track couldn't be played: o TIDAL não encontrou isso",
+                "{notice}"
+            );
+            assert!(!notice.contains("http"), "URL vazou: {notice}");
+        }
+        other => panic!("estado: {other:?}"),
+    });
+    // …e a faixa 2 toca: o `Started` dela substitui o aviso.
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
+    )
+    .await;
+    // E os frames chegam à saída falsa (o `Started` vem antes do 1º write).
+    until(cx, Duration::from_secs(3), || stats.played_frames() > 0).await;
+}
+
+/// Toda a fila falhou na resolução: o motor não recebe `Play` nenhum
+/// (nenhuma busca no fetch) e o estado fica no aviso com a razão.
+#[gpui_kit::test]
+async fn all_failed_shows_notice(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    for id in [1, 2] {
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}"),
+            ScriptedResponse::json(404, r#"{"status":404,"subStatus":404}"#),
+        );
+    }
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let fetch = Arc::new(FakeFetch {
+        bytes,
+        calls: AtomicUsize::new(0),
+    });
+    let player = signed_in_player(cx, &server, Box::new(factory), fetch.clone()).await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Notice(_))
+    })
+    .await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Notice(notice) => {
+            assert!(
+                notice.contains("2 tracks couldn't be played"),
+                "uma linha com a contagem: {notice}"
+            );
+            assert!(notice.contains("não encontrou"), "a razão: {notice}");
+            assert!(!notice.contains("http"), "URL vazou: {notice}");
+        }
+        other => panic!("estado: {other:?}"),
+    });
+    // Zero buscas: o motor nunca recebeu o `Play` (nunca fila vazia).
+    assert_eq!(
+        fetch.calls.load(Ordering::SeqCst),
+        0,
+        "o motor não recebe Play com a fila vazia"
+    );
+    // E nada muda depois: o estado segue no aviso, nada tocando.
+    cx.executor().timer(Duration::from_millis(300)).await;
+    player.read_with(cx, |player, _| {
+        assert!(
+            matches!(player.state(), PlayerState::Notice(_)),
+            "sem `Play`, nada entra em curso: {:?}",
+            player.state()
         );
     });
 }

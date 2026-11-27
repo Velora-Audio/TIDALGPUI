@@ -69,11 +69,13 @@ struct TrackMeta {
     actual_quality: AudioQuality,
 }
 
-/// O que uma fila resolvida leva para o motor: os pedidos na ordem
-/// pedida e os metadados de cada faixa.
+/// O que uma fila resolvida leva para o motor: os pedidos que resolveram
+/// (na ordem pedida), os metadados de cada faixa e o que não pôde ser
+/// tocada, com o aviso legível de cada recusa (id + razão, sem URL).
 struct Resolved {
     queue: Vec<PlayRequest>,
     meta: HashMap<u64, TrackMeta>,
+    skipped: Vec<(TrackId, String)>,
 }
 
 /// O player do app: dono do motor e da fila corrente.
@@ -237,9 +239,10 @@ impl Player {
     ) {
         let quality = self.quality;
         let task = cx.spawn(async move |this, cx| {
-            let resolved = crate::runtime::spawn(async move { resolve(&api, quality, &ids).await })
-                .await
-                .unwrap_or_else(|_| Err(CRASH_NOTICE.to_string()));
+            let resolved: Result<Resolved, String> =
+                crate::runtime::spawn(async move { resolve(&api, quality, &ids).await })
+                    .await
+                    .map_err(|_| CRASH_NOTICE.to_string());
             // A entidade pode ter sumido; a resolução morre com ela.
             let _ = this.update(cx, |player, cx| player.apply_resolved(era, resolved, cx));
         });
@@ -249,6 +252,11 @@ impl Player {
     /// A resolução chegou: SE a geração ainda é a atual, guarda os
     /// metadados e manda o motor tocar. Uma geração velha é descartada —
     /// o play mais novo já tomou o estado.
+    ///
+    /// Política da fase (pular e continuar): o id que falhou não aborta a
+    /// fila — o que resolveu toca e a recusa vira aviso. Se TUDO falhou,
+    /// o motor não recebe `Play` nenhum (nunca fila vazia) e o estado
+    /// fica no aviso com a razão da primeira recusa.
     fn apply_resolved(
         &mut self,
         era: u64,
@@ -259,12 +267,26 @@ impl Player {
             return;
         }
         match resolved {
-            Ok(Resolved { queue, meta }) => {
-                self.meta = meta;
-                self.state = PlayerState::Loading {
-                    id: TrackId(queue[0].id),
-                };
-                self.handle.send(Command::Play { queue, index: 0 });
+            Ok(Resolved {
+                queue,
+                meta,
+                skipped,
+            }) => {
+                if queue.is_empty() {
+                    self.state = PlayerState::Notice(skip_notice(&skipped));
+                } else {
+                    self.meta = meta;
+                    // Com recusas na resolução, o aviso delas é o estado
+                    // até a faixa que tocou anunciar o `Started`.
+                    self.state = if skipped.is_empty() {
+                        PlayerState::Loading {
+                            id: TrackId(queue[0].id),
+                        }
+                    } else {
+                        PlayerState::Notice(skip_notice(&skipped))
+                    };
+                    self.handle.send(Command::Play { queue, index: 0 });
+                }
             }
             Err(notice) => self.state = PlayerState::Notice(notice),
         }
@@ -404,45 +426,73 @@ impl Player {
 }
 
 /// Resolve os manifestos de cada id: o catálogo dá título, artista e
-/// duração; o `playbackinfo` dá a qualidade REAL e o stream. Um id que
-/// falhou aborta a fila toda com o aviso legível dele.
-async fn resolve(
-    api: &TidalApi,
-    quality: AudioQuality,
-    ids: &[TrackId],
-) -> Result<Resolved, String> {
+/// duração; o `playbackinfo` dá a qualidade REAL e o stream. Política da
+/// fase (pular e continuar): o id que falhou é pulado com o aviso legível
+/// dele — o resto da fila toca.
+async fn resolve(api: &TidalApi, quality: AudioQuality, ids: &[TrackId]) -> Resolved {
     let mut queue = Vec::with_capacity(ids.len());
     let mut meta = HashMap::with_capacity(ids.len());
+    let mut skipped = Vec::new();
     for &id in ids {
-        let track = api.track(id).await.map_err(|error| error.to_string())?;
-        let info = api
-            .playback_info(track.id, quality)
-            .await
-            .map_err(|error| error.to_string())?;
-        let actual_quality = info.actual_quality;
-        let manifest = match info.source {
-            model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
-                url,
-                container: container_of(&info.codec),
-            },
-            model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
-        };
-        queue.push(PlayRequest {
-            id: id.0,
-            title: track.title.clone(),
-            artist: artist_names(&track),
-            duration_secs: track.duration_secs,
-            manifest,
-        });
-        meta.insert(
-            id.0,
-            TrackMeta {
-                duration_secs: track.duration_secs,
-                actual_quality,
-            },
-        );
+        match resolve_one(api, quality, id).await {
+            Ok((track, info)) => {
+                let actual_quality = info.actual_quality;
+                let manifest = match info.source {
+                    model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
+                        url,
+                        container: container_of(&info.codec),
+                    },
+                    model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
+                };
+                queue.push(PlayRequest {
+                    id: id.0,
+                    title: track.title.clone(),
+                    artist: artist_names(&track),
+                    duration_secs: track.duration_secs,
+                    manifest,
+                });
+                meta.insert(
+                    id.0,
+                    TrackMeta {
+                        duration_secs: track.duration_secs,
+                        actual_quality,
+                    },
+                );
+            }
+            Err(error) => skipped.push((id, error.to_string())),
+        }
     }
-    Ok(Resolved { queue, meta })
+    Resolved {
+        queue,
+        meta,
+        skipped,
+    }
+}
+
+/// Um id da fila: o catálogo e o manifesto dele.
+async fn resolve_one(
+    api: &TidalApi,
+    quality: AudioQuality,
+    id: TrackId,
+) -> Result<(model::Track, model::PlaybackManifest), ApiError> {
+    let track = api.track(id).await?;
+    let info = api.playback_info(track.id, quality).await?;
+    Ok((track, info))
+}
+
+/// O aviso das faixas que não puderam ser tocadas: a contagem e a razão
+/// da primeira (legível — o `Display` do erro nunca carrega URL/token).
+/// Uma linha só, mesmo com várias recusas.
+fn skip_notice(skipped: &[(TrackId, String)]) -> String {
+    let Some((_, reason)) = skipped.first() else {
+        return "nada para tocar".into();
+    };
+    let noun = if skipped.len() == 1 {
+        "track"
+    } else {
+        "tracks"
+    };
+    format!("{} {noun} couldn't be played: {reason}", skipped.len())
 }
 
 /// O container dos bytes de um stream BTS: FLAC vem cru (`.flac`) e o
