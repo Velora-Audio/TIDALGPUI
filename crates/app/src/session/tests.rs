@@ -57,6 +57,7 @@ pub(crate) fn endpoints(server: &TestServer) -> Endpoints {
         v1: format!("{base}/v1"),
         v2: format!("{base}/v2"),
         openapi: format!("{base}/openapi"),
+        ec: format!("{base}/ec"),
     }
 }
 

@@ -62,6 +62,16 @@ pub struct Settings {
     /// A sidebar começa recolhida (o Ctrl+B da shell alterna e persiste
     /// aqui). Arquivos antigos, sem o campo, carregam com `false`.
     pub sidebar_collapsed: bool,
+    /// Reportar o que tocou ao TIDAL (play report para o `ec.tidal.com`).
+    /// Padrão LIGADO (paridade com o TidalFast — ruling da fase); arquivos
+    /// antigos, sem o campo, carregam com `true`.
+    #[serde(default = "default_true")]
+    pub report_plays: bool,
+}
+
+/// Padrão de `true` para os campos `bool` que nascem ligados.
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -77,6 +87,7 @@ impl Default for Settings {
             proxy_port: None,
             proxy_username: None,
             sidebar_collapsed: false,
+            report_plays: true,
         }
     }
 }
@@ -106,6 +117,7 @@ impl fmt::Debug for Settings {
             .field("proxy_port", &self.proxy_port)
             .field("proxy_username", &self.proxy_username)
             .field("sidebar_collapsed", &self.sidebar_collapsed)
+            .field("report_plays", &self.report_plays)
             .finish()
     }
 }
@@ -352,6 +364,28 @@ mod tests {
 
         let unset = format!("{:?}", Settings::default());
         assert!(!unset.contains("<set>"), "{unset}");
+    }
+
+    /// O play report nasce LIGADO (ruling da fase, paridade TidalFast),
+    /// sobrevive a um arquivo antigo (sem o campo) e desliga de vez no
+    /// arquivo quando o usuário tira.
+    #[test]
+    fn report_plays_defaults_on_and_persists_off() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert!(Settings::default().report_plays, "padrão ligado");
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert!(
+            Settings::load(&dirs).report_plays,
+            "arquivo antigo (sem o campo) usa o padrão ligado"
+        );
+        let mut settings = Settings::load(&dirs);
+        settings.report_plays = false;
+        settings.save(&dirs).unwrap();
+        assert!(!Settings::load(&dirs).report_plays, "desligar grava");
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"report_plays\": false"), "{json}");
     }
 
     /// O recolher da sidebar é `false` por padrão, sobrevive a um arquivo

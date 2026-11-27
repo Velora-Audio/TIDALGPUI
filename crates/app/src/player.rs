@@ -34,6 +34,7 @@ use audio_out::OutputFactory;
 #[cfg(not(target_os = "linux"))]
 use audio_out::{Output, OutputError};
 
+use crate::play_report::{PlayReporter, Playback, Report, ReportTrack};
 use crate::session::Session;
 use crate::settings::Settings;
 
@@ -113,10 +114,22 @@ pub struct Player {
     generation: u64,
     /// Faixas pedidas antes de a sessão ficar de pé (`--play` na largada).
     pending: Option<Vec<TrackId>>,
+    /// O play report (fila em disco + flush a cada 30 s e no quit);
+    /// `None` sem dir de state (testes sem persistência).
+    reporter: Option<PlayReporter>,
+    /// Sequência do retrato de reprodução alimentado ao reporter: cada
+    /// faixa nova que começa é outra sessão de listen.
+    report_seq: u64,
+    /// Sequência de seeks: o reporter deteta stop+start ao redor de cada um.
+    report_seek: u64,
+    /// O contexto de onde a faixa atual toca (vem do `QueueChanged`/`Load`).
+    report_context: String,
     /// A bomba de eventos do motor e o relógio da posição.
     _tasks: Vec<Task<()>>,
     /// Observa a sessão: api nova e o logout que para a reprodução.
     _observe: Subscription,
+    /// O flush do play report no quit da aplicação.
+    _on_quit: Subscription,
 }
 
 impl Player {
@@ -144,6 +157,7 @@ impl Player {
             api,
             session,
             settings.tidal_quality,
+            settings.report_plays,
             state_dir,
             cx,
         )
@@ -166,9 +180,17 @@ impl Player {
             Arc::new(Mutex::new(None)),
             session,
             quality,
+            true,
             None,
             cx,
         )
+    }
+
+    /// Liga o play report num dir de state (só testes: fora deles o
+    /// reporter nasce no [`Self::new`] com o `state_dir` do app).
+    #[cfg(test)]
+    pub(crate) fn with_reporter(&mut self, state_dir: PathBuf, report_plays: bool) {
+        self.reporter = Some(PlayReporter::spawn(state_dir, report_plays, self.api()));
     }
 
     /// Toca as faixas `ids`, resolvendo o manifesto de cada uma no
@@ -189,7 +211,8 @@ impl Player {
         self.resolve_and_play(api, era, ids.to_vec(), cx);
     }
 
-    /// Monta o motor, a bomba de eventos e o relógio da posição.
+    /// Monta o motor, a bomba de eventos, o relógio da posição e o play
+    /// report (fila em disco no `state_dir`, flush a cada 30 s e no quit).
     #[allow(clippy::too_many_arguments)]
     fn start(
         factory: Box<dyn OutputFactory>,
@@ -197,6 +220,7 @@ impl Player {
         api: Arc<Mutex<Option<Arc<TidalApi>>>>,
         session: Entity<Session>,
         quality: AudioQuality,
+        report_plays: bool,
         state_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -209,6 +233,9 @@ impl Player {
             quality,
         });
         let (events_tx, events) = async_channel::unbounded();
+        // O dir de state alimenta também o play report (fila em disco); o
+        // motor pega a memória de recentes dele.
+        let reporter_dir = state_dir.clone();
         let handle = start_engine(
             factory,
             fetch,
@@ -249,6 +276,18 @@ impl Player {
         let observe = cx.observe(&session, |player, _session, cx| {
             player.session_changed(cx);
         });
+        // O play report: fila em disco no dir de state (sem dir — testes —
+        // fica só em RAM, sem arquivo); o flush do quit manda o que espera.
+        let reporter =
+            reporter_dir.map(|dir| PlayReporter::spawn(dir, report_plays, session.read(cx).api()));
+        let on_quit = cx.on_app_quit(|player, _cx| {
+            let reporter = player.reporter.clone();
+            async move {
+                if let Some(reporter) = &reporter {
+                    reporter.shutdown().await;
+                }
+            }
+        });
         Self {
             session,
             api,
@@ -259,8 +298,13 @@ impl Player {
             quality,
             generation: 0,
             pending: None,
+            reporter,
+            report_seq: 0,
+            report_seek: 0,
+            report_context: String::new(),
             _tasks: vec![drain, position],
             _observe: observe,
+            _on_quit: on_quit,
         }
     }
 
@@ -343,11 +387,16 @@ impl Player {
                             .collect::<Vec<_>>()
                             .join(",")
                     );
+                    self.report_context = context_uri.clone();
                     self.handle.send(Command::Load {
                         context_uri,
                         tracks,
                         start: Start::Beginning,
                     });
+                    // A faixa nova é outra sessão de listen (carregando,
+                    // ainda sem som: sem PLAYBACK_START até o `Started`).
+                    self.report_seq += 1;
+                    self.report_state(Playback::Loading, 0);
                 }
             }
             Err(notice) => self.state = PlayerState::Notice(notice),
@@ -372,26 +421,49 @@ impl Player {
                     duration_secs: meta.duration_secs,
                     actual_quality: meta.actual_quality,
                 };
+                // O som começou: outra sessão de listen com PLAYBACK_START.
+                self.report_seq += 1;
+                self.report_state(Playback::Playing, 0);
             }
             Event::Paused => {
-                if let PlayerState::Playing { paused, .. } = &mut self.state {
+                let mut position_secs = 0.0;
+                if let PlayerState::Playing {
+                    paused,
+                    position_secs: at,
+                    ..
+                } = &mut self.state
+                {
                     *paused = true;
+                    position_secs = *at;
                 }
+                self.report_state(Playback::Paused, (position_secs * 1000.0) as u32);
             }
             Event::Resumed => {
-                if let PlayerState::Playing { paused, .. } = &mut self.state {
+                let mut position_secs = 0.0;
+                if let PlayerState::Playing {
+                    paused,
+                    position_secs: at,
+                    ..
+                } = &mut self.state
+                {
                     *paused = false;
+                    position_secs = *at;
                 }
+                self.report_state(Playback::Playing, (position_secs * 1000.0) as u32);
             }
             // A faixa foi recusada (4xx/DRM): o aviso fica visível até a
             // próxima faixa começar (ou o usuário pedir outra).
-            Event::Skipped { reason, .. } => self.state = PlayerState::Notice(reason),
+            Event::Skipped { reason, .. } => {
+                self.state = PlayerState::Notice(reason);
+                self.report_state(Playback::Stopped, 0);
+            }
             // Fim da fila: nada tocando — mas um aviso pendente (a razão
             // da última recusa) permanece visível.
             Event::QueueEnded => {
                 if !matches!(self.state, PlayerState::Notice(_)) {
                     self.state = PlayerState::Idle;
                 }
+                self.report_state(Playback::Stopped, 0);
             }
             // (autoplay, queue.md §76-77) O contexto exauriu e o motor
             // semeia a rádio. POR ENQUANTO o app ignora: buscar as
@@ -400,44 +472,106 @@ impl Player {
             // ligação de rádio desta fase; sem resposta, a fila
             // encerra como antes (o motor já emitiu o `QueueEnded`).
             Event::NeedAutoplay { .. } => {}
-            // O natural de cada faixa o motor resolve sozinho (o próximo
-            // `Started` já atualiza o estado) e o hold é dele também.
-            // O retrato da fila (painel da Task 10) chega aqui.
-            Event::Finished { .. } | Event::Held { .. } | Event::QueueChanged(_) => {}
+            // O fim natural encerra a listen (o fim é interpolado pelo
+            // reporter); o hold segura a faixa sem contar o trecho.
+            Event::Finished { .. } => self.report_state(Playback::Stopped, 0),
+            Event::Held { .. } => {
+                let position_ms = match &self.state {
+                    PlayerState::Playing { position_secs, .. } => (*position_secs * 1000.0) as u32,
+                    _ => 0,
+                };
+                self.report_state(Playback::Paused, position_ms);
+            }
+            // O retrato da fila (painel da Task 10) nomeia o contexto de
+            // onde a faixa atual toca — é o sourceType/sourceId do report.
+            Event::QueueChanged(view) => self.report_context = view.context_uri,
             // Parou (comando ou motor): nada tocando — e o aviso
             // pendente, que explica a parada, permanece visível.
             Event::Stopped => {
                 if !matches!(self.state, PlayerState::Notice(_)) {
                     self.state = PlayerState::Idle;
                 }
+                self.report_state(Playback::Stopped, 0);
             }
         }
         cx.notify();
     }
 
+    /// Alimenta o play report com um retrato do que o motor está fazendo
+    /// (sem reporter — testes sem dir de state — não faz nada).
+    fn report_state(&mut self, playback: Playback, position_ms: u32) {
+        let Some(reporter) = &self.reporter else {
+            return;
+        };
+        let track = match &self.state {
+            PlayerState::Playing { id, .. } | PlayerState::Loading { id } => {
+                self.meta.get(&id.0).map(|meta| ReportTrack {
+                    id: id.0,
+                    uri: format!("tidal:track:{}", id.0),
+                    duration_ms: meta.duration_secs.saturating_mul(1000),
+                    quality: Some(meta.actual_quality),
+                })
+            }
+            PlayerState::Idle | PlayerState::Notice(_) => None,
+        };
+        reporter.observe(&Report {
+            sequence: self.report_seq,
+            track,
+            playback,
+            position_ms,
+            seek_sequence: self.report_seek,
+            context_uri: self.report_context.clone(),
+        });
+    }
+
     /// O tique do relógio: lê a posição ouvida do motor e, se mudou,
-    /// marca a entidade para re-renderizar.
+    /// marca a entidade para re-renderizar — e alimenta o play report
+    /// (a amostragem é o que deteta os seeks por salto > 3 s).
     fn tick_position(&mut self, cx: &mut Context<Self>) {
-        let PlayerState::Playing { position_secs, .. } = &mut self.state else {
+        let PlayerState::Playing {
+            paused,
+            position_secs,
+            ..
+        } = &mut self.state
+        else {
             return;
         };
         if let Some(secs) = self.handle.position_secs()
             && (*position_secs - secs).abs() > f64::EPSILON
         {
             *position_secs = secs;
+            let (paused, secs) = (*paused, secs);
+            self.report_state(
+                if paused {
+                    Playback::Paused
+                } else {
+                    Playback::Playing
+                },
+                (secs * 1000.0) as u32,
+            );
             cx.notify();
         }
     }
 
     /// A sessão mudou: sincroniza a API do slot, desata o play pendente
     /// no `SignedIn` e, fora dele, para a reprodução — a faixa em curso
-    /// não sobrevive ao logout (decisão no ledger da fase).
+    /// não sobrevive ao logout (decisão no ledger da fase). O play report
+    /// segue a conta: os eventos só saem com o token da conta deles.
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         *self.api.lock().expect("slot da api") = self.session.read(cx).api();
         let signed_in = matches!(
             self.session.read(cx).state(),
             crate::session::AuthState::SignedIn { .. }
         );
+        if let Some(reporter) = &self.reporter {
+            if signed_in {
+                reporter.set_account(self.api());
+            } else {
+                // Logout encerra a listen em curso e troca de conta.
+                reporter.finish_listen();
+                reporter.set_account(None);
+            }
+        }
         if signed_in && let Some(ids) = self.pending.take() {
             self.play_ids(&ids, cx);
         }
@@ -501,6 +635,19 @@ impl Player {
     /// Salta para a posição `secs` da faixa em curso.
     pub fn seek(&mut self, secs: f64, cx: &mut Context<Self>) {
         self.handle.send(Command::Seek(secs));
+        // O seek vira stop+start no play report (a sequência de seeks muda).
+        self.report_seek += 1;
+        let playback = match &self.state {
+            PlayerState::Playing { paused, .. } => {
+                if *paused {
+                    Playback::Paused
+                } else {
+                    Playback::Playing
+                }
+            }
+            _ => Playback::Stopped,
+        };
+        self.report_state(playback, (secs * 1000.0) as u32);
         cx.notify();
     }
 

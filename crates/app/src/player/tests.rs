@@ -746,3 +746,91 @@ async fn all_failed_play_stops_the_old_queue(cx: &mut TestAppContext) {
     });
     assert!(stats.stops() >= 1, "o motor recebeu o Stop do play novo");
 }
+
+/// O play report é ligado pela entidade Player: quando a faixa 1 termina
+/// (o play da 2 começa), a listen dela cai na fila em disco
+/// (`play-reports.json`) com o payload v2 (contexto `list:` → TRACK) e no
+/// log local (`listens.jsonl`).
+#[gpui_kit::test]
+async fn play_report_queues_the_finished_listen(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    for id in [1u64, 2] {
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}"),
+            ScriptedResponse::json(200, &track_json(id)),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+            ScriptedResponse::json(
+                200,
+                &bts_playbackinfo(id, &format!("https://cdn-teste/{id}.mp4?token=t1~{id}")),
+            ),
+        );
+    }
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    player.update(cx, |player, _| {
+        player.with_reporter(dir.path().to_path_buf(), true)
+    });
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(1)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // A posição anda um pouco (o trecho ouvido conta na listen).
+    until(cx, Duration::from_secs(3), || {
+        player.read_with(cx, |player, _| match player.state() {
+            PlayerState::Playing { position_secs, .. } => *position_secs > 0.0,
+            _ => false,
+        })
+    })
+    .await;
+    // O play seguinte começa a faixa 2: a listen da 1 termina e é enfileirada.
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(2)], cx));
+    let queue_path = dir.path().join("play-reports.json");
+    until(cx, Duration::from_secs(5), || queue_path.exists()).await;
+
+    let text = std::fs::read_to_string(&queue_path).expect("fila em disco");
+    let file: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let events = file["events"].as_array().expect("events");
+    assert_eq!(events.len(), 1, "uma listen terminada = um evento: {text}");
+    assert_eq!(events[0]["name"], "playback_session");
+    assert_eq!(events[0]["user_id"], 12_345_678, "evento por conta");
+    let body = &events[0]["body"];
+    assert_eq!(body["group"], "play_log");
+    assert_eq!(body["version"], 2);
+    let payload = &body["payload"];
+    assert_eq!(payload["actualProductId"], "1");
+    assert_eq!(payload["sourceType"], "TRACK", "contexto list: → TRACK");
+    assert_eq!(payload["sourceId"], "1");
+    assert_eq!(payload["actualQuality"], "HIGH");
+    assert_eq!(payload["actions"][0]["actionType"], "PLAYBACK_START");
+    assert_eq!(payload["actions"][1]["actionType"], "PLAYBACK_STOP");
+
+    let listens = std::fs::read_to_string(dir.path().join("listens.jsonl")).expect("log local");
+    assert_eq!(
+        listens.lines().count(),
+        1,
+        "a listen também vai ao log local"
+    );
+}

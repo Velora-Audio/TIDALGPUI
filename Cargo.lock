@@ -7459,10 +7459,13 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "audio-out",
+ "base64 0.22.1",
  "desktop-platform",
  "env_logger",
  "gpui-kit",
  "log",
+ "quick-xml 0.38.4",
+ "rand 0.9.5",
  "reqwest",
  "rust-embed",
  "serde",

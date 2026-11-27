@@ -1,5 +1,6 @@
 mod account_cache;
 mod pages;
+mod play_report;
 mod player;
 mod router;
 mod runtime;
