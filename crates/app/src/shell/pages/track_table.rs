@@ -37,7 +37,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 use tidalgpui_model::WindowedList;
 
-use super::home::cover_image;
+use super::cards::cover_image;
 use crate::pages::store::{Loadable, PageData, Pages};
 use crate::player::{Player, PlayerState};
 use crate::router::{Route, Router};
@@ -77,7 +77,7 @@ pub enum TableSource {
     /// no [`Pages`], com scroll fundo.
     CurrentRoute,
     /// Uma lista própria, entregue por [`TrackTable::set_owned`] (seções da
-    /// Home, recomendações da playlist): sem janelas.
+    /// Home, recomendações da playlist, resultados da busca): sem janelas.
     Owned,
 }
 
@@ -94,6 +94,13 @@ pub struct TableConfig {
     /// O menu `…` traz "Go to album" (contexto de playlist/Home — na
     /// página de álbum as linhas já são o álbum).
     pub album_links: bool,
+    /// A linha mostra o coração de curtida cheio (as faixas das curtidas
+    /// da conta: cada linha JÁ é favorita — o coração é o estado local
+    /// de renderizar; favoritar/de-favoritar é F6, sem toggle agora).
+    pub hearts: bool,
+    /// Quantas linhas a tabela mostra no máximo (as 10 primeiras das top
+    /// tracks do artista); `None` = a lista inteira.
+    pub row_cap: Option<u32>,
 }
 
 /// A tabela de faixas compartilhada.
@@ -169,7 +176,8 @@ impl TrackTable {
             PageData::Artist(page) => &page.top_tracks,
             PageData::ArtistTopTracks(page) => &page.tracks,
             PageData::Mix(page) => &page.tracks,
-            PageData::Home(_) | PageData::Shelf(_) => return None,
+            PageData::LikedSongs(page) => &page.tracks,
+            PageData::Home(_) | PageData::Shelf(_) | PageData::Search(_) => return None,
         };
         Some(f(list))
     }
@@ -179,14 +187,17 @@ impl TrackTable {
         self.total(cx)
     }
 
-    /// O total de linhas da tabela.
+    /// O total de linhas da tabela (o teto de linhas, quando há).
     fn total(&self, cx: &App) -> usize {
-        match self.source {
+        let total = match self.source {
             TableSource::CurrentRoute => self
                 .with_list(cx, |list| list.total() as usize)
                 .unwrap_or(0),
             TableSource::Owned => self.owned.as_ref().map_or(0, Vec::len),
-        }
+        };
+        self.config
+            .row_cap
+            .map_or(total, |cap| total.min(cap as usize))
     }
 
     /// A faixa no índice, ou `None` (janela ainda desconhecida).
@@ -381,6 +392,15 @@ impl TrackTable {
             );
         }
         row = row.child(artist_cell);
+        // O coração das curtidas da conta: cada linha já é favorita —
+        // estado de renderizar, sem toggle (favoritar é F6).
+        if self.config.hearts {
+            row = row.child(
+                icon("heart-filled", 14.0)
+                    .text_color(tidal.text_30)
+                    .flex_shrink_0(),
+            );
+        }
         // Duração, à direita.
         row = row.child(
             h_flex().w(px(56.0)).flex_shrink_0().justify_end().child(
@@ -751,6 +771,8 @@ mod tests {
                     layout: TableLayout::Virtual,
                     covers: false,
                     album_links: false,
+                    hearts: false,
+                    row_cap: None,
                 },
                 cx,
             )

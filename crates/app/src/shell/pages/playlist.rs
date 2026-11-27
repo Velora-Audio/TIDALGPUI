@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use tidalgpui_model as model;
 
-use super::home::cover_image;
+use super::cards::cover_image;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::pages::store::{Loadable, PageData, Pages, PlaylistData};
 use crate::player::Player;
@@ -80,6 +80,8 @@ impl PlaylistView {
                     layout: TableLayout::Virtual,
                     covers: true,
                     album_links: true,
+                    hearts: false,
+                    row_cap: None,
                 },
                 cx,
             )
@@ -95,6 +97,8 @@ impl PlaylistView {
                     layout: TableLayout::Compact,
                     covers: true,
                     album_links: true,
+                    hearts: false,
+                    row_cap: None,
                 },
                 cx,
             )

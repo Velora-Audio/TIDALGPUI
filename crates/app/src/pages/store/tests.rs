@@ -694,6 +694,141 @@ async fn home_cache_renders_offline(cx: &mut TestAppContext) {
     drop(dir);
 }
 
+/// `artist_page_sections_render` (T12): a página do artista carrega o
+/// herói (artista, seguidores, bio) e as seções — a discografia pelos
+/// TRÊS filtros que o v1 tem (ruling da revisão do T3: `ALBUMS`,
+/// `EPSANDSINGLES` e `COMPILATIONS` — o v1 NÃO tem `APPEARS_ON`; o
+/// `COMPILATIONS` é a lista "Appears On"), os similares e os vídeos.
+#[gpui_kit::test]
+async fn artist_page_sections_render(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5",
+        ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/toptracks",
+        ScriptedResponse::json(200, &tracks_json(0, 100)),
+    );
+    // A discografia: o servidor repete a última resposta para cada um
+    // dos filtros — o que o teste confere é QUAIS filtros a página
+    // pediu (os três do v1, cada um uma vez) e que os grupos da
+    // discografia chegaram preenchidos.
+    server.on(
+        "GET",
+        "/v1/artists/5/albums",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":10,"title":"Homework","artists":[{"id":5,"name":"Daft Punk"}]},{"id":11,"title":"Discovery","artists":[{"id":5,"name":"Daft Punk"}]}]}"#,
+        ),
+    );
+    // Os seguidores (openapi `artists/{id}`, `numberOfFollowers`).
+    server.on(
+        "GET",
+        "/openapi/artists/5",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":{"id":"5","type":"artists","attributes":{"name":"Daft Punk","numberOfFollowers":1951000}}}"#,
+        ),
+    );
+    // A bio: a marcação do TIDAL vira texto corrido.
+    server.on(
+        "GET",
+        "/v1/artists/5/bio",
+        ScriptedResponse::json(
+            200,
+            r#"{"source":"TiVo","text":"Daft Punk is a French duo by [wimpLink artistId=\"8847\"]Thomas Bangalter[/wimpLink]."}"#,
+        ),
+    );
+    // Os similares (JSON:API: `data` na ordem, `included` resolve).
+    server.on(
+        "GET",
+        "/openapi/artists/5/relationships/similarArtists",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[{"id":"77","type":"artists"}],"included":[{"id":"77","type":"artists","attributes":{"name":"Air"}}],"links":{"meta":{"total":1}}}"#,
+        ),
+    );
+    // Os vídeos (sem botão de tocar — vídeo é F8).
+    server.on(
+        "GET",
+        "/v1/artists/5/videos",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":1,"items":[{"id":9000001,"title":"Around the World (Video)","duration":245,"imageId":"dddd0001-0000-4000-8000-000000000001","artists":[{"id":5,"name":"Daft Punk"}]}]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+
+    let artist = Route::Artist(model::ArtistId(5));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&artist, cx));
+    wait_ready(cx, &pages, &artist).await;
+
+    pages.read_with(cx, |pages, _| match pages.page(&artist) {
+        Some(Loadable::Ready {
+            data: PageData::Artist(data),
+            ..
+        }) => {
+            // O herói: artista, seguidores e bio (a marcação virou texto).
+            assert_eq!(data.artist.name, "Daft Punk");
+            assert_eq!(data.followers, Some(1_951_000), "os seguidores do herói");
+            let bio = data.bio.as_deref().expect("a bio chegou");
+            assert!(bio.contains("Thomas Bangalter"), "o rótulo do link veio: {bio}");
+            assert!(!bio.contains("wimpLink"), "sem marcação crua: {bio}");
+            assert!(data.top_tracks.item_at(0).is_some());
+            // A discografia: os três grupos preenchidos.
+            assert_eq!(data.discography.albums.len(), 2, "os álbuns");
+            assert_eq!(data.discography.ep_singles.len(), 2, "os EPs e singles");
+            assert_eq!(data.discography.compilations.len(), 2, "as compilações");
+            assert_eq!(data.discography.albums[0].title, "Homework");
+            // Os similares e os vídeos.
+            assert_eq!(data.similar.len(), 1);
+            assert_eq!(data.similar[0].name, "Air");
+            assert_eq!(data.videos.len(), 1);
+            assert_eq!(data.videos[0].title, "Around the World (Video)");
+        }
+        other => panic!("a página do artista não ficou pronta: {other:?}"),
+    });
+
+    // Os TRÊS filtros do v1, cada um pedido uma vez — e nenhum
+    // `APPEARS_ON` (não existe no v1; o `COMPILATIONS` é o "Appears On").
+    assert_eq!(
+        gets_with(&server, "/v1/artists/5/albums", "filter=ALBUMS").len(),
+        1,
+        "o filtro de álbuns"
+    );
+    assert_eq!(
+        gets_with(&server, "/v1/artists/5/albums", "filter=EPSANDSINGLES").len(),
+        1,
+        "o filtro de EPs e singles"
+    );
+    assert_eq!(
+        gets_with(&server, "/v1/artists/5/albums", "filter=COMPILATIONS").len(),
+        1,
+        "o filtro de compilações (o Appears On do v1)"
+    );
+    assert_eq!(
+        gets_to(&server, "/v1/artists/5/albums").len(),
+        3,
+        "só os três filtros, sem quarto pedido"
+    );
+    assert!(
+        !gets_to(&server, "/v1/artists/5/albums")
+            .iter()
+            .any(|path| path.contains("APPEARS_ON")),
+        "o v1 não tem filtro APPEARS_ON"
+    );
+}
+
 /// Uma página pronta tocada com o carimbo de uso dado (o relógio do LRU).
 fn visit(
     pages: &mut HashMap<Route, Loadable<PageData>>,

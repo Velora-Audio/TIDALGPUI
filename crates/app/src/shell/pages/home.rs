@@ -3,10 +3,12 @@
 //! trazem sinal editorial; uploads é F8 e não entra), os atalhos do
 //! `SHORTCUT_LIST` (senão as 6 primeiras playlists do snapshot da
 //! biblioteca) e cada shelf como uma fileira de cards com "View all".
-//! Ao fim do feed, as seções finais (T11, adiadas do T10): **Recently
-//! played** e **Top tracks** (T6), na tabela compartilhada em forma
-//! compacta. "Top artists" fica para o T12 (é uma grade de cards de
-//! artista — o mesmo código da grade da coleção).
+//! Ao fim do feed, as seções finais: **Recently played** e **Top
+//! tracks** (T6, adiadas do T10) na tabela compartilhada em forma
+//! compacta, e **Top artists** (T12) como grade de cards — o mesmo
+//! código da grade da coleção (os cards vivem no módulo compartilhado
+//! [`super::cards`], reusados pela discografia do artista, pela busca e
+//! pela página da shelf).
 //!
 //! Offline-first (T8): o snapshot da conta pinta a página na hora e a
 //! resposta viva entra por cima, atrás da geração. Estados: `Loading` →
@@ -22,37 +24,33 @@
 use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::popover::Popover;
-use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task,
-    Window, div, img, px,
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use tidalgpui_model as model;
 
 use crate::account_cache::AccountCache;
 use crate::pages::store::{HomeData, Loadable, PageData, Pages};
 use crate::player::Player;
-use crate::router::{self, Route, Router};
+use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
+use super::cards::{self, CardView};
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 
 /// Teto da coluna do feed (recon §2: 1500px, centrado na página).
 const FEED_CAP: f32 = 1500.0;
 /// Quantas entradas do "Recently played" a seção final mostra (T6).
 const RECENTS_LIMIT: u32 = 20;
-/// Largura do card de uma shelf (TidalFast `CARD_WIDTH`).
-const CARD_WIDTH: f32 = 204.0;
-/// Gap entre os cards de uma fileira.
-const CARD_GAP: f32 = 16.0;
+/// Quantos artistas o "Top artists" pede (uma página de `favorites`).
+const TOP_ARTISTS_LIMIT: u32 = 50;
 /// Altura do tile de atalho (TidalFast `TILE_HEIGHT`).
 const TILE_HEIGHT: f32 = 60.0;
 /// Capa do tile de atalho (TidalFast `TILE_ART`).
@@ -109,6 +107,9 @@ pub struct HomeView {
     top_table: Entity<TrackTable>,
     recent_count: usize,
     top_count: usize,
+    /// Os artistas do "Top artists" (T12): os que a conta segue (o v1
+    /// não tem endpoint de mais ouvidos) — grade de cards da Coleção.
+    top_artists: Vec<model::Artist>,
     /// A geração das seções finais em voo.
     sections_era: u64,
     /// Se as seções finais já foram pedidas nesta sessão.
@@ -147,6 +148,8 @@ impl HomeView {
                     layout: TableLayout::Compact,
                     covers: true,
                     album_links: true,
+                    hearts: false,
+                    row_cap: None,
                 },
                 cx,
             )
@@ -162,6 +165,8 @@ impl HomeView {
                     layout: TableLayout::Compact,
                     covers: true,
                     album_links: true,
+                    hearts: false,
+                    row_cap: None,
                 },
                 cx,
             )
@@ -180,6 +185,7 @@ impl HomeView {
             top_table,
             recent_count: 0,
             top_count: 0,
+            top_artists: Vec::new(),
             sections_era: 0,
             sections_started: false,
             _tasks: Vec::new(),
@@ -228,10 +234,19 @@ impl HomeView {
                 })
                 .unwrap_or_default();
             let top = api.user_top_tracks().await.unwrap_or_default();
-            (recents, top)
+            // "Top artists": o TIDAL v1 não tem endpoint de artistas mais
+            // ouvidos (o TidalFast cría o dele vazio) — a seção mostra os
+            // artistas que a conta segue (`favorites/artists`), os
+            // artistas da conta, na grade compartilhada da Coleção.
+            let artists = api
+                .favorite_artists(0, TOP_ARTISTS_LIMIT)
+                .await
+                .map(|page| page.items)
+                .unwrap_or_default();
+            (recents, top, artists)
         });
         let task = cx.spawn(async move |this, cx| {
-            let Ok((recents, top)) = load.await else {
+            let Ok((recents, top, artists)) = load.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -246,6 +261,7 @@ impl HomeView {
                     .update(cx, |table, cx| table.set_owned(top, cx));
                 this.recent_count = recent_count;
                 this.top_count = top_count;
+                this.top_artists = artists;
                 cx.notify();
             });
         });
@@ -289,9 +305,9 @@ impl HomeView {
                 column = column.child(row);
             }
         }
-        // As seções finais (T11, adiadas do T10): Recently played e Top
-        // tracks (T6) na tabela compartilhada, forma compacta. "Top artists"
-        // fica para o T12 (grade de cards de artista, como na coleção).
+        // As seções finais: Recently played e Top tracks (T6) na tabela
+        // compartilhada, forma compacta; e Top artists (T12) como grade
+        // de cards de artista — a mesma da Coleção.
         let recent_table = self.recent_table.clone();
         let top_table = self.top_table.clone();
         let recent_count = self.recent_count;
@@ -311,6 +327,27 @@ impl HomeView {
                 &top_table,
                 tidal,
             ));
+        }
+        if !self.top_artists.is_empty() {
+            let cards: Vec<CardView> = self.top_artists.iter().map(cards::artist_card).collect();
+            column = column.child(
+                v_flex()
+                    .id("home-top-artists-section")
+                    .test_support()
+                    .w_full()
+                    .gap(px(space::SCALE[3]))
+                    .child(
+                        with_text_style(div().child("Top artists"), typography::HEADING_20)
+                            .text_color(tidal.text_10),
+                    )
+                    .child(cards::card_grid(
+                        "home-top-artists",
+                        &cards,
+                        &self.router,
+                        &self.player,
+                        tidal,
+                    )),
+            );
         }
         if shelves
             .iter()
@@ -389,7 +426,7 @@ impl HomeView {
             Some(shelf) => shelf
                 .items
                 .iter()
-                .filter_map(|card| describe(&card.item))
+                .filter_map(|card| cards::describe(&card.item))
                 .collect(),
             None => self.library_tiles(cx),
         };
@@ -427,7 +464,7 @@ impl HomeView {
             .bg(tidal.surface_10)
             .cursor_pointer()
             .hover(|style| style.bg(tidal.fill_30))
-            .child(cover_image(&tile.cover, TILE_ART, tile.round, tidal))
+            .child(cards::cover_image(&tile.cover, TILE_ART, tile.round, tidal))
             .child(
                 v_flex()
                     .min_w_0()
@@ -475,7 +512,7 @@ impl HomeView {
                     .square_image
                     .as_ref()
                     .or(playlist.image.as_ref())
-                    .map(cover_url),
+                    .map(cards::cover_url),
                 round: false,
                 title: playlist.title,
                 subtitle: playlist.creator_name.unwrap_or_else(|| "Playlist".into()),
@@ -485,176 +522,24 @@ impl HomeView {
             .collect()
     }
 
-    /// Uma shelf como fileira de cards: cabeçalho (título + "View all")
-    /// e a linha rolável. Shelf vazia com `more` (preguiçosa) vira
-    /// esqueleto; vazia sem `more` não aparece.
+    /// Uma shelf como fileira de cards: o módulo compartilhado
+    /// ([`super::cards`]) desenha — cabeçalho (título + "View all"), a
+    /// linha rolável e o esqueleto das preguiçosas; o prefixo `home`
+    /// mantém os ids dos testes da Home.
     fn shelf_row(
         &mut self,
         index: usize,
         shelf: &model::Shelf,
         tidal: &Palette,
     ) -> Option<AnyElement> {
-        let slug = slugify(shelf.title.as_deref().unwrap_or("untitled"));
-        if shelf.items.is_empty() {
-            return shelf
-                .more
-                .is_some()
-                .then(|| skeleton_shelf_row(&format!("lazy-{index}-{slug}"), tidal));
-        }
-        let mut header = h_flex()
-            .id(format!("home-shelf-{index}-{slug}"))
-            .test_support()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .child(
-                with_text_style(
-                    div().child(shelf.title.clone().unwrap_or_default()),
-                    typography::HEADING_20,
-                )
-                .text_color(tidal.text_10),
-            );
-        if let Some(more) = &shelf.more {
-            let router = self.router.clone();
-            let title = shelf.title.clone().unwrap_or_default();
-            let path = more.clone();
-            header = header.child(
-                Button::new(format!("view-all-{index}-{slug}"))
-                    .ghost()
-                    .label("View all")
-                    .on_click(move |_, _, cx| {
-                        router.update(cx, |router, cx| {
-                            router.open(
-                                Route::Shelf {
-                                    title: title.clone(),
-                                    path: path.clone(),
-                                },
-                                cx,
-                            )
-                        })
-                    }),
-            );
-        }
-        let cards: Vec<AnyElement> = shelf
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(card_index, card)| self.card(&slug, card_index, card, tidal))
-            .collect();
-        let row = h_flex()
-            .id(format!("home-shelf-cards-{index}-{slug}"))
-            .w_full()
-            .gap(px(CARD_GAP))
-            .overflow_x_scrollbar()
-            .children(cards);
-        Some(
-            v_flex()
-                .w_full()
-                .gap(px(space::SCALE[3]))
-                .child(header)
-                .child(row)
-                .into_any_element(),
+        cards::shelf_section(
+            "home",
+            index,
+            shelf,
+            &self.router,
+            &self.player,
+            tidal,
         )
-    }
-
-    /// Um card da fileira: capa, título, subtítulo e o menu `…` (Play
-    /// para faixa, Go to para o que tem rota). O clique abre a rota.
-    fn card(
-        &mut self,
-        slug: &str,
-        index: usize,
-        card: &model::ShelfCard,
-        tidal: &Palette,
-    ) -> Option<AnyElement> {
-        let info = describe(&card.item)?;
-        let id = format!("card-{slug}-{index}");
-        let menu = self.card_menu(&id, &info, tidal);
-        let mut el = v_flex()
-            .id(id)
-            .test_support()
-            .w(px(CARD_WIDTH))
-            .flex_shrink_0()
-            .gap(px(space::SCALE[1]))
-            .child(cover_image(&info.cover, CARD_WIDTH, info.round, tidal))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        with_text_style(div().child(info.title.clone()), CARD_TITLE)
-                            .text_color(tidal.text_10)
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    )
-                    .child(menu),
-            )
-            .child(
-                with_text_style(div().child(info.subtitle.clone()), CARD_SUBTITLE)
-                    .text_color(tidal.text_30)
-                    .overflow_hidden()
-                    .text_ellipsis(),
-            );
-        if let Some(route) = &info.route {
-            let router = self.router.clone();
-            let route = route.clone();
-            el = el
-                .cursor_pointer()
-                .on_click(move |_, _, cx| router.update(cx, |r, cx| r.open(route.clone(), cx)));
-        }
-        Some(el.into_any_element())
-    }
-
-    /// O menu `…` do card: Play (faixa) e/ou Go to (rota).
-    fn card_menu(&mut self, id: &str, info: &CardView, tidal: &Palette) -> AnyElement {
-        let mut menu = Popover::new(format!("{id}-menu")).trigger(
-            Button::new(format!("{id}-menu-button"))
-                .ghost()
-                .icon(
-                    Icon::new(IconName::Ellipsis)
-                        .with_size(px(16.0))
-                        .text_color(tidal.text_30),
-                )
-                .h(px(28.0))
-                .w(px(28.0))
-                .p_0()
-                .rounded_full(),
-        );
-        let player = self.player.clone();
-        let router = self.router.clone();
-        let play = info.play;
-        let go_to = info.route.clone();
-        let play_id = id.to_string();
-        menu = menu.content(move |_, _, _| {
-            let mut column = v_flex().w(px(160.0));
-            if let Some(track_id) = play {
-                let player = player.clone();
-                column = column.child(
-                    Button::new(format!("{play_id}-play"))
-                        .ghost()
-                        .label("Play")
-                        .w_full()
-                        .on_click(move |_, _, cx| {
-                            player.update(cx, |player, cx| player.play_ids(&[track_id], cx))
-                        }),
-                );
-            }
-            if let Some(route) = &go_to {
-                let router = router.clone();
-                let route = route.clone();
-                column = column.child(
-                    Button::new(format!("{play_id}-go-to"))
-                        .ghost()
-                        .label("Go to")
-                        .w_full()
-                        .on_click(move |_, _, cx| {
-                            router.update(cx, |router, cx| router.open(route.clone(), cx))
-                        }),
-                );
-            }
-            column
-        });
-        menu.into_any_element()
     }
 }
 
@@ -707,131 +592,6 @@ impl Render for HomeView {
     }
 }
 
-/// O que um card mostra e para onde leva.
-struct CardView {
-    cover: Option<String>,
-    round: bool,
-    title: String,
-    subtitle: String,
-    route: Option<Route>,
-    play: Option<model::TrackId>,
-}
-
-/// Nomes dos artistas, separados por vírgula.
-fn artists_names(artists: &[model::ArtistRef]) -> String {
-    artists
-        .iter()
-        .map(|artist| artist.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// A URL da capa nos tamanhos válidos do TIDAL (recon §6): 320 serve
-/// álbum, faixa (capa do álbum), vídeo, artista e playlist quadrada.
-fn cover_url(image: &model::Image) -> String {
-    image.url(320, 320)
-}
-
-/// O card de um item da shelf, ou `None` (desconhecido: some).
-fn describe(item: &model::ShelfItem) -> Option<CardView> {
-    match item {
-        model::ShelfItem::Track(track) => Some(CardView {
-            cover: track
-                .album
-                .as_ref()
-                .and_then(|album| album.cover.as_ref())
-                .map(cover_url),
-            round: false,
-            title: track.title.clone(),
-            subtitle: artists_names(&track.artists),
-            route: track.album.as_ref().map(|album| Route::Album(album.id)),
-            play: Some(track.id),
-        }),
-        model::ShelfItem::Album(album) => Some(CardView {
-            cover: album.cover.as_ref().map(cover_url),
-            round: false,
-            title: album.title.clone(),
-            subtitle: artists_names(&album.artists),
-            route: Some(Route::Album(album.id)),
-            play: None,
-        }),
-        model::ShelfItem::Artist(artist) => Some(CardView {
-            cover: artist.picture.as_ref().map(cover_url),
-            round: true,
-            title: artist.name.clone(),
-            subtitle: "Artist".into(),
-            route: Some(Route::Artist(artist.id)),
-            play: None,
-        }),
-        model::ShelfItem::Playlist(playlist) => Some(CardView {
-            cover: playlist
-                .square_image
-                .as_ref()
-                .or(playlist.image.as_ref())
-                .map(cover_url),
-            round: false,
-            title: playlist.title.clone(),
-            subtitle: playlist
-                .creator_name
-                .clone()
-                .unwrap_or_else(|| "Playlist".into()),
-            route: Some(Route::Playlist(playlist.id.clone())),
-            play: None,
-        }),
-        model::ShelfItem::Mix(mix) => Some(CardView {
-            // A imagem do mix é URL pronta (não uuid).
-            cover: mix.image_url.clone(),
-            round: false,
-            title: mix.title.clone(),
-            subtitle: mix.subtitle.clone().unwrap_or_default(),
-            route: Some(Route::Mix(mix.id.clone())),
-            play: None,
-        }),
-        model::ShelfItem::Video(video) => Some(CardView {
-            cover: video.cover.as_ref().map(cover_url),
-            round: false,
-            title: video.title.clone(),
-            subtitle: artists_names(&video.artists),
-            // Tocar vídeo é F8: sem rota, sem play.
-            route: None,
-            play: None,
-        }),
-        model::ShelfItem::Promo { title, image, path } => Some(CardView {
-            // Promo só serve 550x400 (único tamanho válido).
-            cover: image.as_ref().map(|image| image.url(550, 400)),
-            round: false,
-            title: title.clone().unwrap_or_default(),
-            subtitle: String::new(),
-            route: path.as_deref().and_then(promo_route),
-            play: None,
-        }),
-        model::ShelfItem::Shortcut { title, image, path } => Some(CardView {
-            cover: image.as_ref().map(cover_url),
-            round: path.starts_with("tidal:artist:"),
-            title: title.clone(),
-            subtitle: String::new(),
-            route: router::parse_tidal_uri(path),
-            play: None,
-        }),
-        model::ShelfItem::Unknown => None,
-    }
-}
-
-/// Para onde uma promoção leva: uri do app → rota; caminho de página →
-/// a página da shelf; URL web fica de fora (sem navegador no app).
-fn promo_route(path: &str) -> Option<Route> {
-    if path.starts_with("tidal:") {
-        router::parse_tidal_uri(path)
-    } else if path.starts_with("pages/") || path.starts_with("v2/") {
-        Some(Route::Shelf {
-            title: String::new(),
-            path: path.to_string(),
-        })
-    } else {
-        None
-    }
-}
-
 /// O sinal editorial das shelves: um card de promoção (MAGAZINE /
 /// FEATURED_PROMOTIONS). Sem ele a Home é um feed só e não há barra de
 /// abas.
@@ -845,37 +605,6 @@ fn is_editorial(shelf: &model::Shelf) -> bool {
         .items
         .iter()
         .any(|card| matches!(card.item, model::ShelfItem::Promo { .. }))
-}
-
-/// O elemento da capa: `img()` com a URL, ou o placeholder. `pub(crate)`
-/// porque a tabela de faixas (T11) reuse a capa das linhas.
-pub(crate) fn cover_image(
-    cover: &Option<String>,
-    size: f32,
-    round: bool,
-    tidal: &Palette,
-) -> AnyElement {
-    let corner = if round {
-        px(radius::FULL)
-    } else {
-        px(radius::EXTRA_SMALL)
-    };
-    match cover {
-        Some(url) => img(url.clone())
-            .w(px(size))
-            .h(px(size))
-            .flex_shrink_0()
-            .rounded(corner)
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => div()
-            .w(px(size))
-            .h(px(size))
-            .flex_shrink_0()
-            .rounded(corner)
-            .bg(tidal.image_placeholder)
-            .into_any_element(),
-    }
 }
 
 /// Um botão de aba da Home.
@@ -915,37 +644,9 @@ fn skeleton_shelves(tidal: &Palette) -> AnyElement {
         .id("home-skeletons")
         .w_full()
         .gap(px(space::SCALE[8]))
-        .children((0..SKELETON_SHELVES).map(|index| skeleton_shelf_row(&index.to_string(), tidal)))
-        .into_any_element()
-}
-
-/// Uma fileira esqueleto (título + cards) com o id dado.
-fn skeleton_shelf_row(id: &str, tidal: &Palette) -> AnyElement {
-    v_flex()
-        .id(format!("home-skeleton-{id}"))
-        .test_support()
-        .w_full()
-        .gap(px(space::SCALE[3]))
-        .child(
-            div()
-                .w(px(220.0))
-                .h(px(20.0))
-                .rounded_full()
-                .bg(tidal.surface_10),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(CARD_GAP))
-                .children((0..5).map(|_| {
-                    div()
-                        .w(px(CARD_WIDTH))
-                        .h(px(CARD_WIDTH))
-                        .flex_shrink_0()
-                        .rounded(px(radius::EXTRA_SMALL))
-                        .bg(tidal.surface_10)
-                })),
-        )
+        .children((0..SKELETON_SHELVES).map(|index| {
+            cards::skeleton_row("home", &index.to_string(), tidal)
+        }))
         .into_any_element()
 }
 
@@ -971,24 +672,6 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
             .text_color(tidal.text_30),
         )
         .into_any_element()
-}
-
-/// O id de uma shelf no teste: índice + slug do título.
-fn slugify(title: &str) -> String {
-    let mut slug = String::new();
-    for c in title.chars() {
-        if c.is_alphanumeric() {
-            slug.push(c.to_ascii_lowercase());
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    let slug = slug.trim_matches('-').to_string();
-    if slug.is_empty() {
-        "untitled".into()
-    } else {
-        slug
-    }
 }
 
 #[cfg(test)]

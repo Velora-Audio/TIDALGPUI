@@ -18,6 +18,7 @@ mod top_bar;
 
 pub use login::LoginView;
 pub use pages::album::AlbumView;
+pub use pages::artist::ArtistView;
 pub use pages::home::HomeView;
 pub use pages::playlist::PlaylistView;
 pub use player_bar::PlayerBar;
@@ -96,6 +97,9 @@ pub struct Shell {
     album: Entity<AlbumView>,
     /// A página de playlist (T11), despachada em `Route::Playlist`.
     playlist: Entity<PlaylistView>,
+    /// A página de artista (T12), despachada em `Route::Artist` e
+    /// `Route::ArtistTopTracks`.
+    artist: Entity<ArtistView>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -170,6 +174,9 @@ impl Shell {
                 cx,
             )
         });
+        let artist = cx.new(|cx| {
+            ArtistView::new(router.clone(), pages.clone(), player.clone(), cx)
+        });
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
         let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
@@ -187,6 +194,7 @@ impl Shell {
             home,
             album,
             playlist,
+            artist,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _router_subscription: router_subscription,
@@ -222,9 +230,9 @@ impl Shell {
     }
 
     /// A cada navegação, garante a página da rota corrente carregada no
-    /// armazenamento (T8) — o seam que as telas observam: a Home (T10), o
-    /// álbum e a playlist (T11) são despachados aqui; as demais chegam em
-    /// T12.
+    /// armazenamento (T8) — o seam que as telas observam: a Home (T10),
+    /// o álbum, a playlist (T11) e o artista (T12) são despachados
+    /// aqui; as demais rotas chegam no resto do T12.
     fn route_changed(&mut self, cx: &mut Context<Self>) {
         let current = self.router.read(cx).current().clone();
         self.pages
@@ -248,6 +256,30 @@ impl Shell {
             log::warn!("não foi possível gravar o estado da sidebar: {error}");
         }
     }
+
+    /// A página da rota corrente: o despacho da coluna principal — cada
+    /// rota resolve na sua tela (nenhuma fica em branco).
+    fn content_area(&self, route: &Route) -> AnyElement {
+        let page: AnyElement = match route {
+            Route::Home => self.home.clone().into_any_element(),
+            Route::Album(_) => self.album.clone().into_any_element(),
+            Route::Playlist(_) => self.playlist.clone().into_any_element(),
+            Route::Artist(_) | Route::ArtistTopTracks(_) => {
+                self.artist.clone().into_any_element()
+            }
+            // T12: mix, shelf, coleção e busca.
+            _ => v_flex().id("page-placeholder").w_full().into_any_element(),
+        };
+        v_flex()
+            .id("content")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .px(px(layout::PAGE_SIDE_INSET))
+            .pb(px(layout::CONTENT_BOTTOM_PADDING))
+            .child(page)
+            .into_any_element()
+    }
 }
 
 impl Render for Shell {
@@ -259,7 +291,7 @@ impl Render for Shell {
         let signed_in = matches!(self.session.read(cx).state(), AuthState::SignedIn { .. });
         let content: AnyElement = if signed_in {
             let route = self.router.read(cx).current().clone();
-            content_area(&route, &self.home, &self.album, &self.playlist).into_any_element()
+            self.content_area(&route).into_any_element()
         } else {
             login_area(&self.login).into_any_element()
         };
@@ -312,32 +344,4 @@ fn login_area(login: &Entity<LoginView>) -> impl IntoElement {
         .items_center()
         .justify_center()
         .child(login.clone())
-}
-
-/// Área de conteúdo rolável da coluna principal: inset lateral de
-/// `PAGE_SIDE_INSET` e padding inferior de `CONTENT_BOTTOM_PADDING` (para o
-/// conteúdo rolar acima do player bar). Despacha a rota corrente para a
-/// sua página — a Home (T10), o álbum e a playlist (T11); as demais rotas
-/// chegam em T12.
-fn content_area(
-    route: &Route,
-    home: &Entity<HomeView>,
-    album: &Entity<AlbumView>,
-    playlist: &Entity<PlaylistView>,
-) -> impl IntoElement {
-    let page: AnyElement = match route {
-        Route::Home => home.clone().into_any_element(),
-        Route::Album(_) => album.clone().into_any_element(),
-        Route::Playlist(_) => playlist.clone().into_any_element(),
-        // T12: artista, mix, shelf, coleção e busca.
-        _ => v_flex().id("page-placeholder").w_full().into_any_element(),
-    };
-    v_flex()
-        .id("content")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scrollbar()
-        .px(px(layout::PAGE_SIDE_INSET))
-        .pb(px(layout::CONTENT_BOTTOM_PADDING))
-        .child(page)
 }
