@@ -116,6 +116,8 @@ mod tests {
             sample_rate: 44_100,
             channels: 2,
             format: PcmFormat::S16Le,
+            bits: 16,
+            valid_bits: 16,
         }
     }
 

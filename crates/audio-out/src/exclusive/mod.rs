@@ -16,10 +16,11 @@
 //!
 //! Nenhum teste aqui toca em hardware ou no barramento: é lógica pura.
 
+use crate::output::StreamParams;
+
+/// A saída exclusiva (`hw:` com reserva), adaptada ao contrato [`crate::Output`].
+pub(crate) mod alsa_hw;
 /// A reserva de dispositivo do desktop (`org.freedesktop.ReserveDevice1`).
-/// (Fiada pela saída exclusiva no commit seguinte; até lá, usada só pelos
-/// testes — o `allow` sai quando o fio chega.)
-#[allow(dead_code)]
 pub(crate) mod reserve;
 /// A fila entre o motor e a thread de render do TidalFast, portada verbatim
 /// como primitiva (com seus testes). O fio síncrono desta fase escreve
@@ -41,6 +42,18 @@ pub struct Want {
     pub bits: Option<u32>,
     /// Canais intercalados.
     pub channels: u16,
+}
+
+impl From<&StreamParams> for Want {
+    /// A profundidade válida do fluxo vira os bits pedidos; sem bits
+    /// válidos (desconhecido), pede-se como lossy (float primeiro).
+    fn from(params: &StreamParams) -> Self {
+        Self {
+            sample_rate: params.sample_rate,
+            bits: (params.valid_bits > 0).then_some(u32::from(params.valid_bits)),
+            channels: params.channels,
+        }
+    }
 }
 
 /// Um formato que o dispositivo toma exclusivamente.
@@ -223,13 +236,7 @@ mod tests {
         // A amostra de 24 bits sobe um byte no container de 32 (zero-pad-up).
         assert_eq!(
             words,
-            [
-                -8_388_608 << 8,
-                -4_194_304 << 8,
-                0,
-                1 << 8,
-                8_388_607 << 8
-            ]
+            [-8_388_608 << 8, -4_194_304 << 8, 0, 1 << 8, 8_388_607 << 8]
         );
         assert!(
             out.as_chunks::<4>().0.iter().all(|word| word[0] == 0),
@@ -253,7 +260,11 @@ mod tests {
                 .collect();
             let pad = u32::from(container - valid);
             let top = ((1i64 << (valid - 1)) - 1) << pad;
-            assert_eq!(words, [top, top, -top - (1 << pad), -top - (1 << pad)], "{format:?}");
+            assert_eq!(
+                words,
+                [top, top, -top - (1 << pad), -top - (1 << pad)],
+                "{format:?}"
+            );
         }
 
         // Fundo de escala e silêncio codificam exatos em 16 bits.

@@ -34,12 +34,44 @@ pub struct StreamParams {
     pub channels: u16,
     /// Codificação das amostras.
     pub format: PcmFormat,
+    /// Largura do container das amostras (16 ou 32), coerente com `format`
+    /// (`S16Le` → 16, `S32Le` → 32).
+    pub bits: u8,
+    /// Bits válidos por amostra: 16 para `S16Le`; 16..=32 para `S32Le`
+    /// (24 para o hi-res do TIDAL, com os bits válidos no topo, como o
+    /// decodificador entrega). A saída exclusiva lê daqui a profundidade
+    /// da música.
+    pub valid_bits: u8,
 }
 
 impl StreamParams {
+    /// Parâmetros com a profundidade padrão do container (`S16Le` → 16/16,
+    /// `S32Le` → 32/32). Quem conhece a profundidade real (o decodificador)
+    /// preenche `bits`/`valid_bits` à mão.
+    pub fn new(sample_rate: u32, channels: u16, format: PcmFormat) -> Self {
+        let (bits, valid_bits) = match format {
+            PcmFormat::S16Le => (16, 16),
+            PcmFormat::S32Le => (32, 32),
+        };
+        Self {
+            sample_rate,
+            channels,
+            format,
+            bits,
+            valid_bits,
+        }
+    }
+
     /// Bytes de um frame: todos os canais de uma amostra, intercalados.
     pub fn frame_size(&self) -> usize {
         self.channels as usize * self.format.bytes_per_sample()
+    }
+}
+
+impl Default for StreamParams {
+    /// S16 estéreo a 44,1 kHz — o chão comum da F2.
+    fn default() -> Self {
+        Self::new(44_100, 2, PcmFormat::S16Le)
     }
 }
 
@@ -96,6 +128,21 @@ pub trait OutputFactory: Send + Sync {
     fn name(&self) -> &'static str;
 }
 
+/// Motivo tipado de um fallback para a saída compartilhada: o exclusivo
+/// recusou, e a saída compartilhada assume com este motivo (o seletor de
+/// dispositivo da Task 6 o mostra no status em vez de ficar mudo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackReason {
+    /// Outro app ou o servidor de som segura o dispositivo.
+    InUse,
+    /// Sem permissão (grupo `audio`, sandbox).
+    NotAllowed,
+    /// O dispositivo sumiu.
+    NoDevice,
+    /// O dispositivo não toma o formato da faixa.
+    Unsupported,
+}
+
 /// Erro da saída de áudio. Nunca carrega bytes de PCM — só uma mensagem curta
 /// de diagnóstico (nem dados de áudio, nem segredos).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -106,6 +153,24 @@ pub enum OutputError {
     /// Falha de operação no dispositivo aberto.
     #[error("erro no dispositivo de áudio: {0}")]
     Failed(String),
+    /// O dispositivo está em uso por outro programa ou pelo servidor de som.
+    #[error("dispositivo de áudio em uso: {0}")]
+    InUse(String),
+    /// Sem permissão para abrir o dispositivo diretamente.
+    #[error("sem permissão para o dispositivo de áudio: {0}")]
+    NotAllowed(String),
+    /// O dispositivo sumiu.
+    #[error("dispositivo de áudio ausente: {0}")]
+    NoDevice(String),
+    /// O dispositivo não toma o formato da faixa.
+    #[error("formato sem suporte no dispositivo de áudio: {0}")]
+    Unsupported(String),
+    /// A saída exclusiva recusou; a compartilhada assume com este motivo.
+    #[error("saída exclusiva recusada ({reason:?}): {message}")]
+    Fallback {
+        reason: FallbackReason,
+        message: String,
+    },
 }
 
 #[cfg(test)]
@@ -118,6 +183,8 @@ mod tests {
             sample_rate: 44_100,
             channels: 2,
             format: PcmFormat::S16Le,
+            bits: 16,
+            valid_bits: 16,
         };
         let buffer = PcmBuffer {
             params,

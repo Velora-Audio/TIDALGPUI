@@ -31,8 +31,6 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Debug)]
 pub(super) enum Outcome {
     /// O TidalGPUI segura a placa; o servidor de som a largou.
-    /// (Lida pela saída exclusiva, que segura a reserva no fluxo.)
-    #[allow(dead_code)]
     Held(Reservation),
     /// Outro programa segura a placa e não largou.
     Refused(String),
@@ -42,8 +40,11 @@ pub(super) enum Outcome {
 }
 
 /// A reserva da placa, segurada até o drop.
+///
+/// `pub(crate)` (em vez do `pub(super)` do TidalFast): o backend real da
+/// saída exclusiva a carrega no seu tipo associado.
 #[derive(Debug)]
-pub(super) struct Reservation {
+pub(crate) struct Reservation {
     release: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -310,10 +311,8 @@ mod tests {
     /// com o nosso nome, e um detentor teimoso é nomeado na recusa.
     #[test]
     fn reserve_holds_against_second_claim() {
-        if run_on_private_bus(
-            "exclusive::reserve::tests::reserve_holds_against_second_claim",
-        )
-        .is_none()
+        if run_on_private_bus("exclusive::reserve::tests::reserve_holds_against_second_claim")
+            .is_none()
         {
             return;
         }
@@ -346,10 +345,8 @@ mod tests {
     /// (retomar) é o mesmo drop + novo acquire.
     #[test]
     fn reserve_released_on_drop_and_on_pause() {
-        if run_on_private_bus(
-            "exclusive::reserve::tests::reserve_released_on_drop_and_on_pause",
-        )
-        .is_none()
+        if run_on_private_bus("exclusive::reserve::tests::reserve_released_on_drop_and_on_pause")
+            .is_none()
         {
             return;
         }

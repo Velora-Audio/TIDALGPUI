@@ -1,14 +1,9 @@
-//! Backend ALSA no Linux, modo compartilhado (dispositivo `default`).
+//! Backend ALSA no Linux: compartilhado (`default`) e exclusivo (`hw:`).
 //!
-//! Portado da saída ALSA do Talune (mesmo autor): `snd_pcm_writei` em loop,
-//! recuperação de underrun (EPIPE/-ESTRPIPE) via `prepare` + reescrita,
-//! `pause` = drain + close, `resume` = reabre com os mesmos parâmetros e
-//! `stop` = drain + close. O modo exclusivo `hw:N` é fase futura (F5) e
-//! não existe aqui.
-//!
-//! O dispositivo `default` passa pelo plug do ALSA — em geral o PipeWire em
-//! distros modernas —, que converte taxas e formatos; por isso nesta fase
-//! não há resampler (ruling do F2).
+//! O compartilhado passa pelo plug do ALSA — em geral o PipeWire em distros
+//! modernas —, que converte taxas e formatos; por isso nesta fase não há
+//! resampler (ruling do F2). O exclusivo abre a placa direto, com reserva de
+//! dispositivo (ver [`crate::exclusive`]).
 //!
 //! `played_frames` é um contador próprio em software (frames aceitos por
 //! `snd_pcm_writei`), com erro de até um período — não consulta o relógio
@@ -19,6 +14,7 @@ use std::ffi::CString;
 use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, ValueOr};
 
+use crate::exclusive::alsa_hw::{AlsaBackend, ExclusiveAlsaOutput};
 use crate::output::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
 /// Período de hardware pedido ao dispositivo (frames).
@@ -213,25 +209,97 @@ impl Output for AlsaOutput {
     }
 }
 
-/// Fábrica da saída ALSA no modo compartilhado.
+/// Fábrica da saída ALSA: compartilhada ou exclusiva por dispositivo.
 ///
-/// O padrão é o dispositivo `"default"` (plug ALSA → em geral PipeWire).
+/// O padrão é o dispositivo `"default"` (plug ALSA → em geral PipeWire); um
+/// [`DeviceChoice::Hw`] abre o `hw:` exclusivo, com reserva de dispositivo.
+/// A Task 6 fia o seletor nisto; o caminho padrão continua exatamente o de
+/// hoje.
 pub struct AlsaFactory {
-    /// Nome do dispositivo ALSA (ex.: `"default"`).
-    pub device: String,
+    /// Qual dispositivo abrir.
+    pub device: DeviceChoice,
+}
+
+/// Qual dispositivo ALSA abrir.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DeviceChoice {
+    /// O `default` compartilhado (plug ALSA → em geral PipeWire).
+    #[default]
+    Default,
+    /// Um `hw:` exclusivo pelo nome da configuração (`hw:0,0`,
+    /// `hw:CARD=PCH,DEV=0` ou o nome humano listado por [`devices`]).
+    Hw(String),
+}
+
+/// Um dispositivo de saída: o compartilhado ou um `hw:` exclusivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    /// O id para a configuração (`"default"` ou `"hw:0,0"`).
+    pub id: String,
+    /// O nome humano (`"Padrão do sistema"`, `"HDA Intel PCH, ALC1220 Analog"`).
+    pub name: String,
+    /// Se abre exclusivo (com reserva de dispositivo).
+    pub exclusive: bool,
+}
+
+/// Enumera o compartilhado primeiro e cada `hw:` de reprodução depois
+/// (placa por placa, na ordem do ALSA). Sem placa, só o compartilhado.
+pub fn devices() -> Vec<AudioDevice> {
+    let mut out = vec![AudioDevice {
+        id: DEFAULT_DEVICE.to_string(),
+        name: "Padrão do sistema (compartilhado)".to_string(),
+        exclusive: false,
+    }];
+    for card in alsa::card::Iter::new().filter_map(Result::ok) {
+        let index = card.get_index();
+        let card_name = alsa::Card::new(index)
+            .get_name()
+            .unwrap_or_else(|_| format!("Placa de som {index}"));
+        let Ok(control) = alsa::Ctl::new(&format!("hw:{index}"), false) else {
+            continue;
+        };
+        for device in alsa::ctl::DeviceIter::new(&control) {
+            let Ok(device) = u32::try_from(device) else {
+                continue;
+            };
+            let Ok(info) = control.pcm_info(device, 0, Direction::Playback) else {
+                continue;
+            };
+            let device_name = info
+                .get_name()
+                .ok()
+                .map(str::to_string)
+                .filter(|name| !name.is_empty());
+            out.push(AudioDevice {
+                id: format!("hw:{index},{device}"),
+                name: match device_name {
+                    Some(device_name) => format!("{card_name}, {device_name}"),
+                    None => card_name.clone(),
+                },
+                exclusive: true,
+            });
+        }
+    }
+    out
 }
 
 impl Default for AlsaFactory {
     fn default() -> Self {
         Self {
-            device: DEFAULT_DEVICE.to_string(),
+            device: DeviceChoice::Default,
         }
     }
 }
 
 impl OutputFactory for AlsaFactory {
     fn open(&self) -> Result<Box<dyn Output>, OutputError> {
-        Ok(Box::new(AlsaOutput::new(&self.device)))
+        match &self.device {
+            DeviceChoice::Default => Ok(Box::new(AlsaOutput::new(DEFAULT_DEVICE))),
+            DeviceChoice::Hw(name) => Ok(Box::new(ExclusiveAlsaOutput::new(
+                Some(name.clone()),
+                AlsaBackend,
+            ))),
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -252,8 +320,31 @@ mod tests {
     #[test]
     fn default_factory_uses_default_device() {
         let factory = AlsaFactory::default();
-        assert_eq!(factory.device, "default");
+        assert_eq!(factory.device, DeviceChoice::Default);
         assert_eq!(factory.name(), "alsa");
+    }
+
+    #[test]
+    fn hw_choice_opens_the_exclusive_output() {
+        let factory = AlsaFactory {
+            device: DeviceChoice::Hw("hw:0,0".to_string()),
+        };
+        // Abre sem tocar no hardware: o open de verdade é no `start`.
+        let out = factory.open().expect("construir a saída exclusiva");
+        assert_eq!(out.played_frames(), 0);
+    }
+
+    #[test]
+    fn devices_lists_default_first() {
+        let listed = devices();
+        assert!(!listed.is_empty());
+        assert_eq!(listed[0].id, DEFAULT_DEVICE);
+        assert!(!listed[0].exclusive);
+        for device in &listed[1..] {
+            assert!(device.id.starts_with("hw:"), "id de hw: {device:?}");
+            assert!(device.exclusive);
+            assert!(!device.name.is_empty());
+        }
     }
 
     #[test]
@@ -272,6 +363,8 @@ mod tests {
             sample_rate: 44_100,
             channels: 2,
             format: PcmFormat::S16Le,
+            bits: 16,
+            valid_bits: 16,
         };
         out.start(&params).expect("start 44100/2/S16Le");
         let frames_per_chunk = 1024;

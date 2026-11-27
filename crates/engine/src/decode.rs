@@ -309,6 +309,10 @@ fn open_symphonia(
             sample_rate,
             channels,
             format: pcm_format,
+            // A profundidade da música viaja no params: a saída exclusiva
+            // (F5) abre o `hw:` nela (bit-perfect); a compartilhada ignora.
+            bits: output_bits as u8,
+            valid_bits: valid_bits as u8,
         },
         output_bits,
         valid_bits,
@@ -339,6 +343,9 @@ fn open_adts<R: Read + Send + 'static>(mut reader: R) -> Result<DecodedStream, D
         sample_rate: audio.sample_rate,
         channels: audio.channels,
         format: PcmFormat::S16Le,
+        // AAC é lossy e sai em S16: 16/16 (sem profundidade a preservar).
+        bits: 16,
+        valid_bits: 16,
     };
     let pending = float_pcm(&audio.samples, 16, 16);
     let pending_frames = audio.frames() as u64;
