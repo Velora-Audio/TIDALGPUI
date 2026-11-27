@@ -249,6 +249,69 @@ async fn sidebar_opens_route(cx: &mut TestAppContext) {
     );
 }
 
+/// O botão Queue da player bar abre o painel flutuante da fila e o X o
+/// fecha — a shell desenha o painel e reserva a coluna dele.
+#[gpui_kit::test]
+async fn queue_button_opens_and_closes_panel(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let live_player = player.clone();
+    let (window, _shell) = open_shell(cx, session, player);
+
+    // Fechado de nascença: o botão Queue abre o painel.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("queue-panel").is_none(), "nasce fechado");
+        window.click("queue", cx);
+    })
+    .unwrap();
+    until_visible(cx, window, "queue-panel").await;
+
+    // Uma faixa enfileirada aparece em Playing next (o retrato do motor
+    // chega pela ponte) com o X da regra 11.
+    live_player.update(cx, |player, cx| {
+        player.queue_engine_track(
+            tidalgpui_engine::Track {
+                id: 42,
+                title: "Fila".into(),
+                artist: "Artista".into(),
+                duration_secs: 180,
+                isrc: None,
+                artist_ids: Vec::new(),
+            },
+            cx,
+        )
+    });
+    until_visible(cx, window, "queue-playing-next-0").await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("queue-playing-next-remove-0").is_some(),
+            "o X da linha"
+        );
+    })
+    .unwrap();
+
+    // O X fecha.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("queue-close", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("queue-panel").is_none(),
+            "o X fechou o painel"
+        );
+    })
+    .unwrap();
+}
+
 /// `sidebar_playlists_cache_first`: com o snapshot da conta em disco, a
 /// sidebar pinta o cache ANTES de a resposta viva chegar (atrasada no
 /// servidor) e a resposta viva troca por cima, atrás da geração.

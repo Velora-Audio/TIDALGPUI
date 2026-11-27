@@ -11,6 +11,7 @@ mod login;
 mod pages;
 mod player_bar;
 pub mod quality_pill;
+mod queue_panel;
 mod sidebar;
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,7 @@ use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::tokens::{layout, typography};
+use queue_panel::{PAGE_RESERVE, QueuePanel};
 
 // Recolher/expandir a sidebar (Ctrl+B, ligado em `init`).
 actions!(shell, [ToggleSidebar]);
@@ -86,6 +88,8 @@ pub struct Shell {
     session: Entity<Session>,
     /// A player bar viva, que renderiza do estado do `Player`.
     player_bar: Entity<PlayerBar>,
+    /// O painel flutuante da fila (Task 10): aberto pelo botão Queue.
+    queue_panel: Entity<QueuePanel>,
     login: Entity<LoginView>,
     /// O roteador da navegação: dono do histórico voltar/avançar (nascido
     /// na Home; as ações globais Alt+←/→ caem nele). A top bar lê
@@ -135,6 +139,9 @@ pub struct Shell {
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
     _player_subscription: Subscription,
+    /// Re-renderiza a coluna principal quando o painel da fila abre/fecha
+    /// (a página recua `PAGE_RESERVE` com ele aberto).
+    _queue_panel_subscription: Subscription,
     /// Re-renderiza o shell (top bar e sidebar) quando a rota muda.
     _router_subscription: Subscription,
     /// Re-renderiza o shell quando as configurações mudam (sidebar
@@ -152,12 +159,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let login = cx.new(|cx| LoginView::new(session.clone(), window, cx));
-        let player_bar = cx.new(|cx| PlayerBar::new(player.clone(), cx));
         // O roteador nasce na Home e mora na shell: os handlers globais
         // das ações de navegação (ligadas em `router::init`) apontam a
         // ele e correm quando nenhum elemento com foco as consumir.
         let router = cx.new(|cx| Router::new(Route::Home, cx));
         router::wire_global_actions(&router, cx);
+        // O painel da fila nasce fechado; a player bar o alterna e a
+        // shell reserva a coluna dele quando aberto.
+        let queue_panel = cx.new(|cx| QueuePanel::new(player.clone(), router.clone(), cx));
+        let player_bar = cx.new(|cx| PlayerBar::new(player.clone(), queue_panel.clone(), cx));
         // A chrome viva (T9): sidebar (playlists do usuário, cache-first)
         // e a busca do topo (sugestões com debounce).
         let sidebar = cx.new(|cx| {
@@ -225,10 +235,12 @@ impl Shell {
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
         let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
+        let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
         let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
         let mut this = Self {
             session,
             player_bar,
+            queue_panel,
             login,
             router,
             settings,
@@ -249,6 +261,7 @@ impl Shell {
             scroll_order: VecDeque::new(),
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
+            _queue_panel_subscription: queue_panel_subscription,
             _router_subscription: router_subscription,
             _settings_subscription: settings_subscription,
         };
@@ -420,9 +433,23 @@ impl Render for Shell {
         // sidebar, top bar e player bar continuam (a top bar mostra o avatar
         // só no SignedIn).
         let signed_in = matches!(self.session.read(cx).state(), AuthState::SignedIn { .. });
+        let queue_open = self.queue_panel.read(cx).is_open();
         let content: AnyElement = if signed_in {
             let route = self.router.read(cx).current().clone();
-            self.content_area(&route).into_any_element()
+            let page = self.content_area(&route).into_any_element();
+            if queue_open {
+                // O painel da fila abre a própria coluna: a página termina
+                // 8 px antes dele, como o `page_reserve` do TIDAL desktop
+                // (nada é coberto).
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .mr(px(PAGE_RESERVE))
+                    .child(page)
+                    .into_any_element()
+            } else {
+                page
+            }
         } else {
             login_area(&self.login).into_any_element()
         };
@@ -463,6 +490,8 @@ impl Render for Shell {
             )
             // O player bar flutua sobre a base, largura total.
             .child(self.player_bar.clone())
+            // O painel da fila flutua sobre a coluna, à direita.
+            .child(self.queue_panel.clone())
     }
 }
 

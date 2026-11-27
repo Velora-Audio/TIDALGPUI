@@ -22,8 +22,8 @@ use gpui_kit::{Context, Entity, Subscription, Task};
 use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::player::EngineSnapshot;
 use tidalgpui_engine::{
-    BlockedSet, Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Origin, Resolver,
-    Start, SuggestedQuality, Track as EngineTrack, start_engine,
+    BlockedSet, Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Origin, QueueView,
+    Resolver, Start, SuggestedQuality, Track as EngineTrack, start_engine,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::{ArtistId, AudioQuality, TrackId};
@@ -158,6 +158,114 @@ struct Resolved {
     skipped: Vec<(TrackId, String)>,
 }
 
+/// (regra 4/5 do queue.md) O History do painel da fila: as faixas que já
+/// tocaram NESTE contexto, mais antigas primeiro, no máximo
+/// [`HISTORY_MAX`]. Mora no app porque a fila do motor só entrega a
+/// tocando e o que vem — o passado é do painel. A sessão persistida
+/// (regra 9) o guarda junto.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct QueueHistory {
+    tracks: Vec<EngineTrack>,
+    /// O próximo QueueChanged é um passo atrás (Previous/History): uma
+    /// faixa que já está na lista não entra de novo — a lista corta nela.
+    back: bool,
+    /// O clique no History já cortou a lista; a tocando que saiu não
+    /// entra.
+    skip_push: bool,
+    /// O primeiro QueueChanged de um contexto novo estabelece a base (a
+    /// faixa anterior NÃO entra: ela é do contexto velho).
+    ignore_next: bool,
+}
+
+/// Teto do History do painel (queue.md §46-48).
+pub(crate) const HISTORY_MAX: usize = 100;
+
+impl QueueHistory {
+    /// As faixas, mais antiga primeiro (a última é a que tocou por
+    /// último antes da atual).
+    pub(crate) fn tracks(&self) -> &[EngineTrack] {
+        &self.tracks
+    }
+
+    /// Um contexto novo começa com o History vazio (queue.md §45-49).
+    pub(crate) fn start_context(&mut self) {
+        self.tracks.clear();
+        self.back = false;
+        self.skip_push = false;
+        self.ignore_next = true;
+    }
+
+    /// A sessão salva volta inteira (regra 9).
+    pub(crate) fn restore(&mut self, tracks: Vec<EngineTrack>) {
+        self.tracks = tracks;
+        self.tracks.truncate(HISTORY_MAX);
+        self.back = false;
+        self.skip_push = false;
+        self.ignore_next = false;
+    }
+
+    /// A conta saiu: nada de History de outra conta.
+    pub(crate) fn clear(&mut self) {
+        self.tracks.clear();
+        self.back = false;
+        self.skip_push = false;
+        self.ignore_next = false;
+    }
+
+    /// O usuário voltou uma faixa (Previous): se a faixa que chega já
+    /// está no History, a lista corta nela em vez de repetir.
+    pub(crate) fn going_back(&mut self) {
+        self.back = true;
+    }
+
+    /// O usuário clicou uma linha do History: a lista passa a ser só o
+    /// que veio antes dela, e a faixa que estava tocando não entra.
+    /// Devolve o id clicado e quantas cópias dele vieram DEPOIS dela
+    /// (para o motor voltar à ocorrência certa de uma duplicata).
+    pub(crate) fn click(&mut self, index: usize) -> Option<(u64, usize)> {
+        let track = self.tracks.get(index)?.clone();
+        let back = self.tracks[index + 1..]
+            .iter()
+            .filter(|later| later.id == track.id)
+            .count();
+        self.tracks.truncate(index);
+        self.back = true;
+        self.skip_push = true;
+        Some((track.id, back))
+    }
+
+    /// A tocando mudou: a que saiu entra no fim (novo por último) —
+    /// exceto num passo atrás que chegou a uma faixa do History, quando
+    /// a lista corta nela (queue.md §48-51).
+    pub(crate) fn note_change(
+        &mut self,
+        previous: Option<&EngineTrack>,
+        current: Option<&EngineTrack>,
+    ) {
+        if std::mem::take(&mut self.ignore_next) {
+            return;
+        }
+        let back = std::mem::take(&mut self.back);
+        let skip_push = std::mem::take(&mut self.skip_push);
+        let (Some(previous), Some(current)) = (previous, current) else {
+            return;
+        };
+        if previous.id == current.id {
+            return;
+        }
+        if skip_push {
+            return;
+        }
+        if back && let Some(at) = self.tracks.iter().rposition(|track| track.id == current.id) {
+            self.tracks.truncate(at);
+            return;
+        }
+        self.tracks.push(previous.clone());
+        let extra = self.tracks.len().saturating_sub(HISTORY_MAX);
+        self.tracks.drain(..extra);
+    }
+}
+
 /// O player do app: dono do motor e da fila corrente.
 ///
 /// Sem `Debug` de propósito: o slot guarda a API com os tokens.
@@ -191,6 +299,12 @@ pub struct Player {
     report_seek: u64,
     /// O contexto de onde a faixa atual toca (vem do `QueueChanged`/`Load`).
     report_context: String,
+    /// (Task 10) O último retrato da fila vindo do motor: o painel mostra
+    /// *Playing next* e *Next up* e nomeia "Playing from".
+    queue_view: QueueView,
+    /// (Task 10) O History do painel, app-side (a fila só dá a tocando e
+    /// o que vem); a sessão persistida o guarda junto (regra 9).
+    history: QueueHistory,
     /// (regra 13) Os bloqueios da conta: listas do TIDAL + desejos
     /// otimistas, uma leitura por sessão com retry de 30 s.
     blocks: Blocks,
@@ -436,6 +550,8 @@ impl Player {
             report_seq: 0,
             report_seek: 0,
             report_context: String::new(),
+            queue_view: QueueView::default(),
+            history: QueueHistory::default(),
             blocks: Blocks::default(),
             blocked_sent: BlockedSet::default(),
             blocked_user: None,
@@ -547,6 +663,10 @@ impl Player {
                             .join(",")
                     );
                     self.report_context = context_uri.clone();
+                    // (regra 4) um contexto novo começa com o History
+                    // vazio; a faixa que ainda toca é do contexto velho e
+                    // não entra nele
+                    self.history.start_context();
                     self.handle.send(Command::Load {
                         context_uri,
                         tracks,
@@ -644,8 +764,14 @@ impl Player {
                 self.report_state(Playback::Paused, position_ms);
             }
             // O retrato da fila (painel da Task 10) nomeia o contexto de
-            // onde a faixa atual toca — é o sourceType/sourceId do report.
-            Event::QueueChanged(view) => self.report_context = view.context_uri,
+            // onde a faixa atual toca — é o sourceType/sourceId do report —
+            // e move a faixa que saiu para o History (regra 4).
+            Event::QueueChanged(view) => {
+                self.report_context = view.context_uri.clone();
+                self.history
+                    .note_change(self.queue_view.current.as_ref(), view.current.as_ref());
+                self.queue_view = view;
+            }
             // (adaptativo) a direção já foi aplicada pela costura
             // `Resolver::apply_quality`, antes da resolução da próxima
             // faixa: aqui não há nada a mudar — a faixa corrente NUNCA
@@ -768,6 +894,9 @@ impl Player {
                 queue_session::purge(state_dir, &previous);
             }
             self.queue_account = queue_account;
+            // o painel é da conta: a fila e o History de outra não ficam
+            self.queue_view = QueueView::default();
+            self.history.clear();
             self.restore_queue_session(cx);
         }
         cx.notify();
@@ -787,6 +916,8 @@ impl Player {
         let Some(saved) = queue_session::read(state_dir, &account) else {
             return;
         };
+        // (regra 4) o History do painel volta com a sessão
+        self.history.restore(saved.history.clone());
         let snapshot = saved.snapshot;
         // O volume salvo volta antes do retrato: o primeiro bloco já sai
         // nele.
@@ -894,6 +1025,7 @@ impl Player {
             snapshot: self.handle.snapshot(),
             volume: self.volume,
             now_playing_open: self.now_playing_open,
+            history: self.history.tracks().to_vec(),
         };
         if let Err(error) = queue_session::write(state_dir, &account, saved) {
             log::warn!("a sessão de fila não gravou: {error}");
@@ -1001,6 +1133,9 @@ impl Player {
 
     /// Volta uma faixa (recomeça a atual, como no TIDAL).
     pub fn prev(&mut self, cx: &mut Context<Self>) {
+        // (regra 5) um Previous que chega numa faixa do History corta a
+        // lista nela em vez de duplicar
+        self.history.going_back();
         self.handle.send(Command::Prev);
         cx.notify();
     }
@@ -1097,25 +1232,92 @@ impl Player {
         if !self.content.allows(track) {
             return;
         }
-        self.meta.insert(
-            track.id.0,
-            TrackMeta {
+        self.queue_engine_track(
+            EngineTrack {
+                id: track.id.0,
                 title: track.title.clone(),
                 artist: artist_names(track),
+                duration_secs: track.duration_secs,
+                isrc: track.isrc.clone(),
+                artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
+            },
+            cx,
+        );
+    }
+
+    /// A mesma fila manual, com a faixa leve do motor já pronta (o drop
+    /// no botão Queue da barra, Task 10).
+    pub(crate) fn queue_engine_track(&mut self, track: EngineTrack, cx: &mut Context<Self>) {
+        self.meta.insert(
+            track.id,
+            TrackMeta {
+                title: track.title.clone(),
+                artist: track.artist.clone(),
                 duration_secs: track.duration_secs,
                 // A qualidade real só é conhecida quando o motor resolve o
                 // manifesto; a pedida é o retrato até lá.
                 actual_quality: self.quality,
             },
         );
-        self.handle.send(Command::AddToQueue(EngineTrack {
-            id: track.id.0,
-            title: track.title.clone(),
-            artist: artist_names(track),
-            duration_secs: track.duration_secs,
-            isrc: track.isrc.clone(),
-            artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
-        }));
+        self.handle.send(Command::AddToQueue(track));
+        cx.notify();
+    }
+
+    /// (Task 10) O último retrato da fila, para o painel.
+    pub fn queue_view(&self) -> &QueueView {
+        &self.queue_view
+    }
+
+    /// (Task 10) O History do painel: o que já tocou neste contexto,
+    /// mais antigo primeiro.
+    pub fn queue_history(&self) -> &[EngineTrack] {
+        self.history.tracks()
+    }
+
+    /// (regra 5) Clica uma linha de *Next up*: o motor pula até ela.
+    pub fn skip_to_next_up(&mut self, id: u64, occurrence: usize, cx: &mut Context<Self>) {
+        self.handle.send(Command::SkipToNextUp { id, occurrence });
+        cx.notify();
+    }
+
+    /// (regra 11) O X de uma linha de *Next up*.
+    pub fn remove_from_queue(&mut self, id: u64, occurrence: usize, cx: &mut Context<Self>) {
+        self.handle
+            .send(Command::RemoveFromQueue { id, occurrence });
+        cx.notify();
+    }
+
+    /// (regra 11) O X de uma linha de *Playing next*.
+    pub fn remove_queued(&mut self, id: u64, occurrence: usize, cx: &mut Context<Self>) {
+        self.handle.send(Command::RemoveQueued { id, occurrence });
+        cx.notify();
+    }
+
+    /// (regra 10) Reordena *Playing next* (só ele; *Next up* nunca é
+    /// alvo).
+    pub fn reorder_queued(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.handle.send(Command::ReorderQueued { from, to });
+        cx.notify();
+    }
+
+    /// (regra 7) O Clear esvazia SÓ a fila manual.
+    pub fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        self.handle.send(Command::ClearQueue);
+        cx.notify();
+    }
+
+    /// (regra 5 + History) Clica uma linha do History: volta àquela faixa
+    /// no MESMO contexto — o que vem depois dela volta a ser *Next up*.
+    pub fn replay_history(&mut self, history_index: usize, cx: &mut Context<Self>) {
+        // sem faixa tocando o motor não volta a lugar nenhum: não corte a
+        // lista do History à toa
+        if self.queue_view.current.is_none() {
+            return;
+        }
+        let Some((id, back)) = self.history.click(history_index) else {
+            return;
+        };
+        self.handle.send(Command::ReplayHistory { id, back });
         cx.notify();
     }
 

@@ -20,6 +20,8 @@ pub struct Palette {
     pub divider_20: Hsla,
     pub header_chip: Hsla,
     pub floating_surface: Hsla,
+    /// O fundo do painel da fila: opaco (nunca deixa a página aparecer).
+    pub queue_panel: Hsla,
     pub accent: Hsla,
     pub image_placeholder: Hsla,
 }
@@ -37,6 +39,7 @@ impl Palette {
             divider_20: hsla(color::dark::DIVIDER_20),
             header_chip: hsla(color::dark::HEADER_CHIP),
             floating_surface: hsla(color::dark::FLOATING_SURFACE),
+            queue_panel: hsla(color::dark::QUEUE_PANEL),
             accent: hsla(color::dark::ACCENT),
             image_placeholder: hsla(color::dark::IMAGE_PLACEHOLDER),
         }

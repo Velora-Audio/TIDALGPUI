@@ -335,6 +335,7 @@ fn write_session(state_dir: &std::path::Path, account_id: &str, snapshot: Engine
             snapshot,
             volume: 1.0,
             now_playing_open: false,
+            history: Vec::new(),
         },
     )
     .expect("grava a sessão de fila do teste");
@@ -568,4 +569,43 @@ async fn per_account_files_do_not_leak(_cx: &mut TestAppContext) {
     // O logout de A apaga o de A; o de B (se houvesse) ficaria.
     crate::queue_session::purge(dir.path(), ACCOUNT);
     assert!(!crate::queue_session::file(dir.path(), ACCOUNT).exists());
+}
+
+/// (regra 9 + History) O History do painel da fila vai junto com a
+/// sessão salva e volta inteiro na leitura.
+#[gpui_kit::test]
+async fn session_keeps_the_queue_history(_cx: &mut TestAppContext) {
+    let track = |id: u64| EngineTrack {
+        id,
+        title: format!("Song {id}"),
+        artist: "Artista".into(),
+        duration_secs: 180,
+        isrc: None,
+        artist_ids: Vec::new(),
+    };
+    let snapshot = EngineSnapshot {
+        context_uri: "list:1,2,3".into(),
+        order: vec![0, 1, 2],
+        pos: Some(1),
+        queued: Vec::new(),
+        current: Some((track(2), Origin::Context)),
+        shuffle: false,
+        repeat: RepeatMode::Off,
+        position_secs: Some(1.5),
+    };
+    let history = vec![track(1)];
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+    crate::queue_session::write(
+        dir.path(),
+        ACCOUNT,
+        Saved {
+            snapshot,
+            volume: 1.0,
+            now_playing_open: false,
+            history: history.clone(),
+        },
+    )
+    .expect("grava a sessão");
+    let saved = crate::queue_session::read(dir.path(), ACCOUNT).expect("lê a sessão");
+    assert_eq!(saved.history, history, "o History volta com a sessão");
 }

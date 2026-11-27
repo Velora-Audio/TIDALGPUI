@@ -34,6 +34,11 @@ pub struct Saved {
     pub volume: f32,
     /// Se o painel de now playing estava aberto.
     pub now_playing_open: bool,
+    /// (regra 4, Task 10) O History do painel da fila, mais antigo
+    /// primeiro — a regra 9 o guarda com a sessão. Ausente num arquivo da
+    /// Task 9 (antes do painel): o History volta vazio.
+    #[serde(default)]
+    pub history: Vec<tidalgpui_engine::Track>,
 }
 
 /// O arquivo da conta: `state/queue/<hex(id da conta)>.json`.

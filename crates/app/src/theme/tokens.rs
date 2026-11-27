@@ -27,6 +27,8 @@ pub mod color {
         pub const DIVIDER_10: u32 = 0xffffff4d;
         pub const FROSTED_NAV: u32 = 0x0000008c;
         pub const FLOATING_SURFACE: u32 = 0x282828bf;
+        /// O painel da fila é totalmente opaco: TIDAL desktop's #171717.
+        pub const QUEUE_PANEL: u32 = 0x171717ff;
         pub const HEADER_CHIP: u32 = 0x282828bf;
         pub const SMALL_HEADER_BG: u32 = 0x0000008c;
         pub const TEXT_10: u32 = 0xffffffff;

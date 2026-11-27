@@ -31,7 +31,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, FontFeatures,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px, relative,
 };
 
 use tidalgpui_model::AudioQuality;
@@ -42,6 +42,7 @@ use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
 use super::quality_pill::quality_pill;
+use super::queue_panel::{QueueDrag, QueuePanel};
 use super::{icon, with_text_style};
 
 /// Título da faixa no player: 14/20 w600 (spec §11).
@@ -79,6 +80,9 @@ const VOLUME_WIDTH: f32 = 80.0;
 /// guardar o preview do arraste e os bounds dos sliders entre os eventos.
 pub struct PlayerBar {
     player: Entity<Player>,
+    /// O painel da fila: o botão Queue o alterna e recebe o drop quando
+    /// *Playing next* está vazio (regra 10).
+    queue_panel: Entity<QueuePanel>,
     /// Fração (0–1) do arraste em curso na barra de progresso — o preview;
     /// `None` fora do arraste, quando a barra mostra a posição real.
     seek_drag: Option<f32>,
@@ -87,6 +91,9 @@ pub struct PlayerBar {
     seek_bounds: Option<Bounds<Pixels>>,
     /// Bounds do slider de volume, o mesmo para o `on_mouse_down` dele.
     volume_bounds: Option<Bounds<Pixels>>,
+    /// O painel abriu/fechou: o ícone Queue (accent quando aberto)
+    /// re-renderiza junto.
+    _queue_panel: Subscription,
 }
 
 /// Os campos do `PlayerState::Playing` que o transporte usa.
@@ -108,12 +115,19 @@ struct BarView {
 }
 
 impl PlayerBar {
-    pub fn new(player: Entity<Player>, _cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        player: Entity<Player>,
+        queue_panel: Entity<QueuePanel>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
         Self {
             player,
+            queue_panel,
             seek_drag: None,
             seek_bounds: None,
             volume_bounds: None,
+            _queue_panel: queue_panel_subscription,
         }
     }
 
@@ -546,16 +560,45 @@ impl PlayerBar {
     ) -> impl IntoElement {
         let quality = view.playing.map(|p| p.actual_quality);
         let enabled = quality.is_some();
+        let queue_open = self.queue_panel.read(cx).is_open();
         h_flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(space::SCALE[4]))
-            .child(player_button(
-                "queue",
-                icon("player-queue", 24.0).text_color(tidal.text_20),
-                "Queue",
-                !enabled,
-            ))
+            .child(
+                div()
+                    .id("queue-drop")
+                    .test_support()
+                    // (regra 10) Com *Playing next* vazio, o botão Queue é
+                    // o alvo do drop de uma faixa vinda de fora; uma linha
+                    // da própria fila só se move dentro da seção.
+                    .on_drop(cx.listener(|this, drag: &QueueDrag, _, cx| {
+                        // Com *Playing next* vazio, é aqui que a faixa cai
+                        // (regra 10); cheia, o alvo é a seção do painel.
+                        if drag.from.is_none()
+                            && this.player.read(cx).queue_view().queued.is_empty()
+                        {
+                            let track = drag.track.clone();
+                            this.player
+                                .update(cx, |player, cx| player.queue_engine_track(track, cx));
+                        }
+                    }))
+                    .child(
+                        player_button(
+                            "queue",
+                            icon("player-queue", 24.0).text_color(if queue_open {
+                                tidal.accent
+                            } else {
+                                tidal.text_20
+                            }),
+                            "Queue",
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.queue_panel.update(cx, |panel, cx| panel.toggle(cx));
+                        })),
+                    ),
+            )
             // Sem backend de dispositivos nesta fase.
             .child(player_button(
                 "output",
