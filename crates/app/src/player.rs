@@ -1713,13 +1713,10 @@ impl Player {
     }
 
     /// (regra 14) Enfileira uma faixa à mão (*Playing next*). O filtro de
-    /// conteúdo é aplicado aqui — explícita/IA desligadas não entram; o
+    /// conteúdo vale no caminho — explícita/IA desligadas não entram; o
     /// bloqueio NÃO tira a faixa da fila (ela é passada na vez, regra 13).
-    #[allow(dead_code)] // o painel da fila (Task 10) chama
     pub fn queue_track(&mut self, track: &model::Track, cx: &mut Context<Self>) {
-        if !self.content.allows(track) {
-            return;
-        }
+        let allowed = self.content.allows(track);
         self.queue_engine_track(
             EngineTrack {
                 id: track.id.0,
@@ -1729,13 +1726,25 @@ impl Player {
                 isrc: track.isrc.clone(),
                 artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
             },
+            allowed,
             cx,
         );
     }
 
     /// A mesma fila manual, com a faixa leve do motor já pronta (o drop
-    /// no botão Queue da barra, Task 10).
-    pub(crate) fn queue_engine_track(&mut self, track: EngineTrack, cx: &mut Context<Self>) {
+    /// no botão Queue da barra, Task 10). O filtro de conteúdo (regra 14)
+    /// é aplicado AQUI — `allowed` é o veredito do [`ContentFilter`] sobre
+    /// a faixa do catálogo que originou o arraste; `false` não entra na
+    /// fila. O drop da barra e o `queue_track` passam pelo mesmo portão.
+    pub(crate) fn queue_engine_track(
+        &mut self,
+        track: EngineTrack,
+        allowed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !allowed {
+            return;
+        }
         self.meta.insert(
             track.id,
             TrackMeta {

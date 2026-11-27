@@ -593,8 +593,10 @@ impl PlayerBar {
                             && this.player.read(cx).queue_view().queued.is_empty()
                         {
                             let track = drag.track.clone();
-                            this.player
-                                .update(cx, |player, cx| player.queue_engine_track(track, cx));
+                            let allowed = drag.allowed;
+                            this.player.update(cx, |player, cx| {
+                                player.queue_engine_track(track, allowed, cx)
+                            });
                         }
                     }))
                     .child(

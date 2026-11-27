@@ -1148,6 +1148,22 @@ async fn explicit_filter_greys_and_skips(cx: &mut TestAppContext) {
         player.queue_track(&explicit, cx);
         player.queue_track(&clean, cx);
     });
+    // O drop na barra passa pelo MESMO portão de conteúdo: o veredito
+    // falso da faixa barrada não entra na fila manual.
+    player.update(cx, |player, cx| {
+        player.queue_engine_track(
+            tidalgpui_engine::Track {
+                id: 1,
+                title: "Faixa 1".into(),
+                artist: "Artista".into(),
+                duration_secs: 369,
+                isrc: None,
+                artist_ids: vec![8847],
+            },
+            false,
+            cx,
+        );
+    });
     let queued = player.read_with(cx, |player, _| player.snapshot().queued);
     assert_eq!(queued.len(), 1, "só a limpa entrou: {queued:?}");
     assert_eq!(queued[0].id, 2);

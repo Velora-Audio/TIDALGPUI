@@ -198,6 +198,10 @@ impl PanelInteractions {
 #[derive(Clone)]
 pub struct QueueDrag {
     pub track: EngineTrack,
+    /// (regra 14) O filtro de conteúdo já decidiu esta faixa no produtor
+    /// do arraste; o drop da barra não fura o veredito. Uma linha que já
+    /// está na fila passou pelo portão ao entrar (`true`).
+    pub allowed: bool,
     pub from: Option<usize>,
 }
 
@@ -474,6 +478,7 @@ impl QueuePanel {
                     .on_drag(
                         QueueDrag {
                             track: track.clone(),
+                            allowed: true,
                             from: Some(index),
                         },
                         |drag, _, _, cx| {

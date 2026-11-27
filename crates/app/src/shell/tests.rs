@@ -286,6 +286,7 @@ async fn queue_button_opens_and_closes_panel(cx: &mut TestAppContext) {
                 isrc: None,
                 artist_ids: Vec::new(),
             },
+            true,
             cx,
         )
     });
