@@ -102,3 +102,4 @@
 | 2026-11-27 | RULING sobra Mistral | autor | — | — | ~US$4 restantes: uma rodada flash (F5/T7 em zai-glm-5-3-flash#max); WIP descartado se a cota acabar no meio |
 | 2026-11-27 | F5/T2 opener, handoff, tidal:// | claude1/claude-sonnet-5-5 | 1 | BOM c/ ressalvas | 2ª instância entrega em ~10 ms; fix do orquestrador: Exec no wrapper Nix |
 | 2026-11-27 | PENDÊNCIA lacunas de paridade F3 | autor | — | — | Fora do plano F3 e não pegos nas revisões: ui/menus (menu ... e clique direito: Add to queue, Play next, Add to playlist, Go to artist/album), ui/dialogs (criar/editar/apagar playlist + create_playlist na API, que destrava Save queue/radio), ui/keys (só ctrl-b e alt-setas), ui/sticky, ui/page_options (parcial), bidi. Decisão do autor: terminar a F5 primeiro e decidir depois (auditoria de paridade + fase de lacunas sugeridas) |
+| 2026-11-27 | RULING esforço Claude | autor | — | — | claude1 Sonnet/Haiku só com low/medium/high; padrão #high em ambos |
