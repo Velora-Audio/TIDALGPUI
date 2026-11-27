@@ -415,6 +415,22 @@ pub(crate) fn bio_plain(markup: &str) -> String {
     out
 }
 
+// ---- rádio e mix ---------------------------------------------------------------------
+
+/// A resposta de `tracks/{id}/mix` e `artists/{id}/mix`: o id do mix que
+/// a faixa (ou o artista) semeia; vazio quando não há um.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct MixRefDto {
+    pub id: Option<String>,
+}
+
+impl MixRefDto {
+    pub(crate) fn into_id(self) -> Option<model::MixId> {
+        text(&self.id).map(|id| model::MixId(id.to_string()))
+    }
+}
+
 // ---- créditos -----------------------------------------------------------------------
 
 /// Uma entrada dos créditos do lançamento (`albums/{id}/credits`): o

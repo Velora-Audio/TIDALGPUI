@@ -1,0 +1,83 @@
+{
+ "limit": 25,
+ "offset": 0,
+ "totalNumberOfItems": 2,
+ "items": [
+  {
+   "id": 77646161,
+   "title": "Da Funk",
+   "duration": 328,
+   "replayGain": -8.8,
+   "peak": 0.99,
+   "allowStreaming": true,
+   "streamReady": true,
+   "trackNumber": 4,
+   "volumeNumber": 1,
+   "version": null,
+   "popularity": 68,
+   "copyright": "(P) 1997 Som Livre",
+   "isrc": "GBDUW9700016",
+   "explicit": false,
+   "audioQuality": "LOSSLESS",
+   "audioModes": ["STEREO"],
+   "artist": {
+    "id": 8847,
+    "name": "Daft Punk",
+    "type": "MAIN",
+    "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+   },
+   "artists": [
+    {
+     "id": 8847,
+     "name": "Daft Punk",
+     "type": "MAIN",
+     "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+    }
+   ],
+   "album": {
+    "id": 77646158,
+    "title": "Homework",
+    "cover": "f81a5a1a-1e5b-4d9e-9a0d-3d2b1c0a9f88",
+    "releaseDate": "1997-01-20"
+   }
+  },
+  {
+   "id": 77646162,
+   "title": "Around the World",
+   "duration": 429,
+   "replayGain": -8.0,
+   "peak": 0.995,
+   "allowStreaming": true,
+   "streamReady": true,
+   "trackNumber": 7,
+   "volumeNumber": 1,
+   "version": null,
+   "popularity": 75,
+   "copyright": "(P) 1997 Som Livre",
+   "isrc": "GBDUW9700019",
+   "explicit": false,
+   "audioQuality": "LOSSLESS",
+   "audioModes": ["STEREO"],
+   "artist": {
+    "id": 8847,
+    "name": "Daft Punk",
+    "type": "MAIN",
+    "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+   },
+   "artists": [
+    {
+     "id": 8847,
+     "name": "Daft Punk",
+     "type": "MAIN",
+     "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+    }
+   ],
+   "album": {
+    "id": 77646158,
+    "title": "Homework",
+    "cover": "f81a5a1a-1e5b-4d9e-9a0d-3d2b1c0a9f88",
+    "releaseDate": "1997-01-20"
+   }
+  }
+ ]
+}

@@ -1,0 +1,89 @@
+{
+ "limit": 50,
+ "offset": 0,
+ "totalNumberOfItems": 2,
+ "items": [
+  {
+   "id": 77646165,
+   "title": "Instant Crush",
+   "duration": 337,
+   "replayGain": -9.2,
+   "peak": 0.98,
+   "allowStreaming": true,
+   "streamReady": true,
+   "trackNumber": 5,
+   "volumeNumber": 1,
+   "version": null,
+   "popularity": 71,
+   "copyright": "(P) 2013 Columbia",
+   "isrc": "USQX91300105",
+   "explicit": false,
+   "audioQuality": "LOSSLESS",
+   "audioModes": ["STEREO"],
+   "artist": {
+    "id": 8847,
+    "name": "Daft Punk",
+    "type": "MAIN",
+    "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+   },
+   "artists": [
+    {
+     "id": 8847,
+     "name": "Daft Punk",
+     "type": "MAIN",
+     "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+    },
+    {
+     "id": 146,
+     "name": "Julian Casablancas",
+     "type": "FEATURED",
+     "picture": null
+    }
+   ],
+   "album": {
+    "id": 77646164,
+    "title": "Random Access Memories",
+    "cover": "7e58f111-5b1a-492a-aaf1-88fb55ce8a44",
+    "releaseDate": "2013-05-17"
+   }
+  },
+  {
+   "id": 77646169,
+   "title": "Contact",
+   "duration": 145,
+   "replayGain": -7.4,
+   "peak": 0.99,
+   "allowStreaming": true,
+   "streamReady": true,
+   "trackNumber": 13,
+   "volumeNumber": 1,
+   "version": null,
+   "popularity": 64,
+   "copyright": "(P) 2013 Columbia",
+   "isrc": "USQX91300109",
+   "explicit": false,
+   "audioQuality": "LOSSLESS",
+   "audioModes": ["STEREO"],
+   "artist": {
+    "id": 8847,
+    "name": "Daft Punk",
+    "type": "MAIN",
+    "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+   },
+   "artists": [
+    {
+     "id": 8847,
+     "name": "Daft Punk",
+     "type": "MAIN",
+     "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+    }
+   ],
+   "album": {
+    "id": 77646164,
+    "title": "Random Access Memories",
+    "cover": "7e58f111-5b1a-492a-aaf1-88fb55ce8a44",
+    "releaseDate": "2013-05-17"
+   }
+  }
+ ]
+}

@@ -11,8 +11,8 @@ use crate::api::{Base, TidalApi};
 use crate::dto;
 use crate::error::ApiError;
 
-/// O teto de itens por página dos endpoints de lista do artista (o que o
-/// v1 responde, como o TidalFast pede).
+/// O teto de itens por página dos endpoints de lista do artista e da
+/// rádio (o que o v1 responde, como o TidalFast pede).
 const ARTIST_ITEMS_LIMIT: u32 = 100;
 /// Quantos similares no máximo (o que a página do TIDAL lista antes de
 /// "ver mais" não existir lá).
@@ -239,6 +239,86 @@ impl TidalApi {
             .await
     }
 
+    /// As faixas da rádio da faixa (`tracks/{id}/radio?limit=`): o que o
+    /// TIDAL recomenda a partir dela (o "Suggested tracks" e o autoplay
+    /// da fila semeiam aqui). Faixa sem rádio (404) sai lista vazia.
+    pub async fn track_radio(
+        &self,
+        id: model::TrackId,
+        limit: u32,
+    ) -> Result<Vec<model::Track>, ApiError> {
+        self.radio_tracks(Base::V1, &format!("tracks/{}/radio", id.0), limit)
+            .await
+    }
+
+    /// As faixas da rádio do artista (`artists/{id}/radio?limit=`).
+    pub async fn artist_radio(
+        &self,
+        id: model::ArtistId,
+        limit: u32,
+    ) -> Result<Vec<model::Track>, ApiError> {
+        self.radio_tracks(Base::V1, &format!("artists/{}/radio", id.0), limit)
+            .await
+    }
+
+    /// A página v1 da rádio; o endpoint não tem paginação (só `limit`, no
+    /// teto que o v1 responde) e responde 404 quando não há rádio — lista
+    /// vazia, não erro (o `get_optional` do TidalFast).
+    async fn radio_tracks(
+        &self,
+        base: Base,
+        path: &str,
+        limit: u32,
+    ) -> Result<Vec<model::Track>, ApiError> {
+        let page: Option<dto::catalog::PageDto<dto::catalog::TrackDto>> = match self
+            .get_json(
+                base,
+                path,
+                &[("limit", limit.min(ARTIST_ITEMS_LIMIT).to_string())],
+            )
+            .await
+        {
+            Ok(page) => Some(page),
+            Err(ApiError::Status { status: 404, .. }) => None,
+            Err(error) => return Err(error),
+        };
+        Ok(page
+            .map(|page| {
+                page.items
+                    .into_iter()
+                    .map(dto::catalog::TrackDto::into_track)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// O id do mix da faixa (`v1 tracks/{id}/mix`), quando o TIDAL tem um
+    /// — é ele que a rádio da faixa resolve para a lista completa. Id
+    /// vazio (ou 404) vale `None`.
+    pub async fn track_mix_id(&self, id: model::TrackId) -> Result<Option<model::MixId>, ApiError> {
+        self.mix_id(Base::V1, &format!("tracks/{}/mix", id.0)).await
+    }
+
+    /// O id do mix do artista (`v1 artists/{id}/mix`).
+    pub async fn artist_mix_id(
+        &self,
+        id: model::ArtistId,
+    ) -> Result<Option<model::MixId>, ApiError> {
+        self.mix_id(Base::V1, &format!("artists/{}/mix", id.0))
+            .await
+    }
+
+    /// A resposta dos endpoints `…/{id}/mix`: `{id}` do mix; vazio (ou
+    /// 404) vale `None`.
+    async fn mix_id(&self, base: Base, path: &str) -> Result<Option<model::MixId>, ApiError> {
+        let mix: Option<dto::catalog::MixRefDto> = match self.get_json(base, path, &[]).await {
+            Ok(mix) => Some(mix),
+            Err(ApiError::Status { status: 404, .. }) => None,
+            Err(error) => return Err(error),
+        };
+        Ok(mix.and_then(dto::catalog::MixRefDto::into_id))
+    }
+
     /// A playlist pelo uuid.
     pub async fn playlist(&self, id: &model::PlaylistId) -> Result<model::Playlist, ApiError> {
         let dto: dto::catalog::PlaylistDto = self
@@ -391,6 +471,18 @@ mod tests {
     /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/openapi_artist.json`
     /// (dados).
     const OPENAPI_ARTIST: &str = include_str!("../tests/fixtures/openapi_artist.json");
+    /// Sintética (o TidalFast não tem fixture de rádio): a página v1 de
+    /// `tracks/{id}/radio`, duas faixas com ISRC e artistas convidados.
+    const TRACK_RADIO: &str = include_str!("../tests/fixtures/track_radio.json");
+    /// Sintética (o TidalFast não tem fixture de rádio): a página v1 de
+    /// `artists/{id}/radio`.
+    const ARTIST_RADIO: &str = include_str!("../tests/fixtures/artist_radio.json");
+    /// Sintética (o TidalFast não tem fixture do mix): a resposta de
+    /// `tracks/{id}/mix` — o id do TRACK_MIX que a faixa da fixture anuncia.
+    const TRACK_MIX: &str = include_str!("../tests/fixtures/track_mix.json");
+    /// Sintética: a resposta de `artists/{id}/mix`, o id do ARTIST_MIX do
+    /// artista das fixtures.
+    const ARTIST_MIX: &str = include_str!("../tests/fixtures/artist_mix.json");
 
     /// O artista, com os mesmos campos dos objetos de artista que vêm
     /// dentro das fixtures de faixa e álbum (não há fixture de artista).
@@ -1391,5 +1483,152 @@ mod tests {
         let path = &gets[0].path;
         assert!(path.contains("artistId=8847"), "{path}");
         assert!(path.contains("deviceType=BROWSER"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn track_radio_maps() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/tracks/77646168/radio",
+            ScriptedResponse::json(200, TRACK_RADIO),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let tracks = api
+            .track_radio(model::TrackId(77_646_168), 50)
+            .await
+            .expect("rádio da faixa");
+
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].id, model::TrackId(77_646_165));
+        assert_eq!(tracks[0].title, "Instant Crush");
+        assert_eq!(
+            tracks[0].artists,
+            vec![
+                model::ArtistRef {
+                    id: model::ArtistId(8847),
+                    name: "Daft Punk".into(),
+                },
+                model::ArtistRef {
+                    id: model::ArtistId(146),
+                    name: "Julian Casablancas".into(),
+                },
+            ]
+        );
+        assert_eq!(tracks[0].track_number, 5);
+        assert_eq!(tracks[0].duration_secs, 337);
+        assert_eq!(
+            tracks[0].album.as_ref().map(|album| album.id),
+            Some(model::AlbumId(77_646_164))
+        );
+        assert_eq!(tracks[0].quality, Some(model::AudioQuality::Lossless));
+        assert!(tracks[0].streamable);
+        assert_eq!(tracks[1].id, model::TrackId(77_646_169));
+        assert_eq!(tracks[1].title, "Contact");
+
+        let gets = testing::gets_to(&server, "/v1/tracks/77646168/radio");
+        assert_eq!(gets.len(), 1);
+        assert!(gets[0].path.contains("limit=50"), "{}", gets[0].path);
+    }
+
+    #[tokio::test]
+    async fn track_radio_404_is_empty() {
+        let server = TestServer::start().await;
+        // Faixa sem rádio: o TIDAL responde 404 e a rádio sai vazia (como
+        // o `get_optional` do TidalFast) — não é erro.
+        server.on(
+            "GET",
+            "/v1/tracks/1/radio",
+            ScriptedResponse::json(404, r#"{"status":404,"subStatus":null}"#),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let tracks = api
+            .track_radio(model::TrackId(1), 50)
+            .await
+            .expect("sem rádio não é erro");
+        assert!(tracks.is_empty());
+        assert_eq!(testing::gets_to(&server, "/v1/tracks/1/radio").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn artist_radio_maps() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/artists/8847/radio",
+            ScriptedResponse::json(200, ARTIST_RADIO),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let tracks = api
+            .artist_radio(model::ArtistId(8847), 500)
+            .await
+            .expect("rádio do artista");
+
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].id, model::TrackId(77_646_161));
+        assert_eq!(tracks[0].title, "Da Funk");
+        assert_eq!(tracks[1].title, "Around the World");
+        assert_eq!(
+            tracks[1].album.as_ref().map(|album| album.title.as_str()),
+            Some("Homework")
+        );
+
+        // O limit é capado no teto que o v1 responde.
+        let gets = testing::gets_to(&server, "/v1/artists/8847/radio");
+        assert_eq!(gets.len(), 1);
+        assert!(gets[0].path.contains("limit=100"), "{}", gets[0].path);
+        assert!(!gets[0].path.contains("limit=500"), "{}", gets[0].path);
+    }
+
+    #[tokio::test]
+    async fn mix_id_resolves() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/tracks/77646168/mix",
+            ScriptedResponse::json(200, TRACK_MIX),
+        );
+        server.on(
+            "GET",
+            "/v1/tracks/77646169/mix",
+            ScriptedResponse::json(200, r#"{"id":""}"#),
+        );
+        server.on(
+            "GET",
+            "/v1/artists/8847/mix",
+            ScriptedResponse::json(200, ARTIST_MIX),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        let mix = api
+            .track_mix_id(model::TrackId(77_646_168))
+            .await
+            .expect("mix da faixa")
+            .expect("o TIDAL tem um");
+        assert_eq!(mix, model::MixId("0016b9ee0a2a4c1f4d2c3e2d4f".into()));
+
+        // Id vazio na resposta: sem mix para semear.
+        assert_eq!(
+            api.track_mix_id(model::TrackId(77_646_169))
+                .await
+                .expect("mix vazio"),
+            None
+        );
+
+        let artist_mix = api
+            .artist_mix_id(model::ArtistId(8847))
+            .await
+            .expect("mix do artista")
+            .expect("o TIDAL tem um");
+        assert_eq!(
+            artist_mix,
+            model::MixId("000ec0b01da1ddd752ec5dee553d48".into())
+        );
+
+        assert_eq!(
+            testing::gets_to(&server, "/v1/tracks/77646168/mix").len(),
+            1
+        );
+        assert_eq!(testing::gets_to(&server, "/v1/artists/8847/mix").len(), 1);
     }
 }
