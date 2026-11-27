@@ -68,8 +68,14 @@ pub enum Loadable<T> {
     /// A busca falhou com este aviso legível (sem segredos nem URLs — o
     /// crate `tidal` garante no `Display`); a revisita da rota tenta de
     /// novo. A geração é a da busca que falhou — uma falha atrasada de
-    /// geração velha nunca sobrescreve um estado mais novo.
-    Failed { notice: String, generation: u64 },
+    /// geração velha nunca sobrescreve um estado mais novo. `offline`
+    /// marca a falha de REDE (DNS/conexão recusada): a tela mostra o
+    /// estado vazio offline em vez do aviso com retry.
+    Failed {
+        notice: String,
+        offline: bool,
+        generation: u64,
+    },
     /// Pronta, com os dados e a geração que a buscou.
     Ready { data: T, generation: u64 },
 }
@@ -346,8 +352,13 @@ impl Pages {
         let task = cx.spawn(async move |this, cx| {
             let result = load
                 .await
-                .map_err(|_| CRASH_NOTICE.to_string())
-                .and_then(|page| page.map_err(|error| error.to_string()));
+                .map_err(|_| (CRASH_NOTICE.to_string(), false))
+                .and_then(|page| {
+                    page.map_err(|error| {
+                        let offline = matches!(error, ApiError::Network(_));
+                        (error.to_string(), offline)
+                    })
+                });
             // A entidade pode ter sumido; a resposta morre com ela.
             let _ = this.update(cx, |pages, cx| pages.apply_page(route, era, result, cx));
         });
@@ -362,7 +373,7 @@ impl Pages {
         &mut self,
         route: Route,
         era: u64,
-        result: Result<PageData, String>,
+        result: Result<PageData, (String, bool)>,
         cx: &mut Context<Self>,
     ) {
         // Geração velha: a rota foi re-emissa (ou caiu) — a resposta não
@@ -399,13 +410,14 @@ impl Pages {
             // fica: offline segue mostrando o que a conta viu por
             // último. Falha de geração velha nem chega aqui — o guarda
             // acima já a descartou.
-            Err(notice) => {
+            Err((notice, offline)) => {
                 log::warn!("a página {} não carregou: {}", route.encode(), notice);
                 if matches!(self.pages.get(&route), Some(Loadable::Loading)) {
                     self.pages.insert(
                         route.clone(),
                         Loadable::Failed {
                             notice,
+                            offline,
                             generation: era,
                         },
                     );

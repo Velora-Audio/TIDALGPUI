@@ -1,0 +1,1193 @@
+//! A Home (T10): o feed da conta como no desktop do TIDAL — coluna de até
+//! 1500px centrada, abas For you / Staff Picks (só quando as shelves
+//! trazem sinal editorial; uploads é F8 e não entra), os atalhos do
+//! `SHORTCUT_LIST` (senão as 6 primeiras playlists do snapshot da
+//! biblioteca) e cada shelf como uma fileira de cards com "View all".
+//!
+//! Offline-first (T8): o snapshot da conta pinta a página na hora e a
+//! resposta viva entra por cima, atrás da geração. Estados: `Loading` →
+//! 3 fileiras esqueleto; `Failed` → aviso + "Try again" (falha de rede →
+//! o estado vazio offline, sem spinner); `Ready` → o feed. Um card de
+//! faixa toca com `Player::play_ids` (sem fila nesta fase); o `…` abre
+//! Play (faixa) / Go to (álbum/artista/playlist/mix pelo roteador).
+//!
+//! Capas só nos tamanhos válidos do TIDAL (recon §6): álbum/faixa/vídeo
+//! 320, artista 320, playlist quadrada 320, promo 550x400 (único), mix é
+//! URL pronta.
+
+use desktop_platform::paths::AppDirs;
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, px,
+};
+use tidalgpui_model as model;
+
+use crate::account_cache::AccountCache;
+use crate::pages::store::{HomeData, Loadable, PageData, Pages};
+use crate::player::Player;
+use crate::router::{self, Route, Router};
+use crate::session::{AuthState, Session};
+use crate::shell::{icon, with_text_style};
+use crate::theme::ActiveTidalTheme;
+use crate::theme::palette::Palette;
+use crate::theme::tokens::{radius, space, typography};
+
+/// Teto da coluna do feed (recon §2: 1500px, centrado na página).
+const FEED_CAP: f32 = 1500.0;
+/// Largura do card de uma shelf (TidalFast `CARD_WIDTH`).
+const CARD_WIDTH: f32 = 204.0;
+/// Gap entre os cards de uma fileira.
+const CARD_GAP: f32 = 16.0;
+/// Altura do tile de atalho (TidalFast `TILE_HEIGHT`).
+const TILE_HEIGHT: f32 = 60.0;
+/// Capa do tile de atalho (TidalFast `TILE_ART`).
+const TILE_ART: f32 = 44.0;
+/// Colunas da grade de atalhos (TidalFast: 3).
+const TILE_COLUMNS: usize = 3;
+/// Atalhos de fallback: as 6 primeiras playlists da biblioteca.
+const FALLBACK_TILES: usize = 6;
+/// Fileiras esqueleto enquanto a Home carrega (recon §2: 3).
+const SKELETON_SHELVES: usize = 3;
+
+/// Rótulo de aba: 14/22 w500.
+const TAB_LABEL: typography::TextStyle = typography::TextStyle {
+    size: 14.0,
+    line_height: 22.0,
+    weight: 500,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+
+/// Título do card: 14/22 w500.
+const CARD_TITLE: typography::TextStyle = typography::TextStyle {
+    size: 14.0,
+    line_height: 22.0,
+    weight: 500,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+
+/// Subtítulo do card: 12/18 w400.
+const CARD_SUBTITLE: typography::TextStyle = typography::PARAGRAPH_10;
+
+/// A aba da Home ativa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomeTab {
+    ForYou,
+    StaffPicks,
+}
+
+/// A Home: observa o armazenamento de páginas (T8) e despacha a rota
+/// `Home` — cache-first, resposta viva por cima, offline blank sem cache.
+pub struct HomeView {
+    session: Entity<Session>,
+    router: Entity<Router>,
+    pages: Entity<Pages>,
+    player: Entity<Player>,
+    /// Os diretórios do app (o snapshot da biblioteca alimenta os
+    /// atalhos de fallback); `None` quando o sistema não deu.
+    dirs: Option<AppDirs>,
+    tab: HomeTab,
+    /// Re-renderiza quando os dados da página mudam (cache → vivo → …).
+    _pages: Subscription,
+    /// Re-renderiza quando a rota muda.
+    _router: Subscription,
+}
+
+impl HomeView {
+    pub fn new(
+        session: Entity<Session>,
+        router: Entity<Router>,
+        pages: Entity<Pages>,
+        player: Entity<Player>,
+        dirs: Option<AppDirs>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let pages_sub = cx.observe(&pages, |_, _, cx| cx.notify());
+        let router_sub = cx.observe(&router, |_, _, cx| cx.notify());
+        Self {
+            session,
+            router,
+            pages,
+            player,
+            dirs,
+            tab: HomeTab::ForYou,
+            _pages: pages_sub,
+            _router: router_sub,
+        }
+    }
+
+    /// O "tentar de novo" do aviso de falha: re-emite a Home (geração
+    /// nova, pedido novo).
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.pages
+            .update(cx, |pages, cx| pages.ensure_loaded(&Route::Home, cx));
+    }
+
+    /// Aba clicada.
+    fn select_tab(&mut self, tab: HomeTab, _cx: &mut Context<Self>) {
+        self.tab = tab;
+    }
+
+    /// O feed: abas (se houver sinal editorial), atalhos e as shelves.
+    fn feed(&mut self, home: &HomeData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let shelves = &home.shelves;
+        let editorial = has_editorial(shelves);
+        let mut column = v_flex()
+            .id("home-feed")
+            .test_support()
+            .w_full()
+            .gap(px(space::SCALE[8]));
+        if editorial {
+            column = column.child(self.tab_bar(tidal, cx));
+        }
+        column = column.child(self.shortcuts(shelves, tidal, cx));
+        for (index, shelf) in shelves.iter().enumerate() {
+            // O módulo de atalhos é a grade do topo, não uma shelf.
+            if shelf.layout == model::ShelfLayout::Shortcuts {
+                continue;
+            }
+            if self.tab == HomeTab::StaffPicks && !is_editorial(shelf) {
+                continue;
+            }
+            if let Some(row) = self.shelf_row(index, shelf, tidal) {
+                column = column.child(row);
+            }
+        }
+        if shelves
+            .iter()
+            .all(|shelf| shelf.layout == model::ShelfLayout::Shortcuts || shelf.items.is_empty())
+        {
+            column = column.child(
+                with_text_style(div().child("Nothing here yet"), typography::PARAGRAPH_20)
+                    .id("home-empty")
+                    .test_support()
+                    .text_color(tidal.text_30),
+            );
+        }
+        column.into_any_element()
+    }
+
+    /// A barra de abas For you / Staff Picks (só com sinal editorial).
+    fn tab_bar(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.tab;
+        h_flex()
+            .id("home-tabs")
+            .test_support()
+            .gap(px(space::SCALE[4]))
+            .child(tab_button(
+                "home-tab-for-you",
+                "For you",
+                active == HomeTab::ForYou,
+                HomeTab::ForYou,
+                tidal,
+                cx,
+            ))
+            .child(tab_button(
+                "home-tab-staff-picks",
+                "Staff Picks",
+                active == HomeTab::StaffPicks,
+                HomeTab::StaffPicks,
+                tidal,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// Os atalhos: o módulo `SHORTCUT_LIST` do feed; sem ele, as 6
+    /// primeiras playlists do snapshot da biblioteca (o cache da
+    /// sidebar). Enquanto carrega, nada — os tiles nunca trocam no meio.
+    fn shortcuts(
+        &mut self,
+        shelves: &[model::Shelf],
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tiles: Vec<CardView> = match shelves
+            .iter()
+            .find(|shelf| shelf.layout == model::ShelfLayout::Shortcuts && !shelf.items.is_empty())
+        {
+            Some(shelf) => shelf
+                .items
+                .iter()
+                .filter_map(|card| describe(&card.item))
+                .collect(),
+            None => self.library_tiles(cx),
+        };
+        if tiles.is_empty() {
+            return div().into_any_element();
+        }
+        let mut grid = v_flex()
+            .id("home-shortcuts")
+            .test_support()
+            .w_full()
+            .gap(px(space::SCALE[2]));
+        for row in tiles.chunks(TILE_COLUMNS) {
+            let mut line = h_flex().w_full().gap(px(space::SCALE[2]));
+            for (index, tile) in row.iter().enumerate() {
+                line = line.child(self.tile(index, tile, tidal));
+            }
+            grid = grid.child(line);
+        }
+        grid.into_any_element()
+    }
+
+    /// Um tile de atalho: capa 44, título e subtítulo; o clique abre a
+    /// rota do seu caminho.
+    fn tile(&mut self, index: usize, tile: &CardView, tidal: &Palette) -> AnyElement {
+        let mut el = h_flex()
+            .id(format!("shortcut-tile-{index}"))
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h(px(TILE_HEIGHT))
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .px(px(space::SCALE[2]))
+            .rounded(px(radius::SMALL))
+            .bg(tidal.surface_10)
+            .cursor_pointer()
+            .hover(|style| style.bg(tidal.fill_30))
+            .child(cover_image(&tile.cover, TILE_ART, tile.round, tidal))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(
+                        with_text_style(div().child(tile.title.clone()), CARD_TITLE)
+                            .text_color(tidal.text_10)
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    )
+                    .child(
+                        with_text_style(div().child(tile.subtitle.clone()), CARD_SUBTITLE)
+                            .text_color(tidal.text_30)
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    ),
+            );
+        if let Some(route) = &tile.route {
+            let router = self.router.clone();
+            let route = route.clone();
+            el = el.on_click(move |_, _, cx| router.update(cx, |r, cx| r.open(route.clone(), cx)));
+        }
+        el.into_any_element()
+    }
+
+    /// Os atalhos de fallback: as 6 primeiras playlists do snapshot da
+    /// biblioteca da conta (lido do cache em disco, sem rede).
+    fn library_tiles(&self, cx: &mut Context<Self>) -> Vec<CardView> {
+        let account = match self.session.read(cx).state() {
+            AuthState::SignedIn { user } => Some(user.id.to_string()),
+            _ => None,
+        };
+        let Some(dirs) = &self.dirs else {
+            return Vec::new();
+        };
+        let Some(account) = account else {
+            return Vec::new();
+        };
+        AccountCache::new(dirs, &account)
+            .load_library()
+            .unwrap_or_default()
+            .into_iter()
+            .take(FALLBACK_TILES)
+            .map(|playlist| CardView {
+                cover: playlist
+                    .square_image
+                    .as_ref()
+                    .or(playlist.image.as_ref())
+                    .map(cover_url),
+                round: false,
+                title: playlist.title,
+                subtitle: playlist.creator_name.unwrap_or_else(|| "Playlist".into()),
+                route: Some(Route::Playlist(playlist.id)),
+                play: None,
+            })
+            .collect()
+    }
+
+    /// Uma shelf como fileira de cards: cabeçalho (título + "View all")
+    /// e a linha rolável. Shelf vazia com `more` (preguiçosa) vira
+    /// esqueleto; vazia sem `more` não aparece.
+    fn shelf_row(
+        &mut self,
+        index: usize,
+        shelf: &model::Shelf,
+        tidal: &Palette,
+    ) -> Option<AnyElement> {
+        let slug = slugify(shelf.title.as_deref().unwrap_or("untitled"));
+        if shelf.items.is_empty() {
+            return shelf
+                .more
+                .is_some()
+                .then(|| skeleton_shelf_row(&format!("lazy-{index}-{slug}"), tidal));
+        }
+        let mut header = h_flex()
+            .id(format!("home-shelf-{index}-{slug}"))
+            .test_support()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(
+                with_text_style(
+                    div().child(shelf.title.clone().unwrap_or_default()),
+                    typography::HEADING_20,
+                )
+                .text_color(tidal.text_10),
+            );
+        if let Some(more) = &shelf.more {
+            let router = self.router.clone();
+            let title = shelf.title.clone().unwrap_or_default();
+            let path = more.clone();
+            header = header.child(
+                Button::new(format!("view-all-{index}-{slug}"))
+                    .ghost()
+                    .label("View all")
+                    .on_click(move |_, _, cx| {
+                        router.update(cx, |router, cx| {
+                            router.open(
+                                Route::Shelf {
+                                    title: title.clone(),
+                                    path: path.clone(),
+                                },
+                                cx,
+                            )
+                        })
+                    }),
+            );
+        }
+        let cards: Vec<AnyElement> = shelf
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(card_index, card)| self.card(&slug, card_index, card, tidal))
+            .collect();
+        let row = h_flex()
+            .id(format!("home-shelf-cards-{index}-{slug}"))
+            .w_full()
+            .gap(px(CARD_GAP))
+            .overflow_x_scrollbar()
+            .children(cards);
+        Some(
+            v_flex()
+                .w_full()
+                .gap(px(space::SCALE[3]))
+                .child(header)
+                .child(row)
+                .into_any_element(),
+        )
+    }
+
+    /// Um card da fileira: capa, título, subtítulo e o menu `…` (Play
+    /// para faixa, Go to para o que tem rota). O clique abre a rota.
+    fn card(
+        &mut self,
+        slug: &str,
+        index: usize,
+        card: &model::ShelfCard,
+        tidal: &Palette,
+    ) -> Option<AnyElement> {
+        let info = describe(&card.item)?;
+        let id = format!("card-{slug}-{index}");
+        let menu = self.card_menu(&id, &info, tidal);
+        let mut el = v_flex()
+            .id(id)
+            .test_support()
+            .w(px(CARD_WIDTH))
+            .flex_shrink_0()
+            .gap(px(space::SCALE[1]))
+            .child(cover_image(&info.cover, CARD_WIDTH, info.round, tidal))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        with_text_style(div().child(info.title.clone()), CARD_TITLE)
+                            .text_color(tidal.text_10)
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    )
+                    .child(menu),
+            )
+            .child(
+                with_text_style(div().child(info.subtitle.clone()), CARD_SUBTITLE)
+                    .text_color(tidal.text_30)
+                    .overflow_hidden()
+                    .text_ellipsis(),
+            );
+        if let Some(route) = &info.route {
+            let router = self.router.clone();
+            let route = route.clone();
+            el = el
+                .cursor_pointer()
+                .on_click(move |_, _, cx| router.update(cx, |r, cx| r.open(route.clone(), cx)));
+        }
+        Some(el.into_any_element())
+    }
+
+    /// O menu `…` do card: Play (faixa) e/ou Go to (rota).
+    fn card_menu(&mut self, id: &str, info: &CardView, tidal: &Palette) -> AnyElement {
+        let mut menu = Popover::new(format!("{id}-menu")).trigger(
+            Button::new(format!("{id}-menu-button"))
+                .ghost()
+                .icon(
+                    Icon::new(IconName::Ellipsis)
+                        .with_size(px(16.0))
+                        .text_color(tidal.text_30),
+                )
+                .h(px(28.0))
+                .w(px(28.0))
+                .p_0()
+                .rounded_full(),
+        );
+        let player = self.player.clone();
+        let router = self.router.clone();
+        let play = info.play;
+        let go_to = info.route.clone();
+        let play_id = id.to_string();
+        menu = menu.content(move |_, _, _| {
+            let mut column = v_flex().w(px(160.0));
+            if let Some(track_id) = play {
+                let player = player.clone();
+                column = column.child(
+                    Button::new(format!("{play_id}-play"))
+                        .ghost()
+                        .label("Play")
+                        .w_full()
+                        .on_click(move |_, _, cx| {
+                            player.update(cx, |player, cx| player.play_ids(&[track_id], cx))
+                        }),
+                );
+            }
+            if let Some(route) = &go_to {
+                let router = router.clone();
+                let route = route.clone();
+                column = column.child(
+                    Button::new(format!("{play_id}-go-to"))
+                        .ghost()
+                        .label("Go to")
+                        .w_full()
+                        .on_click(move |_, _, cx| {
+                            router.update(cx, |router, cx| router.open(route.clone(), cx))
+                        }),
+                );
+            }
+            column
+        });
+        menu.into_any_element()
+    }
+}
+
+impl Render for HomeView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        let state = self.pages.read(cx).page(&Route::Home).cloned();
+        let body: AnyElement = match &state {
+            None | Some(Loadable::Loading) => skeleton_shelves(&tidal),
+            Some(Loadable::Failed {
+                notice, offline, ..
+            }) => {
+                if *offline {
+                    offline_blank(&tidal)
+                } else {
+                    v_flex()
+                        .id("home-failed")
+                        .test_support()
+                        .w_full()
+                        .items_center()
+                        .gap(px(space::SCALE[3]))
+                        .py(px(space::SCALE[10]))
+                        .child(
+                            with_text_style(div().child(notice.clone()), typography::PARAGRAPH_20)
+                                .text_color(tidal.text_20),
+                        )
+                        .child(
+                            Button::new("home-retry")
+                                .ghost()
+                                .label("Try again")
+                                .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                        )
+                        .into_any_element()
+                }
+            }
+            Some(Loadable::Ready { data, .. }) => match data {
+                PageData::Home(home) => self.feed(home, &tidal, cx),
+                // A rota Home só traz `PageData::Home`.
+                _ => skeleton_shelves(&tidal),
+            },
+        };
+        v_flex()
+            .id("home")
+            .test_support()
+            .w_full()
+            .max_w(px(FEED_CAP))
+            .mx_auto()
+            .pt(px(space::SCALE[6]))
+            .child(body)
+    }
+}
+
+/// O que um card mostra e para onde leva.
+struct CardView {
+    cover: Option<String>,
+    round: bool,
+    title: String,
+    subtitle: String,
+    route: Option<Route>,
+    play: Option<model::TrackId>,
+}
+
+/// Nomes dos artistas, separados por vírgula.
+fn artists_names(artists: &[model::ArtistRef]) -> String {
+    artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A URL da capa nos tamanhos válidos do TIDAL (recon §6): 320 serve
+/// álbum, faixa (capa do álbum), vídeo, artista e playlist quadrada.
+fn cover_url(image: &model::Image) -> String {
+    image.url(320, 320)
+}
+
+/// O card de um item da shelf, ou `None` (desconhecido: some).
+fn describe(item: &model::ShelfItem) -> Option<CardView> {
+    match item {
+        model::ShelfItem::Track(track) => Some(CardView {
+            cover: track
+                .album
+                .as_ref()
+                .and_then(|album| album.cover.as_ref())
+                .map(cover_url),
+            round: false,
+            title: track.title.clone(),
+            subtitle: artists_names(&track.artists),
+            route: track.album.as_ref().map(|album| Route::Album(album.id)),
+            play: Some(track.id),
+        }),
+        model::ShelfItem::Album(album) => Some(CardView {
+            cover: album.cover.as_ref().map(cover_url),
+            round: false,
+            title: album.title.clone(),
+            subtitle: artists_names(&album.artists),
+            route: Some(Route::Album(album.id)),
+            play: None,
+        }),
+        model::ShelfItem::Artist(artist) => Some(CardView {
+            cover: artist.picture.as_ref().map(cover_url),
+            round: true,
+            title: artist.name.clone(),
+            subtitle: "Artist".into(),
+            route: Some(Route::Artist(artist.id)),
+            play: None,
+        }),
+        model::ShelfItem::Playlist(playlist) => Some(CardView {
+            cover: playlist
+                .square_image
+                .as_ref()
+                .or(playlist.image.as_ref())
+                .map(cover_url),
+            round: false,
+            title: playlist.title.clone(),
+            subtitle: playlist
+                .creator_name
+                .clone()
+                .unwrap_or_else(|| "Playlist".into()),
+            route: Some(Route::Playlist(playlist.id.clone())),
+            play: None,
+        }),
+        model::ShelfItem::Mix(mix) => Some(CardView {
+            // A imagem do mix é URL pronta (não uuid).
+            cover: mix.image_url.clone(),
+            round: false,
+            title: mix.title.clone(),
+            subtitle: mix.subtitle.clone().unwrap_or_default(),
+            route: Some(Route::Mix(mix.id.clone())),
+            play: None,
+        }),
+        model::ShelfItem::Video(video) => Some(CardView {
+            cover: video.cover.as_ref().map(cover_url),
+            round: false,
+            title: video.title.clone(),
+            subtitle: artists_names(&video.artists),
+            // Tocar vídeo é F8: sem rota, sem play.
+            route: None,
+            play: None,
+        }),
+        model::ShelfItem::Promo { title, image, path } => Some(CardView {
+            // Promo só serve 550x400 (único tamanho válido).
+            cover: image.as_ref().map(|image| image.url(550, 400)),
+            round: false,
+            title: title.clone().unwrap_or_default(),
+            subtitle: String::new(),
+            route: path.as_deref().and_then(promo_route),
+            play: None,
+        }),
+        model::ShelfItem::Shortcut { title, image, path } => Some(CardView {
+            cover: image.as_ref().map(cover_url),
+            round: path.starts_with("tidal:artist:"),
+            title: title.clone(),
+            subtitle: String::new(),
+            route: router::parse_tidal_uri(path),
+            play: None,
+        }),
+        model::ShelfItem::Unknown => None,
+    }
+}
+
+/// Para onde uma promoção leva: uri do app → rota; caminho de página →
+/// a página da shelf; URL web fica de fora (sem navegador no app).
+fn promo_route(path: &str) -> Option<Route> {
+    if path.starts_with("tidal:") {
+        router::parse_tidal_uri(path)
+    } else if path.starts_with("pages/") || path.starts_with("v2/") {
+        Some(Route::Shelf {
+            title: String::new(),
+            path: path.to_string(),
+        })
+    } else {
+        None
+    }
+}
+
+/// O sinal editorial das shelves: um card de promoção (MAGAZINE /
+/// FEATURED_PROMOTIONS). Sem ele a Home é um feed só e não há barra de
+/// abas.
+fn has_editorial(shelves: &[model::Shelf]) -> bool {
+    shelves.iter().any(is_editorial)
+}
+
+/// A shelf é editorial (tem card de promoção)?
+fn is_editorial(shelf: &model::Shelf) -> bool {
+    shelf
+        .items
+        .iter()
+        .any(|card| matches!(card.item, model::ShelfItem::Promo { .. }))
+}
+
+/// O elemento da capa: `img()` com a URL, ou o placeholder.
+fn cover_image(cover: &Option<String>, size: f32, round: bool, tidal: &Palette) -> AnyElement {
+    let corner = if round {
+        px(radius::FULL)
+    } else {
+        px(radius::EXTRA_SMALL)
+    };
+    match cover {
+        Some(url) => img(url.clone())
+            .w(px(size))
+            .h(px(size))
+            .flex_shrink_0()
+            .rounded(corner)
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => div()
+            .w(px(size))
+            .h(px(size))
+            .flex_shrink_0()
+            .rounded(corner)
+            .bg(tidal.image_placeholder)
+            .into_any_element(),
+    }
+}
+
+/// Um botão de aba da Home.
+fn tab_button(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    tab: HomeTab,
+    tidal: &Palette,
+    cx: &mut Context<HomeView>,
+) -> AnyElement {
+    h_flex()
+        .id(id)
+        .test_support()
+        .h(px(36.0))
+        .px(px(space::SCALE[3]))
+        .items_center()
+        .cursor_pointer()
+        .rounded_full()
+        .bg(if active {
+            tidal.fill_30
+        } else {
+            tidal.window_bg
+        })
+        .text_color(if active { tidal.text_10 } else { tidal.text_20 })
+        .when(!active, |el| {
+            el.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
+        })
+        .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
+        .child(with_text_style(div().child(label), TAB_LABEL))
+        .into_any_element()
+}
+
+/// As 3 fileiras esqueleto enquanto a Home carrega (recon §2).
+fn skeleton_shelves(tidal: &Palette) -> AnyElement {
+    v_flex()
+        .id("home-skeletons")
+        .w_full()
+        .gap(px(space::SCALE[8]))
+        .children((0..SKELETON_SHELVES).map(|index| skeleton_shelf_row(&index.to_string(), tidal)))
+        .into_any_element()
+}
+
+/// Uma fileira esqueleto (título + cards) com o id dado.
+fn skeleton_shelf_row(id: &str, tidal: &Palette) -> AnyElement {
+    v_flex()
+        .id(format!("home-skeleton-{id}"))
+        .test_support()
+        .w_full()
+        .gap(px(space::SCALE[3]))
+        .child(
+            div()
+                .w(px(220.0))
+                .h(px(20.0))
+                .rounded_full()
+                .bg(tidal.surface_10),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(CARD_GAP))
+                .children((0..5).map(|_| {
+                    div()
+                        .w(px(CARD_WIDTH))
+                        .h(px(CARD_WIDTH))
+                        .flex_shrink_0()
+                        .rounded(px(radius::EXTRA_SMALL))
+                        .bg(tidal.surface_10)
+                })),
+        )
+        .into_any_element()
+}
+
+/// O estado vazio offline (sem cache): texto curto, sem spinner.
+fn offline_blank(tidal: &Palette) -> AnyElement {
+    v_flex()
+        .id("home-offline")
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[4]))
+        .py(px(space::SCALE[11]))
+        .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
+        .child(
+            with_text_style(div().child("You're offline"), typography::HEADING_20)
+                .text_color(tidal.text_10),
+        )
+        .child(
+            with_text_style(
+                div().child("Your Home will be here when you're back online."),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_30),
+        )
+        .into_any_element()
+}
+
+/// O id de uma shelf no teste: índice + slug do título.
+fn slugify(title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.chars() {
+        if c.is_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "untitled".into()
+    } else {
+        slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `home_cache_then_live_wins` (janela real, rede só no servidor local
+    //! do `tidal`): o snapshot da conta pinta as shelves na hora, a
+    //! resposta viva com outras shelves entra por cima, e uma resposta
+    //! viva atrasada de geração VELHA é descartada (Review Focus 5).
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use desktop_platform::paths::AppDirs;
+    use desktop_platform::secrets::{MemoryStore, SecretStore};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+        point, px, size,
+    };
+    use tidalgpui_engine::{Fetch, FetchError};
+    use tidalgpui_model as model;
+    use tidalgpui_model::AudioQuality;
+    use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+    use audio_out::{Output, OutputError, OutputFactory};
+
+    use crate::account_cache::{AccountCache, Cache, HomeSnapshot};
+    use crate::player::Player;
+    use crate::router::Route;
+    use crate::session::tests::{USER_JSON, endpoints, local_server, until};
+    use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+    use crate::settings::{ProxyMode, Settings};
+    use crate::shell::Shell;
+
+    /// O grant no cofre, válido por uma hora: o restore não refresca.
+    fn grant_json() -> String {
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("relógio do sistema")
+            .as_secs()
+            + 3600;
+        format!(
+            r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{expires},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#
+        )
+    }
+
+    /// A sessão logada no servidor local — a conta 12345678 do `USER_JSON`.
+    async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(VAULT_KEY, &grant_json())
+            .expect("grant no cofre de teste");
+        let session = cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        });
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+        .await;
+        session
+    }
+
+    /// Diretórios de teste isolados por teste (o cache de conta mora neles).
+    fn test_dirs() -> (tempfile::TempDir, AppDirs) {
+        let dir = tempfile::tempdir().expect("diretório temporário");
+        let dirs = AppDirs::under(dir.path());
+        (dir, dirs)
+    }
+
+    /// GETs de um caminho exato (a query fica de fora do casamento).
+    fn gets_to(server: &TestServer, path: &str) -> Vec<String> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|request| {
+                request.method == "GET" && request.path.split('?').next() == Some(path)
+            })
+            .map(|request| request.path)
+            .collect()
+    }
+
+    /// A fábrica de saída falsa do teste (o player não toca nada aqui).
+    struct FakeFactory;
+
+    impl OutputFactory for FakeFactory {
+        fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+            let (output, _stats) = audio_out::fake::FakeOutput::shared();
+            Ok(output)
+        }
+
+        fn name(&self) -> &'static str {
+            "teste"
+        }
+    }
+
+    /// Um fetch que não serve nada (nada é tocado nestes testes).
+    struct NoFetch;
+
+    impl Fetch for NoFetch {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            Err(FetchError::Permanent("sem stream nos testes".into()))
+        }
+    }
+
+    /// O player sobre a sessão, com saída e fetch falsos.
+    fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) -> Entity<Player> {
+        cx.update(|cx| {
+            cx.new(|cx| {
+                Player::with_parts(
+                    Box::new(FakeFactory),
+                    Arc::new(NoFetch),
+                    session.clone(),
+                    AudioQuality::Lossless,
+                    cx,
+                )
+            })
+        })
+    }
+
+    /// Liga o kit uma vez por app de teste (duas janelas no mesmo teste não
+    /// religam), abre a janela real com o `Shell` e devolve o handle.
+    fn open_shell(
+        cx: &mut TestAppContext,
+        session: Entity<Session>,
+        player: Entity<Player>,
+        dirs: AppDirs,
+    ) -> (AnyWindowHandle, Entity<Shell>) {
+        let settings = cx.update(|cx| cx.new(|_| Settings::default()));
+        cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(1200.), px(800.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| Shell::new(session, player, settings, Some(dirs), window, cx))
+                },
+            )
+        })
+        .expect("janela de teste")
+    }
+
+    /// Espera o elemento com o id dado aparecer na janela (renderiza de novo
+    /// a cada passo de 10 ms).
+    async fn until_visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        for _ in 0..500 {
+            let found = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find(id.clone()).is_some()
+                })
+                .unwrap();
+            if found {
+                return;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("o elemento {id} não apareceu na janela");
+    }
+
+    /// Um feed v2 com uma shelf de título dado e um card de playlist.
+    fn feed_json(shelf_title: &str) -> String {
+        format!(
+            r#"{{"page":{{"cursor":null}},"items":[{{"type":"HORIZONTAL_LIST","title":"{shelf_title}","items":[{{"type":"PLAYLIST","data":{{"uuid":"bbbbbbbb-0000-4000-8000-000000000004","title":"Sample Pick","squareImage":"cccc1111-2222-3333-4444-555566667780","numberOfTracks":30,"duration":1800}}}}]}}]}}"#
+        )
+    }
+
+    /// Uma shelf com título e um card de playlist (renderiza na tela).
+    fn shelf_with_playlist(title: &str) -> model::Shelf {
+        model::Shelf {
+            title: Some(title.into()),
+            layout: model::ShelfLayout::Cards,
+            items: vec![model::ShelfCard {
+                item: model::ShelfItem::Playlist(model::Playlist {
+                    id: model::PlaylistId("bbbbbbbb-0000-4000-8000-000000000004".into()),
+                    title: "Sample Pick".into(),
+                    description: None,
+                    creator_name: None,
+                    image: None,
+                    square_image: Some(model::Image("cccc1111-2222-3333-4444-555566667780".into())),
+                    number_of_tracks: 30,
+                    duration_secs: 1800,
+                }),
+                marks: Vec::new(),
+            }],
+            more: None,
+        }
+    }
+
+    /// Grava o snapshot da Home da conta direto no disco (como a sessão
+    /// anterior deixou).
+    fn write_home_snapshot(dirs: &AppDirs, account: &str, snapshot: HomeSnapshot) {
+        let path = AccountCache::home_dir(dirs, account);
+        std::fs::create_dir_all(path.parent().expect("diretório do snapshot"))
+            .expect("cria o diretório do cache");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&Cache::new(account, snapshot)).expect("serializa"),
+        )
+        .expect("grava o snapshot de Home");
+    }
+
+    #[gpui_kit::test]
+    async fn home_cache_then_live_wins(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        // 1) Cache → vivo: o snapshot pinta, a resposta viva (atrasada,
+        // com outra shelf) entra por cima.
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("Live shelf"))
+                .with_delay(Duration::from_millis(1200)),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        let (_dir, dirs) = test_dirs();
+        write_home_snapshot(
+            &dirs,
+            "12345678",
+            HomeSnapshot {
+                shelves: vec![shelf_with_playlist("Cache shelf")],
+            },
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (window, _shell) = open_shell(cx, session, player, dirs);
+
+        // O cache pinta na hora — a shelf do snapshot aparece na janela.
+        until_visible(cx, window, "home-shelf-0-cache-shelf").await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-shelf-0-live-shelf").is_none(),
+                "a shelf viva ainda não chegou (resposta atrasada)"
+            );
+        })
+        .unwrap();
+
+        // A resposta viva chega e entra por cima (mesma geração).
+        until_visible(cx, window, "home-shelf-0-live-shelf").await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-shelf-0-cache-shelf").is_none(),
+                "o cache saiu da tela"
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            gets_to(&server, "/v2/home/feed/static").len(),
+            1,
+            "uma única resposta viva"
+        );
+
+        // 2) Geração velha descartada: sem cache, dois pedidos (a
+        // re-emissão enquanto carrega), a resposta lenta perde.
+        let server2 = local_server();
+        server2.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server2.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("Stale shelf"))
+                .with_delay(Duration::from_millis(700)),
+        );
+        server2.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("Fresh shelf")),
+        );
+        server2.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        let (_dir2, dirs2) = test_dirs();
+        let session2 = signed_in_session(cx, &server2).await;
+        let player2 = test_player(cx, &session2);
+        let (window2, shell2) = open_shell(cx, session2, player2, dirs2);
+        let pages2 = shell2.read_with(cx, |shell, _| shell.pages().clone());
+
+        // A primeira carga (geração 1) sai e fica lenta no servidor...
+        until(cx, Duration::from_secs(3), || {
+            !gets_to(&server2, "/v2/home/feed/static").is_empty()
+        })
+        .await;
+        // ...e a re-emissão (geração 2, como o voltar/avançar faz) vence
+        // com a resposta rápida.
+        pages2.update(cx, |pages, cx| pages.ensure_loaded(&Route::Home, cx));
+        until_visible(cx, window2, "home-shelf-0-fresh-shelf").await;
+
+        // A resposta lenta da geração 1 chega agora — e é descartada.
+        cx.executor().timer(Duration::from_millis(1000)).await;
+        cx.update_window(window2, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-shelf-0-fresh-shelf").is_some(),
+                "a geração viva segue na tela"
+            );
+            assert!(
+                window.try_find("home-shelf-0-stale-shelf").is_none(),
+                "a resposta atrasada da geração velha não sobrescreveu"
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            gets_to(&server2, "/v2/home/feed/static").len(),
+            2,
+            "a carga original e a re-emissão, nada mais"
+        );
+    }
+
+    /// `home_offline_blank_without_cache`: sem cache e sem rede, a Home
+    /// mostra o estado vazio offline (texto curto, sem spinner) — e não o
+    /// aviso de falha com retry.
+    #[gpui_kit::test]
+    async fn home_offline_blank_without_cache(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let session = signed_in_session(cx, &server).await;
+        // A rede cai: a porta do servidor fecha (conexão recusada).
+        drop(server);
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, _shell) = open_shell(cx, session, player, dirs);
+
+        until_visible(cx, window, "home-offline").await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-failed").is_none(),
+                "offline sem cache não mostra o aviso de falha"
+            );
+            assert!(
+                window.try_find("home-skeleton-0").is_none(),
+                "sem spinner/esqueleto rodando para sempre"
+            );
+        })
+        .unwrap();
+    }
+}

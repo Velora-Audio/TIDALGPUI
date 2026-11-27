@@ -22,6 +22,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img, px,
 };
 use tidalgpui_model as model;
+use tidalgpui_tidal::error::ApiError;
 
 use crate::account_cache::AccountCache;
 use crate::pages::store::Loadable;
@@ -214,8 +215,13 @@ impl Sidebar {
         let task = cx.spawn(async move |this, cx| {
             let result = load
                 .await
-                .map_err(|_| CRASH_NOTICE.to_string())
-                .and_then(|page| page.map_err(|error| error.to_string()));
+                .map_err(|_| (CRASH_NOTICE.to_string(), false))
+                .and_then(|page| {
+                    page.map_err(|error| {
+                        let offline = matches!(error, ApiError::Network(_));
+                        (error.to_string(), offline)
+                    })
+                });
             // A entidade pode ter sumido; a resposta morre com ela.
             let _ = this.update(cx, |this, cx| {
                 this.apply_playlists(era, result, account_id, dirs, cx)
@@ -232,7 +238,7 @@ impl Sidebar {
     fn apply_playlists(
         &mut self,
         era: u64,
-        result: Result<Vec<model::Playlist>, String>,
+        result: Result<Vec<model::Playlist>, (String, bool)>,
         account_id: Option<String>,
         dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
@@ -250,10 +256,11 @@ impl Sidebar {
                     generation: era,
                 };
             }
-            Err(notice) => {
+            Err((notice, offline)) => {
                 if matches!(self.playlists, Loadable::Loading) {
                     self.playlists = Loadable::Failed {
                         notice,
+                        offline,
                         generation: era,
                     };
                 }

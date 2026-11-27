@@ -8,6 +8,7 @@
 //! arquivo de configurações.
 
 mod login;
+mod pages;
 mod player_bar;
 pub mod quality_pill;
 mod sidebar;
@@ -16,6 +17,7 @@ mod tests;
 mod top_bar;
 
 pub use login::LoginView;
+pub use pages::home::HomeView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
 pub use top_bar::{SearchBar, TopBar};
@@ -28,6 +30,7 @@ use gpui_kit::{
     KeyBinding, ParentElement, Render, Styled, Subscription, Window, actions, px,
 };
 
+use crate::pages::store::Pages;
 use crate::player::Player;
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
@@ -82,6 +85,11 @@ pub struct Shell {
     sidebar: Entity<Sidebar>,
     /// A busca do topo (T9): input + dropdown de sugestões.
     search: Entity<SearchBar>,
+    /// O armazenamento de páginas por rota (T8): a shell garante a página
+    /// da rota corrente carregada a cada navegação; as telas a observam.
+    pages: Entity<Pages>,
+    /// A Home (T10), despachada em `Route::Home`.
+    home: Entity<HomeView>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -121,11 +129,28 @@ impl Shell {
             )
         });
         let search = cx.new(|cx| SearchBar::new(session.clone(), router.clone(), window, cx));
-        let session_subscription = cx.observe(&session, |_, _, cx| cx.notify());
+        // O armazenamento de páginas (T8) e a Home (T10). Sem diretórios
+        // do app, o cache de conta cai num diretório temporário.
+        let page_dirs = dirs.clone().unwrap_or_else(|| {
+            log::warn!("sem diretórios do app; o cache de conta usa o temporário");
+            AppDirs::under(std::env::temp_dir().join("tidalgpui").as_path())
+        });
+        let pages = cx.new(|cx| Pages::new(session.clone(), page_dirs, cx));
+        let home = cx.new(|cx| {
+            HomeView::new(
+                session.clone(),
+                router.clone(),
+                pages.clone(),
+                player.clone(),
+                dirs.clone(),
+                cx,
+            )
+        });
+        let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
         let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
-        let router_subscription = cx.observe(&router, |_, _, cx| cx.notify());
+        let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
-        Self {
+        let mut this = Self {
             session,
             player_bar,
             login,
@@ -134,17 +159,44 @@ impl Shell {
             dirs,
             sidebar,
             search,
+            pages,
+            home,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _router_subscription: router_subscription,
             _settings_subscription: settings_subscription,
-        }
+        };
+        // A rota inicial (Home) já entra carregada.
+        this.route_changed(cx);
+        this
     }
 
     /// O roteador da shell (os testes navegam por ele).
     #[cfg(test)]
     pub fn router(&self) -> &Entity<Router> {
         &self.router
+    }
+
+    /// O armazenamento de páginas da shell (os testes conferem por ele).
+    #[cfg(test)]
+    pub fn pages(&self) -> &Entity<Pages> {
+        &self.pages
+    }
+
+    /// A cada navegação, garante a página da rota corrente carregada no
+    /// armazenamento (T8) — o seam que as telas observam: a Home (T10) é
+    /// despachada aqui, as demais páginas chegam em T12.
+    fn route_changed(&mut self, cx: &mut Context<Self>) {
+        let current = self.router.read(cx).current().clone();
+        self.pages
+            .update(cx, |pages, cx| pages.ensure_loaded(&current, cx));
+        cx.notify();
+    }
+
+    /// A sessão mudou (o login chegou depois de a janela abrir): a rota
+    /// corrente carrega agora que há API.
+    fn session_changed(&mut self, cx: &mut Context<Self>) {
+        self.route_changed(cx);
     }
 
     /// O toggle da sidebar (Ctrl+B): inverte `sidebar_collapsed` nas
@@ -167,7 +219,8 @@ impl Render for Shell {
         // só no SignedIn).
         let signed_in = matches!(self.session.read(cx).state(), AuthState::SignedIn { .. });
         let content: AnyElement = if signed_in {
-            content_area().into_any_element()
+            let route = self.router.read(cx).current().clone();
+            content_area(&route, &self.home).into_any_element()
         } else {
             login_area(&self.login).into_any_element()
         };
@@ -224,8 +277,14 @@ fn login_area(login: &Entity<LoginView>) -> impl IntoElement {
 
 /// Área de conteúdo rolável da coluna principal: inset lateral de
 /// `PAGE_SIDE_INSET` e padding inferior de `CONTENT_BOTTOM_PADDING` (para o
-/// conteúdo rolar acima do player bar). Vazia nesta fase.
-fn content_area() -> impl IntoElement {
+/// conteúdo rolar acima do player bar). Despacha a rota corrente para a
+/// sua página — a Home (T10); as demais rotas chegam em T12.
+fn content_area(route: &Route, home: &Entity<HomeView>) -> impl IntoElement {
+    let page: AnyElement = match route {
+        Route::Home => home.clone().into_any_element(),
+        // T12: álbum, artista, playlist, mix, shelf, coleção e busca.
+        _ => v_flex().id("page-placeholder").w_full().into_any_element(),
+    };
     v_flex()
         .id("content")
         .flex_1()
@@ -233,4 +292,5 @@ fn content_area() -> impl IntoElement {
         .overflow_y_scrollbar()
         .px(px(layout::PAGE_SIDE_INSET))
         .pb(px(layout::CONTENT_BOTTOM_PADDING))
+        .child(page)
 }
