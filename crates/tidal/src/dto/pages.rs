@@ -205,6 +205,15 @@ fn card_kind(kind: &str) -> String {
     kind.trim_end_matches('S').to_string()
 }
 
+/// Uma entidade avulsa de tipo conhecido como cartão, com as marcas que ela
+/// mesma carrega; entidade sem id não vira card.
+fn card_of(kind: &str, value: &Value) -> Option<model::ShelfCard> {
+    item(kind, value).map(|item| model::ShelfCard {
+        item,
+        marks: marks(value),
+    })
+}
+
 /// Uma entidade de tipo conhecido como card; entidade sem id não vira card.
 fn item(kind: &str, value: &Value) -> Option<model::ShelfItem> {
     let item = match card_kind(kind).as_str() {
@@ -232,16 +241,42 @@ fn item(kind: &str, value: &Value) -> Option<model::ShelfItem> {
     (!empty).then_some(item)
 }
 
-/// `{type, item|data}` embrulhado.
-fn wrapped(value: &Value) -> Option<model::ShelfItem> {
+/// As marcas de um card do feed v2, na ordem em que o enum as declara:
+/// `upload`, `spotlighted` e `payToStream`; flags desconhecidas e falsas
+/// são puladas.
+fn marks(value: &Value) -> Vec<model::CardMark> {
+    let mut marks = Vec::new();
+    let flagged = |flag: &str| value.get(flag).and_then(Value::as_bool).unwrap_or(false);
+    if flagged("upload") {
+        marks.push(model::CardMark::Upload);
+    }
+    if flagged("spotlighted") {
+        marks.push(model::CardMark::Spotlighted);
+    }
+    if flagged("payToStream") {
+        marks.push(model::CardMark::PayToStream);
+    }
+    marks
+}
+
+/// O card embrulhado (`{type, item|data}`) como cartão de shelf, com as
+/// marcas que vêm ao lado do embrulho ou dentro do `data`.
+fn wrapped(value: &Value) -> Option<model::ShelfCard> {
     let wrapped: WrappedDto = decode(value)?;
     let kind = wrapped.kind?;
-    let inner = wrapped.item.or(wrapped.data)?;
-    item(&kind, &inner)
+    let inner = wrapped.item.as_ref().or(wrapped.data.as_ref())?;
+    let item = item(&kind, inner)?;
+    let mut cards = marks(value);
+    for mark in marks(inner) {
+        if !cards.contains(&mark) {
+            cards.push(mark);
+        }
+    }
+    Some(model::ShelfCard { item, marks: cards })
 }
 
 /// Um card do `SHORTCUT_LIST`: título, capa (uuid) e o uri do app.
-fn shortcut(value: &Value) -> Option<model::ShelfItem> {
+fn shortcut(value: &Value) -> Option<model::ShelfCard> {
     let wrapped: WrappedDto = decode(value)?;
     let kind = card_kind(wrapped.kind.as_deref()?);
     let data = wrapped.data.or(wrapped.item)?;
@@ -303,13 +338,16 @@ fn shortcut(value: &Value) -> Option<model::ShelfItem> {
     if title.is_empty() {
         return None;
     }
-    Some(model::ShelfItem::Shortcut { title, image, path })
+    Some(model::ShelfCard {
+        item: model::ShelfItem::Shortcut { title, image, path },
+        marks: marks(value),
+    })
 }
 
 /// Um card de promoção: a imagem é sempre a 550x400 (único tamanho que o
 /// TIDAL serve para `imageId` de promoção) e o destino é o caminho da
 /// página, a URL da web ou o uri do app para a entidade promovida.
-fn promotion(value: &Value) -> Option<model::ShelfItem> {
+fn promotion(value: &Value) -> Option<model::ShelfCard> {
     let promo: PromotionDto = decode(value)?;
     let title = present(&promo.short_header).or_else(|| present(&promo.header));
     let image = present(&promo.image_id).map(model::Image);
@@ -317,7 +355,10 @@ fn promotion(value: &Value) -> Option<model::ShelfItem> {
         .artifact_id
         .as_deref()
         .and_then(|artifact| promotion_path(promo.kind.as_deref(), artifact));
-    Some(model::ShelfItem::Promo { title, image, path })
+    Some(model::ShelfCard {
+        item: model::ShelfItem::Promo { title, image, path },
+        marks: marks(value),
+    })
 }
 
 /// Para onde uma promoção leva, conforme o TIDAL a linka.
@@ -335,13 +376,14 @@ fn promotion_path(kind: Option<&str>, artifact: &str) -> Option<String> {
     }
 }
 
-/// Os cards de um módulo de lista do seu tipo.
-fn module_items(kind: &str, entries: &[&Value]) -> Vec<model::ShelfItem> {
+/// Os cards de um módulo de lista do seu tipo: um cartão por item, com as
+/// marcas calculadas na origem.
+fn module_items(kind: &str, entries: &[&Value]) -> Vec<model::ShelfCard> {
     match kind {
         "ALBUM_LIST" | "PLAYLIST_LIST" | "MIX_LIST" | "ARTIST_LIST" | "TRACK_LIST"
         | "VIDEO_LIST" => entries
             .iter()
-            .filter_map(|value| item(kind, value).or_else(|| wrapped(value)))
+            .filter_map(|value| card_of(kind, value).or_else(|| wrapped(value)))
             .collect(),
         "MIXED_TYPES_LIST" | "HIGHLIGHT_MODULE" => entries
             .iter()
@@ -349,7 +391,13 @@ fn module_items(kind: &str, entries: &[&Value]) -> Vec<model::ShelfItem> {
             .collect(),
         "ITEM_LIST_WITH_ROLES" => entries
             .iter()
-            .filter_map(|value| value.get("item").and_then(|inner| item("ARTIST", inner)))
+            .filter_map(|value| {
+                let item = value.get("item").and_then(|inner| item("ARTIST", inner))?;
+                Some(model::ShelfCard {
+                    item,
+                    marks: marks(value),
+                })
+            })
             .collect(),
         "FEATURED_PROMOTIONS" | "MULTIPLE_TOP_PROMOTIONS" => entries
             .iter()
@@ -504,7 +552,7 @@ pub(crate) fn feed_cursor(feed: &Value) -> Option<String> {
 /// pelo `uuid` é playlist; `numberOfTracks`/`cover` com `duration`+`album`
 /// é faixa, só é álbum; `album` é faixa; `mixType`/`mixImages` é mix;
 /// `picture` é artista.
-fn guess_item(value: &Value) -> Option<model::ShelfItem> {
+fn guess_item(value: &Value) -> Option<model::ShelfCard> {
     let kind = if value.get("uuid").is_some() {
         "PLAYLIST"
     } else if value.get("numberOfTracks").is_some() || value.get("cover").is_some() {
@@ -522,7 +570,7 @@ fn guess_item(value: &Value) -> Option<model::ShelfItem> {
     } else {
         return None;
     };
-    item(kind, value)
+    card_of(kind, value)
 }
 
 /// As shelves de um documento de página, seja qual for a forma: página v1
@@ -538,7 +586,7 @@ pub(crate) fn shelves_of(page: &Value) -> Vec<model::Shelf> {
             .collect();
     }
     if let Some(entries) = page.get("items").and_then(Value::as_array) {
-        let items: Vec<model::ShelfItem> = entries
+        let items: Vec<model::ShelfCard> = entries
             .iter()
             .filter_map(|value| wrapped(value).or_else(|| guess_item(value)))
             .collect();
@@ -598,6 +646,23 @@ mod tests {
         assert_eq!(v2_path("v2/home/pages/x"), "v2/home/pages/x");
         assert_eq!(v2_path("pages/data/x"), "pages/data/x");
         assert_eq!(v2_path("https://tidal.com/v2/x"), "https://tidal.com/v2/x");
+    }
+
+    #[test]
+    fn marks_map_known_flags_and_skip_unknown_ones() {
+        let card: Value = serde_json::from_str(
+            r#"{"type": "TRACK", "payToStream": true, "hologram": true,
+                "data": {"id": 4000001, "title": "Pago", "duration": 200,
+                         "artists": [{"id": 2000001, "name": "Sample Artist"}]}}"#,
+        )
+        .unwrap();
+        let card = wrapped(&card).expect("card");
+        assert_eq!(card.marks, vec![model::CardMark::PayToStream]);
+
+        let plain: Value =
+            serde_json::from_str(r#"{"type": "TRACK", "data": {"id": 4000002, "title": "Livre"}}"#)
+                .unwrap();
+        assert!(wrapped(&plain).expect("card").marks.is_empty());
     }
 
     #[test]

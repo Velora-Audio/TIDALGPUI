@@ -168,13 +168,13 @@ mod tests {
         assert_eq!(shortcuts.layout, model::ShelfLayout::Shortcuts);
         assert_eq!(shortcuts.items.len(), 2);
         assert!(
-            matches!(&shortcuts.items[0], model::ShelfItem::Shortcut { title, path, .. }
+            matches!(&shortcuts.items[0].item, model::ShelfItem::Shortcut { title, path, .. }
                 if title == "My Daily Discovery" && path == "tidal:mix:0011aa22bb33cc44dd55ee66ff7788"),
             "{:?}",
             shortcuts.items[0]
         );
         assert!(
-            matches!(&shortcuts.items[1], model::ShelfItem::Shortcut { title, image, path }
+            matches!(&shortcuts.items[1].item, model::ShelfItem::Shortcut { title, image, path }
                 if title == "Sample Daily"
                     && path == "tidal:playlist:bbbbbbbb-0000-4000-8000-000000000003"
                     && image == &Some(model::Image("cccc1111-2222-3333-4444-555566667779".into()))),
@@ -189,7 +189,7 @@ mod tests {
             Some("v2/home/pages/recommended_playlists")
         );
         assert!(
-            matches!(&shelves[1].items[0], model::ShelfItem::Playlist(playlist)
+            matches!(&shelves[1].items[0].item, model::ShelfItem::Playlist(playlist)
                 if playlist.id == model::PlaylistId("bbbbbbbb-0000-4000-8000-000000000004".into())
                     && playlist.title == "Sample Pick"
                     && playlist.square_image == Some(model::Image("cccc1111-2222-3333-4444-555566667780".into()))),
@@ -200,7 +200,7 @@ mod tests {
         // "Because you liked": o cabeçalho entra no título; álbum e vídeo.
         assert_eq!(shelves[2].items.len(), 2);
         assert!(
-            matches!(&shelves[2].items[0], model::ShelfItem::Album(album)
+            matches!(&shelves[2].items[0].item, model::ShelfItem::Album(album)
                 if album.id == model::AlbumId(1000003)
                     && album.title == "Similar Record"
                     && album.cover == Some(model::Image("aaaa1111-2222-3333-4444-555566667778".into()))
@@ -209,15 +209,16 @@ mod tests {
             shelves[2].items[0]
         );
         assert!(
-            matches!(&shelves[2].items[1], model::ShelfItem::Video(video)
+            matches!(&shelves[2].items[1].item, model::ShelfItem::Video(video)
                 if video.id == model::VideoId(3000001) && video.title == "A video"),
             "{:?}",
             shelves[2].items[1]
         );
 
-        // TRACK_LIST: a faixa vem com álbum e artistas.
+        // TRACK_LIST: a faixa vem com álbum e artistas; o upload em separado.
+        assert_eq!(shelves[3].items.len(), 2);
         assert!(
-            matches!(&shelves[3].items[0], model::ShelfItem::Track(track)
+            matches!(&shelves[3].items[0].item, model::ShelfItem::Track(track)
                 if track.id == model::TrackId(4000001)
                     && track.title == "Sample Song"
                     && track.duration_secs == 200
@@ -241,6 +242,34 @@ mod tests {
                 && path.contains("limit=20"),
             "{path}"
         );
+    }
+
+    #[tokio::test]
+    async fn marked_card_carries_badges() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, HOME_FEED_V2),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let shelves = api.home().await.expect("home");
+
+        // O álbum com `upload`/`spotlighted` no embrulho do card (fixture
+        // sintética: o feed v2 real não vem no repositório) leva as marcas.
+        let upload = &shelves[3].items[1];
+        assert!(
+            matches!(&upload.item, model::ShelfItem::Album(album) if album.title == "My Upload"),
+            "{upload:?}"
+        );
+        assert_eq!(
+            upload.marks,
+            vec![model::CardMark::Upload, model::CardMark::Spotlighted]
+        );
+
+        // Card sem flag nenhuma: sem marcas.
+        assert!(shelves[3].items[0].marks.is_empty());
+        assert!(shelves[1].items[0].marks.is_empty());
     }
 
     #[tokio::test]
@@ -282,7 +311,7 @@ mod tests {
         // EXTURL.
         assert_eq!(shelves[0].items.len(), 2);
         assert!(
-            matches!(&shelves[0].items[0], model::ShelfItem::Promo { title, image, path }
+            matches!(&shelves[0].items[0].item, model::ShelfItem::Promo { title, image, path }
                 if title.as_deref() == Some("Fresh")
                     && image == &Some(model::Image("11111111-2222-3333-4444-555555555555".into()))
                     && path.as_deref() == Some("tidal:playlist:11111111-aaaa-4bbb-8ccc-000000000003")),
@@ -290,7 +319,7 @@ mod tests {
             shelves[0].items[0]
         );
         assert!(
-            matches!(&shelves[0].items[1], model::ShelfItem::Promo { path, .. }
+            matches!(&shelves[0].items[1].item, model::ShelfItem::Promo { path, .. }
                 if path.as_deref() == Some("https://tidal.com/magazine")),
             "{:?}",
             shelves[0].items[1]
@@ -298,7 +327,7 @@ mod tests {
 
         // Mix v1 (images SMALL/MEDIUM/LARGE): a imagem maior, URL pronta.
         assert!(
-            matches!(&shelves[1].items[0], model::ShelfItem::Mix(mix)
+            matches!(&shelves[1].items[0].item, model::ShelfItem::Mix(mix)
                 if mix.id == model::MixId("0011a3f1f4f6d36dd5a4c2e9a1c6b0".into())
                     && mix.title == "My Mix 1"
                     && mix.subtitle.as_deref() == Some("Daft Punk, Justice and more")
@@ -310,7 +339,7 @@ mod tests {
         // Álbum com showMore: o more é o caminho normalizado.
         assert_eq!(shelves[2].more.as_deref(), Some("pages/data/new-albums"));
         assert!(
-            matches!(&shelves[2].items[0], model::ShelfItem::Album(album)
+            matches!(&shelves[2].items[0].item, model::ShelfItem::Album(album)
                 if album.id == model::AlbumId(77_646_164) && album.title == "Random Access Memories"
                     && album.artists[0].name == "Daft Punk"),
             "{:?}",
@@ -320,7 +349,7 @@ mod tests {
         // MIXED_TYPES_LIST: álbum, mix (forma v2) e vídeo.
         assert_eq!(shelves[6].items.len(), 3);
         assert!(
-            matches!(&shelves[6].items[1], model::ShelfItem::Mix(mix)
+            matches!(&shelves[6].items[1].item, model::ShelfItem::Mix(mix)
                 if mix.id == model::MixId("00221".into())
                     && mix.title == "Get Lucky Radio"
                     && mix.image_url.as_deref() == Some("https://images.tidal.com/mix2/l.jpg")),
@@ -328,7 +357,7 @@ mod tests {
             shelves[6].items[1]
         );
         assert!(
-            matches!(&shelves[6].items[2], model::ShelfItem::Video(video)
+            matches!(&shelves[6].items[2].item, model::ShelfItem::Video(video)
                 if video.id == model::VideoId(12345) && video.title == "Get Lucky (Video)"
                     && video.duration_secs == 250
                     && video.cover == Some(model::Image("aa-bb".into()))),
@@ -397,7 +426,7 @@ mod tests {
         assert_eq!(shelves[0].title, None, "página de dados sem título");
         assert_eq!(shelves[0].items.len(), 2);
         assert!(
-            matches!(&shelves[0].items[0], model::ShelfItem::Playlist(playlist)
+            matches!(&shelves[0].items[0].item, model::ShelfItem::Playlist(playlist)
                 if playlist.id == model::PlaylistId("bbbbbbbb-0000-4000-8000-000000000001".into())
                     && playlist.title == "Sample Playlist One"
                     && playlist.square_image == Some(model::Image("cccc1111-2222-3333-4444-555566667777".into()))
@@ -438,7 +467,7 @@ mod tests {
         assert_eq!(shelves[0].title.as_deref(), Some("Albums"));
         assert_eq!(shelves[0].items.len(), 2);
         assert!(
-            matches!(&shelves[0].items[0], model::ShelfItem::Album(album)
+            matches!(&shelves[0].items[0].item, model::ShelfItem::Album(album)
                 if album.id == model::AlbumId(1000001)
                     && album.title == "Sample Album"
                     && album.cover == Some(model::Image("aaaa1111-2222-3333-4444-555566667777".into()))

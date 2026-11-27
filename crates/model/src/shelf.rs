@@ -6,8 +6,16 @@ use crate::{Album, Artist, Image, Mix, Playlist, Track, Video};
 pub struct Shelf {
     pub title: Option<String>,
     pub layout: ShelfLayout,
-    pub items: Vec<ShelfItem>,
+    /// Um cartão por item; `marks` são as marcas daquele cartão
+    /// (upload, em destaque, pago para tocar).
+    pub items: Vec<ShelfCard>,
     pub more: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShelfCard {
+    pub item: ShelfItem,
+    pub marks: Vec<CardMark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

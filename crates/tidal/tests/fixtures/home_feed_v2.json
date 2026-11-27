@@ -33,7 +33,10 @@
    "items": [
     {"type": "TRACK", "data": {"id": 4000001, "title": "Sample Song", "duration": 200,
       "artists": [{"id": 2000001, "name": "Sample Artist"}],
-      "album": {"id": 1000001, "title": "Sample Album", "cover": "aaaa1111-2222-3333-4444-555566667777"}}}
+      "album": {"id": 1000001, "title": "Sample Album", "cover": "aaaa1111-2222-3333-4444-555566667777"}}},
+    {"type": "ALBUM", "upload": true, "spotlighted": true,
+     "data": {"id": 1000004, "title": "My Upload", "cover": "aaaa1111-2222-3333-4444-555566667779",
+      "artists": [{"id": 2000001, "name": "Sample Artist"}]}}
    ]},
   {"type": "HORIZONTAL_LIST", "moduleId": "your-mixes", "title": "Your mixes",
    "viewAll": "home/pages/your_mixes", "items": []},
