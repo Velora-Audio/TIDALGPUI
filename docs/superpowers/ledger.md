@@ -34,3 +34,4 @@
 | 2026-11-26 | F1/T11 runtime + sessão | N4 zai-glm-5-3 | 1 | BOM | spawn_blocking no cofre; geração guardada nos dois lados; restauração com grant recusado apagado |
 | 2026-11-26 | F1/T12 tela de login + conta no topo | N3 mistral-large-4 | 1 | BOM | janela real + teclas no teste; avatar com popover e logout |
 | 2026-11-26 | F1/epic revisão final + fix TOCTOU do cofre | mistral-large-4 (revisor) + zai-glm-5-3 (fix) | 1 | BOM | 1 Important + 4 Minor: corrida cofre x geração corrigida com trava única; settings.json 0600 | 
+| 2026-11-26 | F1/épico FECHADO | — | — | BOM | 12/12 tarefas; 132 testes; check.sh/nix build/smoke verdes; revisão final com 1 Important corrigido (TOCTOU cofre); fumaça ao vivo: login PKCE validado pelo autor na conta real; restauração/logout/device/pesos = checagens visuais rápidas na próxima abertura (roteiro em docs/testing/f1-macos-windows.md); KWallet ao vivo ok |
