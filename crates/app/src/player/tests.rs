@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{AppContext, Entity, TestAppContext};
-use tidalgpui_engine::{Fetch, FetchError};
+use tidalgpui_engine::{Fetch, FetchError, SuggestedQuality};
 use tidalgpui_model::{AudioQuality, TrackId};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::auth::TidalGrant;
@@ -23,7 +23,7 @@ use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
 use audio_out::fake::FakeStats;
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
-use super::{Player, PlayerState};
+use super::{AdaptiveQuality, Player, PlayerState};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
@@ -833,4 +833,50 @@ async fn play_report_queues_the_finished_listen(cx: &mut TestAppContext) {
         1,
         "a listen também vai ao log local"
     );
+}
+
+// ===================== Qualidade adaptativa entre faixas =================
+
+#[test]
+fn suggestion_applies_to_next_track_only() {
+    let mut quality = AdaptiveQuality::new(AudioQuality::Lossless);
+    // O manifesto da faixa corrente foi resolvido com a qualidade pedida —
+    // a sugestão chega no FIM dela e não pode tocar nesse manifesto.
+    let current = quality.next();
+    assert_eq!(current, AudioQuality::Lossless);
+    quality.apply(SuggestedQuality::Down);
+    // A PRÓXIMA resolução (a faixa seguinte) usa o degrau abaixo…
+    assert_eq!(quality.next(), AudioQuality::High);
+    // …e o que a corrente já resolveu continua igual.
+    assert_eq!(current, AudioQuality::Lossless);
+}
+
+#[test]
+fn suggestion_never_above_requested() {
+    // Pedida High: a sugestão Up não inventa Lossless.
+    let mut quality = AdaptiveQuality::new(AudioQuality::High);
+    assert!(
+        !quality.apply(SuggestedQuality::Up),
+        "no teto não há mudança"
+    );
+    assert_eq!(quality.next(), AudioQuality::High);
+    // Vindo de baixo, sobe no máximo até a pedida.
+    assert!(quality.apply(SuggestedQuality::Down));
+    assert_eq!(quality.next(), AudioQuality::Low);
+    assert!(quality.apply(SuggestedQuality::Up));
+    assert_eq!(quality.next(), AudioQuality::High);
+    assert!(!quality.apply(SuggestedQuality::Up), "preso na pedida");
+    assert_eq!(quality.next(), AudioQuality::High, "teto da pedida");
+}
+
+#[test]
+fn suggestion_never_below_low() {
+    let mut quality = AdaptiveQuality::new(AudioQuality::HiResLossless);
+    for _ in 0..8 {
+        quality.apply(SuggestedQuality::Down);
+    }
+    assert_eq!(quality.next(), AudioQuality::Low, "Low é o piso");
+    // Keep não move nada.
+    assert!(!quality.apply(SuggestedQuality::Keep));
+    assert_eq!(quality.next(), AudioQuality::Low);
 }

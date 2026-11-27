@@ -21,7 +21,8 @@ use gpui_kit::{Context, Entity, Subscription, Task};
 use tidalgpui_engine::Track as EngineTrack;
 use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::{
-    Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Resolver, Start, start_engine,
+    Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Resolver, Start,
+    SuggestedQuality, start_engine,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::{AudioQuality, TrackId};
@@ -44,6 +45,65 @@ const POSITION_TICK: Duration = Duration::from_millis(250);
 /// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem
 /// ecoar a mensagem do pânico.
 const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
+
+/// A escada de qualidade do app para o adaptativo: a pedida nas
+/// configurações é o TETO; `next` é o degrau que a PRÓXIMA resolução de
+/// `playback_info` usa. O engine (TIDAL-free) só manda a direção
+/// [`SuggestedQuality`]; o mapeamento mora aqui, na ordem do
+/// `AudioQuality` (`Low < High < Lossless < HiResLossless`).
+#[derive(Debug, Clone, Copy)]
+struct AdaptiveQuality {
+    /// A qualidade escolhida pelo ouvinte: nunca acima dela.
+    requested: AudioQuality,
+    /// A qualidade da próxima faixa (nunca abaixo de `Low`).
+    next: AudioQuality,
+}
+
+impl AdaptiveQuality {
+    fn new(requested: AudioQuality) -> Self {
+        Self {
+            requested,
+            next: requested,
+        }
+    }
+
+    /// O que a próxima resolução de manifesto pede ao TIDAL.
+    fn next(&self) -> AudioQuality {
+        self.next
+    }
+
+    /// Aplica a direção de UMA faixa: um degrau, preso em `[Low,
+    /// requested]`. `Keep` não move. Devolve `true` quando o degrau
+    /// efetivo mudou (o motor descarta a pré-carga antiga).
+    fn apply(&mut self, direction: SuggestedQuality) -> bool {
+        let before = self.next;
+        match direction {
+            SuggestedQuality::Keep => {}
+            SuggestedQuality::Down => self.next = step_down(self.next),
+            SuggestedQuality::Up => self.next = step_up(self.next).min(self.requested),
+        }
+        self.next != before
+    }
+}
+
+/// Um degrau abaixo, com piso em `Low` (a escada documentada acima).
+fn step_down(quality: AudioQuality) -> AudioQuality {
+    match quality {
+        AudioQuality::Low | AudioQuality::High => AudioQuality::Low,
+        AudioQuality::Lossless => AudioQuality::High,
+        AudioQuality::HiResLossless => AudioQuality::Lossless,
+    }
+}
+
+/// Um degrau acima, com teto em `HiResLossless` (o `min(requested)` é de
+/// quem chama).
+fn step_up(quality: AudioQuality) -> AudioQuality {
+    match quality {
+        AudioQuality::Low => AudioQuality::High,
+        AudioQuality::High => AudioQuality::Lossless,
+        AudioQuality::Lossless | AudioQuality::HiResLossless => AudioQuality::HiResLossless,
+    }
+}
 
 /// O que o player está fazendo — o estado que a UI observa.
 #[derive(Debug, Clone, PartialEq)]
@@ -236,9 +296,13 @@ impl Player {
         *api.lock().expect("slot da api") = session.read(cx).api();
         // A costura da F4: o motor resolve o manifesto de cada faixa NA
         // HORA de tocá-la, sobre o `playback_info` da sessão.
+        // (adaptativo) a qualidade da PRÓXIMA resolução vem deste estado:
+        // o motor manda a direção pela costura `Resolver::apply_quality`
+        // no FIM de cada faixa, ANTES de resolver a seguinte.
+        let adaptive = Arc::new(Mutex::new(AdaptiveQuality::new(quality)));
         let resolver: Arc<dyn Resolver> = Arc::new(TidalResolver {
             slot: Arc::clone(&api),
-            quality,
+            adaptive: Arc::clone(&adaptive),
         });
         let (events_tx, events) = async_channel::unbounded();
         // O dir de state alimenta também o play report (fila em disco); o
@@ -498,8 +562,11 @@ impl Player {
             // O retrato da fila (painel da Task 10) nomeia o contexto de
             // onde a faixa atual toca — é o sourceType/sourceId do report.
             Event::QueueChanged(view) => self.report_context = view.context_uri,
-            // (adaptativo) evento informativo: a direção da próxima faixa
-            // é aplicada pela costura `Resolver::apply_quality`.
+            // (adaptativo) a direção já foi aplicada pela costura
+            // `Resolver::apply_quality`, antes da resolução da próxima
+            // faixa: aqui não há nada a mudar — a faixa corrente NUNCA
+            // troca de qualidade no meio; o próximo manifesto já pede o
+            // degrau novo.
             Event::QualitySuggestion { .. } => {}
             // Parou (comando ou motor): nada tocando — e o aviso
             // pendente, que explica a parada, permanece visível.
@@ -776,11 +843,19 @@ fn container_of(codec: &str) -> Container {
 struct TidalResolver {
     /// O slot da API corrente; o login/logout o troca.
     slot: Arc<Mutex<Option<Arc<TidalApi>>>>,
-    /// A qualidade pedida (das configurações).
-    quality: AudioQuality,
+    /// O degrau escolhido para a PRÓXIMA resolução (o callback do motor
+    /// o move no fim de cada faixa); o teto é a qualidade pedida.
+    adaptive: Arc<Mutex<AdaptiveQuality>>,
 }
 
 impl Resolver for TidalResolver {
+    fn apply_quality(&self, direction: SuggestedQuality) -> bool {
+        self.adaptive
+            .lock()
+            .expect("qualidade adaptativa")
+            .apply(direction)
+    }
+
     fn resolve(&self, track: &EngineTrack) -> Result<ManifestSpec, FetchError> {
         // Clone curto dentro do lock; a resolução corre fora dele.
         let Some(api) = self.slot.lock().expect("slot da api").clone() else {
@@ -788,8 +863,11 @@ impl Resolver for TidalResolver {
                 "sem sessão do TIDAL; faça login".into(),
             ));
         };
+        // (adaptativo) uma resolução = uma faixa: o degrau vale para ela
+        // e NUNCA acima da qualidade pedida (o estado já segura o teto).
+        let quality = self.adaptive.lock().expect("qualidade adaptativa").next();
         let manifest = crate::runtime::runtime().block_on(async {
-            let info = api.playback_info(TrackId(track.id), self.quality).await?;
+            let info = api.playback_info(TrackId(track.id), quality).await?;
             Ok(match info.source {
                 model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
                     url,
