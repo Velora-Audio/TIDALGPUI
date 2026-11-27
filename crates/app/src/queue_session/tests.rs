@@ -275,10 +275,14 @@ async fn quit_and_restore_paused_at_position(cx: &mut TestAppContext) {
     let saved_at = play_then_pause(cx, &player).await;
 
     // O quit: a gravação com debounce (a mesma que o quit faz sem
-    // esperar a janela) põe o retrato no arquivo da conta.
+    // esperar a janela) põe o retrato no arquivo da conta. A espera é
+    // generosa porque o `nix build` roda a suíte inteira em paralelo e o
+    // timer do debounce vive no agendador de fundo: o `advance_clock`
+    // a seguir fecha a janela, mas a tarefa ainda disputa o runtime com os
+    // outros testes (o caso normal vira em milissegundos).
     cx.executor()
         .advance_clock(crate::player::QUEUE_SAVE_DEBOUNCE);
-    until(cx, Duration::from_secs(5), || {
+    until(cx, Duration::from_secs(30), || {
         file(dir.path(), ACCOUNT).exists()
     })
     .await;
@@ -424,7 +428,8 @@ async fn missing_saved_track_skips_to_context_next(cx: &mut TestAppContext) {
 }
 
 /// (regra 9) O logout apaga o arquivo da conta que saiu — e o de outra
-/// conta fica no lugar.
+/// conta fica no lugar. O caminho é o do app: o `Session::sign_out` muda o
+/// estado e o `Player` observa (`session_changed` → `queue_session::purge`).
 #[gpui_kit::test]
 async fn signout_clears_queue_session(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -434,57 +439,58 @@ async fn signout_clears_queue_session(cx: &mut TestAppContext) {
 
     let session = signed_in_session(cx, &server).await;
     let (player, _stats) = player_with_dir(cx, session.clone(), dir.path().to_path_buf());
-    let saved_at = play_then_pause(cx, &player).await;
+    play_then_pause(cx, &player).await;
 
-    // O quit: a gravação com debounce (a mesma que o quit faz sem
-    // esperar a janela) põe o retrato no arquivo da conta.
+    // O quit: a gravação com debounce põe o retrato no arquivo da conta.
     cx.executor()
         .advance_clock(crate::player::QUEUE_SAVE_DEBOUNCE);
-    until(cx, Duration::from_secs(5), || {
+    until(cx, Duration::from_secs(30), || {
         file(dir.path(), ACCOUNT).exists()
     })
     .await;
 
-    // O app volta: a barra espera pausada na posição salva e NADA tocou.
-    let (restored, stats) = player_with_dir(cx, session, dir.path().to_path_buf());
-    until(cx, Duration::from_secs(5), || {
-        restored.read_with(cx, |player, _| {
-            matches!(player.state(), PlayerState::Playing { paused: true, .. })
-        })
-    })
-    .await;
-    restored.read_with(cx, |player, _| match player.state() {
-        PlayerState::Playing {
-            id,
-            paused,
-            position_secs,
-            ..
-        } => {
-            assert_eq!(*id, TrackId(TRACK), "a faixa da barra é a salva");
-            assert!(*paused, "restaura pausada");
-            assert!(
-                (*position_secs - saved_at).abs() < 0.5,
-                "posição salva: {saved_at} vs restaurada: {position_secs}"
-            );
-        }
-        other => panic!("estado restaurado: {other:?}"),
-    });
-    assert_eq!(
-        stats.played_frames(),
-        0,
-        "começar o app não toca nada (regra 9)"
-    );
+    // O arquivo de OUTRA conta já está no disco: o logout da conta A não
+    // pode levá-lo junto.
+    let other = EngineSnapshot {
+        context_uri: "list:9".into(),
+        order: vec![0],
+        pos: Some(0),
+        queued: Vec::new(),
+        current: Some((
+            EngineTrack {
+                id: 9,
+                title: "nove".into(),
+                artist: "artista".into(),
+                duration_secs: 180,
+                isrc: None,
+                artist_ids: Vec::new(),
+            },
+            Origin::Context,
+        )),
+        shuffle: false,
+        repeat: RepeatMode::Off,
+        position_secs: Some(3.0),
+    };
+    write_session(dir.path(), OTHER, other);
 
-    // E o Play retoma da posição salva, não do começo.
-    restored.update(cx, |player, cx| player.resume(cx));
-    until(cx, Duration::from_secs(5), || stats.played_frames() > 0).await;
-    until(cx, Duration::from_secs(5), || {
-        restored.read_with(cx, |player, _| match player.state() {
-            PlayerState::Playing { position_secs, .. } => *position_secs >= saved_at,
-            _ => false,
-        })
+    // O logout de verdade: o estado vira `SignedOut` na hora e o player
+    // observa a sessão — a purga do arquivo da conta que saiu é o wiring
+    // de `session_changed`.
+    session.update(cx, |session, cx| session.sign_out(cx));
+    session.read_with(cx, |session, _| {
+        assert!(
+            matches!(session.state(), AuthState::SignedOut { .. }),
+            "o logout mudou o estado da sessão"
+        );
+    });
+    until(cx, Duration::from_secs(30), || {
+        !file(dir.path(), ACCOUNT).exists()
     })
     .await;
+    assert!(
+        file(dir.path(), OTHER).exists(),
+        "o arquivo da outra conta fica no lugar"
+    );
 }
 
 /// (regra 9) A gravação com debounce: uma troca de faixa em cima da
@@ -511,10 +517,11 @@ async fn save_debounced_after_track_change(cx: &mut TestAppContext) {
     );
 
     // A janela fecha: UMA gravação com o estado do fim (não um por
-    // evento).
+    // evento). A espera generosa é a mesma do teste do quit: o timer vive
+    // no agendador de fundo e a suíte inteira roda em paralelo.
     cx.executor()
         .advance_clock(crate::player::QUEUE_SAVE_DEBOUNCE);
-    until(cx, Duration::from_secs(5), || {
+    until(cx, Duration::from_secs(30), || {
         file(dir.path(), ACCOUNT).exists()
     })
     .await;
