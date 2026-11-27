@@ -100,3 +100,4 @@
 | 2026-11-27 | F5/T1 instância única | deepseek-v4-1-flash#max | 1 | BOM | lock+socket; verbos validados na fronteira; listener só enfileira |
 | 2026-11-27 | RULING modelos (Claude 1) | autor | — | — | claude1/haiku-5-5 (simples c/ base) e claude1/sonnet-5-5 (longas c/ ref) entram; Muse contributor #xhigh p/ maior peso e revisões; só a conta claude1; consumo via claude-usage |
 | 2026-11-27 | RULING sobra Mistral | autor | — | — | ~US$4 restantes: uma rodada flash (F5/T7 em zai-glm-5-3-flash#max); WIP descartado se a cota acabar no meio |
+| 2026-11-27 | F5/T2 opener, handoff, tidal:// | claude1/claude-sonnet-5-5 | 1 | BOM c/ ressalvas | 2ª instância entrega em ~10 ms; fix do orquestrador: Exec no wrapper Nix |
