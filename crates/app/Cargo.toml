@@ -29,6 +29,7 @@ quick-xml = { workspace = true } # resposta XML SQS do coletor de eventos (já u
 rand = { workspace = true } # uuid v4 do playbackSessionId (já usado pelo `tidal` no PKCE)
 image = { workspace = true } # decode/blur da capa do backdrop do now playing (off-thread)
 anyhow = { workspace = true } # erros do cliente HTTP do GPUI
+sha1 = { workspace = true } # chave sha1 do cache de letras LRCLIB
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

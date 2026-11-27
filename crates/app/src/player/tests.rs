@@ -1285,3 +1285,4 @@ fn one_write_per_artist_newer_wish_waits() {
     assert_eq!(blocks.written(target, false, true), None);
     assert!(!blocks.for_queue().artists.contains(&7));
 }
+

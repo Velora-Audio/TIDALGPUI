@@ -1056,6 +1056,24 @@ impl Player {
         &self.state
     }
 
+    /// A posição ouvida da faixa em curso (segundos); 0 fora de `Playing`.
+    ///
+    /// Adicionado na Task 12: as letras sincronizadas seguem por aqui
+    /// (`heard = position_secs * 1000`, atraso de saída 0 — a posição do
+    /// motor já é a ouvida).
+    pub fn position_secs(&self) -> f64 {
+        match &self.state {
+            PlayerState::Playing { position_secs, .. } => *position_secs,
+            _ => 0.0,
+        }
+    }
+
+    /// Se há faixa tocando (não pausada): o seguidor das letras só corre
+    /// com som saindo.
+    pub fn is_playing(&self) -> bool {
+        matches!(&self.state, PlayerState::Playing { paused: false, .. })
+    }
+
     /// Título e artista da faixa em curso — ou da que está a caminho no
     /// `Loading` (os metadados chegam com a resolução). A barra do player
     /// mostra isso; `None` no `Idle`/`Notice`.
