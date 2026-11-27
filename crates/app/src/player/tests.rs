@@ -1286,3 +1286,73 @@ fn one_write_per_artist_newer_wish_waits() {
     assert!(!blocks.for_queue().artists.contains(&7));
 }
 
+/// (autoplay, queue.md §76-77 + Task 12) A exaustão do contexto pede a rádio
+/// da semente e a resposta continua a fila com a estação como contexto — a
+/// estação da página de rádio emenda a próxima mistura no fim sozinha.
+#[gpui_kit::test]
+async fn need_autoplay_answers_station_context(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/99/radio",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":50,"offset":0,"totalNumberOfItems":2,"items":[
+                {"id":101,"title":"Radio A","duration":200,"artists":[{"id":8847,"name":"Artista"}]},
+                {"id":102,"title":"Radio B","duration":210,"artists":[{"id":8847,"name":"Artista"}]}
+            ]}"#,
+        ),
+    );
+    // A estação continua tocando: os manifestos das faixas dela resolvem
+    // no runtime (o fetch falso serve o fixture para qualquer URL).
+    for id in [101, 102] {
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+            ScriptedResponse::json(
+                200,
+                &bts_playbackinfo(id, "https://cdn-teste/radio.mp4?token=t1~x"),
+            ),
+        );
+    }
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    // O motor exauriu na faixa 99: a semente dela pede a rádio.
+    let seed = tidalgpui_engine::Track {
+        id: 99,
+        title: "Seed".into(),
+        artist: "Artista".into(),
+        duration_secs: 200,
+        isrc: None,
+        artist_ids: vec![8847],
+    };
+    player.update(cx, |player, cx| {
+        player.apply(tidalgpui_engine::Event::NeedAutoplay { seed }, cx);
+    });
+    // A estação vira o contexto da fila (e a fila continua nela: a
+    // primeira da estação toca).
+    let mut last = String::new();
+    for _ in 0..400 {
+        let current = player.read_with(cx, |player, _| player.queue_view().context_uri.clone());
+        if current == "tidal:station:track:99" {
+            let playing = player.read_with(cx, |player, _| match player.state() {
+                PlayerState::Playing { id, .. } => Some(id.0),
+                _ => None,
+            });
+            if playing == Some(101) {
+                return;
+            }
+            last = format!("station ok, playing={playing:?}");
+        } else {
+            last = current;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("o autoplay não continuou a estação: {last:?}");
+}

@@ -26,6 +26,7 @@ pub use pages::collection::{CollectionView, LikedSongsView};
 pub use pages::home::HomeView;
 pub use pages::mix::MixView;
 pub use pages::playlist::PlaylistView;
+pub use pages::radio::RadioView;
 pub use pages::search::SearchView;
 pub use pages::shelf::ShelfView;
 pub use player_bar::PlayerBar;
@@ -52,7 +53,7 @@ use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
-use crate::theme::tokens::{layout, space, typography};
+use crate::theme::tokens::{layout, typography};
 use queue_panel::{PAGE_RESERVE, QueuePanel};
 
 // Recolher/expandir a sidebar (Ctrl+B, ligado em `init`).
@@ -134,6 +135,8 @@ pub struct Shell {
     search_page: Entity<SearchView>,
     /// A página da shelf (T12), despachada em `Route::Shelf`.
     shelf: Entity<ShelfView>,
+    /// A página de rádio (T12), despachada em `Route::Radio`.
+    radio: Entity<RadioView>,
     /// A rolagem do conteúdo, por rota (a chave é [`Route::encode`]): o
     /// handle mora na SHELL porque o estado de scroll do GPUI morre com o
     /// elemento ausente — voltar para uma rota reatacha o handle DELA e a
@@ -249,6 +252,15 @@ impl Shell {
         let search_page =
             cx.new(|cx| SearchView::new(router.clone(), pages.clone(), player.clone(), cx));
         let shelf = cx.new(|cx| ShelfView::new(router.clone(), pages.clone(), player.clone(), cx));
+        let radio = cx.new(|cx| {
+            RadioView::new(
+                session.clone(),
+                router.clone(),
+                pages.clone(),
+                player.clone(),
+                cx,
+            )
+        });
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
         let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
@@ -276,6 +288,7 @@ impl Shell {
             liked_songs,
             search_page,
             shelf,
+            radio,
             scroll_handles: HashMap::new(),
             scroll_order: VecDeque::new(),
             _session_subscription: session_subscription,
@@ -393,7 +406,7 @@ impl Shell {
     /// aqui o handle sobrevive na shell e o voltar/avançar restaura a
     /// rolagem (a estrutura espelha o do kit: wrapper → bounce → área →
     /// conteúdo de altura mínima cheia, scrollbar sobreposto).
-    fn content_area(&mut self, route: &Route, cx: &mut Context<Self>) -> AnyElement {
+    fn content_area(&mut self, route: &Route, _cx: &mut Context<Self>) -> AnyElement {
         let handle = self.scroll_handle_for(route);
         let page: AnyElement = match route {
             Route::Home => self.home.clone().into_any_element(),
@@ -405,24 +418,7 @@ impl Shell {
             Route::LikedSongs => self.liked_songs.clone().into_any_element(),
             Route::Search { .. } => self.search_page.clone().into_any_element(),
             Route::Shelf { .. } => self.shelf.clone().into_any_element(),
-            // A página da rádio é da Task 12; o now playing já navega para
-            // cá, e a tela não fica em branco até ela chegar.
-            Route::Radio(seed) => v_flex()
-                .id("radio-page")
-                .test_support()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap(px(space::SCALE[2]))
-                .child(
-                    with_text_style(div().child("Radio"), typography::HEADING_20)
-                        .text_color(cx.tidal().text_10),
-                )
-                .child(
-                    with_text_style(div().child(seed.encode()), typography::PARAGRAPH_10)
-                        .text_color(cx.tidal().text_30),
-                )
-                .into_any_element(),
+            Route::Radio(_) => self.radio.clone().into_any_element(),
         };
         let area = div()
             .id(format!("scroll-{}", route.encode()))

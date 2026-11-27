@@ -53,6 +53,10 @@ pub(crate) const QUEUE_SAVE_DEBOUNCE: Duration = Duration::from_secs(3);
 /// ecoar a mensagem do pânico.
 const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
 
+/// A janela do autoplay (`tracks/{id}/radio?limit=`): quantas faixas a
+/// rádio da semente traz quando o contexto exaure (queue.md §76-77).
+const AUTOPLAY_LIMIT: u32 = 50;
+
 /// A escada de qualidade do app para o adaptativo: a pedida nas
 /// configurações é o TETO; `next` é o degrau que a PRÓXIMA resolução de
 /// `playback_info` usa. O engine (TIDAL-free) só manda a direção
@@ -746,13 +750,11 @@ impl Player {
                 }
                 self.report_state(Playback::Stopped, 0);
             }
-            // (autoplay, queue.md §76-77) O contexto exauriu e o motor
-            // semeia a rádio. POR ENQUANTO o app ignora: buscar as
-            // faixas da estação (`tracks/{id}/radio` — crate `tidal`,
-            // Task 4) e responder com `Command::ContinueWith` é a
-            // ligação de rádio desta fase; sem resposta, a fila
-            // encerra como antes (o motor já emitiu o `QueueEnded`).
-            Event::NeedAutoplay { .. } => {}
+            // (autoplay, queue.md §76-77) O contexto exauriu e o motor pede
+            // a rádio da semente: a resposta (`ContinueWith`) continua a
+            // fila sozinha — inclusive a estação da página de rádio, que
+            // toca como contexto e emenda a próxima mistura no fim.
+            Event::NeedAutoplay { seed } => self.answer_autoplay(seed, cx),
             // O fim natural encerra a listen (o fim é interpolado pelo
             // reporter); o hold segura a faixa sem contar o trecho.
             Event::Finished { .. } => self.report_state(Playback::Stopped, 0),
@@ -788,6 +790,64 @@ impl Player {
             }
         }
         cx.notify();
+    }
+
+    /// (autoplay, queue.md §76-77) O contexto exauriu e o motor pede a
+    /// rádio da semente: as faixas de `track_radio` voltam como
+    /// `ContinueWith`, com a estação como contexto — a fila continua
+    /// sozinha (a estação da página de rádio inclusive). Sem API ou sem
+    /// faixas, a fila encerra como antes. A geração guarda: um play novo
+    /// durante a busca descarta a resposta (nunca desfaz o play mais novo
+    /// — a política otimista da ponte).
+    fn answer_autoplay(&mut self, seed: EngineTrack, cx: &mut Context<Self>) {
+        let Some(api) = self.api() else {
+            return;
+        };
+        let era = self.generation;
+        let content = self.content;
+        let quality = self.quality;
+        let task = cx.spawn(async move |this, cx| {
+            let result = crate::runtime::spawn(async move {
+                api.track_radio(TrackId(seed.id), AUTOPLAY_LIMIT).await
+            })
+            .await;
+            let _ = this.update(cx, |player, cx| {
+                if player.generation != era {
+                    return; // um play novo venceu: a rádio velha morre aqui
+                }
+                let tracks = match result {
+                    Ok(Ok(tracks)) => tracks,
+                    _ => return,
+                };
+                let mut engine_tracks = Vec::with_capacity(tracks.len());
+                for track in &tracks {
+                    // (regra 14) O filtro de conteúdo vale no autoplay como
+                    // no resto; bloqueadas o motor passa na vez (regra 13).
+                    if !content.allows(track) {
+                        continue;
+                    }
+                    engine_tracks.push(engine_track(track));
+                    player.meta.insert(
+                        track.id.0,
+                        TrackMeta {
+                            title: track.title.clone(),
+                            artist: artist_names(track),
+                            duration_secs: track.duration_secs,
+                            actual_quality: quality,
+                        },
+                    );
+                }
+                if engine_tracks.is_empty() {
+                    return;
+                }
+                player.handle.send(Command::ContinueWith {
+                    tracks: engine_tracks,
+                    station_uri: Some(format!("tidal:station:track:{}", seed.id)),
+                });
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
     }
 
     /// Alimenta o play report com um retrato do que o motor está fazendo
@@ -1072,6 +1132,71 @@ impl Player {
     /// com som saindo.
     pub fn is_playing(&self) -> bool {
         matches!(&self.state, PlayerState::Playing { paused: false, .. })
+    }
+
+    /// Toca a estação como contexto (`Command::Load` com o uri da estação):
+    /// a fila passa a nomear a rádio ("Playing from" conta a estação) e o
+    /// fim natural continua nela (o motor já emenda estações). As faixas
+    /// são as que a página mostra — sem re-resolver (a resolução do
+    /// manifesto é na vez de cada faixa, pela costura `Resolver`).
+    ///
+    /// Adicionado na Task 12 (a página de rádio): o `context_uri` é o
+    /// `station` (`tidal:station:<seed>`), não o `list:<ids>` do play
+    /// comum. O filtro de conteúdo vale aqui como no resto (regra 14).
+    pub fn play_station(
+        &mut self,
+        context_uri: String,
+        tracks: &[model::Track],
+        cx: &mut Context<Self>,
+    ) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.generation += 1;
+        let mut engine_tracks = Vec::with_capacity(tracks.len());
+        let mut meta = HashMap::with_capacity(tracks.len());
+        for track in tracks {
+            if !self.content.allows(track) {
+                continue;
+            }
+            engine_tracks.push(EngineTrack {
+                id: track.id.0,
+                title: track.title.clone(),
+                artist: artist_names(track),
+                duration_secs: track.duration_secs,
+                isrc: track.isrc.clone(),
+                artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
+            });
+            meta.insert(
+                track.id.0,
+                TrackMeta {
+                    title: track.title.clone(),
+                    artist: artist_names(track),
+                    duration_secs: track.duration_secs,
+                    actual_quality: self.quality,
+                },
+            );
+        }
+        if engine_tracks.is_empty() {
+            self.state = PlayerState::Notice("nothing playable on this station".into());
+            cx.notify();
+            return;
+        }
+        self.meta = meta;
+        self.state = PlayerState::Loading {
+            id: TrackId(engine_tracks[0].id),
+        };
+        self.report_context = context_uri.clone();
+        // (regra 4) um contexto novo começa com o History vazio.
+        self.history.start_context();
+        self.handle.send(Command::Load {
+            context_uri,
+            tracks: engine_tracks,
+            start: Start::Beginning,
+        });
+        self.report_seq += 1;
+        self.report_state(Playback::Loading, 0);
+        cx.notify();
     }
 
     /// Título e artista da faixa em curso — ou da que está a caminho no

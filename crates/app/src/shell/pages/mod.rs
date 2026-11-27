@@ -11,6 +11,7 @@ pub mod collection;
 pub mod home;
 pub mod mix;
 pub mod playlist;
+pub mod radio;
 pub mod search;
 pub mod shelf;
 pub mod track_table;
