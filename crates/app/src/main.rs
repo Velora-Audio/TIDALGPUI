@@ -1,3 +1,4 @@
+mod account_cache;
 mod pages;
 mod player;
 mod router;

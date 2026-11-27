@@ -16,18 +16,26 @@
 //! cada visita: a página recém-aberta é sempre a mais usada — voltar
 //! para ela nunca a deixa cair.
 //!
+//! A Home é offline-first: o snapshot da conta
+//! ([`crate::account_cache`]) pinta a página na hora e a resposta viva
+//! vem por cima, com a MESMA geração — quem chega primeiro na tela é
+//! substituído por quem chega vivo. A saída da conta purga o cache dela
+//! e derruba as páginas: uma conta não vê o que é da outra.
+//!
 //! Ainda sem chamadores: as telas (T10–T12) observam esta entidade — o
 //! `allow(dead_code)` cobre o interregno, como no roteador.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use desktop_platform::paths::AppDirs;
 use gpui_kit::{Context, Entity, Subscription, Task};
 use tidalgpui_model as model;
-use tidalgpui_model::{WindowedList, WindowNeed};
+use tidalgpui_model::{WindowNeed, WindowedList};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::error::ApiError;
 
+use crate::account_cache::{AccountCache, HomeSnapshot};
 use crate::router::Route;
 use crate::session::{AuthState, Session};
 
@@ -73,10 +81,19 @@ pub enum PageData {
     Shelf(ShelfData),
 }
 
-/// A Home: as shelves do feed (e do cache da conta, na T10).
+/// A Home: as shelves do feed — offline-first: o snapshot da conta pinta
+/// a página na hora e a resposta viva vem por cima.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HomeData {
     pub shelves: Vec<model::Shelf>,
+}
+
+impl From<HomeSnapshot> for HomeData {
+    fn from(snapshot: HomeSnapshot) -> Self {
+        Self {
+            shelves: snapshot.shelves,
+        }
+    }
 }
 
 /// A página de álbum: o herói e as faixas na ordem do disco.
@@ -109,8 +126,7 @@ pub struct ArtistTopTracksData {
     pub tracks: WindowedList<model::Track>,
 }
 
-/// A página de mix: as faixas de `mix_items`; o cabeçalho chega com o
-/// endpoint `mix` (T4) — o campo é o encaixe, sem `TODO`.
+/// A página de mix: o cabeçalho (`pages/mix`) e as faixas de `mix_items`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MixData {
     pub mix: Option<model::Mix>,
@@ -131,6 +147,8 @@ pub struct ShelfData {
 /// tarefas em voo.
 pub struct Pages {
     session: Entity<Session>,
+    /// Os diretórios do app — o cache de conta mora no de cache.
+    dirs: AppDirs,
     /// As páginas, por rota.
     pages: HashMap<Route, Loadable<PageData>>,
     /// A geração esperada da resposta de cada rota (a da última emissão).
@@ -143,27 +161,33 @@ pub struct Pages {
     /// As janelas em voo por rota: `(offset, limit)` — o pedido em voo
     /// cobre as visões repetidas do scroll.
     windows_in_flight: HashMap<Route, Vec<(u32, u32)>>,
-    /// Observa a sessão: a saída da conta derruba as páginas.
+    /// O cache em disco da conta corrente (no `SignedIn`).
+    account: Option<AccountCache>,
+    /// Observa a sessão: a conta entra no `SignedIn` e a saída purga o
+    /// cache dela e derruba as páginas.
     _observe: Subscription,
     /// As pontes das respostas em voo.
     _tasks: Vec<Task<()>>,
 }
 
 impl Pages {
-    /// O armazenamento sobre a sessão dada. Observa a sessão: fora do
-    /// `SignedIn` as páginas caem — nada de uma conta sobra para a outra.
-    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+    /// O armazenamento sobre a sessão dada. Observa a sessão: no
+    /// `SignedIn` o cache da conta entra; fora dele, o cache da conta é
+    /// purgado e as páginas caem — nada de uma conta sobra para a outra.
+    pub fn new(session: Entity<Session>, dirs: AppDirs, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&session, |pages, _session, cx| {
             pages.session_changed(cx);
         });
         let mut pages = Self {
             session,
+            dirs,
             pages: HashMap::new(),
             era_of: HashMap::new(),
             next_era: 0,
             used: HashMap::new(),
             used_clock: 0,
             windows_in_flight: HashMap::new(),
+            account: None,
             _observe: observe,
             _tasks: Vec::new(),
         };
@@ -195,7 +219,23 @@ impl Pages {
         self.next_era = self.next_era.wrapping_add(1);
         let era = self.next_era;
         self.era_of.insert(route.clone(), era);
-        self.pages.insert(route.clone(), Loadable::Loading);
+        // A Home é offline-first: o snapshot da conta pinta a página NA
+        // HORA (a leitura é atrás da geração — a resposta viva vem por
+        // cima, com a MESMA geração: quem chega primeiro na tela é
+        // substituído por quem chega vivo).
+        if route == &Route::Home
+            && let Some(snapshot) = self.account.as_ref().and_then(AccountCache::load_home)
+        {
+            self.pages.insert(
+                route.clone(),
+                Loadable::Ready {
+                    data: PageData::Home(HomeData::from(snapshot)),
+                    generation: era,
+                },
+            );
+        } else {
+            self.pages.insert(route.clone(), Loadable::Loading);
+        }
         self.fetch_page(route.clone(), api, era, cx);
     }
 
@@ -203,7 +243,13 @@ impl Pages {
     /// scroll fundo. O que já é conhecido não pede nada; a janela que
     /// falta é pedida UMA vez — o pedido em voo cobre a mesma visão
     /// pedida de novo, e a resposta só entra na geração que a pediu.
-    pub fn request_window(&mut self, route: &Route, offset: u32, limit: u32, cx: &mut Context<Self>) {
+    pub fn request_window(
+        &mut self,
+        route: &Route,
+        offset: u32,
+        limit: u32,
+        cx: &mut Context<Self>,
+    ) {
         // A página precisa estar pronta e ter lista: a carga inicial já
         // cobre a primeira janela. A visão pedida vira um par (geração,
         // falta?) — o empréstimo da página acaba aqui.
@@ -248,20 +294,31 @@ impl Pages {
         self.pages.get(route)
     }
 
-    /// A sessão mudou: fora do `SignedIn` as páginas caem — o dado de uma
+    /// A sessão mudou: no `SignedIn` o cache da conta entra; fora dele,
+    /// o cache da conta é purgado e as páginas caem — o dado de uma
     /// conta não sobra para a outra.
     fn session_changed(&mut self, cx: &mut Context<Self>) {
-        let signed_in = matches!(
-            self.session.read(cx).state(),
-            AuthState::SignedIn { .. }
-        );
-        if signed_in {
-            return;
+        let account = match self.session.read(cx).state() {
+            AuthState::SignedIn { user } => Some(user.id.to_string()),
+            _ => None,
+        };
+        match account {
+            // A mesma conta seguida: nada a fazer (a observação dispara
+            // para mais que trocas de estado).
+            Some(id) if self.account.as_ref().is_some_and(|c| c.account_id() == id) => {}
+            Some(id) => self.account = Some(AccountCache::new(&self.dirs, &id)),
+            None => {
+                // Saiu (ou nunca entrou): o cache da conta que saiu é
+                // purgado e as páginas caem.
+                if let Some(cache) = self.account.take() {
+                    cache.purge();
+                }
+                self.pages.clear();
+                self.used.clear();
+                self.era_of.clear();
+                self.windows_in_flight.clear();
+            }
         }
-        self.pages.clear();
-        self.used.clear();
-        self.era_of.clear();
-        self.windows_in_flight.clear();
     }
 
     /// Marca a rota como usada — o relógio do despejo LRU (toda visita
@@ -307,6 +364,13 @@ impl Pages {
         }
         match result {
             Ok(data) => {
+                // A resposta viva da Home vira o novo snapshot da conta
+                // (o cache é o que o usuário viu por último).
+                if let (PageData::Home(home), Some(cache)) = (&data, &self.account) {
+                    cache.save_home(&HomeSnapshot {
+                        shelves: home.shelves.clone(),
+                    });
+                }
                 self.pages.insert(
                     route.clone(),
                     Loadable::Ready {
@@ -441,10 +505,13 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
             }))
         }
         Route::Mix(id) => {
-            let tracks = api.mix_items(id, 0, WINDOW).await?;
+            // O cabeçalho do mix (`pages/mix`, T4) junto das faixas; se só
+            // o herói falhar, as faixas seguem — o cabeçalho é esforço
+            // melhor.
+            let (mix, tracks) = tokio::join!(api.mix(id), api.mix_items(id, 0, WINDOW));
             Ok(PageData::Mix(MixData {
-                mix: None, // o cabeçalho chega com o endpoint `mix` (T4)
-                tracks: windowed(tracks),
+                mix: mix.ok(),
+                tracks: windowed(tracks?),
             }))
         }
         Route::Home => Ok(PageData::Home(HomeData {
