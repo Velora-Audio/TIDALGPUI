@@ -28,6 +28,8 @@ url = "2" # parsing de URLs e query strings (redirect colado)
 tempfile = "3" # (dev) diretórios temporários para testes
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "aac", "isomp4", "opt-simd"] } # demux/decode de FLAC e MP4 (MPL-2.0, ver THIRD-PARTY.md)
 rusty_aac = { version = "2.0.1", default-features = false } # AAC-LC/HE-AAC com SBR/PS (Apache-2.0, ver THIRD-PARTY.md)
+alsa = "0.12" # bindings ALSA (snd_pcm_*) do backend Linux de `audio-out` (Apache-2.0/MIT, ver THIRD-PARTY.md)
+libc = "0.2" # códigos de errno (EPIPE etc.) na classificação de erros do ALSA
 tidalgpui-model = { path = "crates/model" }
 tidalgpui-tidal = { path = "crates/tidal" }
 tidalgpui-library = { path = "crates/library" }

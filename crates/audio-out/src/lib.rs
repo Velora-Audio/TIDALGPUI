@@ -8,6 +8,12 @@ mod output;
 
 pub use output::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
+/// Backend ALSA no Linux (modo compartilhado, dispositivo `default`).
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{AlsaFactory, AlsaOutput};
+
 /// Fake de saída para testes; disponível com a feature `test-support`
 /// (ou nos testes do próprio crate).
 #[cfg(any(test, feature = "test-support"))]

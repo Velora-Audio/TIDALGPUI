@@ -38,6 +38,13 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
 - Licença Apache License 2.0 — uso por dependência do Cargo. Copyright dos
   autores do rusty_aac.
 
+### alsa (Apache-2.0/MIT)
+
+- Crate `alsa` 0.12: bindings ALSA (`snd_pcm_writei`, hw/sw params) do backend
+  Linux de `audio-out` no modo compartilhado `default` (Apache-2.0/MIT, ver
+  https://github.com/diwic/alsa-rs). A biblioteca C `alsa-lib` vem do sistema
+  (`alsa-lib` no `flake.nix`).
+
 ## Código e dados de referência
 
 ### TidalFast (MIT)
