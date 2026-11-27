@@ -22,12 +22,12 @@ use audio_out::fake::{FakeOutput, FakeStats};
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
 use super::{
-    Clock, Command, EngineHandle, Event, POSITION_MAX_FRAMES, POSITION_RATE_MASK, PositionShared,
-    apply_volume, hold_backoff, start_engine_with_clock,
+    Clock, Command, EngineHandle, EngineSnapshot, Event, POSITION_MAX_FRAMES, POSITION_RATE_MASK,
+    PositionShared, apply_volume, hold_backoff, start_engine_with_clock,
 };
 use crate::dash::DashManifest;
 use crate::decode::{Container, decode};
-use crate::queue::{BlockedSet, Queue, QueueView, RepeatMode, Start, Track};
+use crate::queue::{BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
 use crate::source::{Fetch, FetchError, ManifestSpec, Resolver};
 
 /// Prazo padrão de espera por eventos do motor.
@@ -625,6 +625,20 @@ fn started(id: u64) -> impl Fn(&Event) -> bool {
     move |event| matches!(event, Event::Started { id: seen, .. } if *seen == id)
 }
 
+/// O `Started` que vier, de quem for (o shuffle da fila viva não é
+/// semeado — o teste descobre quem começou).
+fn started_any() -> impl Fn(&Event) -> bool {
+    |event| matches!(event, Event::Started { .. })
+}
+
+/// O id de um `Started`, se o evento for um.
+fn started_id(event: &Event) -> Option<u64> {
+    match event {
+        Event::Started { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
 fn finished(id: u64) -> impl Fn(&Event) -> bool {
     move |event| matches!(event, Event::Finished { id: seen } if *seen == id)
 }
@@ -990,7 +1004,9 @@ fn resolver_transient_holds_the_track() {
     wait_for(&harness.events, queue_ended);
 }
 
-/// Resolução definitiva (4xx): Skipped e a próxima faixa toca.
+/// Resolução definitiva (4xx): Skipped e a próxima faixa toca — pinnado
+/// como `permanent_resolve_failure_skips_to_next` na Task 3 (o nome
+/// vinculante, com o avanço da fila por cima da recusada).
 #[test]
 fn resolver_permanent_skips_to_next() {
     let bytes = fixture("gapless.mp4");
@@ -1111,6 +1127,593 @@ fn continue_with_after_the_queue_ended_restarts_playback() {
     assert!(view.next_up.is_empty());
     harness.send(Command::Stop);
     wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
+// ============== Task 3: sessão da fila (regra 9) + janela de carga ==============
+
+/// A sessão salva de um contexto reto na faixa `current_id`, `position`
+/// segundos adiante — como o app a traria do `queue.json` (Task 9).
+fn session_of(context: &str, ids: &[u64], current_id: u64, position: f64) -> EngineSnapshot {
+    let at = ids
+        .iter()
+        .position(|id| *id == current_id)
+        .expect("a faixa da barra no contexto");
+    EngineSnapshot {
+        context_uri: context.into(),
+        order: (0..ids.len()).collect(),
+        pos: Some(at),
+        queued: Vec::new(),
+        current: Some((track(current_id), Origin::Context)),
+        shuffle: false,
+        repeat: RepeatMode::Off,
+        position_secs: Some(position),
+    }
+}
+
+/// (regra 9) A sessão volta: o Restore põe a barra PAUSADA na posição
+/// salva (nada toca no começo do app), o `Place` completa a ordem EXATA
+/// em volta — as tocadas antes, o que vem depois — e o Play retoma a
+/// MESMA faixa da posição salva, com a fila manual (duplicatas) de
+/// volta.
+#[test]
+fn restore_resumes_paused_with_exact_order() {
+    let bytes = fixture("long.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_LONG, bytes));
+    let make_resolver = || FakeResolver::new().mp4s(&[1, 2, 3, 4, 5, 6, 9], URL_LONG);
+    let (a, _stats) = Harness::on_slow_fake(Arc::clone(&fetch), make_resolver());
+    // a sessão viva: embaralhada, andou duas, com a 9 enfileirada duas vezes
+    a.send(Command::Shuffle(true));
+    a.send(load(&[1, 2, 3, 4, 5, 6]));
+    let _first = started_id(&wait_for(&a.events, started_any())).expect("primeira");
+    a.send(Command::Next);
+    let second = started_id(&wait_for(&a.events, started_any())).expect("segunda");
+    a.send(Command::AddToQueue(track(9)));
+    a.send(Command::AddToQueue(track(9)));
+    wait_until(|| a.position().is_some_and(|position| position > 0.5));
+    a.send(Command::Pause);
+    wait_for(&a.events, |event| matches!(event, Event::Paused));
+    let before = last_view(&a.seen(), |view| {
+        view.current
+            .as_ref()
+            .is_some_and(|track| track.id == second)
+    });
+    let snapshot = a.handle.snapshot();
+    assert_eq!(
+        snapshot.current.as_ref().map(|(track, _)| track.id),
+        Some(second),
+        "o retrato traz a faixa da barra"
+    );
+    assert_eq!(
+        ids(&snapshot.queued),
+        vec![9, 9],
+        "a fila manual, duplicatas"
+    );
+    let saved = snapshot.position_secs.unwrap_or(0.0);
+    assert!(saved > 0.4, "a posição ouvida foi salva: {saved}");
+
+    // o app reinicia: nada toca, a barra espera pausada na posição salva
+    let (b, _stats) = Harness::on_slow_fake(fetch, make_resolver());
+    b.send(Command::Restore(snapshot));
+    let restored = wait_for_view(&b.events, |view| {
+        view.current
+            .as_ref()
+            .is_some_and(|track| track.id == second)
+    });
+    assert!(
+        b.handle
+            .position_secs()
+            .is_some_and(|position| (position - saved).abs() < 0.05),
+        "pausada na posição salva"
+    );
+    assert!(
+        !b.seen().iter().any(|event| started_id(event).is_some()),
+        "começar o app não toca nada (regra 9)"
+    );
+    assert_eq!(restored.context_uri, before.context_uri);
+    assert_eq!(ids(&restored.queued), vec![9, 9], "a fila manual voltou");
+    // o contexto chega: a ordem EXATA completa em volta
+    b.send(Command::Place {
+        tracks: (1..=6).map(track).collect(),
+        at: None,
+    });
+    let after = wait_for_view(&b.events, |view| {
+        view.current
+            .as_ref()
+            .is_some_and(|track| track.id == second)
+            && !view.next_up.is_empty()
+    });
+    assert_eq!(
+        ids(&after.next_up),
+        ids(&before.next_up),
+        "a ordem exata: as tocadas ficaram antes, o que vem segue"
+    );
+    assert_eq!(ids(&after.queued), vec![9, 9]);
+    // e o Play retoma a MESMA faixa, da posição salva
+    b.send(Command::Resume);
+    wait_for(&b.events, started(second));
+    wait_until(|| b.position().is_some_and(|position| position > saved + 0.2));
+    assert!(
+        b.position()
+            .is_some_and(|position| position >= saved - 0.05),
+        "retoma da posição salva, não do começo"
+    );
+    b.send(Command::Stop);
+    wait_for(&b.events, |event| matches!(event, Event::Stopped));
+}
+
+/// (regra 9) Um play que vem depois do Restore vence: o contexto da
+/// sessão chega atrasado e não muda nada — o novo contexto segue intacto.
+#[test]
+fn restore_then_play_takes_precedence() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[5, 6, 11, 12], URL_A);
+    let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
+    harness.send(Command::Restore(session_of("list:5,6", &[5, 6], 5, 2.0)));
+    wait_for_view(&harness.events, |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 5)
+    });
+    assert_eq!(harness.position(), Some(2.0), "a barra espera na posição");
+    // o usuário toca outra coisa antes do contexto da sessão chegar
+    harness.send(load(&[11, 12]));
+    wait_for(&harness.events, started(11));
+    // o contexto da sessão chega ATRASADO: um load em curso vence
+    harness.send(Command::Place {
+        tracks: vec![track(5), track(6)],
+        at: None,
+    });
+    thread::sleep(Duration::from_millis(100));
+    let view = last_view(&harness.seen(), |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 11)
+    });
+    assert_eq!(ids(&view.next_up), vec![12], "o play novo vence");
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::Started { id: 5, .. })),
+        "a sessão não tocou pelo caminho"
+    );
+    // e o novo contexto segue intacto
+    harness.send(Command::Next);
+    wait_for(&harness.events, started(12));
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
+/// (§21-44) A linha de uma playlist longa começa JÁ — só a faixa dela —
+/// e Next enquanto o contexto vem aplica quando ele chega: a linha de
+/// baixo toca, a faixa que tocava antes NUNCA volta, e nada de autoplay.
+#[test]
+fn next_while_loading_applies_when_known() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[1, 2, 3, 7, 8, 9], URL_A);
+    let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
+    // a faixa que tocava antes da janela abrir
+    harness.send(load(&[1, 2]));
+    wait_for(&harness.events, started(1));
+    // a linha clicada começa sozinha: "Playing from" já nomeia a playlist
+    harness.send(Command::Load {
+        context_uri: "list:3,7,8,9".into(),
+        tracks: vec![track(7)],
+        start: Start::Track(track(7)),
+    });
+    wait_for(&harness.events, started(7));
+    let at_seven = harness
+        .seen()
+        .iter()
+        .position(|event| matches!(event, Event::Started { id: 7, .. }))
+        .expect("a 7 começou");
+    // Next enquanto o contexto ainda é lido: o passo espera
+    harness.send(Command::Next);
+    thread::sleep(Duration::from_millis(150));
+    let meanwhile = &harness.seen()[at_seven + 1..];
+    assert!(
+        !meanwhile.iter().any(|event| started_id(event).is_some()),
+        "nada toca enquanto o contexto vem — a anterior nunca volta"
+    );
+    assert!(
+        !meanwhile
+            .iter()
+            .any(|event| matches!(event, Event::NeedAutoplay { .. })),
+        "sem autoplay enquanto o contexto vem (§21-44)"
+    );
+    // o contexto chega: o passo aplica da faixa carregando
+    harness.send(Command::Place {
+        tracks: vec![track(3), track(7), track(8), track(9)],
+        at: Some(1),
+    });
+    wait_for(&harness.events, started(8));
+    let seen = harness.seen();
+    let played_after: Vec<u64> = seen[at_seven + 1..].iter().filter_map(started_id).collect();
+    assert_eq!(
+        played_after,
+        vec![8],
+        "só o alvo do passo tocou depois da janela abrir"
+    );
+    // a fila segue do alvo: o resto embaixo, as de cima por Previous
+    let view = last_view(&harness.seen(), |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 8)
+    });
+    assert_eq!(ids(&view.next_up), vec![9]);
+    assert_eq!(view.context_uri, "list:3,7,8,9");
+    harness.send(Command::Prev);
+    wait_for(&harness.events, started(7));
+    harness.send(Command::Prev);
+    wait_for(&harness.events, started(3));
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
+/// (§34-44) Play/Space durante a carga decide a faixa carregando: com o
+/// passo pendente, Pause faz o ALVO nascer pausado — nada soa até o
+/// Resume entregar.
+#[test]
+fn play_during_load_decides_the_loading_song() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[1, 2, 3, 7, 8, 9], URL_A);
+    let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
+    harness.send(load(&[1, 2]));
+    wait_for(&harness.events, started(1));
+    harness.send(Command::Load {
+        context_uri: "list:3,7,8,9".into(),
+        tracks: vec![track(7)],
+        start: Start::Track(track(7)),
+    });
+    wait_for(&harness.events, started(7));
+    harness.send(Command::Next);
+    // Play/Space durante a carga: o alvo NÃO vai tocar quando chegar
+    harness.send(Command::Pause);
+    wait_for(&harness.events, |event| matches!(event, Event::Paused));
+    harness.send(Command::Place {
+        tracks: vec![track(3), track(7), track(8), track(9)],
+        at: Some(1),
+    });
+    // a fila andou para o alvo, mas nada soa: a decisão vale
+    let view = wait_for_view(&harness.events, |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 8)
+    });
+    assert_eq!(ids(&view.next_up), vec![9]);
+    thread::sleep(Duration::from_millis(150));
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::Started { id: 8, .. })),
+        "o alvo nasceu pausado: a decisão de Play/Space vale"
+    );
+    // e o Play entrega o alvo
+    harness.send(Command::Resume);
+    wait_for(&harness.events, started(8));
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
+/// (§21-44) O fim natural da faixa carregando, com o contexto ainda
+/// vindo, espera por ele: sem autoplay, sem encerrar — o fim vale um
+/// passo e a linha de baixo toca quando o contexto chega.
+#[test]
+fn loading_song_end_waits_for_context() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[7, 8, 9], URL_A);
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(Command::Load {
+        context_uri: "list:7,8,9".into(),
+        tracks: vec![track(7)],
+        start: Start::Track(track(7)),
+    });
+    wait_for(&harness.events, started(7));
+    // a faixa carregando acaba ANTES do contexto chegar
+    wait_for(&harness.events, finished(7));
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::NeedAutoplay { .. })),
+        "a exaustão não pede rádio enquanto o contexto vem"
+    );
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::QueueEnded)),
+        "a fila não encerra enquanto o contexto vem"
+    );
+    harness.send(Command::Place {
+        tracks: vec![track(7), track(8), track(9)],
+        at: Some(0),
+    });
+    wait_for(&harness.events, started(8));
+    // e o contexto segue até o fim de verdade
+    wait_for(&harness.events, started(9));
+    wait_for(&harness.events, queue_ended);
+}
+
+/// (§21-44) Passos que se cancelam (Next e depois Previous, com o
+/// contexto ainda vindo): a própria faixa carregando toca de novo, do
+/// começo — quem decide é o líquido dos passos.
+#[test]
+fn cancelled_steps_replay_the_loading_song() {
+    let bytes = fixture("long.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_LONG, bytes));
+    let resolver = FakeResolver::new().mp4s(&[1, 2, 7, 8], URL_LONG);
+    let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
+    harness.send(load(&[1, 2]));
+    wait_for(&harness.events, started(1));
+    harness.send(Command::Load {
+        context_uri: "list:7,8".into(),
+        tracks: vec![track(7)],
+        start: Start::Track(track(7)),
+    });
+    wait_for(&harness.events, started(7));
+    harness.send(Command::Next);
+    harness.send(Command::Prev);
+    thread::sleep(Duration::from_millis(100));
+    harness.send(Command::Place {
+        tracks: vec![track(7), track(8)],
+        at: Some(0),
+    });
+    // os passos se cancelaram: a MESMA faixa, do começo
+    wait_for(&harness.events, started(7));
+    let seen = harness.seen();
+    let at_seven = seen
+        .iter()
+        .position(|event| matches!(event, Event::Started { id: 7, .. }))
+        .expect("a 7 começou");
+    let played_after: Vec<u64> = seen[at_seven + 1..].iter().filter_map(started_id).collect();
+    assert_eq!(
+        played_after,
+        vec![7],
+        "só a própria faixa de novo — a anterior nunca voltou"
+    );
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
+/// (regra 9 — o alinhamento do `failed` do recon) Inacessível NÃO pula:
+/// a faixa que falha o RESOLVE por transitório segura a fila NA posição
+/// dela — `Held` com backoff, a fila não avança, nada é `Skipped` — e a
+/// rede voltando toca a PRÓPRIA faixa, não a seguinte.
+#[test]
+fn unreachable_holds_position_not_skips() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new()
+        .with_error(2, FetchError::Transient, 6)
+        .mp4s(&[1, 2, 3], URL_A);
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[1, 2, 3]));
+    wait_for(&harness.events, started(1));
+    // a 2 não alcança o TIDAL: hold NA POSIÇÃO dela
+    harness.send(Command::Next);
+    let first_held = wait_for(&harness.events, |event| {
+        matches!(event, Event::Held { id: 2, .. })
+    });
+    let mut first_attempt = 0;
+    if let Event::Held { attempt, .. } = first_held {
+        first_attempt = attempt;
+    }
+    let view = wait_for_view(&harness.events, |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 2)
+    });
+    assert_eq!(
+        ids(&view.next_up),
+        vec![3],
+        "a fila segura na 2 — não avança por cima dela"
+    );
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::Skipped { .. })),
+        "inacessível não é pulado (regra 9)"
+    );
+    // o backoff: 2 s dobrando, Held a cada tentativa — e a fila não anda
+    // (a pré-carga da 2 pode ter gastado algumas das falhas em silêncio,
+    // então o teste acompanha as tentativas que sobraram em vez de
+    // fixá-las de antemão)
+    let mut attempt = first_attempt;
+    while !harness
+        .seen()
+        .iter()
+        .any(|event| matches!(event, Event::Started { id: 2, .. }))
+    {
+        harness.clock.advance(hold_backoff(attempt));
+        wait_for(&harness.events, |event| match event {
+            Event::Held {
+                id: 2,
+                attempt: seen,
+            } => *seen == attempt + 1,
+            Event::Started { id: 2, .. } => true,
+            _ => false,
+        });
+        attempt += 1;
+        assert!(attempt < first_attempt + 8, "a faixa nunca voltou da rede");
+        let held = last_view(&harness.seen(), |view| {
+            view.current.as_ref().is_some_and(|track| track.id == 2)
+        });
+        assert_eq!(
+            ids(&held.next_up),
+            vec![3],
+            "a posição segurou por todas as tentativas"
+        );
+    }
+    let attempts: Vec<u32> = harness
+        .seen()
+        .iter()
+        .filter_map(|event| match event {
+            Event::Held { id: 2, attempt } => Some(*attempt),
+            Event::Held { .. } => None,
+            _ => None,
+        })
+        .collect();
+    assert!(
+        attempts.len() >= 2,
+        "uma série de Held com backoff: {attempts:?}"
+    );
+    assert_eq!(
+        attempts,
+        (first_attempt..=first_attempt + attempts.len() as u32 - 1).collect::<Vec<u32>>(),
+        "tentativas consecutivas: {attempts:?}"
+    );
+    // a rede voltou: a PRÓPRIA faixa toca (não a seguinte)
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::Started { id: 3, .. })),
+        "a seguinte não tocou no lugar da inacessível"
+    );
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::Skipped { .. })),
+        "a faixa inacessível nunca foi pulada"
+    );
+    // e a fila segue dela até o fim
+    wait_for(&harness.events, started(3));
+    wait_for(&harness.events, queue_ended);
+}
+
+/// (regra 9 + r. 13-like) Recusa DEFINITIVA do resolve (4xx/DRM): a
+/// faixa é pulada pelo avanço — `Skipped` com a razão, a seguinte toca e
+/// a fila anda por cima dela.
+#[test]
+fn permanent_resolve_failure_skips_to_next() {
+    let bytes = fixture("gapless.mp4");
+    let (_, _, frames) = decoded(bytes.clone(), Container::Mp4);
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new()
+        .with_error(1, FetchError::Permanent("sem licença".to_string()), 1)
+        .mp4s(&[2, 3], URL_A);
+    let (harness, stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[1, 2, 3]));
+    let skipped = wait_for(&harness.events, |event| {
+        matches!(event, Event::Skipped { id: 1, .. })
+    });
+    match skipped {
+        Event::Skipped { reason, .. } => {
+            assert_eq!(reason, "sem licença");
+            assert!(!reason.contains("https://"), "URL vazou na razão");
+        }
+        _ => unreachable!("já conferido no wait_for"),
+    }
+    wait_for(&harness.events, started(2));
+    // a fila ANDOU pela recusada: a 2 é a corrente, a 3 vem
+    let view = last_view(&harness.seen(), |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 2)
+    });
+    assert_eq!(ids(&view.next_up), vec![3], "o avanço passou por cima");
+    wait_for(&harness.events, started(3));
+    wait_for(&harness.events, queue_ended);
+    assert_eq!(
+        stats.played_frames(),
+        frames * 2,
+        "só as faixas boas tocaram"
+    );
+}
+
+/// (regra 9) A faixa da barra era da fila manual: a sessão traz ela de
+/// volta COM a origem — o contexto completa em volta da posição e
+/// Previous alcança a do contexto antes dela.
+#[test]
+fn restore_brings_back_a_queued_bar_song() {
+    let bytes = fixture("long.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_LONG, bytes));
+    let make_resolver = || FakeResolver::new().mp4s(&[1, 2, 3, 9], URL_LONG);
+    let (a, _stats) = Harness::on_slow_fake(Arc::clone(&fetch), make_resolver());
+    a.send(load(&[1, 2, 3]));
+    wait_for(&a.events, started(1));
+    a.send(Command::Next);
+    wait_for(&a.events, started(2));
+    a.send(Command::AddToQueue(track(9)));
+    a.send(Command::Next);
+    wait_for(&a.events, started(9));
+    wait_until(|| a.position().is_some_and(|position| position > 0.3));
+    a.send(Command::Pause);
+    wait_for(&a.events, |event| matches!(event, Event::Paused));
+    let before = last_view(&a.seen(), |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 9)
+    });
+    let snapshot = a.handle.snapshot();
+    assert_eq!(
+        snapshot
+            .current
+            .as_ref()
+            .map(|(track, origin)| (track.id, *origin)),
+        Some((9, Origin::Queued)),
+        "o retrato guarda a origem da fila manual"
+    );
+    // restaura: a 9 na barra, o contexto em volta da posição dele
+    let (b, _stats) = Harness::on_slow_fake(fetch, make_resolver());
+    b.send(Command::Restore(snapshot));
+    b.send(Command::Place {
+        tracks: vec![track(1), track(2), track(3)],
+        at: None,
+    });
+    let after = wait_for_view(&b.events, |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 9) && !view.next_up.is_empty()
+    });
+    assert_eq!(ids(&after.next_up), ids(&before.next_up));
+    assert_eq!(after.context_uri, before.context_uri);
+    // o Play retoma a 9; Previous dela alcança a do contexto antes (a 2)
+    b.send(Command::Resume);
+    wait_for(&b.events, started(9));
+    b.send(Command::Prev);
+    wait_for(&b.events, started(2));
+    b.send(Command::Stop);
+    wait_for(&b.events, |event| matches!(event, Event::Stopped));
+}
+
+/// (regra 9) A sessão de uma RÁDIO volta como estação: o uri
+/// `tidal:station:` carrega o autoplay — a faixa entra só na memória
+/// global de tocadas, nunca na do "contexto" da estação.
+#[test]
+fn station_session_restores_as_autoplay() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("recent_plays.json");
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[7], URL_A);
+    let harness = Harness::on_fake_with_state(fetch, resolver, dir.path().to_path_buf());
+    let snapshot = session_of("tidal:station:42", &[7], 7, 0.0);
+    harness.send(Command::Restore(snapshot));
+    harness.send(Command::Place {
+        tracks: vec![track(7)],
+        at: None,
+    });
+    let view = wait_for_view(&harness.events, |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 7)
+    });
+    assert_eq!(view.context_uri, "tidal:station:42", "a estação nomeia");
+    drop(harness); // o Shutdown grava a memória agora
+    let bytes = std::fs::read(&path).expect("recent_plays.json gravado");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("\"u\":7"), "a faixa entrou no total: {text}");
+    let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json válido");
+    let contexts = value
+        .get("contexts")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let station_entries = contexts
+        .iter()
+        .filter(|entry| {
+            entry
+                .as_array()
+                .and_then(|pair| pair.first())
+                .and_then(|uri| uri.as_str())
+                .is_some_and(|uri| uri == "tidal:station:42")
+        })
+        .count();
+    assert_eq!(
+        station_entries, 0,
+        "autoplay levado: a estação não suja a memória por contexto"
+    );
 }
 
 // ============================== Reprodução ===============================

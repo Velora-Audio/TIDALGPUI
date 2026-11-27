@@ -27,10 +27,11 @@ use std::time::{Duration, Instant};
 
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
-use crate::queue::{Advance, BlockedSet, Queue, QueueView, RepeatMode, Start, Track};
+use crate::queue::{Advance, BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
 use crate::source::{
     Fetch, FetchError, LoadError, LoadPhase, LoadShared, ManifestSpec, Resolver, spawn_load,
 };
+use serde::{Deserialize, Serialize};
 
 /// Espera da thread do motor quando não há o que escrever (decodificando).
 const STARVED_WAIT: Duration = Duration::from_millis(5);
@@ -118,6 +119,57 @@ pub enum Command {
     Seek(f64),
     /// Volume de 0.0 a 1.0 (software, no caminho anel→saída).
     SetVolume(f32),
+    /// (regra 9) Traz a sessão de volta: a barra espera PAUSADA na
+    /// posição salva, com a fila manual (duplicatas mantidas) e os modos
+    /// shuffle/repeat; o nome do contexto desde já ("Playing from"
+    /// nomeia). A ordem EXATA completa quando o contexto chega com
+    /// [`Command::Place`]. Rede fora segura a faixa: o resolve
+    /// transitório holda na posição (inacessível NÃO pula). Um play que
+    /// venha depois do Restore vence: o pendente da sessão cai fora.
+    Restore(EngineSnapshot),
+    /// (§21-44 + regra 9) O contexto chega: o resto de um load começado
+    /// cedo (só a faixa nomeada) em volta dela — `at` é a linha clicada
+    /// (a ocorrência certa de uma duplicata) — ou o contexto da sessão
+    /// restaurada (`at` ignorado: a linha salva no snapshot vale). O
+    /// que Next/Previous/Play pediram enquanto ele vinha aplica AGORA.
+    Place {
+        /// O contexto inteiro, na ordem dele.
+        tracks: Vec<Track>,
+        /// A linha clicada (load cedo); `None` na restauração.
+        at: Option<usize>,
+    },
+}
+
+/// (regra 9 do queue.md) A sessão de reprodução: o retrato EXATO da
+/// fila para trazer de volta pausada na barra. `order` é a ordem de
+/// tocar inteira — as tocadas ANTES da que toca (`pos`), para não
+/// replayarem; a fila manual com as duplicatas (regra 2); a faixa na
+/// barra e de onde veio; os modos; onde a faixa espera (segundos).
+///
+/// O CONTEXTO não mora aqui: o app o busca de novo (Task 9) e o entrega
+/// com [`Command::Place`] — [`Command::Restore`] primeiro põe a barra,
+/// `Place` completa a ordem em volta. Serialize/Deserialize: o app
+/// persiste (`queue.json`); Debug não vazaria nada (a faixa leve não
+/// carrega URL).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineSnapshot {
+    /// De onde o contexto veio ("Playing from" nomeia).
+    pub context_uri: String,
+    /// A ordem exata de tocar (índices no contexto): as tocadas antes
+    /// da que toca, as por vir depois.
+    pub order: Vec<usize>,
+    /// Onde em `order` a faixa da barra está.
+    pub pos: Option<usize>,
+    /// A fila manual (*Playing next*), duplicatas mantidas (regra 2).
+    pub queued: Vec<Track>,
+    /// A faixa na barra e de onde veio.
+    pub current: Option<(Track, Origin)>,
+    /// O modo de shuffle.
+    pub shuffle: bool,
+    /// O modo de repetição.
+    pub repeat: RepeatMode,
+    /// Onde a faixa espera pausada (segundos).
+    pub position_secs: Option<f64>,
 }
 
 /// Evento do motor para o app.
@@ -221,11 +273,26 @@ impl PositionShared {
         let (frames, rate_hz) = Self::unpack(self.word.load(Ordering::SeqCst));
         (rate_hz > 0).then(|| frames as f64 / f64::from(rate_hz))
     }
+
+    /// (regra 9) Uma posição sem som ainda — a barra de uma sessão
+    /// restaurada, um começo pausado: a palavra carrega os segundos num
+    /// relógio de milissegundos e `position_secs` lê de volta exato; o
+    /// primeiro PCM da faixa troca pela taxa de verdade.
+    fn set_secs(&self, secs: f64) {
+        let frames = (secs.max(0.0) * 1000.0).round() as u64;
+        self.word.store(Self::pack(frames, 1000), Ordering::SeqCst);
+    }
 }
 
-/// Mensagem interna da thread do motor.
+/// Mensagem interna da thread do motor. O `Cmd` carrega o comando
+/// inteiro (o `Load` traz as faixas do contexto): enfiar isso num `Box`
+/// custaria uma alocação por comando no caminho quente — o enum fica
+/// grande e a diferença é aceita de caso pensado.
+#[allow(clippy::large_enum_variant)]
 enum Msg {
     Cmd(Command),
+    /// O app pediu o retrato da sessão ([`EngineHandle::snapshot`]).
+    Snapshot(Sender<EngineSnapshot>),
     /// O relógio acordou a thread (prazo do hold).
     Tick,
     Shutdown,
@@ -247,6 +314,18 @@ impl EngineHandle {
     /// Posição ouvida da faixa corrente em segundos (`None` sem faixa).
     pub fn position_secs(&self) -> Option<f64> {
         self.position.position_secs()
+    }
+
+    /// (regra 9) O retrato exato da sessão: a fila como está e a
+    /// posição ouvida. Espera a thread do motor responder (ela sempre
+    /// serve os comandos: pausada estaciona em `recv`, tocando drena
+    /// entre blocos) — nunca a chame de dentro dela.
+    pub fn snapshot(&self) -> EngineSnapshot {
+        let (tx, rx) = mpsc::channel();
+        if self.tx.send(Msg::Snapshot(tx)).is_err() {
+            panic!("a thread do motor parou antes do retrato");
+        }
+        rx.recv().expect("a thread do motor parou antes do retrato")
     }
 }
 
@@ -482,6 +561,20 @@ struct PendingFinish {
     prev_rate: u32,
 }
 
+/// (§21-44) O que o ouvinte pediu da fila enquanto o contexto de um
+/// load começado cedo (só a faixa nomeada) ainda vinha: os passos se
+/// aplicam quando o contexto chega.
+struct LoadingWindow {
+    /// Passos pendentes: +1 por Next, −1 por Previous (o fim natural ou
+    /// a falha da faixa carregando também contam +1, com nada depois
+    /// dela ainda).
+    steps: i32,
+    /// Os passos pararam o som da faixa carregando: o alvo (a própria
+    /// faixa de novo, quando se cancelam) começa quando o contexto
+    /// chega — a faixa que tocava antes NUNCA volta enquanto isso.
+    waiting: bool,
+}
+
 /// O motor: mora na thread de comandos.
 struct Engine {
     factory: Box<dyn OutputFactory>,
@@ -516,6 +609,13 @@ struct Engine {
     /// O autoplay desta exaustão já foi pedido (o `NeedAutoplay` não se
     /// repete: a pré-carga pergunta, o fim de fato não pergunta de novo).
     need_autoplay_asked: bool,
+    /// (§21-44) A janela do load cedo: o contexto da faixa nomeada (que
+    /// já toca sozinha) ainda vem por [`Command::Place`].
+    loading: Option<LoadingWindow>,
+    /// (regra 9) A sessão restaurada esperando o contexto: o
+    /// [`Command::Restore`] pôs a barra; o `Place` completa a ordem
+    /// exata em volta.
+    restoring: Option<EngineSnapshot>,
 }
 
 impl Engine {
@@ -558,6 +658,8 @@ impl Engine {
             position,
             scratch: Vec::new(),
             need_autoplay_asked: false,
+            loading: None,
+            restoring: None,
         }
     }
 
@@ -627,8 +729,30 @@ impl Engine {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Cmd(command) => self.command(command),
+            Msg::Snapshot(reply) => {
+                let _ = reply.send(self.session_snapshot());
+            }
             Msg::Tick => {} // o hold reavalia o prazo no seu ramo do run()
             Msg::Shutdown => {}
+        }
+    }
+
+    /// (regra 9) O retrato exato da sessão: a fila como está, a posição
+    /// ouvida.
+    fn session_snapshot(&self) -> EngineSnapshot {
+        EngineSnapshot {
+            context_uri: self.queue.context_uri().unwrap_or_default().to_string(),
+            order: self.queue.order().to_vec(),
+            pos: self.queue.pos(),
+            queued: self.queue.queued(),
+            current: self
+                .queue
+                .current()
+                .cloned()
+                .map(|track| (track, self.queue.origin().unwrap_or(Origin::Context))),
+            shuffle: self.queue.shuffle(),
+            repeat: self.queue.repeat(),
+            position_secs: self.position.position_secs(),
         }
     }
 
@@ -674,7 +798,9 @@ impl Engine {
                 tracks,
                 station_uri,
             } => {
-                // (autoplay) a resposta à rádio pedida
+                // (autoplay) a resposta à rádio pedida; uma resposta de
+                // rádio encerra qualquer janela de load cedo que houvesse
+                self.loading = None;
                 if self.queue.continue_with(tracks, station_uri, &self.blocked) {
                     if self.current.is_none() && self.hold.is_none() {
                         // a fila já tinha parado antes da resposta: a
@@ -694,6 +820,8 @@ impl Engine {
             Command::Stop => self.stop(),
             Command::Seek(secs) => self.seek(secs),
             Command::SetVolume(volume) => self.volume = volume.clamp(0.0, 1.0),
+            Command::Restore(snapshot) => self.restore_session(snapshot),
+            Command::Place { tracks, at } => self.context_arrived(tracks, at),
         }
     }
 
@@ -703,16 +831,165 @@ impl Engine {
         self.emit(Event::QueueChanged(view));
     }
 
+    /// (regra 9) A sessão de volta: a barra (a faixa salva na posição,
+    /// PAUSADA — começar o app não toca nada), a fila manual com as
+    /// duplicatas, os modos shuffle/repeat, o nome do contexto desde já
+    /// ("Playing from" nomeia). A ordem EXATA espera o contexto:
+    /// [`Command::Place`] a completa em volta. Rede fora segura a faixa:
+    /// o resolve transitório holda na posição (inacessível NÃO pula —
+    /// fica no item tocando, na posição dele). A sessão de uma RÁDIO
+    /// (uri `tidal:station:`) volta como estação: o autoplay vai junto.
+    fn restore_session(&mut self, snapshot: EngineSnapshot) {
+        // um play que venha depois vence; e a restauração não é um load
+        // cedo — as pendências antigas caem fora
+        self.restoring = None;
+        self.loading = None;
+        self.abandon_current();
+        self.cancel_next_slot();
+        self.close_stream();
+        self.position.clear();
+        // os modos primeiro (um `set_shuffle` sem contexto é um não-ato),
+        // depois a fila manual e a barra — sem contá-la como tocada de
+        // novo: ela RETOMA de onde estava
+        self.queue.set_shuffle(snapshot.shuffle);
+        self.queue.set_repeat(snapshot.repeat);
+        let context_uri = if snapshot.context_uri.is_empty() {
+            None
+        } else {
+            Some(snapshot.context_uri.clone())
+        };
+        self.queue.set_context_uri(context_uri);
+        self.queue.clear_queued();
+        for track in &snapshot.queued {
+            self.queue.add(track.clone());
+        }
+        match snapshot.current.clone() {
+            Some((track, origin)) => {
+                self.queue.resume_current(track.clone(), origin);
+                let position = snapshot.position_secs.unwrap_or(0.0).max(0.0);
+                self.restoring = Some(snapshot);
+                self.begin_track_at(&track, position, /*play=*/ false);
+            }
+            None => self.status = Status::Idle,
+        }
+        self.queue_changed();
+    }
+
+    /// (§21-44 + regra 9) O contexto chega: da sessão restaurada (a ordem
+    /// exata completa em volta da faixa da barra — as tocadas ANTES,
+    /// para não replayarem) ou do load cedo (a faixa nomeada assume o
+    /// lugar clicado e os passos pedidos enquanto ele vinha aplicam
+    /// AGORA — quem decidiu Play/Space junto).
+    fn context_arrived(&mut self, tracks: Vec<Track>, at: Option<usize>) {
+        // (regra 9) a sessão esperando o contexto
+        if let Some(snapshot) = self.restoring.take() {
+            self.restored_context(snapshot, tracks);
+            return;
+        }
+        let Some(window) = self.loading.take() else {
+            // sem janela nem sessão: um contexto que não faltava não
+            // muda nada (um resto atrasado de um load que já veio)
+            return;
+        };
+        if let Some(current) = self.queue.current() {
+            let id = current.id;
+            self.queue.place(tracks, id, at);
+        }
+        if !window.waiting {
+            // a faixa seguiu tocando: o contexto só completou em volta
+            self.queue_changed();
+            return;
+        }
+        // os passos aplicam da faixa carregando — com a decisão de
+        // tocar que Play/Space deixou
+        let from = self.queue.current().cloned();
+        let play = self.status != Status::Paused;
+        match from.and_then(|from| step_from(&mut self.queue, &self.blocked, &from, window.steps)) {
+            Some(track) => {
+                self.begin_track_at(&track, 0.0, play);
+                self.queue_changed();
+            }
+            // andou para fora do fim: a rádio, como qualquer exaustão
+            None => {
+                self.ask_autoplay();
+                self.end_queue();
+            }
+        }
+    }
+
+    /// (regra 9) O contexto da sessão: carrega na LINHA salva (a
+    /// ocorrência certa da faixa da barra — `order[pos]`), a ordem
+    /// embaralhada salva reconstitui em volta ([`Queue::follow_order`])
+    /// e a faixa da barra reassume — nem um contexto que mudou a troca.
+    /// O uri de estação leva o autoplay (a sessão de rádio volta como
+    /// rádio); contexto vazio (a playlist sumiu) deixa a barra e a fila
+    /// manual como o `Restore` pôs.
+    fn restored_context(&mut self, snapshot: EngineSnapshot, tracks: Vec<Track>) {
+        let station = snapshot.context_uri.starts_with("tidal:station:");
+        if tracks.is_empty() {
+            self.queue.set_autoplay(station);
+            self.queue_changed();
+            return;
+        }
+        // o autoplay ANTES do load: a faixa que ele come não suja a
+        // memória por contexto de uma estação (é o que o flag diz)
+        self.queue.set_autoplay(station);
+        // a linha salva: onde a faixa da barra estava no contexto
+        let at = snapshot
+            .pos
+            .and_then(|pos| snapshot.order.get(pos).copied());
+        let start = match at {
+            Some(at) => Start::Index(at),
+            None => Start::Beginning,
+        };
+        self.queue
+            .load(snapshot.context_uri.clone(), tracks, start, &self.blocked);
+        // a ordem salva: as tocadas antes da que toca (não replayam), as
+        // por vir depois — `follow_order` guarda a ordem em que tocaram
+        let (hint, played): (&[usize], &[usize]) = match snapshot.pos {
+            Some(pos) if pos < snapshot.order.len() => {
+                (&snapshot.order[pos + 1..], &snapshot.order[..pos])
+            }
+            _ => (&[], &[]),
+        };
+        self.queue.follow_order(hint, played);
+        // o load desliga o autoplay: a estação da sessão reativa
+        self.queue.set_autoplay(station);
+        // a faixa da barra é a salva (a origem junto — a fila manual na
+        // barra volta como fila manual)
+        if let Some((track, origin)) = snapshot.current {
+            self.queue.resume_current(track, origin);
+        }
+        self.queue_changed();
+    }
+
     /// Troca o contexto e começa em `start` (regra 6: a fila manual
     /// fica e toca antes de o contexto seguir; regra 13: sem começo
-    /// nomeado, a primeira desbloqueada).
+    /// nomeado, a primeira desbloqueada). Um load é um PLAY NOVO: vence
+    /// os pendentes da sessão restaurada e da janela de carga (regra 9 +
+    /// §21-44). O contexto de UMA faixa com começo nomeado abre a janela
+    /// (§21-44): o resto vem por [`Command::Place`].
     fn load(&mut self, context_uri: String, tracks: Vec<Track>, start: Start) {
         if tracks.is_empty() {
             return; // contexto vazio: nada muda (a fila manual segue)
         }
+        self.restoring = None;
+        self.loading = None;
+        // um load novo não é continuação de estação (o contexto de uma
+        // sessão de rádio restaurada é o que traz o autoplay de volta)
+        self.queue.set_autoplay(false);
         let Some(track) = self.queue.load(context_uri, tracks, start, &self.blocked) else {
             return;
         };
+        // (§21-44) o contexto é só a faixa nomeada: a janela abre —
+        // Repeat all não dá a volta nela sozinha (§38-39) e os passos
+        // esperam o resto
+        if self.queue.is_partial() {
+            self.loading = Some(LoadingWindow {
+                steps: 0,
+                waiting: false,
+            });
+        }
         self.begin_track(&track);
         self.queue_changed();
     }
@@ -721,15 +998,25 @@ impl Engine {
     /// e abre o anel dela. A resolução falhou? Transitória segura a
     /// faixa (hold resolve de novo); definitiva pula para a próxima.
     fn begin_track(&mut self, track: &Track) {
+        self.begin_track_at(track, 0.0, true);
+    }
+
+    /// Começa a faixa em `base_secs`, tocando ou PARCADA: uma sessão
+    /// restaurada (regra 9) e um alvo decidido durante a carga (§34-44)
+    /// nascem pausados — o anel estaciona e a barra mostra a posição; o
+    /// `Resume` abre o som. Transitória segura (o hold mantém o pausar:
+    /// inacessível NÃO pula — regra 9); definitiva pula.
+    fn begin_track_at(&mut self, track: &Track, base_secs: f64, play: bool) {
         self.abandon_current();
         self.cancel_next_slot();
         self.position.clear();
-        // o pedido já está em curso: a bomba roda enquanto a resolução
-        // e a carga acontecem (como o Play da F2, que tocava antes de
-        // qualquer manifest)
-        self.status = Status::Playing;
         // uma faixa nova: uma exaustão futura pode pedir a rádio de novo
         self.need_autoplay_asked = false;
+        self.status = if play {
+            Status::Playing
+        } else {
+            Status::Paused
+        };
         let manifest = match self.resolver.resolve(track) {
             Ok(manifest) => manifest,
             Err(error) => {
@@ -737,9 +1024,8 @@ impl Engine {
                 return;
             }
         };
-        // o status virou Playing: a carga nasce solta (o Load/Next/Prev
-        // da F2 também desapausavam)
-        let shared = spawn_load(&manifest, 0.0, &self.fetch, false);
+        // pausada, a carga nasce estacionada (só corre no `Resume`)
+        let shared = spawn_load(&manifest, base_secs, &self.fetch, !play);
         self.current = Some(Current {
             track: track.clone(),
             manifest,
@@ -747,13 +1033,18 @@ impl Engine {
             params: None,
             origin: 0,
             base: 0,
-            base_secs: 0.0,
+            base_secs,
             written: 0,
             ended: false,
             announce_at_ready: true,
             ever_started: false,
             attempts: 0,
         });
+        if !play {
+            // a barra mostra onde a faixa espera (o primeiro PCM troca
+            // pela taxa de verdade)
+            self.position.set_secs(base_secs);
+        }
     }
 
     /// A resolução do manifesto falhou: transitória segura a MESMA
@@ -807,31 +1098,76 @@ impl Engine {
     }
 
     /// `Next`: abandona a atual e anda a fila (a linha de cima sai NA
-    /// HORA — regra 4; Repeat track não replaya no salto manual — regra 3).
+    /// HORA — regra 4; Repeat track não replaya no salto manual — regra
+    /// 3). Com o contexto de um load cedo ainda vindo (§21-44), o passo
+    /// empilha: quem anda é o contexto, quando chegar — a faixa que
+    /// tocava antes NUNCA volta enquanto isso.
     fn next_track(&mut self) {
         if self.status == Status::Idle {
+            return;
+        }
+        if self.step_while_loading(1) {
             return;
         }
         self.abandon_current();
         self.advance_play(false);
     }
 
+    /// (§21-44) Next/Previous com o passo JÁ pendente (a faixa carregando
+    /// saiu): empilha mais um — quem anda é o contexto, quando chegar.
+    fn step_while_loading(&mut self, step: i32) -> bool {
+        let Some(window) = self.loading.as_mut() else {
+            return false;
+        };
+        if !window.waiting {
+            return false;
+        }
+        window.steps += step;
+        true
+    }
+
+    /// (§21-44) A fila não pôde andar (nada depois/antes conhecido) com o
+    /// contexto do load cedo ainda vindo: o passo espera por ele — a
+    /// faixa carregando sai (silêncio; a anterior NUNCA volta) e quem
+    /// toca é o alvo dos passos, quando o contexto chegar.
+    fn wait_for_context(&mut self, step: i32) -> bool {
+        if self.loading.is_none() {
+            return false;
+        }
+        if let Some(window) = self.loading.as_mut() {
+            window.steps += step;
+            window.waiting = true;
+        }
+        self.abandon_current();
+        self.close_stream();
+        true
+    }
+
     /// Anda a fila e troca para o que vem (Next, fim natural, recusa):
-    /// `ended` distingue o fim natural, onde Repeat track replaya.
-    /// A pré-carga é adotada quando é a mesma faixa (gapless).
+    /// `ended` distingue o fim natural, onde Repeat track replaya. A
+    /// intenção de tocar viaja: de um motor PAUSADO o próximo também
+    /// nasce pausado (como o TIDAL pula em silêncio). A pré-carga é
+    /// adotada quando é a mesma faixa (gapless). Com o contexto do load
+    /// cedo ainda vindo, a exaustão vira passo pendente (§21-44), não
+    /// rádio.
     fn advance_play(&mut self, ended: bool) {
+        let play = self.status != Status::Paused;
         match self.queue.advance(ended, &self.blocked) {
             Advance::Track(track, _origin) => {
                 if let Some(slot) = self.take_slot_for(&track) {
-                    self.adopt_slot(slot);
+                    self.adopt_slot(slot, play);
                 } else {
-                    self.begin_track(&track);
+                    self.begin_track_at(&track, 0.0, play);
                 }
                 self.queue_changed();
             }
             // a exaustão pede a rádio (a resposta pode religar a
-            // reprodução) e encerra: a saída é drenada e liberada
+            // reprodução) e encerra: a saída é drenada e liberada — a
+            // menos que o contexto de um load cedo ainda venha (§21-44)
             Advance::NeedAutoplay => {
+                if self.wait_for_context(1) {
+                    return;
+                }
                 self.ask_autoplay();
                 self.end_queue();
             }
@@ -865,14 +1201,18 @@ impl Engine {
     }
 
     /// Adota a pré-carga como faixa corrente (comando manual ou avanço):
-    /// sem buscar de novo — pronto toca na hora, carregando segue.
-    fn adopt_slot(&mut self, slot: NextSlot) {
+    /// sem buscar de novo — pronto toca na hora, carregando segue. De um
+    /// motor PAUSADO o anel adotado estaciona: nada soa até o `Resume`.
+    fn adopt_slot(&mut self, slot: NextSlot, play: bool) {
         match slot {
             NextSlot::Loading {
                 track,
                 manifest,
                 shared,
             } => {
+                if !play {
+                    shared.park();
+                }
                 self.current = Some(Current {
                     track,
                     manifest,
@@ -894,6 +1234,11 @@ impl Engine {
                 shared,
                 params,
             } => {
+                if !play {
+                    // pausado: o anel adotado espera — o `Started` vem
+                    // no Resume, com o primeiro PCM
+                    shared.park();
+                }
                 self.current = Some(Current {
                     track,
                     manifest,
@@ -908,25 +1253,39 @@ impl Engine {
                     ever_started: false,
                     attempts: 0,
                 });
-                self.activate_current(params);
+                if play {
+                    self.activate_current(params);
+                }
             }
         }
-        self.status = Status::Playing;
+        self.status = if play {
+            Status::Playing
+        } else {
+            Status::Paused
+        };
     }
 
     /// `Prev`: recomeça a atual além de 3 s ouvidos; senão volta uma
-    /// (nada antes = recomeça a atual também).
+    /// (nada antes = recomeça a atual também). Com o contexto do load
+    /// cedo ainda vindo (§21-44), o passo empilha — e a intenção de
+    /// tocar viaja: de um motor pausado, o alvo nasce pausado.
     fn prev_track(&mut self) {
+        if self.step_while_loading(-1) {
+            return;
+        }
         let position = self.position.position_secs().unwrap_or(0.0);
         if position > PREVIOUS_RESTART_SECS {
             self.seek(0.0);
             return;
         }
+        let play = self.status != Status::Paused;
         match self.queue.previous() {
             Some((track, _origin)) => {
-                self.begin_track(&track);
+                self.begin_track_at(&track, 0.0, play);
                 self.queue_changed();
             }
+            // nada antes conhecido: Previous espera o contexto (§21-44)
+            None if self.wait_for_context(-1) => {}
             None => self.seek(0.0),
         }
     }
@@ -994,6 +1353,10 @@ impl Engine {
         self.close_stream();
         self.status = Status::Idle;
         self.position.clear();
+        // nada pendente sobrevive a um Stop: nem a janela do load cedo,
+        // nem a sessão esperando o contexto
+        self.loading = None;
+        self.restoring = None;
         self.emit(Event::Stopped);
     }
 
@@ -1027,10 +1390,15 @@ impl Engine {
         }
         self.abandon_current();
         self.position.clear();
-        if let Some(rate) = rate {
-            // mesma faixa: a posição já mostra o alvo
-            self.position
-                .set((target * f64::from(rate)).round() as u64, rate);
+        match rate {
+            Some(rate) => {
+                // mesma faixa: a posição já mostra o alvo
+                self.position
+                    .set((target * f64::from(rate)).round() as u64, rate);
+            }
+            // sem taxa ainda (a carga nasce parada de uma sessão
+            // restaurada, ou ainda abre): a barra mostra o alvo
+            None => self.position.set_secs(target),
         }
         let parked = self.status == Status::Paused;
         let shared = spawn_load(&manifest, target, &self.fetch, parked);
@@ -1180,6 +1548,11 @@ impl Engine {
         let track = match self.queue.peek(&self.blocked) {
             Advance::Track(track, _) => track,
             Advance::NeedAutoplay => {
+                // (§21-44) o contexto de um load cedo ainda vem: a
+                // exaustão não pede rádio — o `Place` resolve
+                if self.loading.is_some() {
+                    return;
+                }
                 // a exaustão pede a rádio ANTES do fim: a resposta
                 // (ContinueWith) entra na ordem e o fim natural pega a
                 // primeira da estação — gapless (queue.md §76-77)
@@ -1355,7 +1728,7 @@ impl Engine {
                     // anel dela já está enchendo); o Started vem na
                     // fronteira ou depois dela
                     self.pending_finished = Some(pending);
-                    self.adopt_slot(slot);
+                    self.adopt_slot(slot, true);
                     self.queue_changed();
                 }
                 None => {
@@ -1366,6 +1739,19 @@ impl Engine {
             },
             Advance::NeedAutoplay => {
                 self.cancel_next_slot();
+                if self.loading.is_some() {
+                    // (§21-44) o resto do contexto ainda vem: o fim da
+                    // faixa carregando espera por ele — o +1 aplica como
+                    // passo quando chegar; sem rádio, sem encerrar, e o
+                    // `Finished` dela dispara na fronteira ouvida
+                    if let Some(window) = self.loading.as_mut() {
+                        window.steps += 1;
+                        window.waiting = true;
+                    }
+                    self.pending_finished = Some(pending);
+                    self.current = None;
+                    return;
+                }
                 // o pedido da rádio vem ANTES de largar a faixa: a
                 // semente ainda é a última alcançada
                 self.ask_autoplay();
@@ -1697,6 +2083,27 @@ fn apply_volume(bytes: &mut [u8], format: PcmFormat, volume: f32) {
             }
         }
     }
+}
+
+/// (§21-44) Onde `steps` a partir de `from` cai, agora que o contexto é
+/// conhecido: um para frente por Next (a fila manual primeiro — regra
+/// 3), um para trás por Previous (o que não há fica: para na borda).
+/// `None` quando os passos saem pelo fim (a fila pede autoplay).
+fn step_from(queue: &mut Queue, blocked: &BlockedSet, from: &Track, steps: i32) -> Option<Track> {
+    let mut track = from.clone();
+    for _ in 0..steps.max(0) {
+        match queue.advance(false, blocked) {
+            Advance::Track(next, _) => track = next,
+            Advance::NeedAutoplay => return None,
+        }
+    }
+    for _ in 0..(-steps).max(0) {
+        match queue.previous() {
+            Some((previous, _)) => track = previous,
+            None => break,
+        }
+    }
+    Some(track)
 }
 
 /// Backoff do hold: 2 s dobrando a cada tentativa, teto 15 s (porta do

@@ -16,13 +16,14 @@
 //! recebem o conjunto vigente (`&BlockedSet`) — nada é removido, uma
 //! faixa é passada na vez dela, e o lifting de um bloqueio a devolve.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
 
 use crate::dedupe::Dedupe;
 use crate::recent::{self, Avoid, Recent};
@@ -30,8 +31,9 @@ use crate::recent::{self, Avoid, Recent};
 /// Faixa leve da fila: o que a UI mostra e os bloqueios precisam. O
 /// manifesto NÃO mora aqui — resolve sob demanda pela costura
 /// [`Resolver`][crate::source::Resolver] ao iniciar a faixa (ruling da
-/// F4).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// F4). Serialize/Deserialize: entra no retrato da sessão que o app
+/// persiste (regra 9).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
     /// Id da faixa no TIDAL.
     pub id: u64,
@@ -48,8 +50,9 @@ pub struct Track {
     pub artist_ids: Vec<u64>,
 }
 
-/// De onde vem a faixa tocando.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// De onde vem a faixa tocando. Faz parte da sessão salva (regra 9):
+/// uma faixa da fila manual na barra volta como fila manual.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Origin {
     /// A ordem do contexto (playlist, álbum, rádio…).
     Context,
@@ -80,7 +83,7 @@ pub enum Advance {
 }
 
 /// Modo de repetição, como o TIDAL: nada, o contexto inteiro, a faixa.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RepeatMode {
     /// Sem repetição: o fim do contexto pede autoplay.
     #[default]
@@ -191,6 +194,26 @@ impl Default for Queue {
     }
 }
 
+/// (regra 9) Um índice da lista salva que a ordem ainda segura: tirar é
+/// uma vez só (o mapa entrega a posição e a esvazia); o que a ordem não
+/// tem (o contexto mudou) ou já foi tomado fica fora — como um uri que
+/// a fila do TidalFast não conhecia.
+fn take_saved(
+    indices: &[usize],
+    slot_of: &mut HashMap<usize, usize>,
+    used: &mut [bool],
+) -> Vec<usize> {
+    let mut taken = Vec::new();
+    for &index in indices {
+        if slot_of.remove(&index).is_none() || used.get(index).copied().unwrap_or(true) {
+            continue;
+        }
+        used[index] = true;
+        taken.push(index);
+    }
+    taken
+}
+
 /// (regra 13) A faixa é bloqueada neste conjunto?
 fn is_blocked(track: &Track, blocked: &BlockedSet) -> bool {
     blocked.hit(track, &track.artist_ids)
@@ -269,6 +292,86 @@ impl Queue {
         self.repeat
     }
 
+    /// (regra 9) A ordem de tocar inteira — índices no contexto, as
+    /// tocadas ANTES da que toca: é o retrato exato que a sessão salva
+    /// e [`Queue::follow_order`] reconstitui.
+    pub fn order(&self) -> &[usize] {
+        &self.order
+    }
+
+    /// (regra 9) Onde em [`Queue::order`] a fila chegou — a que toca.
+    pub fn pos(&self) -> Option<usize> {
+        self.pos
+    }
+
+    /// A fila manual como está, duplicatas mantidas (o retrato da UI
+    /// filtra as bloqueadas — regra 13; a sessão guarda as verdadeiras).
+    pub fn queued(&self) -> Vec<Track> {
+        self.queued.iter().cloned().collect()
+    }
+
+    /// (§21-44) O contexto é só a faixa que um load começou cedo? O
+    /// resto vem por [`Queue::place`].
+    pub fn is_partial(&self) -> bool {
+        self.partial.is_some()
+    }
+
+    /// (regra 9) O nome do contexto antes do resto dele chegar: a sessão
+    /// restaurada nomeia "Playing from" desde o começo, com a barra já
+    /// na faixa salva.
+    pub fn set_context_uri(&mut self, context_uri: Option<String>) {
+        self.context_uri = context_uri;
+    }
+
+    /// O contexto é uma estação do autoplay? (Uma sessão de rádio volta
+    /// como rádio — quem restaura infere do uri `tidal:station:`.)
+    pub fn set_autoplay(&mut self, autoplay: bool) {
+        self.autoplay = autoplay;
+    }
+
+    /// (regra 9) A faixa na barra da sessão restaurada — SEM contá-la
+    /// como tocada de novo: ela retoma de onde estava, não RE-joga.
+    pub fn resume_current(&mut self, track: Track, origin: Origin) {
+        self.current = Some((track, origin));
+    }
+
+    /// (regra 9 + queue.md §67-77) Reconstitui a ordem embaralhada salva
+    /// de uma sessão: `order` são os índices ainda por vir (na ordem
+    /// salva) e `played` os já tocados — os tocados voltam ANTES da que
+    /// toca, para não replayarem (a rodada de Repeat all continua
+    /// segurando todos), os por vir seguem atrás dela na ordem salva e o
+    /// que nenhuma lista nomeia entra no fim. Nada sem shuffle, sem
+    /// salvação ou sem a que toca liderando a ordem (porta do
+    /// `follow_order` do TidalFast, índices no lugar das uris: uma
+    /// duplicata é o seu índice — a ocorrência certa; um índice que o
+    /// contexto novo não tem mais cai fora, como um uri desconhecido).
+    pub fn follow_order(&mut self, order: &[usize], played: &[usize]) {
+        let empty = order.is_empty() && played.is_empty();
+        if !self.shuffle || empty || self.pos != Some(0) || self.order.is_empty() {
+            return;
+        }
+        // Qual posição da ordem cada índice ocupa (a que toca lidera e
+        // entra à mão); tirar daqui é o "uma vez" de cada índice.
+        let mut slot_of: HashMap<usize, usize> = HashMap::new();
+        for (slot, &index) in self.order.iter().enumerate().skip(1) {
+            slot_of.insert(index, slot);
+        }
+        let mut used = vec![false; self.context.len()];
+        used[self.order[0]] = true;
+        // o que a salvação diz que ainda vem vence o `played`
+        let ahead = take_saved(order, &mut slot_of, &mut used);
+        let mut rebuilt = take_saved(played, &mut slot_of, &mut used);
+        let pos = rebuilt.len();
+        rebuilt.push(self.order[0]);
+        rebuilt.extend(ahead);
+        rebuilt.extend(self.order.iter().copied().filter(|index| !used[*index]));
+        self.order = rebuilt;
+        self.pos = Some(pos);
+        self.recent_from = self.order.len();
+        self.next_round = None;
+        self.prepare_round();
+    }
+
     /// Troca o contexto e faz `start` a faixa tocando. A fila manual
     /// FICA (regra 6: um álbum que começa deixa as enfileiradas tocarem
     /// antes de ele seguir). Sem faixa nomeada o começo é a primeira
@@ -276,6 +379,9 @@ impl Queue {
     /// marca `partial` quando o contexto é só a faixa começada cedo — o
     /// resto ainda vem por [`Queue::place`] (queue.md §21-44). O modo
     /// de shuffle/repeat selecionado fica como está (queue.md §92-94).
+    /// O autoplay NÃO muda aqui: quem carrega decide (um load novo da
+    /// barra não é continuação de estação; o contexto de uma sessão de
+    /// rádio restaurada volta COM o autoplay — regra 9).
     ///
     /// `None` quando o contexto está vazio (a fila manual continua).
     pub fn load(
@@ -288,8 +394,6 @@ impl Queue {
         self.context_uri = Some(context_uri);
         self.context = context;
         self.partial = None;
-        // um load novo não é continuação de estação
-        self.autoplay = false;
         self.next_round = None;
         if self.context.is_empty() {
             self.order.clear();
@@ -1851,5 +1955,87 @@ mod tests {
         assert!(!again.continue_with(album(5), Some("tidal:station:1".into()), &unblocked()));
         assert!(!again.is_autoplay());
         assert_eq!(again.context_uri(), Some("tidal:album:d"), "nada mudou");
+    }
+
+    // ==================== Task 3: sessão da fila (regra 9) ====================
+
+    /// (regra 9) A ordem embaralhada salva reconstitui: as TOCADAS voltam
+    /// ANTES da que toca (não replayam), as por vir seguem na ordem salva,
+    /// e exaurir nunca traz uma tocada de volta.
+    #[test]
+    fn played_not_replayed_after_restore() {
+        // a sessão viva: embaralhado, três tocadas (a inicial + duas)
+        let mut live = Queue::seeded(7);
+        live.set_shuffle(true);
+        live.load(
+            "tidal:album:r9".into(),
+            album(10),
+            Start::Beginning,
+            &unblocked(),
+        );
+        let mut played = vec![live.current().expect("tocando").id];
+        for _ in 0..2 {
+            let Advance::Track(next, _) = live.advance(false, &unblocked()) else {
+                panic!("não exauriu");
+            };
+            played.push(next.id);
+        }
+        let saved_order = live.order.clone();
+        let saved_pos = live.pos.expect("posição");
+        let hint: Vec<usize> = saved_order[saved_pos + 1..].to_vec();
+        let played_indices: Vec<usize> = saved_order[..saved_pos].to_vec();
+        let hint_ids: Vec<u64> = hint.iter().map(|&index| live.context[index].id).collect();
+
+        // o "reinício": o contexto carrega na linha salva, a ordem segue
+        // em volta — a semente NÃO importa (a ordem salva vence)
+        let mut restored = Queue::seeded(99);
+        restored.set_shuffle(true);
+        let current = restored
+            .load(
+                "tidal:album:r9".into(),
+                album(10),
+                Start::Index(saved_order[saved_pos]),
+                &unblocked(),
+            )
+            .expect("a que tocava");
+        assert_eq!(current.id, *played.last().expect("tocadas"));
+        restored.follow_order(&hint, &played_indices);
+
+        // as tocadas ficam ANTES da que toca, na ordem em que tocaram
+        assert_eq!(restored.pos, Some(saved_pos));
+        let before: Vec<u64> = restored.order[..saved_pos]
+            .iter()
+            .map(|&index| restored.context[index].id)
+            .collect();
+        assert_eq!(before, played[..played.len() - 1], "tocadas antes");
+        // o que vem segue na ordem salva — e é o que o retrato mostra
+        let view = restored.view(100, &unblocked());
+        assert_eq!(ids(&view.next_up), hint_ids, "a ordem exata segue");
+        // exaurir nunca traz uma tocada de volta
+        let mut heard = Vec::new();
+        while let Advance::Track(next, _) = restored.advance(false, &unblocked()) {
+            assert!(
+                !played.contains(&next.id),
+                "uma tocada replayou: {next:?} ({played:?})"
+            );
+            heard.push(next.id);
+        }
+        assert_eq!(heard, hint_ids, "só o que faltava, na ordem salva");
+        // e Previous alcança a que tocava (History: nada foi removido) —
+        // um passo por faixa ouvida desde ela
+        let mut steps_back = 0;
+        let mut reached = None;
+        while let Some((track, _)) = restored.previous() {
+            steps_back += 1;
+            if track.id == *played.last().expect("tocadas") {
+                reached = Some(steps_back);
+                break;
+            }
+        }
+        assert_eq!(
+            reached,
+            Some(hint.len()),
+            "a que tocava fica atrás, alcançável por Previous"
+        );
     }
 }
