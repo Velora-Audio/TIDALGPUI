@@ -105,3 +105,4 @@
 | 2026-11-27 | RULING esforço Claude | autor | — | — | claude1 Sonnet/Haiku só com low/medium/high; padrão #medium em ambos (correção do autor) |
 | 2026-11-27 | F5/T7 autostart + energia | zai-glm-5-3-flash#max | 1 | BOM | XDG atômico idempotente; inibidor delay só tocando; suspend salva a fila; oclusão = regra sem fio (GPUI sem evento) |
 | 2026-11-27 | F5/T3 MPRIS | claude1/claude-sonnet-5-5#medium | 1 | BOM | visto no bus real do KDE; comandos filtrados por faixa; Seeked no seek |
+| 2026-11-27 | F5/T4 bandeja + exit | claude1/claude-sonnet-5-5#medium | 1 | BOM | SNI+dbusmenu em zbus visto no Plasma; fix do pânico no quit; risco de logout anotado p/ revisão final |
