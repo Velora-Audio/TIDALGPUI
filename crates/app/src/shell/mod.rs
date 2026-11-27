@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 
 use crate::player::Player;
+use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::tokens::{layout, typography};
@@ -51,6 +52,12 @@ pub struct Shell {
     /// A player bar viva, que renderiza do estado do `Player`.
     player_bar: Entity<PlayerBar>,
     login: Entity<LoginView>,
+    /// O roteador da navegação: dono do histórico voltar/avançar (nascido
+    /// na Home; as ações globais Alt+←/→ caem nele). A top bar (T9) lê
+    /// `can_back/can_forward` e o conteúdo (T12) despacha por `current()`
+    /// — até lá nada o lê.
+    #[allow(dead_code)] // consumido nas tarefas T9 (setas) e T12 (despacho)
+    router: Entity<Router>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -66,12 +73,18 @@ impl Shell {
     ) -> Self {
         let login = cx.new(|cx| LoginView::new(session.clone(), window, cx));
         let player_bar = cx.new(|cx| PlayerBar::new(player.clone(), cx));
+        // O roteador nasce na Home e mora na shell: os handlers globais
+        // das ações de navegação (ligadas em `router::init`) apontam a
+        // ele e correm quando nenhum elemento com foco as consumir.
+        let router = cx.new(|cx| Router::new(Route::Home, cx));
+        router::wire_global_actions(&router, cx);
         let session_subscription = cx.observe(&session, |_, _, cx| cx.notify());
         let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
         Self {
             session,
             player_bar,
             login,
+            router,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
         }

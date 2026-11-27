@@ -1,4 +1,5 @@
 mod player;
+mod router;
 mod runtime;
 mod session;
 mod settings;
@@ -66,6 +67,10 @@ fn main() {
             gpui_kit::init(cx);
             // Registra a Hanken Grotesk e aplica o tema escuro do TIDAL.
             theme::init(cx);
+            // As teclas da navegação (Alt+←/→ → roteador): ligadas uma vez,
+            // depois do `gpui_kit::init`; os handlers globais moram na
+            // `Shell`, que é o dono do roteador.
+            router::init(cx);
 
             // Diretórios, configurações e a sessão TIDAL — antes de abrir a
             // janela, para o app abrir já sabendo se há login guardado.

@@ -1,0 +1,270 @@
+#![allow(dead_code)]
+//! O roteador da navegação: a entidade [`Router`] guarda o histórico
+//! voltar/avançar do app (pilha com teto de 60 e índice, como no desktop
+//! do TIDAL) e a rota corrente que as telas observam.
+//!
+//! [`Route`] enumera as telas e [`Route::encode`] dá a chave estável e
+//! única de cada rota — o sal da restauração de rolagem das tarefas
+//! seguintes. [`parse_tidal_uri`] abre os links do TIDAL que chegam de
+//! fora (`tidal://…`, `tidal:…` e os endereços de `tidal.com`) em rotas:
+//! parse local, sem rede e sem async. As teclas Alt+←/→ produzem as
+//! ações [`Back`]/[`Forward`], ligadas em [`init`] e ligadas ao roteador
+//! pela shell com [`wire_global_actions`].
+//!
+//! Ainda sem chamadores para quase tudo: as setas da top bar e as telas
+//! chegam nas tarefas T9–T12, e o handler de links do sistema numa fase
+//! futura — por isso o `allow(dead_code)` no módulo inteiro, como nos
+//! design tokens.
+
+#[cfg(test)]
+mod tests;
+
+use gpui_kit::{App, Context, Entity, KeyBinding, actions};
+use tidalgpui_model as model;
+
+actions!(nav, [Back, Forward]);
+
+/// Teto do histórico: acima de 60 entradas a mais antiga cai (o desktop
+/// do TIDAL descarta pelo começo da pilha).
+const HISTORY_CAP: usize = 60;
+
+/// Todas as telas que a coluna principal pode mostrar.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Route {
+    Home,
+    Search { query: String },
+    Collection,
+    Album(model::AlbumId),
+    Artist(model::ArtistId),
+    ArtistTopTracks(model::ArtistId),
+    Playlist(model::PlaylistId),
+    Mix(model::MixId),
+    Shelf { title: String, path: String },
+    LikedSongs,
+}
+
+impl Route {
+    /// A chave estável e única da rota (ex.: `"album:123"`,
+    /// `"shelf:pages/data/x"`): a mesma rota tem sempre a mesma chave e
+    /// rotas distintas nunca colidem. O título da prateleira não entra —
+    /// a página é o caminho; é a chave de rolagem das telas.
+    pub fn encode(&self) -> String {
+        match self {
+            Route::Home => "home".into(),
+            Route::Search { query } => format!("search:{query}"),
+            Route::Collection => "collection".into(),
+            Route::Album(id) => format!("album:{id}"),
+            Route::Artist(id) => format!("artist:{id}"),
+            Route::ArtistTopTracks(id) => format!("toptracks:{id}"),
+            Route::Playlist(id) => format!("playlist:{id}"),
+            Route::Mix(id) => format!("mix:{id}"),
+            Route::Shelf { path, .. } => format!("shelf:{path}"),
+            Route::LikedSongs => "liked".into(),
+        }
+    }
+}
+
+/// O roteador da navegação: dono do histórico voltar/avançar.
+///
+/// Pilha simples + índice (não ações-desfazer): `open` empurra, `back`/
+/// `forward` só movem o índice — quem carrega os dados de cada rota é o
+/// armazenamento de páginas, que observa esta entidade.
+pub struct Router {
+    history: Vec<Route>,
+    index: usize,
+}
+
+impl Router {
+    /// O roteador nascendo em `first` (no app, `Route::Home`).
+    pub fn new(first: Route, _cx: &mut Context<Self>) -> Self {
+        Self {
+            history: vec![first],
+            index: 0,
+        }
+    }
+
+    /// Abre `route`: trunca o futuro (o avanço anterior some, como em
+    /// todo navegador), empurra a rota e apara o histórico pelo começo
+    /// quando passa do teto.
+    ///
+    /// Reabrir a rota CORRENTE também empurra — o TidalFast recarrega a
+    /// página no lugar, mas aqui recarregar é do armazenamento de páginas
+    /// (T8), que observa o `Router` e dispara por qualquer `open`.
+    /// Empurrar mantém um único caminho de código e a rota reaberta no
+    /// topo; como a chave de rolagem é a mesma, recarregar no lugar
+    /// preserva a rolagem.
+    pub fn open(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.history.truncate(self.index + 1);
+        self.history.push(route);
+        if self.history.len() > HISTORY_CAP {
+            self.history.remove(0);
+        }
+        self.index = self.history.len() - 1;
+        cx.notify();
+    }
+
+    /// Volta uma entrada no histórico; devolve a rota corrente depois de
+    /// mover, ou `None` quando o histórico já está no começo.
+    pub fn back(&mut self, cx: &mut Context<Self>) -> Option<Route> {
+        if !self.can_back() {
+            return None;
+        }
+        self.index -= 1;
+        cx.notify();
+        Some(self.history[self.index].clone())
+    }
+
+    /// Avança uma entrada no histórico; devolve a rota corrente depois de
+    /// mover, ou `None` quando não há futuro (o `open` o truncou).
+    pub fn forward(&mut self, cx: &mut Context<Self>) -> Option<Route> {
+        if !self.can_forward() {
+            return None;
+        }
+        self.index += 1;
+        cx.notify();
+        Some(self.history[self.index].clone())
+    }
+
+    /// A rota corrente — a que a tela mostra.
+    pub fn current(&self) -> &Route {
+        &self.history[self.index]
+    }
+
+    /// Há histórico para voltar?
+    pub fn can_back(&self) -> bool {
+        self.index > 0
+    }
+
+    /// Há histórico para avançar?
+    pub fn can_forward(&self) -> bool {
+        self.index + 1 < self.history.len()
+    }
+}
+
+/// Abre um deep link do TIDAL em uma rota: `tidal://album/123`,
+/// `tidal://playlist/<uuid>`, `tidal:album:123`, `tidal://mix/<uuid>` e
+/// os endereços da web `https://tidal.com/browse/album/123` (também
+/// `listen.tidal.com`, com ou sem o degrau `browse`, com query ou
+/// fragmento). Links de FAIXA não viram rota: sem tela de faixa, e achar
+/// o álbum dela exigiria rede — exceto `…/album/ID/track/ID`, que nomeia
+/// o álbum no próprio caminho. O que não é link do TIDAL volta `None`.
+pub fn parse_tidal_uri(input: &str) -> Option<Route> {
+    let input = input.trim();
+    let mut segments: Vec<&str> = if let Some(rest) = input.strip_prefix("tidal://") {
+        let mut segments = path_segments(rest);
+        // Um host da web logo depois do esquema (`tidal://tidal.com/…`).
+        if segments.first().is_some_and(|host| is_web_host(host)) {
+            segments.remove(0);
+        }
+        segments
+    } else if let Some(rest) = input.strip_prefix("tidal:") {
+        // A forma canônica: tidal:kind:id.
+        rest.split(':').filter(|part| !part.is_empty()).collect()
+    } else {
+        let rest = input
+            .strip_prefix("https://")
+            .or_else(|| input.strip_prefix("http://"))?;
+        let mut segments = path_segments(rest);
+        // Na web o host é obrigatório e tem de ser do TIDAL.
+        if !segments.first().is_some_and(|host| is_web_host(host)) {
+            return None;
+        }
+        segments.remove(0);
+        segments
+    };
+    // tidal.com/browse/kind/id — e o degrau sobra fora.
+    if segments
+        .first()
+        .is_some_and(|first| first.eq_ignore_ascii_case("browse"))
+    {
+        segments.remove(0);
+    }
+    // …/album/ID/track/ID nomeia a faixa — e o álbum dela está no caminho.
+    if segments.len() >= 4
+        && segments[0].eq_ignore_ascii_case("album")
+        && segments[2].eq_ignore_ascii_case("track")
+    {
+        return numeric_id(segments[1])
+            .map(model::AlbumId)
+            .map(Route::Album);
+    }
+    let [kind, id] = segments.as_slice() else {
+        return None;
+    };
+    Some(match kind.to_ascii_lowercase().as_str() {
+        "album" => Route::Album(model::AlbumId(numeric_id(id)?)),
+        "artist" => Route::Artist(model::ArtistId(numeric_id(id)?)),
+        "playlist" => Route::Playlist(model::PlaylistId(token_id(id)?)),
+        "mix" => Route::Mix(model::MixId(token_id(id)?)),
+        _ => return None,
+    })
+}
+
+/// Os hosts da web que o TIDAL usa nos links (case-insensitive).
+fn is_web_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "tidal.com" | "www.tidal.com" | "listen.tidal.com" | "desktop.tidal.com"
+    )
+}
+
+/// Os segmentos do caminho de um endereço, sem a query (`?`) nem o
+/// fragmento (`#`) e sem os vazios (a barra final).
+fn path_segments(rest: &str) -> Vec<&str> {
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    rest[..end]
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// Ids numéricos (álbuns e artistas): só dígitos — o que tem sinal,
+/// espaço ou letra não é id do TIDAL.
+fn numeric_id(id: &str) -> Option<u64> {
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok()
+}
+
+/// Ids de playlist e mix: UUIDs do TIDAL — tokens alfanuméricos com
+/// hífens, limitados a 64 caracteres como no desktop do TIDAL.
+fn token_id(id: &str) -> Option<String> {
+    let valid = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    valid.then(|| id.to_string())
+}
+
+/// Liga as teclas da navegação: Alt+← volta e Alt+→ avança, em qualquer
+/// foco (sem contexto de teclado — navegação vale no app inteiro; um
+/// controle com foco que consumir as teclas vence, como um campo de
+/// texto). Chame uma vez ao abrir o app, depois de `gpui_kit::init` e
+/// antes de abrir janelas — como `theme::init`.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("alt-left", Back, None),
+        KeyBinding::new("alt-right", Forward, None),
+    ]);
+}
+
+/// Liga as ações globais de navegação ao roteador: o handler global roda
+/// no fim da fase de bolha — quando nenhum elemento com foco consumiu a
+/// ação. A shell chama isto ao montar (o roteador mora nela); os botões
+/// da top bar (T9) podem despachar as mesmas ações.
+pub fn wire_global_actions(router: &Entity<Router>, cx: &mut App) {
+    let back = router.downgrade();
+    cx.on_action(move |_: &Back, cx| {
+        _ = back.update(cx, |router, cx| {
+            router.back(cx);
+        });
+    });
+    let forward = router.downgrade();
+    cx.on_action(move |_: &Forward, cx| {
+        _ = forward.update(cx, |router, cx| {
+            router.forward(cx);
+        });
+    });
+}
