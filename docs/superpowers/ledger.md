@@ -63,3 +63,4 @@
 | 2026-11-27 | F4/T4 rádio, letras, créditos, isrc | N2 zai-glm-5-3-flash | 1 | BOM | LRC multi-carimbo; instrumental por ausência; isrc ligado pelo orquestrador |
 | 2026-11-27 | F4/T3 sessão da fila | N4 zai-glm-5-3 | 1 | BOM | restauração exata; rede fora segura posição; Place p/ T9 |
 | 2026-11-27 | F4/T8 edição de playlist com etag | N3 mistral-large-4 | 1 | BOM | 412 retry 1x; remoção posicional em chunks; capa 256 KB base64; staging seletivo |
+| 2026-11-27 | F4/T5 play report | N3 mistral-large-4 | 1 | BOM | lote SQS ≤10; 30s/meia; fila em disco per-conta; token nunca logado |
