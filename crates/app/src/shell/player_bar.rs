@@ -259,17 +259,31 @@ impl PlayerBar {
     ) -> AnyElement {
         let player = self.player.clone();
         let menu_id = "track-menu";
+        let cover_player = player.clone();
         h_flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(space::SCALE[3]))
             .child(
+                // A capa abre/fecha o now playing (o gesto do TIDAL
+                // desktop); sem faixa, o clique não faz nada.
                 div()
+                    .id("now-playing-open")
+                    .test_support()
                     .w(px(52.0))
                     .h(px(52.0))
                     .flex_shrink_0()
                     .rounded(px(radius::COVER))
-                    .bg(tidal.image_placeholder),
+                    .bg(tidal.image_placeholder)
+                    .when(enabled, |cover| {
+                        cover
+                            .cursor_pointer()
+                            .hover(|style| style.opacity(0.8))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                cover_player.update(cx, |player, cx| player.toggle_now_playing(cx));
+                            })
+                    }),
             )
             .child(
                 v_flex()

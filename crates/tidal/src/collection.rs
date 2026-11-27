@@ -488,6 +488,7 @@ mod tests {
                 duration_secs: 4_473,
                 explicit: false,
                 quality: Some(model::AudioQuality::Lossless),
+                copyright: Some("(P) 2013 Daft Life Limited".into()),
             }
         );
 

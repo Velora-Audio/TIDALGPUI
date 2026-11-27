@@ -1,0 +1,539 @@
+//! Testes do now playing (Task 11): as abas por faixa (com/sem letras, sem
+//! API), a resposta de letra de uma faixa anterior descartada, os cards de
+//! rádio e os créditos com links de artista. A rede é só o servidor HTTP
+//! local do `tidal`, no runtime real do app.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use audio_out::{Output, OutputError, OutputFactory};
+use desktop_platform::secrets::{MemoryStore, SecretStore};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+    point, px, size,
+};
+use tidalgpui_engine::{Fetch, FetchError};
+use tidalgpui_model as model;
+use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, TrackId};
+use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+use super::{DataState, NowPlaying};
+use crate::player::Player;
+use crate::router::{RadioSeed, Route, Router};
+use crate::session::tests::{USER_JSON, endpoints, local_server};
+use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+use crate::settings::{ProxyMode, Settings};
+
+/// A faixa com palavras dos testes.
+const WORDS: u64 = 7;
+/// A faixa instrumental dos testes.
+const INSTRUMENTAL: u64 = 8;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("relógio do sistema")
+        .as_secs()
+}
+
+fn grant_json() -> String {
+    format!(
+        r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#,
+        now_secs() + 3600
+    )
+}
+
+async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
+    let store = Arc::new(MemoryStore::default());
+    store
+        .save(VAULT_KEY, &grant_json())
+        .expect("grant no cofre de teste");
+    let session = cx.update(|cx| {
+        cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        })
+    });
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+    session
+}
+
+/// Uma sessão que nunca entrou: o now playing fica no estado sem API.
+fn signed_out_session(cx: &mut TestAppContext) -> Entity<Session> {
+    cx.update(|cx| {
+        cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store: Arc::new(MemoryStore::default()),
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: tidalgpui_tidal::config::Endpoints::default(),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        })
+    })
+}
+
+struct FakeFactory;
+
+impl OutputFactory for FakeFactory {
+    fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+        let (output, _stats) = audio_out::fake::FakeOutput::shared();
+        Ok(output)
+    }
+
+    fn name(&self) -> &'static str {
+        "teste"
+    }
+}
+
+struct NoFetch;
+
+impl Fetch for NoFetch {
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        Err(FetchError::Permanent("sem stream nos testes".into()))
+    }
+}
+
+fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) -> Entity<Player> {
+    cx.update(|cx| {
+        cx.new(|cx| {
+            Player::with_parts(
+                Box::new(FakeFactory),
+                Arc::new(NoFetch),
+                session.clone(),
+                model::AudioQuality::Lossless,
+                cx,
+            )
+        })
+    })
+}
+
+fn test_router(cx: &mut TestAppContext) -> Entity<Router> {
+    cx.update(|cx| cx.new(|cx| Router::new(Route::Home, cx)))
+}
+
+/// Abre a janela real com o now playing como raiz (o teste o renderiza como
+/// a shell o monta quando o player o abre).
+fn open_now_playing(
+    cx: &mut TestAppContext,
+    session: Entity<Session>,
+    router: Entity<Router>,
+    player: Entity<Player>,
+) -> (AnyWindowHandle, Entity<NowPlaying>) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
+    });
+    let settings = cx.update(|cx| cx.new(|_| Settings::default()));
+    cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(1200.), px(800.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |_, cx| cx.new(|cx| NowPlaying::new(session, router, player, settings, None, cx)),
+        )
+        .expect("janela de teste")
+    })
+}
+
+async fn until_visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let id = id.to_string();
+    for _ in 0..400 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id.clone()).is_some()
+            })
+            .unwrap();
+        if found {
+            return;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("o elemento {id} não apareceu na janela");
+}
+
+fn lyrics_json(text: &str) -> String {
+    format!(
+        r#"{{"data":[{{"id":"l1","type":"lyrics"}}],"included":[{{"id":"l1","type":"lyrics","attributes":{{"lrcText":"{text}"}}}}]}}"#
+    )
+}
+
+fn instrumental_json() -> String {
+    r#"{"data":[{"id":"l1","type":"lyrics"}],"included":[{"id":"l1","type":"lyrics","attributes":{"text":""}}]}"#.to_string()
+}
+
+fn track(id: u64, title: &str, album: Option<model::AlbumRef>) -> model::Track {
+    model::Track {
+        id: TrackId(id),
+        title: title.into(),
+        version: None,
+        duration_secs: 200,
+        track_number: 1,
+        volume_number: 1,
+        explicit: false,
+        ai: false,
+        artists: vec![ArtistRef {
+            id: ArtistId(8847),
+            name: "Daft Punk".into(),
+        }],
+        album,
+        quality: None,
+        streamable: true,
+        isrc: None,
+    }
+}
+
+fn album_ref() -> model::AlbumRef {
+    model::AlbumRef {
+        id: AlbumId(9),
+        title: "Album Nine".into(),
+        cover: None,
+    }
+}
+
+async fn wait_lyrics(cx: &mut TestAppContext, now: &Entity<NowPlaying>, track: u64) {
+    let mut last = String::new();
+    for _ in 0..400 {
+        let ready = now.read_with(cx, |now, _| {
+            let matches = matches!(
+                &now.lyrics,
+                DataState::Ready(Some(_)) if now.track_id == Some(TrackId(track))
+            );
+            if !matches {
+                last = format!("{:?} id={:?}", now.lyrics, now.track_id);
+            }
+            matches
+        });
+        if ready {
+            return;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("a letra da faixa {track} não chegou: {last}");
+}
+
+#[gpui_kit::test]
+async fn now_playing_tabs_render_per_track(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        &format!("/openapi/tracks/{WORDS}/relationships/lyrics"),
+        ScriptedResponse::json(200, &lyrics_json("[00:01.00]Hello\\n[00:03.00]World")),
+    );
+    server.on(
+        "GET",
+        &format!("/openapi/tracks/{INSTRUMENTAL}/relationships/lyrics"),
+        ScriptedResponse::json(200, &instrumental_json()),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (window, now) = open_now_playing(cx, session, router, player);
+
+    // Com letras: as três abas; a Lyrics mostra as linhas estáticas.
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(WORDS, "Words", None), cx)
+    });
+    wait_lyrics(cx, &now, WORDS).await;
+    until_visible(cx, window, "np-tab-similar").await;
+    until_visible(cx, window, "np-tab-credits").await;
+    until_visible(cx, window, "np-tab-lyrics").await;
+    cx.update_window(window, |_, window, cx| window.click("np-tab-lyrics", cx))
+        .unwrap();
+    until_visible(cx, window, "np-lyrics-line-0").await;
+
+    // Instrumental: a aba Lyrics some (a linha "Instrumental" não aparece
+    // porque a aba é escondida, como no TIDAL).
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(INSTRUMENTAL, "No Words", None), cx)
+    });
+    wait_lyrics(cx, &now, INSTRUMENTAL).await;
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("np-tab-lyrics").is_none(),
+            "instrumental não tem aba Lyrics"
+        );
+        assert!(window.try_find("np-tab-similar").is_some());
+        assert!(window.try_find("np-tab-credits").is_some());
+    })
+    .unwrap();
+
+    // Sem API: a faixa entra em carregamento e a Lyrics existe para dizer
+    // isso.
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (window, now) = open_now_playing(cx, session, router, player);
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(WORDS, "Words", None), cx)
+    });
+    until_visible(cx, window, "np-tab-lyrics").await;
+    cx.update_window(window, |_, window, cx| window.click("np-tab-lyrics", cx))
+        .unwrap();
+    now.read_with(cx, |now, _| {
+        assert_eq!(
+            now.tab,
+            super::NowPlayingTab::Lyrics,
+            "o clique na aba não abriu Lyrics"
+        );
+    });
+    until_visible(cx, window, "np-lyrics-loading").await;
+    now.read_with(cx, |now, _| {
+        assert_eq!(now.lyrics, DataState::Loading);
+    });
+}
+
+#[gpui_kit::test]
+async fn stale_lyrics_answer_dropped(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        &format!("/openapi/tracks/{WORDS}/relationships/lyrics"),
+        ScriptedResponse::json(200, &lyrics_json("[00:01.00]Old words"))
+            .with_delay(Duration::from_millis(120)),
+    );
+    server.on(
+        "GET",
+        &format!("/openapi/tracks/{INSTRUMENTAL}/relationships/lyrics"),
+        ScriptedResponse::json(200, &lyrics_json("[00:01.00]New words")),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (_window, now) = open_now_playing(cx, session, router, player);
+
+    // A faixa 7 pede a letra; antes de a resposta chegar, a faixa 8 assume.
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(WORDS, "Old", None), cx)
+    });
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(INSTRUMENTAL, "New", None), cx)
+    });
+    wait_lyrics(cx, &now, INSTRUMENTAL).await;
+    now.read_with(cx, |now, _| {
+        let DataState::Ready(Some(lyrics)) = &now.lyrics else {
+            panic!("letra da faixa nova");
+        };
+        assert_eq!(lyrics.lines[0].text, "New words");
+    });
+
+    // A resposta atrasada da faixa velha chega e é descartada.
+    cx.executor().timer(Duration::from_millis(250)).await;
+    now.read_with(cx, |now, _| {
+        let DataState::Ready(Some(lyrics)) = &now.lyrics else {
+            panic!("letra da faixa nova");
+        };
+        assert_eq!(lyrics.lines[0].text, "New words");
+        assert_eq!(now.track_id, Some(TrackId(INSTRUMENTAL)));
+    });
+}
+
+#[gpui_kit::test]
+async fn similar_cards_navigate_to_radio(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{WORDS}/radio"),
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":10,"offset":0,"totalNumberOfItems":2,"items":[
+                {"id":21,"title":"Suggested A","duration":180,"artists":[{"id":8847,"name":"Daft Punk"}]},
+                {"id":22,"title":"Suggested B","duration":190,"artists":[{"id":8847,"name":"Daft Punk"}]}
+            ]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (window, now) = open_now_playing(cx, session, router.clone(), player.clone());
+
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(WORDS, "Words", None), cx)
+    });
+    cx.condition(
+        &now,
+        |now, _| matches!(&now.suggested, DataState::Ready(tracks) if !tracks.is_empty()),
+    )
+    .await;
+    until_visible(cx, window, "np-radio-track").await;
+    until_visible(cx, window, "np-radio-artist").await;
+    until_visible(cx, window, "np-suggested-0").await;
+
+    cx.update_window(window, |_, window, cx| window.click("np-radio-track", cx))
+        .unwrap();
+    router.read_with(cx, |router, _| {
+        assert_eq!(
+            router.current(),
+            &Route::Radio(RadioSeed::Track(TrackId(WORDS)))
+        );
+    });
+    // O card do artista navega com a semente de artista.
+    cx.update_window(window, |_, window, cx| window.click("np-radio-artist", cx))
+        .unwrap();
+    router.read_with(cx, |router, _| {
+        assert_eq!(
+            router.current(),
+            &Route::Radio(RadioSeed::Artist(ArtistId(8847)))
+        );
+    });
+
+    // A linha de sugestão não é a rádio; o Add to queue fica para a fila
+    // (o player a recebe — sem tocar nada aqui).
+    let before = player.read_with(cx, |player, _| player.queue_view().queued.len());
+    cx.update_window(window, |_, window, cx| {
+        window.click("np-suggested-add-0", cx)
+    })
+    .unwrap();
+    let mut after = before;
+    for _ in 0..200 {
+        after = player.read_with(cx, |player, _| player.queue_view().queued.len());
+        if after == before + 1 {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert_eq!(after, before + 1, "Add to queue enfileirou a sugestão");
+}
+
+#[gpui_kit::test]
+async fn credits_link_artists(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/7/credits",
+        ScriptedResponse::json(
+            200,
+            r#"[{"type":"Main Artist","contributors":[{"id":8847,"name":"Daft Punk"}]},
+                {"type":"Producer","contributors":[{"name":"Thomas Bangalter"}]}]"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/9",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":9,"title":"Album Nine","artists":[],"numberOfTracks":2,"duration":600,
+                "releaseDate":"2013-05-17","copyright":"(P) 2013 Daft Life Limited"}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (window, now) = open_now_playing(cx, session, router.clone(), player);
+
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(WORDS, "Words", Some(album_ref())), cx)
+    });
+    cx.condition(&now, |now, _| {
+        matches!(&now.credits, DataState::Ready(credits) if !credits.is_empty())
+            && now.album.is_some()
+    })
+    .await;
+    until_visible(cx, window, "np-tab-credits").await;
+    cx.update_window(window, |_, window, cx| window.click("np-tab-credits", cx))
+        .unwrap();
+    until_visible(cx, window, "np-credit-artist-8847-main-artist").await;
+    until_visible(cx, window, "np-credit-released").await;
+    until_visible(cx, window, "np-credit-label").await;
+
+    cx.update_window(window, |_, window, cx| {
+        window.click("np-credit-artist-8847-main-artist", cx)
+    })
+    .unwrap();
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::Artist(ArtistId(8847)));
+    });
+    now.read_with(cx, |now, _| {
+        let DataState::Ready(credits) = &now.credits else {
+            panic!("créditos");
+        };
+        assert_eq!(credits[0].artist_id, Some(ArtistId(8847)));
+        assert_eq!(now.release_year().as_deref(), Some("2013"));
+    });
+}
+
+/// O porte das medidas do TidalFast: 720 sozinha e 682 ao lado da aba num
+/// view de 2000x1107 (título 28, player bar 88), a coluna em 1016–1756 e o
+/// caso estreito da capa que some abaixo de 160.
+#[test]
+fn cover_placement_matches_tidals_measured_rects() {
+    let alone = super::place(2000.0, 1107.0, 28.0, 1019.0, false);
+    let cover = alone.cover.expect("capa sozinha");
+    assert!((cover.width - 720.0).abs() < 2.0, "{cover:?}");
+    assert!((cover.x + cover.width / 2.0 - 1000.0).abs() < 1.0);
+    assert!(alone.content.is_none());
+
+    let beside = super::place(2000.0, 1107.0, 28.0, 1019.0, true);
+    let cover = beside.cover.expect("capa ao lado");
+    assert!((cover.width - 682.0).abs() < 3.0, "{cover:?}");
+    assert!((cover.x - 243.0).abs() < 3.0, "{cover:?}");
+    let content = beside.content.expect("coluna");
+    assert!((content.x - 1016.0).abs() < 1.0, "{content:?}");
+    assert!(
+        (content.x + content.width - 1757.0).abs() < 2.0,
+        "{content:?}"
+    );
+
+    // 1787 de view (o TIDAL com a fila aberta): a capa é 572 em x 259.
+    let narrowed = super::place(1787.0, 1183.0, 30.0, 1095.0, true);
+    let cover = narrowed.cover.expect("capa");
+    assert!((cover.width - 572.0).abs() < 3.0, "{cover:?}");
+    assert!((cover.x - 259.0).abs() < 7.0, "{cover:?}");
+
+    // Estreito demais: a capa some e a aba começa 58 px dentro.
+    let narrow = super::place(650.0, 1183.0, 30.0, 1095.0, true);
+    assert!(narrow.cover.is_none());
+    assert_eq!(narrow.content.expect("coluna").x, 58.0);
+}

@@ -726,6 +726,7 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
             }))
         }
         Route::Collection => unreachable!("rota sem página: o ensure_loaded não dispara"),
+        Route::Radio(_) => unreachable!("rota sem página: o ensure_loaded não dispara"),
     }
 }
 
@@ -750,9 +751,10 @@ async fn load_window(
 
 /// As rotas que o armazenamento sabe carregar. A Coleção é a exceção: os
 /// grids são da própria tela e as faixas vêm da página das curtidas
-/// (`Route::LikedSongs`), que a tela garante carregada.
+/// (`Route::LikedSongs`), que a tela garante carregada. A rádio (T12) tem
+/// página própria, que ainda não existe.
 fn has_page(route: &Route) -> bool {
-    !matches!(route, Route::Collection)
+    !matches!(route, Route::Collection | Route::Radio(_))
 }
 
 /// A chave da rota para o LOG: a rota inteira, MENOS a consulta do
@@ -806,6 +808,7 @@ fn bucket_of(route: &Route) -> Option<Bucket> {
         Route::Mix(_) => Some(Bucket::Mix),
         Route::Shelf { .. } => Some(Bucket::Shelf),
         Route::Home | Route::Search { .. } | Route::Collection | Route::LikedSongs => None,
+        Route::Radio(_) => None,
     }
 }
 

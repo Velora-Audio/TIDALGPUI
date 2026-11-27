@@ -1,0 +1,1370 @@
+//! O now playing do TIDAL: a tela cheia que sobe sobre o player bar com a
+//! capa grande, o fundo animado e as abas Similar tracks / Credits / Lyrics.
+//!
+//! Estrutura portada do `labs/TidalFast/src/ui/now_playing.rs` (geometria,
+//! pílulas de 30 px, créditos, cards de rádio e "Suggested tracks") e do
+//! `player_background.rs` (giro 360°/min, costa de 30° na pausa, escala
+//! 1.18→1.26, fade de .65 s e a opção COLOR).
+//!
+//! Decisões desta fase:
+//! - **Fundo**: o GPUI 0.3.14 não tem filtro de imagem nem transformação
+//!   afim para `img`/`div`. A capa é desfocada fora da thread da UI e vira
+//!   uma tira de rotação pré-renderizada (ver `backdrop.rs`); a escala é o
+//!   tamanho do elemento e o fade é uma `Animation` de opacidade.
+//! - **Aba Lyrics**: só aparece quando a faixa tem palavras (ou enquanto a
+//!   busca está a caminho/falhou, para a aba poder dizer o que houve); o
+//!   conteúdo desta task é ESTÁTICO (as linhas na ordem, a linha vazia como
+//!   ♪) — a Task 12 troca por letras sincronizadas com a posição.
+//! - **Tilt da capa**: o GPUI não inclina imagens; o ponteiro desloca a
+//!   capa em até 6 px (parallax), o mais próximo do tilt do TIDAL.
+//! - **Data loading** é guardado pela geração da faixa: uma resposta de
+//!   letra/crédito/rádio/capa de uma faixa anterior é descartada.
+
+mod backdrop;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use desktop_platform::paths::AppDirs;
+use gpui_kit::base::{ElementExt, TestSupportExt, box_shadow};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::h_flex;
+use gpui_kit::component::v_flex;
+use gpui_kit::{
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Context, Entity, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
+    Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img,
+    linear_color_stop, linear_gradient, point, px,
+};
+use tidalgpui_model as model;
+
+use crate::player::Player;
+use crate::router::{RadioSeed, Route, Router};
+use crate::runtime;
+use crate::session::Session;
+use crate::settings::{PlayerBackground, Settings};
+use crate::theme::ActiveTidalTheme;
+use crate::theme::hsla;
+use crate::theme::palette::Palette;
+use crate::theme::tokens::{layout, radius, space, typography};
+
+use super::{icon, with_text_style};
+
+/// A capa sozinha ocupa 2/3 da altura útil (720 num view de 1079).
+const COVER_HEIGHT_SHARE: f32 = 0.667;
+/// Com uma aba, a capa é metade da largura menos 320 (682 em 2000).
+const COVER_TAB_WIDTH_OFFSET: f32 = 320.0;
+const COVER_TAB_HEIGHT_SHARE: f32 = 0.632;
+/// Abaixo disto a capa some e a aba ocupa a coluna inteira (TIDAL: 1000
+/// com o painel da fila aberto).
+const NO_COVER_BELOW: f32 = 160.0;
+/// A pílula da aba: 30 de altura, 14/20 w600 (referência).
+const TAB_HEIGHT: f32 = 30.0;
+/// Distância do topo para a fileira de pílulas.
+const HEADER_TOP: f32 = 12.0;
+/// O vão entre a capa e a coluna da aba: 128 − 1.88% da largura.
+const COVER_GAP_BASE: f32 = 128.0;
+/// A margem direita da coluna da aba: 12.15% da largura.
+const CONTENT_RIGHT_SHARE: f32 = 0.1215;
+/// A coluna da aba começa em 42.25% da largura + 171 px (x 1016 em 2000).
+const CONTENT_LEFT_SHARE: f32 = 0.4225;
+const CONTENT_LEFT_OFFSET: f32 = 171.0;
+/// O teto da coluna de conteúdo (900 de palavras, como o TidalFast).
+const CONTENT_MAX_WIDTH: f32 = 900.0;
+
+const TAB_LABEL: typography::TextStyle = typography::TextStyle {
+    size: 14.0,
+    line_height: 20.0,
+    weight: 600,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+const SECTION_TITLE: typography::TextStyle = typography::TextStyle {
+    size: 19.0,
+    line_height: 26.0,
+    weight: 700,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+const ROLE_LABEL: typography::TextStyle = typography::TextStyle {
+    size: 14.0,
+    line_height: 20.0,
+    weight: 700,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+const CREDIT_NAME: typography::TextStyle = typography::TextStyle {
+    size: 14.0,
+    line_height: 20.0,
+    weight: 500,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+const SUGGESTED_TITLE: typography::TextStyle = typography::TextStyle {
+    size: 14.0,
+    line_height: 20.0,
+    weight: 500,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+const LYRIC_LINE: typography::TextStyle = typography::TextStyle {
+    size: 20.0,
+    line_height: 32.0,
+    weight: 500,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+
+/// As três abas do now playing (a Lyrics pode não existir na faixa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NowPlayingTab {
+    Similar,
+    Credits,
+    Lyrics,
+}
+
+impl NowPlayingTab {
+    fn slug(self) -> &'static str {
+        match self {
+            NowPlayingTab::Similar => "similar",
+            NowPlayingTab::Credits => "credits",
+            NowPlayingTab::Lyrics => "lyrics",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            NowPlayingTab::Similar => "Similar tracks",
+            NowPlayingTab::Credits => "Credits",
+            NowPlayingTab::Lyrics => "Lyrics",
+        }
+    }
+}
+
+/// O estado de uma busca da tela (sem geração: a geração é da entidade e
+/// envolve TODAS as buscas da faixa).
+#[derive(Clone, Debug, PartialEq)]
+enum DataState<T> {
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+/// A posição calculada da capa e da coluna de conteúdo, em pixels lógicos.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlacementRect {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placement {
+    cover: Option<PlacementRect>,
+    content: Option<PlacementRect>,
+}
+
+/// O layout medido do TIDAL (fórmulas do `place()` do TidalFast): a capa
+/// sozinha centralizada, ou a capa à esquerda e a coluna da aba à direita.
+fn place(width: f32, height: f32, chrome: f32, content_bottom: f32, tab: bool) -> Placement {
+    let top = chrome;
+    let view_height = (height - top).max(0.0);
+    let centre_y = top + view_height / 2.0;
+    if !tab {
+        let side = (view_height * COVER_HEIGHT_SHARE)
+            .min((width - 210.0).max(0.0))
+            .max(0.0);
+        return Placement {
+            cover: Some(PlacementRect {
+                x: (width - side) / 2.0,
+                y: centre_y - side / 2.0,
+                width: side,
+                height: side,
+            }),
+            content: None,
+        };
+    }
+    let margin = width * CONTENT_RIGHT_SHARE;
+    let side = (width * 0.5 - COVER_TAB_WIDTH_OFFSET)
+        .min(view_height * COVER_TAB_HEIGHT_SHARE)
+        .max(0.0);
+    let gap = COVER_GAP_BASE - width * 0.0188;
+    let default_left = width * CONTENT_LEFT_SHARE + CONTENT_LEFT_OFFSET;
+    let (cover, content_left) = if side < NO_COVER_BELOW {
+        (None, 58.0)
+    } else {
+        (
+            Some(PlacementRect {
+                x: default_left - gap - side,
+                y: centre_y - side / 2.0,
+                width: side,
+                height: side,
+            }),
+            default_left,
+        )
+    };
+    let content_right = (width - margin).min(content_left + CONTENT_MAX_WIDTH);
+    Placement {
+        cover,
+        content: Some(PlacementRect {
+            x: content_left,
+            y: top + TAB_HEIGHT + 22.0 + 44.0,
+            width: (content_right - content_left).max(0.0),
+            height: (content_bottom - (top + TAB_HEIGHT + 22.0 + 44.0)).max(0.0),
+        }),
+    }
+}
+
+/// O now playing: uma entidade viva que observa o player e as configurações.
+pub struct NowPlaying {
+    session: Entity<Session>,
+    router: Entity<Router>,
+    player: Entity<Player>,
+    settings: Entity<Settings>,
+    dirs: Option<AppDirs>,
+    tab: NowPlayingTab,
+    /// A faixa atual (o id vem do player; os metadados completos da API).
+    track_id: Option<model::TrackId>,
+    /// O último id visto no player: a troca (inclusive para `None`, ao
+    /// parar) reinicia as buscas e o fundo.
+    player_track: Option<model::TrackId>,
+    /// A faixa entrou sem API (login ainda a caminho): a próxima
+    /// notificação com sessão de pé dispara a busca.
+    track_pending: bool,
+    track: Option<model::Track>,
+    track_error: Option<String>,
+    album: Option<model::Album>,
+    lyrics: DataState<Option<model::Lyrics>>,
+    credits: DataState<Vec<model::Credit>>,
+    suggested: DataState<Vec<model::Track>>,
+    /// A geração da faixa: toda resposta de outra geração é descartada.
+    generation: u64,
+    /// O fundo da faixa atual.
+    backdrop: Option<backdrop::Backdrop>,
+    /// O deslocamento do parallax da capa (até 6 px).
+    cover_tilt: (f32, f32),
+    cover_bounds: Option<Bounds<Pixels>>,
+    /// Os pedidos em voo: morrem com a entidade.
+    _tasks: Vec<Task<()>>,
+    _player: Subscription,
+    _settings: Subscription,
+}
+
+impl NowPlaying {
+    pub fn new(
+        session: Entity<Session>,
+        router: Entity<Router>,
+        player: Entity<Player>,
+        settings: Entity<Settings>,
+        dirs: Option<AppDirs>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let player_subscription = cx.observe(&player, |this, _, cx| this.sync_player(cx));
+        let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
+        let mut this = Self {
+            session,
+            router,
+            player,
+            settings,
+            dirs,
+            tab: NowPlayingTab::Similar,
+            track_id: None,
+            player_track: None,
+            track_pending: false,
+            track: None,
+            track_error: None,
+            album: None,
+            lyrics: DataState::Ready(None),
+            credits: DataState::Loading,
+            suggested: DataState::Loading,
+            generation: 0,
+            backdrop: None,
+            cover_tilt: (0.0, 0.0),
+            cover_bounds: None,
+            _tasks: Vec::new(),
+            _player: player_subscription,
+            _settings: settings_subscription,
+        };
+        this.sync_player(cx);
+        this
+    }
+
+    /// O fundo pedido nas configurações.
+    fn background(&self, cx: &Context<Self>) -> PlayerBackground {
+        self.settings.read(cx).player_background
+    }
+
+    /// O player mudou (faixa, play/pause): a faixa nova abre as buscas; a
+    /// pausa dispara a costa de 30°.
+    fn sync_player(&mut self, cx: &mut Context<Self>) {
+        let id = self.player.read(cx).current_track();
+        if id != self.player_track {
+            self.player_track = id;
+            self.track_id = id;
+            self.generation = self.generation.wrapping_add(1);
+            self.track = None;
+            self.track_error = None;
+            self.track_pending = false;
+            self.album = None;
+            self.lyrics = DataState::Loading;
+            self.credits = DataState::Loading;
+            self.suggested = DataState::Loading;
+            self.tab = NowPlayingTab::Similar;
+            release_backdrop(self.backdrop.take(), cx);
+            self.cover_tilt = (0.0, 0.0);
+            if let Some(id) = id {
+                self.load_track(id, cx);
+            }
+        } else if self.track_pending && self.session.read(cx).api().is_some() {
+            // O login chegou depois de a faixa entrar: a busca começa agora.
+            self.track_pending = false;
+            if let Some(id) = self.track_id {
+                self.load_track(id, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Busca a faixa completa (artistas, álbum e capa) com a geração
+    /// corrente; depois dispara as buscas que dependem dela.
+    fn load_track(&mut self, id: model::TrackId, cx: &mut Context<Self>) {
+        let Some(api) = self.session.read(cx).api() else {
+            // Sem API: a tela fica no estado de carregamento e a próxima
+            // notificação com sessão de pé dispara a busca.
+            self.track_pending = true;
+            return;
+        };
+        self.track_pending = false;
+        let generation = self.generation;
+        let task = cx.spawn(async move |this, cx| {
+            let result = runtime::spawn(async move { api.track(id).await })
+                .await
+                .map_err(|_| "the track request crashed".to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()));
+            let _ = this.update(cx, |now, cx| now.apply_track(generation, id, result, cx));
+        });
+        self._tasks.push(task);
+    }
+
+    fn apply_track(
+        &mut self,
+        generation: u64,
+        id: model::TrackId,
+        result: Result<model::Track, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.generation || self.track_id != Some(id) {
+            return;
+        }
+        match result {
+            Ok(track) => {
+                self.track = Some(track);
+                self.load_extras(cx);
+            }
+            Err(notice) => {
+                self.track_error = Some(notice);
+                self.lyrics = DataState::Failed("the track did not load".into());
+                self.credits = DataState::Failed("the track did not load".into());
+                self.suggested = DataState::Failed("the track did not load".into());
+            }
+        }
+        cx.notify();
+    }
+
+    /// As buscas por faixa: letras, créditos, álbum (Released/Label), rádio
+    /// (Suggested tracks) e o fundo. Todas guardadas pela geração.
+    fn load_extras(&mut self, cx: &mut Context<Self>) {
+        let Some(track) = self.track.clone() else {
+            return;
+        };
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        let generation = self.generation;
+        let id = track.id;
+
+        // Letras (TIDAL primeiro; a Task 12 acrescenta o fallback LRCLIB e a
+        // sincronização).
+        let lyrics_api = Arc::clone(&api);
+        let task = cx.spawn(async move |this, cx| {
+            let result = runtime::spawn(async move { lyrics_api.lyrics(id).await }).await;
+            let _ = this.update(cx, |now, cx| {
+                if now.generation != generation || now.track_id != Some(id) {
+                    return;
+                }
+                now.lyrics = match result {
+                    Ok(Ok(found)) => DataState::Ready(found),
+                    Ok(Err(error)) => DataState::Failed(error.to_string()),
+                    Err(_) => DataState::Failed("the lyrics request crashed".into()),
+                };
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+
+        // Créditos da faixa.
+        let credits_api = Arc::clone(&api);
+        let task = cx.spawn(async move |this, cx| {
+            let result = runtime::spawn(async move { credits_api.track_credits(id).await }).await;
+            let _ = this.update(cx, |now, cx| {
+                if now.generation != generation || now.track_id != Some(id) {
+                    return;
+                }
+                now.credits = match result {
+                    Ok(Ok(credits)) => DataState::Ready(credits),
+                    Ok(Err(error)) => DataState::Failed(error.to_string()),
+                    Err(_) => DataState::Failed("the credits request crashed".into()),
+                };
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+
+        // O álbum: a capa grande, o Released e o Label.
+        if let Some(album) = track.album.as_ref().map(|album| album.id) {
+            let album_api = Arc::clone(&api);
+            let task = cx.spawn(async move |this, cx| {
+                let result = runtime::spawn(async move { album_api.album(album).await }).await;
+                let _ = this.update(cx, |now, cx| {
+                    if now.generation != generation || now.track_id != Some(id) {
+                        return;
+                    }
+                    if let Ok(Ok(album)) = result {
+                        now.album = Some(album);
+                        cx.notify();
+                    }
+                });
+            });
+            self._tasks.push(task);
+        }
+
+        // A rádio da faixa: "Suggested tracks" e a semente do card.
+        let radio_api = Arc::clone(&api);
+        let task = cx.spawn(async move |this, cx| {
+            let result = runtime::spawn(async move { radio_api.track_radio(id, 10).await }).await;
+            let _ = this.update(cx, |now, cx| {
+                if now.generation != generation || now.track_id != Some(id) {
+                    return;
+                }
+                now.suggested = match result {
+                    Ok(Ok(tracks)) => DataState::Ready(tracks),
+                    Ok(Err(error)) => DataState::Failed(error.to_string()),
+                    Err(_) => DataState::Failed("the radio request crashed".into()),
+                };
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+
+        // O fundo (só com capa; os testes sem capa não tocam a rede).
+        if let Some(cover) = track.album.and_then(|album| album.cover) {
+            self.load_backdrop(cover, cx);
+        }
+    }
+
+    /// Baixa a capa 256, desfoca/satura e monta a tira de rotação fora da
+    /// thread da UI; a resposta de uma geração velha é descartada.
+    fn load_backdrop(&mut self, cover: model::Image, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        let url = cover.url(256, 256);
+        let task = cx.spawn(async move |this, cx| {
+            let prepared = runtime::spawn(async move {
+                let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
+                tokio::task::spawn_blocking(move || backdrop::prepare(&bytes))
+                    .await
+                    .ok()?
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = this.update(cx, |now, cx| {
+                if now.generation != generation {
+                    return;
+                }
+                if let Some(prepared) = prepared {
+                    release_backdrop(now.backdrop.take(), cx);
+                    now.backdrop = Some(prepared);
+                    cx.notify();
+                }
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// As abas disponíveis: Lyrics só com palavras (ou enquanto a busca
+    /// corre/falhou, para a aba poder explicar).
+    fn available_tabs(&self) -> Vec<NowPlayingTab> {
+        let mut tabs = vec![NowPlayingTab::Similar, NowPlayingTab::Credits];
+        let words = match &self.lyrics {
+            DataState::Ready(Some(lyrics)) => !lyrics.instrumental && !lyrics.lines.is_empty(),
+            DataState::Ready(None) => false,
+            DataState::Loading | DataState::Failed(_) => true,
+        };
+        if words {
+            tabs.push(NowPlayingTab::Lyrics);
+        }
+        tabs
+    }
+
+    /// A aba efetiva: a escolhida, se ainda existir; senão Similar.
+    fn effective_tab(&self, tabs: &[NowPlayingTab]) -> NowPlayingTab {
+        if tabs.contains(&self.tab) {
+            self.tab
+        } else {
+            NowPlayingTab::Similar
+        }
+    }
+
+    /// O fundo: a capa desfocada girando (BLUR) ou a cor média clareada
+    /// (COLOR), sob os scrims radiais/verticais do TIDAL.
+    fn backdrop_layer(
+        &self,
+        window: &mut Window,
+        tidal: &Palette,
+        background: PlayerBackground,
+    ) -> AnyElement {
+        let size = window.viewport_size();
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let base = 1.6 * width.max(height);
+        let mut layer = div()
+            .id("np-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .bg(tidal.window_bg);
+        let color = self
+            .backdrop
+            .as_ref()
+            .map(|backdrop| backdrop.tint)
+            .unwrap_or(0x1c1c1c);
+        if background == PlayerBackground::Color {
+            layer = layer.bg(hsla((color << 8) | 0xff));
+        } else if let Some(current) = &self.backdrop {
+            let left = (width - base) / 2.0;
+            let top = (height - base) / 2.0;
+            layer = layer.child(backdrop_image(current.frame(0.0).clone(), base, left, top));
+        } else {
+            // Sem capa: um degradê morno da cor padrão, sem imagem.
+            layer = layer.child(div().absolute().inset_0().bg(linear_gradient(
+                160.0,
+                linear_color_stop(hsla((color << 8) | 0xff), 0.0),
+                linear_color_stop(tidal.window_bg, 1.0),
+            )));
+        }
+        // Os scrims do TIDAL: escuro no topo, escuro no pé e um vinheta
+        // radial (aproximada por sombra interna — o GPUI não tem gradiente
+        // radial).
+        layer
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(hsla(0x000000d9), 0.0),
+                linear_color_stop(hsla(0x00000000), 0.55),
+            )))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                0.0,
+                linear_color_stop(hsla(0x000000a6), 0.0),
+                linear_color_stop(hsla(0x00000000), 0.5),
+            )))
+            .child(div().absolute().inset_0().shadow(vec![BoxShadow {
+                color: hsla(0x000000a6),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(240.0),
+                spread_radius: px(0.0),
+                inset: true,
+            }]))
+            .into_any_element()
+    }
+
+    /// A fileira do topo: fechar, o pill Blur/Color e as abas.
+    fn header(
+        &self,
+        tidal: &Palette,
+        tabs: &[NowPlayingTab],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = self.effective_tab(tabs);
+        let mut tab_pills = h_flex().items_center().gap(px(space::SCALE[1]));
+        for tab in tabs {
+            let tab = *tab;
+            let selected = current == tab;
+            tab_pills = tab_pills.child(
+                div()
+                    .id(format!("np-tab-{}", tab.slug()))
+                    .test_support()
+                    .h(px(TAB_HEIGHT))
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(if selected {
+                        tidal.text_10
+                    } else {
+                        tidal.window_bg.opacity(0.0)
+                    })
+                    .text_color(if selected {
+                        hsl_dark_text()
+                    } else {
+                        tidal.text_20
+                    })
+                    .cursor_pointer()
+                    .hover(move |style| {
+                        if selected {
+                            style
+                        } else {
+                            style.bg(tidal.fill_30).text_color(tidal.text_10)
+                        }
+                    })
+                    .on_click(cx.listener(move |now, _, _, cx| {
+                        now.tab = tab;
+                        cx.notify();
+                    }))
+                    .child(with_text_style(div().child(tab.label()), TAB_LABEL)),
+            );
+        }
+        let background_label = match self.background(cx) {
+            PlayerBackground::Blur => "Blur",
+            PlayerBackground::Color => "Color",
+        };
+        let settings = self.settings.clone();
+        let dirs = self.dirs.clone();
+        h_flex()
+            .absolute()
+            .top(px(HEADER_TOP))
+            .left(px(18.0))
+            .right(px(32.0))
+            .h(px(TAB_HEIGHT))
+            .items_center()
+            .justify_between()
+            .child(
+                Button::new("np-close")
+                    .ghost()
+                    .tooltip("Close now playing")
+                    .icon(icon("arrow-down-to-line", 20.0).text_color(tidal.text_20))
+                    .h(px(30.0))
+                    .w(px(30.0))
+                    .p_0()
+                    .rounded_full()
+                    .on_click(cx.listener(|now, _, _, cx| {
+                        now.player
+                            .update(cx, |player, cx| player.set_now_playing_open(false, cx));
+                    })),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(space::SCALE[4]))
+                    .child(
+                        div()
+                            .id("np-background-toggle")
+                            .test_support()
+                            .h(px(TAB_HEIGHT))
+                            .px(px(12.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(tidal.divider_20)
+                            .text_color(tidal.text_20)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(tidal.fill_30).text_color(tidal.text_10))
+                            .on_click(move |_, _, cx| {
+                                settings.update(cx, |settings, _| {
+                                    if let Err(error) =
+                                        settings.cycle_player_background(dirs.as_ref())
+                                    {
+                                        log::warn!(
+                                            "the player background setting did not save: {error}"
+                                        );
+                                    }
+                                });
+                            })
+                            .child(with_text_style(div().child(background_label), TAB_LABEL)),
+                    )
+                    .child(tab_pills),
+            )
+            .into_any_element()
+    }
+
+    /// A capa grande, quadrada e sem cantos, com a sombra do TIDAL e um
+    /// parallax de até 6 px (o tilt do TidalFast não existe no GPUI).
+    fn big_cover(
+        &mut self,
+        tidal: &Palette,
+        rect: PlacementRect,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(track) = self.track.as_ref() else {
+            return div().into_any_element();
+        };
+        let Some(cover) = track.album.as_ref().and_then(|album| album.cover.as_ref()) else {
+            return div()
+                .absolute()
+                .left(px(rect.x))
+                .top(px(rect.y))
+                .w(px(rect.width))
+                .h(px(rect.height))
+                .bg(tidal.surface_10)
+                .shadow(vec![box_shadow(0.0, 16.0, 32.0, 0.0, hsla(0x0000004d))])
+                .into_any_element();
+        };
+        let url = cover.url(640, 640);
+        let this = cx.entity();
+        let weak = this.downgrade();
+        div()
+            .id("np-cover")
+            .test_support()
+            .absolute()
+            .left(px(rect.x + self.cover_tilt.0))
+            .top(px(rect.y + self.cover_tilt.1))
+            .w(px(rect.width))
+            .h(px(rect.height))
+            .shadow(vec![box_shadow(0.0, 16.0, 32.0, 0.0, hsla(0x0000004d))])
+            .on_prepaint(move |bounds, _, cx| {
+                let _ = weak.update(cx, |now, _| now.cover_bounds = Some(bounds));
+            })
+            .on_mouse_move(cx.listener(|now, event: &MouseMoveEvent, _, cx| {
+                let Some(bounds) = now.cover_bounds else {
+                    return;
+                };
+                let half_width = f32::from(bounds.size.width) / 2.0;
+                let half_height = f32::from(bounds.size.height) / 2.0;
+                if half_width <= 0.0 || half_height <= 0.0 {
+                    return;
+                }
+                let centre = point(
+                    bounds.origin.x + px(half_width),
+                    bounds.origin.y + px(half_height),
+                );
+                now.cover_tilt = (
+                    ((event.position.x - centre.x) / px(half_width)).clamp(-1.0, 1.0) * 6.0,
+                    ((event.position.y - centre.y) / px(half_height)).clamp(-1.0, 1.0) * 6.0,
+                );
+                cx.notify();
+            }))
+            .child(img(url).size_full().object_fit(ObjectFit::Cover))
+            .into_any_element()
+    }
+
+    /// A coluna da aba: o conteúdo escolhido, com a rolagem própria.
+    fn tab_panel(
+        &self,
+        tidal: &Palette,
+        rect: PlacementRect,
+        tab: NowPlayingTab,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content = match tab {
+            NowPlayingTab::Similar => self.similar_panel(tidal, cx),
+            NowPlayingTab::Credits => self.credits_panel(tidal),
+            NowPlayingTab::Lyrics => self.lyrics_panel(tidal),
+        };
+        div()
+            .id("np-tab-content")
+            .test_support()
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.width))
+            .h(px(rect.height))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .child(v_flex().flex_none().w_full().child(content))
+            .into_any_element()
+    }
+
+    fn similar_panel(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let mut column = v_flex()
+            .id("np-similar")
+            .test_support()
+            .w_full()
+            .gap(px(space::SCALE[6]))
+            .pb(px(24.0))
+            .child(
+                with_text_style(div().child("Mixes & Radio"), SECTION_TITLE)
+                    .text_color(tidal.text_10),
+            );
+        let mut cards = h_flex().items_start().gap(px(space::SCALE[4]));
+        if let Some(artist) = self.track.as_ref().and_then(|track| track.artists.first()) {
+            cards = cards.child(radio_card(
+                "np-radio-artist",
+                "Artist Radio",
+                artist.name.clone(),
+                RadioSeed::Artist(artist.id),
+                self.router.clone(),
+                tidal,
+            ));
+        }
+        if let Some(id) = self.track_id {
+            let subtitle = self
+                .track
+                .as_ref()
+                .map(|track| track.title.clone())
+                .unwrap_or_default();
+            cards = cards.child(radio_card(
+                "np-radio-track",
+                "Track Radio",
+                subtitle,
+                RadioSeed::Track(id),
+                self.router.clone(),
+                tidal,
+            ));
+        }
+        column = column.child(cards).child(
+            with_text_style(div().child("Suggested tracks"), SECTION_TITLE)
+                .text_color(tidal.text_10),
+        );
+        match &self.suggested {
+            DataState::Loading => {
+                column = column.child(
+                    with_text_style(
+                        div()
+                            .id("np-similar-loading")
+                            .test_support()
+                            .child("Loading suggested tracks…"),
+                        typography::PARAGRAPH_10,
+                    )
+                    .text_color(tidal.text_30),
+                );
+            }
+            DataState::Failed(notice) => {
+                column = column.child(
+                    with_text_style(
+                        div()
+                            .id("np-similar-failed")
+                            .test_support()
+                            .child(notice.clone()),
+                        typography::PARAGRAPH_10,
+                    )
+                    .text_color(tidal.text_30),
+                );
+            }
+            DataState::Ready(tracks) => {
+                if tracks.is_empty() {
+                    column = column.child(
+                        with_text_style(
+                            div().child("No suggestions for this track."),
+                            typography::PARAGRAPH_10,
+                        )
+                        .text_color(tidal.text_30),
+                    );
+                } else {
+                    let ids: Vec<model::TrackId> = tracks.iter().map(|track| track.id).collect();
+                    for (index, track) in tracks.iter().enumerate() {
+                        column = column.child(self.suggested_row(index, track, &ids, tidal, cx));
+                    }
+                }
+            }
+        }
+        column.into_any_element()
+    }
+
+    fn suggested_row(
+        &self,
+        index: usize,
+        track: &model::Track,
+        ids: &[model::TrackId],
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let player = self.player.clone();
+        let ids = ids.to_vec();
+        let add_track = track.clone();
+        let add_player = self.player.clone();
+        let cover = track.album.as_ref().and_then(|album| album.cover.as_ref());
+        let cover: AnyElement = match cover {
+            Some(cover) => img(cover.url(160, 160))
+                .w(px(44.0))
+                .h(px(44.0))
+                .flex_shrink_0()
+                .rounded(px(radius::COVER))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => div()
+                .w(px(44.0))
+                .h(px(44.0))
+                .flex_shrink_0()
+                .rounded(px(radius::COVER))
+                .bg(tidal.image_placeholder)
+                .into_any_element(),
+        };
+        h_flex()
+            .id(format!("np-suggested-{index}"))
+            .test_support()
+            .w_full()
+            .h(px(56.0))
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .px(px(8.0))
+            .rounded(px(radius::SMALL))
+            .cursor_pointer()
+            .hover(|style| style.bg(tidal.fill_30))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                let from = index.min(ids.len().saturating_sub(1));
+                let play = &ids[from..];
+                player.update(cx, |player, cx| player.play_ids(play, cx));
+            }))
+            .child(cover)
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        with_text_style(div().child(track.title.clone()), SUGGESTED_TITLE)
+                            .text_color(tidal.text_10)
+                            .text_ellipsis(),
+                    )
+                    .child(
+                        with_text_style(
+                            div().child(
+                                track
+                                    .artists
+                                    .iter()
+                                    .map(|artist| artist.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            ),
+                            typography::PARAGRAPH_10,
+                        )
+                        .text_color(tidal.text_30)
+                        .text_ellipsis(),
+                    ),
+            )
+            .child(
+                Button::new(format!("np-suggested-add-{index}"))
+                    .ghost()
+                    .tooltip("Add to queue")
+                    .icon(icon("circle-plus", 20.0).text_color(tidal.text_20))
+                    .h(px(32.0))
+                    .w(px(32.0))
+                    .p_0()
+                    .rounded_full()
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        add_player.update(cx, |player, cx| {
+                            player.queue_track(&add_track, cx);
+                        });
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn credits_panel(&self, tidal: &Palette) -> AnyElement {
+        let mut column = v_flex()
+            .id("np-credits")
+            .test_support()
+            .w_full()
+            .max_w(px(560.0))
+            .mx_auto()
+            .gap(px(space::SCALE[5]))
+            .pb(px(32.0))
+            .pt(px(20.0));
+        let credits = match &self.credits {
+            DataState::Loading => {
+                return with_text_style(
+                    div()
+                        .id("np-credits-loading")
+                        .test_support()
+                        .child("Loading credits…"),
+                    typography::PARAGRAPH_10,
+                )
+                .text_color(tidal.text_30)
+                .into_any_element();
+            }
+            DataState::Failed(notice) => {
+                return with_text_style(
+                    div()
+                        .id("np-credits-failed")
+                        .test_support()
+                        .child(notice.clone()),
+                    typography::PARAGRAPH_10,
+                )
+                .text_color(tidal.text_30)
+                .into_any_element();
+            }
+            DataState::Ready(credits) => credits,
+        };
+        // Agrupa por papel preservando a ordem do TIDAL; papel vazio cai em
+        // "Credits" (o rótulo genérico da referência).
+        let mut groups: Vec<(String, Vec<&model::Credit>)> = Vec::new();
+        for credit in credits {
+            let role = credit.role.clone().unwrap_or_else(|| "Credits".to_string());
+            match groups.iter_mut().find(|(name, _)| name == &role) {
+                Some((_, people)) => people.push(credit),
+                None => groups.push((role, vec![credit])),
+            }
+        }
+        if let Some(year) = self.release_year() {
+            groups.push(("Released".into(), Vec::new()));
+            column = column.child(self.credit_group("Released", &[], Some(&year), tidal));
+        }
+        if let Some(label) = self
+            .album
+            .as_ref()
+            .and_then(|album| album.copyright.clone())
+        {
+            column = column.child(self.credit_group("Label", &[], Some(&label), tidal));
+        }
+        // As linhas de papel que vieram da API (o Released/Label acima usa
+        // o mesmo desenho).
+        let mut ordered = v_flex().w_full().gap(px(space::SCALE[5]));
+        for (role, people) in &groups {
+            if role == "Released" || role == "Label" {
+                continue;
+            }
+            ordered = ordered.child(self.credit_group(role, people, None, tidal));
+        }
+        column.child(ordered).into_any_element()
+    }
+
+    fn release_year(&self) -> Option<String> {
+        let date = self.album.as_ref()?.release_date.as_deref()?;
+        let year = date.get(..4)?;
+        year.chars()
+            .all(|c| c.is_ascii_digit())
+            .then(|| year.to_string())
+    }
+
+    fn credit_group(
+        &self,
+        role: &str,
+        people: &[&model::Credit],
+        extra: Option<&str>,
+        tidal: &Palette,
+    ) -> AnyElement {
+        let mut names = h_flex().flex_wrap().gap(px(0.0));
+        let total = people.len();
+        for (index, person) in people.iter().enumerate() {
+            let comma = if index + 1 < total { ", " } else { "" };
+            if let Some(artist) = person.artist_id {
+                let router = self.router.clone();
+                let slug = role_slug(role);
+                names = names.child(
+                    div()
+                        .id(format!("np-credit-artist-{}-{slug}", artist.0))
+                        .test_support()
+                        .cursor_pointer()
+                        .text_color(tidal.accent)
+                        .hover(|style| style.underline())
+                        .on_click(move |_, _, cx| {
+                            router.update(cx, |router, cx| router.open(Route::Artist(artist), cx));
+                        })
+                        .child(with_text_style(
+                            div().child(format!("{}{}", person.name, comma)),
+                            CREDIT_NAME,
+                        )),
+                );
+            } else {
+                names = names.child(
+                    with_text_style(
+                        div().child(format!("{}{}", person.name, comma)),
+                        CREDIT_NAME,
+                    )
+                    .text_color(tidal.text_30),
+                );
+            }
+        }
+        if let Some(extra) = extra {
+            names = names.child(
+                div()
+                    .id(format!("np-credit-{}", role.to_ascii_lowercase()))
+                    .test_support()
+                    .child(with_text_style(div().child(extra.to_string()), CREDIT_NAME))
+                    .text_color(tidal.text_30),
+            );
+        }
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[0]))
+            .child(
+                with_text_style(div().child(role.to_string()), ROLE_LABEL)
+                    .text_color(tidal.text_10),
+            )
+            .child(names)
+            .into_any_element()
+    }
+
+    fn lyrics_panel(&self, tidal: &Palette) -> AnyElement {
+        match &self.lyrics {
+            DataState::Loading => with_text_style(
+                div()
+                    .id("np-lyrics-loading")
+                    .test_support()
+                    .child("Loading lyrics…"),
+                typography::PARAGRAPH_10,
+            )
+            .text_color(tidal.text_30)
+            .into_any_element(),
+            DataState::Failed(notice) => with_text_style(
+                div()
+                    .id("np-lyrics-failed")
+                    .test_support()
+                    .child(notice.clone()),
+                typography::PARAGRAPH_10,
+            )
+            .text_color(tidal.text_30)
+            .into_any_element(),
+            DataState::Ready(None) => with_text_style(
+                div()
+                    .id("np-lyrics-empty")
+                    .test_support()
+                    .child("No lyrics for this track."),
+                typography::PARAGRAPH_10,
+            )
+            .text_color(tidal.text_30)
+            .into_any_element(),
+            DataState::Ready(Some(lyrics)) => {
+                let mut column = v_flex()
+                    .id("np-lyrics")
+                    .test_support()
+                    .w_full()
+                    .max_w(px(760.0))
+                    .mx_auto()
+                    .gap(px(space::SCALE[2]))
+                    .pb(px(32.0))
+                    .pt(px(20.0));
+                if lyrics.instrumental {
+                    column = column.child(
+                        with_text_style(div().child("Instrumental"), LYRIC_LINE)
+                            .text_color(tidal.text_10),
+                    );
+                }
+                for (index, line) in lyrics.lines.iter().enumerate() {
+                    // A T12 troca este bloco estático pela linha ativa
+                    // seguindo a posição; aqui cada linha é um verso.
+                    let text = if line.text.is_empty() {
+                        "♪".to_string()
+                    } else {
+                        line.text.clone()
+                    };
+                    column = column.child(
+                        div()
+                            .id(format!("np-lyrics-line-{index}"))
+                            .test_support()
+                            .child(with_text_style(div().child(text), LYRIC_LINE))
+                            .text_color(if line.text.is_empty() {
+                                tidal.text_30
+                            } else {
+                                tidal.text_10
+                            }),
+                    );
+                }
+                column.into_any_element()
+            }
+        }
+    }
+
+    /// O teste chama o caminho de uma faixa já conhecida (sem passar pelo
+    /// catálogo); a produção usa `load_track` → `apply_track`.
+    #[cfg(test)]
+    pub(crate) fn show_track_for_test(&mut self, track: model::Track, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.track_id = Some(track.id);
+        self.track = Some(track);
+        self.track_error = None;
+        self.album = None;
+        self.lyrics = DataState::Loading;
+        self.credits = DataState::Loading;
+        self.suggested = DataState::Loading;
+        self.tab = NowPlayingTab::Similar;
+        self.load_extras(cx);
+        cx.notify();
+    }
+}
+
+/// `img` da capa desfocada, posicionado e dimensionado como o quadrado
+/// 160vmax da referência.
+fn backdrop_image(
+    frame: Arc<gpui_kit::RenderImage>,
+    side: f32,
+    left: f32,
+    top: f32,
+) -> gpui_kit::Div {
+    div()
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(side))
+        .h(px(side))
+        .child(img(frame).size_full().object_fit(ObjectFit::Cover))
+}
+
+/// O card de 134 px de "Mixes & Radio".
+fn radio_card(
+    id: &'static str,
+    title: &'static str,
+    subtitle: String,
+    seed: RadioSeed,
+    router: Entity<Router>,
+    tidal: &Palette,
+) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .w(px(134.0))
+        .h(px(134.0))
+        .rounded(px(radius::SMALL))
+        .bg(linear_gradient(
+            140.0,
+            linear_color_stop(tidal.surface_10, 0.0),
+            linear_color_stop(tidal.surface_10, 1.0),
+        ))
+        .border_1()
+        .border_color(tidal.divider_20)
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .cursor_pointer()
+        .hover(|style| style.bg(tidal.surface_10))
+        .on_click(move |_, _, cx| {
+            router.update(cx, |router, cx| router.open(Route::Radio(seed.clone()), cx));
+        })
+        .child(icon("radio", 32.0).text_color(tidal.accent))
+        .child(
+            v_flex()
+                .gap(px(space::SCALE[0]))
+                .child(with_text_style(div().child(title), TAB_LABEL).text_color(tidal.text_10))
+                .child(
+                    with_text_style(div().child(subtitle), typography::PARAGRAPH_10)
+                        .text_color(tidal.text_30)
+                        .text_ellipsis(),
+                ),
+        )
+        .into_any_element()
+}
+
+/// O texto preto das pílulas brancas (o `#101010` do TIDAL).
+fn hsl_dark_text() -> Hsla {
+    hsla(0x101010ff)
+}
+
+/// Ease-out cúbico — a curva do slide, do giro na pausa e do fade da capa.
+fn ease_out_cubic(progress: f32) -> f32 {
+    let progress = progress.clamp(0.0, 1.0);
+    1.0 - (1.0 - progress).powi(3)
+}
+
+/// O papel num id de elemento estável ("Main Artist" → "main-artist").
+fn role_slug(role: &str) -> String {
+    role.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Solta as texturas de uma tira de rotação do atlas do GPUI (o
+/// `ImageSource::Render` não tem cache de asset; sem isso o atlas guardaria
+/// 120 quadros por faixa para sempre).
+fn release_backdrop(backdrop: Option<backdrop::Backdrop>, cx: &mut Context<NowPlaying>) {
+    let Some(backdrop) = backdrop else {
+        return;
+    };
+    for frame in backdrop.frames() {
+        cx.drop_image(frame.clone(), None);
+    }
+}
+
+impl Render for NowPlaying {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        let tabs = self.available_tabs();
+        let tab = self.effective_tab(&tabs);
+        let size = window.viewport_size();
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let content_bottom = height - layout::PLAYER_BAR_HEIGHT;
+        let placement = place(
+            width,
+            height,
+            layout::HEADER_HEIGHT,
+            content_bottom,
+            !tabs.is_empty(),
+        );
+        let backdrop = self.backdrop_layer(window, &tidal, self.background(cx));
+        let header = self.header(&tidal, &tabs, cx);
+        let cover = match placement.cover {
+            Some(rect) => self.big_cover(&tidal, rect, cx),
+            None => div().into_any_element(),
+        };
+        let content = match placement.content {
+            Some(rect) => self.tab_panel(&tidal, rect, tab, cx),
+            None => div().into_any_element(),
+        };
+        let empty = self.track.is_none() && self.track_error.is_none();
+        let empty_note: AnyElement = if empty {
+            v_flex()
+                .id("np-empty")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .gap(px(space::SCALE[2]))
+                .child(
+                    with_text_style(div().child("Nothing playing"), SECTION_TITLE)
+                        .text_color(tidal.text_10),
+                )
+                .child(
+                    with_text_style(
+                        div().child("Pick a track, album, or playlist"),
+                        typography::PARAGRAPH_10,
+                    )
+                    .text_color(tidal.text_30),
+                )
+                .into_any_element()
+        } else if let Some(notice) = &self.track_error {
+            with_text_style(
+                div()
+                    .id("np-track-failed")
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(notice.clone()),
+                typography::PARAGRAPH_10,
+            )
+            .text_color(tidal.text_30)
+            .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        div()
+            .id("now-playing")
+            .test_support()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(tidal.window_bg)
+            .text_color(tidal.text_10)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .with_animation(
+                "np-slide",
+                Animation::new(Duration::from_millis(400)).with_easing(ease_out_cubic),
+                |element, progress| {
+                    element
+                        .top(px((1.0 - progress) * layout::PLAYER_BAR_HEIGHT))
+                        .opacity(progress)
+                },
+            )
+            .child(backdrop)
+            .child(empty_note)
+            .child(header)
+            .child(cover)
+            .child(content)
+    }
+}

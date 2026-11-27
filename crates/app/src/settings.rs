@@ -33,6 +33,20 @@ pub enum ProxyMode {
     Socks,
 }
 
+/// O fundo do now playing: a capa desfocada girando (o padrão do TIDAL) ou
+/// uma cor chapada tirada dela. `#[serde(default)]` = `Blur` para arquivos
+/// antigos, sem o campo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerBackground {
+    /// A capa 256 px desfocada, girando enquanto toca (referência do
+    /// TidalFast).
+    #[default]
+    Blur,
+    /// A cor média da capa, clareada mantendo o matiz.
+    Color,
+}
+
 /// Configurações do usuário, persistidas em `config/settings.json`.
 ///
 /// Campos novos ganham valor padrão; campos desconhecidos são ignorados,
@@ -82,6 +96,9 @@ pub struct Settings {
     /// (volume `1.0`) o desliga de qualquer jeito.
     #[serde(default)]
     pub crossfade_secs: u32,
+    /// O fundo do now playing (`Blur`, o padrão do TIDAL, ou `Color`).
+    #[serde(default)]
+    pub player_background: PlayerBackground,
 }
 
 /// Teto do crossfade em segundos (`MAX_CROSSFADE_MS`/1000 do motor): o
@@ -112,6 +129,7 @@ impl Default for Settings {
             allow_explicit: true,
             allow_ai: true,
             crossfade_secs: 0,
+            player_background: PlayerBackground::Blur,
         }
     }
 }
@@ -145,6 +163,7 @@ impl fmt::Debug for Settings {
             .field("allow_explicit", &self.allow_explicit)
             .field("allow_ai", &self.allow_ai)
             .field("crossfade_secs", &self.crossfade_secs)
+            .field("player_background", &self.player_background)
             .finish()
     }
 }
@@ -204,6 +223,19 @@ impl Settings {
     /// chama). Sem diretórios do app (`None`), só o estado em memória muda.
     pub fn toggle_sidebar_collapsed(&mut self, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.sidebar_collapsed = !self.sidebar_collapsed;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Alterna o fundo do now playing (`Blur` ↔ `Color`) e grava o arquivo
+    /// — o pill do now playing chama. Sem diretórios, só a memória muda.
+    pub fn cycle_player_background(&mut self, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.player_background = match self.player_background {
+            PlayerBackground::Blur => PlayerBackground::Color,
+            PlayerBackground::Color => PlayerBackground::Blur,
+        };
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -528,5 +560,33 @@ mod tests {
             Settings::default().http_config("ua").proxy,
             ProxyConfig::System
         );
+    }
+
+    #[test]
+    fn player_background_defaults_to_blur_and_cycles_on_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert_eq!(
+            Settings::default().player_background,
+            PlayerBackground::Blur
+        );
+
+        // Um settings.json da F4 (sem o campo) carrega em Blur.
+        fs::create_dir_all(&dirs.config).unwrap();
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json.as_object_mut().unwrap().remove("player_background");
+        fs::write(Settings::path(&dirs), json.to_string()).unwrap();
+        let mut settings = Settings::load(&dirs);
+        assert_eq!(settings.player_background, PlayerBackground::Blur);
+
+        // O pill do now playing alterna e grava; o próximo load confere.
+        settings.cycle_player_background(Some(&dirs)).unwrap();
+        assert_eq!(settings.player_background, PlayerBackground::Color);
+        assert_eq!(
+            Settings::load(&dirs).player_background,
+            PlayerBackground::Color
+        );
+        settings.cycle_player_background(None).unwrap();
+        assert_eq!(settings.player_background, PlayerBackground::Blur);
     }
 }

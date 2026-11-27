@@ -8,6 +8,7 @@
 //! arquivo de configurações.
 
 mod login;
+mod now_playing;
 mod pages;
 mod player_bar;
 pub mod quality_pill;
@@ -18,6 +19,7 @@ mod tests;
 mod top_bar;
 
 pub use login::LoginView;
+pub use now_playing::NowPlaying;
 pub use pages::album::AlbumView;
 pub use pages::artist::ArtistView;
 pub use pages::collection::{CollectionView, LikedSongsView};
@@ -37,6 +39,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::base::{InteractiveElementExt, ScrollBounce};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
@@ -49,7 +52,7 @@ use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
-use crate::theme::tokens::{layout, typography};
+use crate::theme::tokens::{layout, space, typography};
 use queue_panel::{PAGE_RESERVE, QueuePanel};
 
 // Recolher/expandir a sidebar (Ctrl+B, ligado em `init`).
@@ -86,8 +89,12 @@ pub(crate) fn icon(name: &str, size: f32) -> Icon {
 /// A janela do TIDAL.
 pub struct Shell {
     session: Entity<Session>,
+    /// O player (o now playing observa e o botão da capa da barra alterna).
+    player: Entity<Player>,
     /// A player bar viva, que renderiza do estado do `Player`.
     player_bar: Entity<PlayerBar>,
+    /// A tela cheia do now playing (Task 11), montada só com ela aberta.
+    now_playing: Entity<NowPlaying>,
     /// O painel flutuante da fila (Task 10): aberto pelo botão Queue.
     queue_panel: Entity<QueuePanel>,
     login: Entity<LoginView>,
@@ -168,6 +175,16 @@ impl Shell {
         // shell reserva a coluna dele quando aberto.
         let queue_panel = cx.new(|cx| QueuePanel::new(player.clone(), router.clone(), cx));
         let player_bar = cx.new(|cx| PlayerBar::new(player.clone(), queue_panel.clone(), cx));
+        let now_playing = cx.new(|cx| {
+            NowPlaying::new(
+                session.clone(),
+                router.clone(),
+                player.clone(),
+                settings.clone(),
+                dirs.clone(),
+                cx,
+            )
+        });
         // A chrome viva (T9): sidebar (playlists do usuário, cache-first)
         // e a busca do topo (sugestões com debounce).
         let sidebar = cx.new(|cx| {
@@ -239,7 +256,9 @@ impl Shell {
         let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
         let mut this = Self {
             session,
+            player,
             player_bar,
+            now_playing,
             queue_panel,
             login,
             router,
@@ -374,7 +393,7 @@ impl Shell {
     /// aqui o handle sobrevive na shell e o voltar/avançar restaura a
     /// rolagem (a estrutura espelha o do kit: wrapper → bounce → área →
     /// conteúdo de altura mínima cheia, scrollbar sobreposto).
-    fn content_area(&mut self, route: &Route) -> AnyElement {
+    fn content_area(&mut self, route: &Route, cx: &mut Context<Self>) -> AnyElement {
         let handle = self.scroll_handle_for(route);
         let page: AnyElement = match route {
             Route::Home => self.home.clone().into_any_element(),
@@ -386,6 +405,24 @@ impl Shell {
             Route::LikedSongs => self.liked_songs.clone().into_any_element(),
             Route::Search { .. } => self.search_page.clone().into_any_element(),
             Route::Shelf { .. } => self.shelf.clone().into_any_element(),
+            // A página da rádio é da Task 12; o now playing já navega para
+            // cá, e a tela não fica em branco até ela chegar.
+            Route::Radio(seed) => v_flex()
+                .id("radio-page")
+                .test_support()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(px(space::SCALE[2]))
+                .child(
+                    with_text_style(div().child("Radio"), typography::HEADING_20)
+                        .text_color(cx.tidal().text_10),
+                )
+                .child(
+                    with_text_style(div().child(seed.encode()), typography::PARAGRAPH_10)
+                        .text_color(cx.tidal().text_30),
+                )
+                .into_any_element(),
         };
         let area = div()
             .id(format!("scroll-{}", route.encode()))
@@ -436,7 +473,7 @@ impl Render for Shell {
         let queue_open = self.queue_panel.read(cx).is_open();
         let content: AnyElement = if signed_in {
             let route = self.router.read(cx).current().clone();
-            let page = self.content_area(&route).into_any_element();
+            let page = self.content_area(&route, cx).into_any_element();
             if queue_open {
                 // O painel da fila abre a própria coluna: a página termina
                 // 8 px antes dele, como o `page_reserve` do TIDAL desktop
@@ -488,6 +525,12 @@ impl Render for Shell {
                     )
                     .child(content),
             )
+            // O now playing sobe sobre a coluna e a sidebar; a player bar
+            // fica por cima dele (o TIDAL mantém a barra no pé) e o painel
+            // da fila, por último, sobre ambos.
+            .when(self.player.read(cx).now_playing_open(), |root| {
+                root.child(self.now_playing.clone())
+            })
             // O player bar flutua sobre a base, largura total.
             .child(self.player_bar.clone())
             // O painel da fila flutua sobre a coluna, à direita.

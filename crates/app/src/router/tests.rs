@@ -3,9 +3,9 @@
 //! TIDAL — parse local, sem rede e sem janela.
 
 use gpui_kit::{AppContext, TestAppContext};
-use tidalgpui_model::{AlbumId, ArtistId, MixId, PlaylistId};
+use tidalgpui_model::{AlbumId, ArtistId, MixId, PlaylistId, TrackId};
 
-use super::{Back, Forward, Route, Router, init, parse_tidal_uri, wire_global_actions};
+use super::{Back, Forward, RadioSeed, Route, Router, init, parse_tidal_uri, wire_global_actions};
 
 #[gpui_kit::test]
 async fn open_pushes_and_truncates_forward(cx: &mut TestAppContext) {
@@ -131,6 +131,8 @@ fn encode_is_a_stable_unique_key_per_route() {
             path: "pages/data/x".into(),
         },
         Route::LikedSongs,
+        Route::Radio(RadioSeed::Track(TrackId(77))),
+        Route::Radio(RadioSeed::Artist(ArtistId(77))),
     ];
     let keys = [
         "home",
@@ -143,6 +145,8 @@ fn encode_is_a_stable_unique_key_per_route() {
         "mix:mix-1",
         "shelf:pages/data/x",
         "liked",
+        "radio:track:77",
+        "radio:artist:77",
     ];
     for (route, key) in routes.iter().zip(keys) {
         assert_eq!(route.encode(), key);

@@ -599,6 +599,7 @@ mod tests {
                 duration_secs: 4_473,
                 explicit: false,
                 quality: Some(model::AudioQuality::Lossless),
+                copyright: Some("(P) 2013 Daft Life Limited".into()),
             }
         );
         assert_eq!(testing::gets_to(&server, "/v1/albums/77646164").len(), 1);
@@ -705,30 +706,37 @@ mod tests {
                 model::Credit {
                     name: "Daft Punk".into(),
                     role: Some("Main Artist".into()),
+                    artist_id: Some(model::ArtistId(8847)),
                 },
                 model::Credit {
                     name: "Daft Punk".into(),
                     role: Some("Producer".into()),
+                    artist_id: Some(model::ArtistId(8847)),
                 },
                 model::Credit {
                     name: "Thomas Bangalter".into(),
                     role: Some("Producer".into()),
+                    artist_id: None,
                 },
                 model::Credit {
                     name: "Guy-Manuel de Homem-Christo".into(),
                     role: Some("Producer".into()),
+                    artist_id: None,
                 },
                 model::Credit {
                     name: "Thomas Bangalter".into(),
                     role: Some("Composer".into()),
+                    artist_id: None,
                 },
                 model::Credit {
                     name: "Guy-Manuel de Homem-Christo".into(),
                     role: Some("Composer".into()),
+                    artist_id: None,
                 },
                 model::Credit {
                     name: "Sem Papel".into(),
                     role: None,
+                    artist_id: None,
                 },
             ]
         );
@@ -1726,14 +1734,17 @@ mod tests {
                 model::Credit {
                     name: "Daft Punk".into(),
                     role: Some("Main Artist".into()),
+                    artist_id: Some(model::ArtistId(8847)),
                 },
                 model::Credit {
                     name: "Thomas Bangalter".into(),
                     role: Some("Producer".into()),
+                    artist_id: None,
                 },
                 model::Credit {
                     name: "Guy-Manuel de Homem-Christo".into(),
                     role: Some("Producer".into()),
+                    artist_id: None,
                 },
             ]
         );
@@ -1773,18 +1784,22 @@ mod tests {
                 model::Credit {
                     name: "Ada Example".into(),
                     role: Some("Producer".into()),
+                    artist_id: Some(model::ArtistId(3_652_822)),
                 },
                 model::Credit {
                     name: "Bo Sample".into(),
                     role: Some("Composer".into()),
+                    artist_id: None,
                 },
                 model::Credit {
                     name: "Ada Example".into(),
                     role: Some("Composer".into()),
+                    artist_id: Some(model::ArtistId(3_652_822)),
                 },
                 model::Credit {
                     name: "Cy Placeholder".into(),
                     role: Some("AdditionalProducer".into()),
+                    artist_id: Some(model::ArtistId(7_776_423)),
                 },
             ]
         );

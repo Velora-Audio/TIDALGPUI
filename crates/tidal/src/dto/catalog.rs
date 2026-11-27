@@ -159,6 +159,7 @@ pub(crate) struct AlbumDto {
     pub number_of_tracks: Option<u32>,
     pub release_date: Option<String>,
     pub cover: Option<String>,
+    pub copyright: Option<String>,
     pub explicit: Option<bool>,
     pub audio_quality: Option<String>,
     pub artist: Option<ArtistDto>,
@@ -178,6 +179,7 @@ impl AlbumDto {
             explicit: self.explicit.unwrap_or(false),
             quality: text(&self.audio_quality).and_then(model::AudioQuality::from_api),
             artists: artist_refs(self.artist, self.artists),
+            copyright: text(&self.copyright).map(str::to_string),
         }
     }
 }
@@ -456,6 +458,7 @@ pub(crate) struct CreditsEntryDto {
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct CreditContributorDto {
+    pub id: Option<u64>,
     pub name: Option<String>,
 }
 
@@ -475,6 +478,7 @@ pub(crate) fn into_credits(entries: Vec<CreditsEntryDto>) -> Vec<model::Credit> 
                     Some(model::Credit {
                         name,
                         role: role.clone(),
+                        artist_id: person.id.map(model::ArtistId),
                     })
                 })
                 .collect::<Vec<_>>()
@@ -832,6 +836,7 @@ mod tests {
             duration_secs: 0,
             explicit,
             quality: None,
+            copyright: None,
         }
     }
 

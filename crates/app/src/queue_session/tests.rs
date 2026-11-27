@@ -408,8 +408,11 @@ async fn missing_saved_track_skips_to_context_next(cx: &mut TestAppContext) {
     let (restored, stats) = player_with_dir(cx, session, dir.path().to_path_buf());
 
     // A faixa morta não toca; a próxima do contexto fica na barra
-    // pausada, e o Play toca ELA (nada de X).
-    until(cx, Duration::from_secs(8), || {
+    // pausada, e o Play toca ELA (nada de X). A espera é generosa: o
+    // `nix build` roda a suíte inteira em paralelo e o runtime de rede
+    // (2 workers) atende todos os testes; 30 s cobre a fila sem alongar
+    // o caso normal (a condição vira em milissegundos).
+    until(cx, Duration::from_secs(30), || {
         restored.read_with(cx, |player, _| {
             matches!(player.state(), PlayerState::Playing { id, .. } if id.0 == 77777771)
         })

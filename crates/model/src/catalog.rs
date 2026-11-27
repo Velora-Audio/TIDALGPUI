@@ -53,6 +53,10 @@ pub struct Album {
     pub duration_secs: u32,
     pub explicit: bool,
     pub quality: Option<AudioQuality>,
+    /// A linha de copyright do lançamento ("(P) 2013 …"), que os créditos
+    /// do now playing mostram como Label quando o TIDAL a manda.
+    #[serde(default)]
+    pub copyright: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,6 +92,10 @@ pub struct Mix {
 pub struct Credit {
     pub name: String,
     pub role: Option<String>,
+    /// O artista do TIDAL quando o contribuidor é um (o
+    /// `includeContributors` traz o id); a aba de créditos o torna link.
+    #[serde(default)]
+    pub artist_id: Option<ArtistId>,
 }
 
 /// Os créditos de UMA faixa de um álbum (`albums/{id}/items/credits`):

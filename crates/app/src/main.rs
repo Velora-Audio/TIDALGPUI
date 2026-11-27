@@ -1,5 +1,6 @@
 mod account_cache;
 mod blocks;
+mod http;
 mod pages;
 mod play_report;
 mod player;
@@ -70,6 +71,9 @@ fn main() {
         .run(move |cx| {
             // Obrigatório antes de qualquer recurso de componente GPUI.
             gpui_kit::init(cx);
+            // As capas remotas (`img()`) precisam de um cliente HTTP: o
+            // GPUI nativo não instala nenhum e toda imagem falharia.
+            cx.set_http_client(Arc::new(http::AppHttpClient::new()));
             // Registra a Hanken Grotesk e aplica o tema escuro do TIDAL.
             theme::init(cx);
             // As teclas da navegação (Alt+←/→ → roteador) e o Ctrl+B

@@ -919,6 +919,8 @@ impl Player {
         // (regra 4) o History do painel volta com a sessão
         self.history.restore(saved.history.clone());
         let snapshot = saved.snapshot;
+        // O now playing volta aberto como estava (regra 9).
+        self.now_playing_open = saved.now_playing_open;
         // O volume salvo volta antes do retrato: o primeiro bloco já sai
         // nele.
         if (self.volume - saved.volume).abs() > f32::EPSILON {
@@ -1076,6 +1078,27 @@ impl Player {
     /// Adicionado na Task 7: o `volume` guarda o valor para a UI.
     pub fn volume_level(&self) -> f32 {
         self.volume
+    }
+
+    /// A tela cheia do now playing está aberta (o botão da capa da barra a
+    /// alterna; a sessão de fila persiste — regra 9).
+    pub fn now_playing_open(&self) -> bool {
+        self.now_playing_open
+    }
+
+    /// Abre/fecha o now playing; grava a sessão de fila (debounce) para o
+    /// estado voltar na próxima largada.
+    pub fn set_now_playing_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.now_playing_open != open {
+            self.now_playing_open = open;
+            self.schedule_queue_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Alterna o now playing (o clique na capa da barra).
+    pub fn toggle_now_playing(&mut self, cx: &mut Context<Self>) {
+        self.set_now_playing_open(!self.now_playing_open, cx);
     }
 
     /// Pausa: drena e libera o dispositivo, sem gastar CPU.

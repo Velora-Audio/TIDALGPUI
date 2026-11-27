@@ -27,6 +27,8 @@ tokio = { workspace = true } # runtime estático da rede (ponte GPUI ↔ tokio)
 base64 = { workspace = true } # claims (uid/cid/sid) do payload JWT do access token no play report
 quick-xml = { workspace = true } # resposta XML SQS do coletor de eventos (já usado pelo engine no DASH)
 rand = { workspace = true } # uuid v4 do playbackSessionId (já usado pelo `tidal` no PKCE)
+image = { workspace = true } # decode/blur da capa do backdrop do now playing (off-thread)
+anyhow = { workspace = true } # erros do cliente HTTP do GPUI
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

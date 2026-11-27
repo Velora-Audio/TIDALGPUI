@@ -22,19 +22,45 @@ actions!(nav, [Back, Forward]);
 /// do TIDAL descarta pelo começo da pilha).
 const HISTORY_CAP: usize = 60;
 
+/// A semente da rádio: uma faixa ou um artista (a página é da Task 12; o
+/// now playing só navega para ela).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RadioSeed {
+    Track(model::TrackId),
+    Artist(model::ArtistId),
+}
+
+impl RadioSeed {
+    /// A chave estável da semente (`track:123`, `artist:9`).
+    pub fn encode(&self) -> String {
+        match self {
+            RadioSeed::Track(id) => format!("track:{}", id.0),
+            RadioSeed::Artist(id) => format!("artist:{}", id.0),
+        }
+    }
+}
+
 /// Todas as telas que a coluna principal pode mostrar.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Route {
     Home,
-    Search { query: String },
+    Search {
+        query: String,
+    },
     Collection,
     Album(model::AlbumId),
     Artist(model::ArtistId),
     ArtistTopTracks(model::ArtistId),
     Playlist(model::PlaylistId),
     Mix(model::MixId),
-    Shelf { title: String, path: String },
+    Shelf {
+        title: String,
+        path: String,
+    },
     LikedSongs,
+    /// A página de rádio da semente (F4/T12); a navegação existe desde o
+    /// now playing (Task 11), que ainda não a desenha.
+    Radio(RadioSeed),
 }
 
 impl Route {
@@ -54,6 +80,7 @@ impl Route {
             Route::Mix(id) => format!("mix:{id}"),
             Route::Shelf { path, .. } => format!("shelf:{path}"),
             Route::LikedSongs => "liked".into(),
+            Route::Radio(seed) => format!("radio:{}", seed.encode()),
         }
     }
 }
