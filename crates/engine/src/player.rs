@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
+use crate::adaptive::{Meter, SuggestedQuality, Window};
 use crate::crossfade::{MAX_CROSSFADE_MS, MIN_CROSSFADE_MS};
 use crate::limiter::Limiter;
 use crate::queue::{Advance, BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
@@ -226,6 +227,18 @@ pub enum Event {
     /// A fila mudou: o retrato dela para a UI (regra 8 — as mudanças
     /// aparecem na hora; o painel é a Task 10).
     QueueChanged(QueueView),
+    /// (adaptativo) A faixa `track_id` terminou e o medidor de rede
+    /// sugere a direção da qualidade da PRÓXIMA faixa. Emitido no FIM da
+    /// faixa (nunca no meio: o manifesto de uma faixa é de uma qualidade
+    /// só); `Keep` não vira evento. O app aplica um degrau na resolução
+    /// do manifesto seguinte, nunca acima da qualidade pedida nem abaixo
+    /// de `Low`.
+    QualitySuggestion {
+        /// A faixa que foi medida (a que terminou).
+        track_id: u64,
+        /// A direção para a próxima.
+        direction: SuggestedQuality,
+    },
 }
 
 /// Posição partilhada com o app: frames e taxa da faixa corrente em
@@ -488,6 +501,9 @@ struct Current {
     ever_started: bool,
     /// Tentativas de hold já gastas nesta faixa/posição.
     attempts: u32,
+    /// O anel secou no meio da faixa com a carga ainda devendo (stall
+    /// para o medidor adaptativo).
+    starved: bool,
 }
 
 /// Faixa transitória segurada: o motor espera o backoff e recarrega a
@@ -635,6 +651,9 @@ struct Engine {
     /// Os params do fluxo a que o limitador pertence (troca de taxa =
     /// limitador novo).
     limiter_params: Option<StreamParams>,
+    /// (adaptativo) Mede a busca de cada faixa e sugere a direção da
+    /// qualidade da próxima; a contagem de folga atravessa faixas.
+    meter: Meter,
 }
 
 impl Engine {
@@ -683,6 +702,7 @@ impl Engine {
             outgoing: None,
             limiter: None,
             limiter_params: None,
+            meter: Meter::new(),
         }
     }
 
@@ -747,6 +767,7 @@ impl Engine {
         self.close_stream();
         self.status = Status::Idle;
         self.position.clear();
+        self.meter.reset();
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -878,6 +899,8 @@ impl Engine {
         self.cancel_next_slot();
         self.close_stream();
         self.position.clear();
+        // (adaptativo) sessão restaurada: medida nova
+        self.meter.reset();
         // os modos primeiro (um `set_shuffle` sem contexto é um não-ato),
         // depois a fila manual e a barra — sem contá-la como tocada de
         // novo: ela RETOMA de onde estava
@@ -1008,6 +1031,8 @@ impl Engine {
         // um load novo não é continuação de estação (o contexto de uma
         // sessão de rádio restaurada é o que traz o autoplay de volta)
         self.queue.set_autoplay(false);
+        // (adaptativo) fila nova: nenhuma medida da anterior vale
+        self.meter.reset();
         let Some(track) = self.queue.load(context_uri, tracks, start, &self.blocked) else {
             return;
         };
@@ -1069,6 +1094,7 @@ impl Engine {
             announce_at_ready: true,
             ever_started: false,
             attempts: 0,
+            starved: false,
         });
         if !play {
             // a barra mostra onde a faixa espera (o primeiro PCM troca
@@ -1259,6 +1285,7 @@ impl Engine {
                     announce_at_ready: true,
                     ever_started: false,
                     attempts: 0,
+                    starved: false,
                 });
             }
             NextSlot::Ready {
@@ -1285,6 +1312,7 @@ impl Engine {
                     announce_at_ready: true,
                     ever_started: false,
                     attempts: 0,
+                    starved: false,
                 });
                 if play {
                     self.activate_current(params);
@@ -1331,6 +1359,7 @@ impl Engine {
         self.close_stream();
         self.status = Status::Idle;
         self.position.clear();
+        self.meter.reset();
         self.emit(Event::QueueEnded);
     }
 
@@ -1396,6 +1425,7 @@ impl Engine {
         // nem a sessão esperando o contexto
         self.loading = None;
         self.restoring = None;
+        self.meter.reset();
         self.emit(Event::Stopped);
     }
 
@@ -1454,6 +1484,7 @@ impl Engine {
             announce_at_ready: !ever_started,
             ever_started,
             attempts: 0,
+            starved: false,
         });
         // o status não muda: tocando segue tocando, pausado segue pausado
     }
@@ -1716,11 +1747,52 @@ impl Engine {
         }
     }
 
+    /// (adaptativo) A direção para a PRÓXIMA faixa a partir da saúde da
+    /// corrente: a busca inteira (bytes/tempo), o que a faixa precisa
+    /// (bytes codificados ÷ duração) e o stall do anel. `None` = nada a
+    /// mudar (ou amostra pequena/curta demais).
+    fn measure_quality(&mut self) -> Option<(u64, SuggestedQuality)> {
+        let current = self.current.as_ref()?;
+        let duration = u64::from(current.track.duration_secs);
+        let stat = current.shared.fetch_stat();
+        let required = if duration > 0 && stat.bytes > 0 {
+            stat.bytes.saturating_mul(8) / duration
+        } else {
+            0
+        };
+        let window = Window {
+            bytes: stat.bytes,
+            micros: stat.micros,
+            // o arquivo inteiro veio: a taxa da faixa é a amostra
+            finished: stat.complete,
+            stalled: current.starved,
+        };
+        self.meter.begin(required);
+        self.meter
+            .observe(window)
+            .map(|direction| (current.track.id, direction))
+    }
+
     /// O anel da faixa corrente esvaziou e a carga acabou: troca de faixa
     /// (gapless quando a pré-carga da MESMA faixa está pronta), avança
     /// ou encerra a fila. Fim natural: `advance(true)` — Repeat track
     /// replaya a mesma (regra 3).
     fn on_ring_drained(&mut self) {
+        // (adaptativo) a faixa terminou: a sugestão vale para a PRÓXIMA,
+        // nunca para esta. Uma pré-carga já resolvida no degrau antigo é
+        // descartada — a resolução nova (o `begin_track` do avanço) usa a
+        // direção que o app acabou de aplicar.
+        if let Some((track_id, direction)) = self.measure_quality() {
+            // o app move o degrau da PRÓXIMA resolução; se ele mudou de
+            // verdade, uma pré-carga no degrau antigo não serve.
+            if self.resolver.apply_quality(direction) {
+                self.cancel_next_slot();
+            }
+            self.emit(Event::QualitySuggestion {
+                track_id,
+                direction,
+            });
+        }
         let Some(current) = self.current.as_ref() else {
             return;
         };
@@ -1884,6 +1956,16 @@ impl Engine {
                 current.origin + current.written,
             )
         };
+        // (adaptativo) a antiga termina aqui no fade: mede para a faixa
+        // depois desta (a pré-carga já engatada mantém o degrau dela — o
+        // crossfade é a exceção documentada de "só entre faixas").
+        if let Some((track_id, direction)) = self.measure_quality() {
+            self.resolver.apply_quality(direction);
+            self.emit(Event::QualitySuggestion {
+                track_id,
+                direction,
+            });
+        }
         let Advance::Track(track, _) = self.queue.advance(true, &self.blocked) else {
             return;
         };
@@ -1933,6 +2015,7 @@ impl Engine {
             announce_at_ready: false,
             ever_started: true,
             attempts: 0,
+            starved: false,
         });
     }
 
@@ -2041,6 +2124,7 @@ impl Engine {
             announce_at_ready: !ever_started,
             ever_started,
             attempts: attempt,
+            starved: false,
         });
         // o status permanece: tocando segue tocando, pausado espera o Resume
     }
@@ -2107,6 +2191,16 @@ impl Engine {
             if ended {
                 // anel vazio e carga acabou: troca de faixa ou fim da fila
                 self.on_ring_drained();
+            } else if self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.written > 0)
+            {
+                // o anel secou NO MEIO da faixa com a carga devendo: stall
+                // para o medidor (baixar a próxima, nunca esta)
+                if let Some(current) = self.current.as_mut() {
+                    current.starved = true;
+                }
             }
             return false;
         }

@@ -10,6 +10,7 @@
 use std::fmt;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -676,8 +677,10 @@ impl DashReader {
             ));
         }
         let Some(url) = self.urls.get(self.next_index) else {
+            self.shared.mark_fetch_complete();
             return Ok(false);
         };
+        let started = Instant::now();
         let bytes = self.fetch.get_bytes(url).map_err(|error| {
             if let Ok(mut slot) = self.slot.lock() {
                 *slot = Some(error);
@@ -687,6 +690,7 @@ impl DashReader {
                 "a busca do segmento falhou",
             )
         })?;
+        self.shared.record_fetch(bytes.len(), started.elapsed());
         self.next_index += 1;
         self.pending.extend_from_slice(&bytes);
         Ok(true)

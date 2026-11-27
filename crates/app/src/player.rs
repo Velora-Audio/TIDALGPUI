@@ -498,6 +498,9 @@ impl Player {
             // O retrato da fila (painel da Task 10) nomeia o contexto de
             // onde a faixa atual toca — é o sourceType/sourceId do report.
             Event::QueueChanged(view) => self.report_context = view.context_uri,
+            // (adaptativo) evento informativo: a direção da próxima faixa
+            // é aplicada pela costura `Resolver::apply_quality`.
+            Event::QualitySuggestion { .. } => {}
             // Parou (comando ou motor): nada tocando — e o aviso
             // pendente, que explica a parada, permanece visível.
             Event::Stopped => {

@@ -15,10 +15,11 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use audio_out::StreamParams;
 
+use crate::adaptive::SuggestedQuality;
 use crate::dash::{DashError, DashManifest, DashReader, fragment_start_secs, track_timescale};
 use crate::decode::{Container, DecodeError, decode};
 use crate::queue::Track;
@@ -73,6 +74,15 @@ impl fmt::Debug for ManifestSpec {
 pub trait Resolver: Send + Sync {
     /// O manifesto da faixa.
     fn resolve(&self, track: &Track) -> Result<ManifestSpec, FetchError>;
+
+    /// (adaptativo) A direção da qualidade para a PRÓXIMA faixa. O app
+    /// aplica o degrau na escada DELE (nunca acima da qualidade pedida) e
+    /// devolve `true` quando o degrau efetivo mudou — o motor então
+    /// descarta uma pré-carga resolvida no degrau antigo. O engine segue
+    /// TIDAL-free: só a direção atravessa esta costura.
+    fn apply_quality(&self, _direction: SuggestedQuality) -> bool {
+        false
+    }
 }
 
 /// Busca de bytes por URL. O app implementa sobre o pipeline autenticado;
@@ -104,6 +114,18 @@ pub(crate) enum LoadError {
     Transient(String),
     /// Definitiva: pular para a próxima.
     Permanent(String),
+}
+
+/// Contabilidade acumulada da busca de uma faixa: o que o medidor
+/// adaptativo (janela de 8 s / faixa inteira) consome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FetchStat {
+    /// Bytes vindos da rede (init + segmentos no DASH; o arquivo no BFS).
+    pub bytes: u64,
+    /// Tempo gasto nas buscas, pausas de rede incluídas.
+    pub micros: u64,
+    /// Não há mais bytes a buscar: a fonte foi lida até o fim.
+    pub complete: bool,
 }
 
 /// Fase de uma carga: o carregador avança `Opening → Streaming → Ended`,
@@ -144,6 +166,8 @@ pub(crate) struct LoadShared {
     gate: Mutex<GateState>,
     gate_cond: Condvar,
     inner: Mutex<LoadInner>,
+    /// Contabilidade da busca para o medidor adaptativo.
+    fetch: Mutex<FetchStat>,
     /// Consulta rápida de cancelamento (o leitor DASH checa entre segmentos).
     cancelled: AtomicBool,
 }
@@ -162,6 +186,7 @@ impl LoadShared {
                 pushed: 0,
                 end_frames: None,
             }),
+            fetch: Mutex::new(FetchStat::default()),
             cancelled: AtomicBool::new(false),
         }
     }
@@ -243,6 +268,25 @@ impl LoadShared {
             .as_ref()
             .map(|ring| ring.params())
     }
+
+    /// Registra uma busca concluída (bytes + tempo) para o medidor.
+    pub(crate) fn record_fetch(&self, bytes: usize, elapsed: Duration) {
+        let mut stat = self.fetch.lock().expect("busca envenenada");
+        stat.bytes = stat.bytes.saturating_add(bytes as u64);
+        stat.micros = stat
+            .micros
+            .saturating_add(u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX));
+    }
+
+    /// Não há mais bytes a buscar (a fonte foi lida até o fim).
+    pub(crate) fn mark_fetch_complete(&self) {
+        self.fetch.lock().expect("busca envenenada").complete = true;
+    }
+
+    /// O acumulado da busca desta carga.
+    pub(crate) fn fetch_stat(&self) -> FetchStat {
+        *self.fetch.lock().expect("busca envenenada")
+    }
 }
 
 /// Cria o anel com os params e anuncia a fase `Streaming`.
@@ -322,7 +366,10 @@ fn open_source(
 ) -> Result<Opened, LoadError> {
     match manifest {
         ManifestSpec::HttpFile { url, container } => {
+            let started = Instant::now();
             let bytes = fetch.get_bytes(url).map_err(fetch_error)?;
+            shared.record_fetch(bytes.len(), started.elapsed());
+            shared.mark_fetch_complete();
             Ok(Opened {
                 reader: Box::new(Cursor::new(bytes)),
                 container: *container,
@@ -337,7 +384,12 @@ fn open_source(
             if urls.is_empty() {
                 return Err(LoadError::Permanent("MPD sem segmentos".to_string()));
             }
-            let init = fetch.get_bytes(&manifest.init_url).map_err(fetch_error)?;
+            let init = {
+                let started = Instant::now();
+                let bytes = fetch.get_bytes(&manifest.init_url).map_err(fetch_error)?;
+                shared.record_fetch(bytes.len(), started.elapsed());
+                bytes
+            };
             let mut discard_secs = start_secs;
             let mut next_index = 0;
             let mut prefix = init.clone();
@@ -351,7 +403,12 @@ fn open_source(
                     let url = urls.get(candidate).ok_or_else(|| {
                         LoadError::Permanent("seek fora dos segmentos".to_string())
                     })?;
-                    let segment = fetch.get_bytes(url).map_err(fetch_error)?;
+                    let segment = {
+                        let started = Instant::now();
+                        let bytes = fetch.get_bytes(url).map_err(fetch_error)?;
+                        shared.record_fetch(bytes.len(), started.elapsed());
+                        bytes
+                    };
                     let start = fragment_start_secs(&segment, timescale).unwrap_or(0.0);
                     if start <= start_secs || candidate == 0 {
                         discard_secs = (start_secs - start).max(0.0);

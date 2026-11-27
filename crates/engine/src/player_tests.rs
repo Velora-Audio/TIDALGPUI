@@ -25,6 +25,7 @@ use super::{
     Clock, Command, EngineHandle, EngineSnapshot, Event, POSITION_MAX_FRAMES, POSITION_RATE_MASK,
     PositionShared, apply_volume, hold_backoff, start_engine_with_clock,
 };
+use crate::adaptive::SuggestedQuality;
 use crate::crossfade::{MAX_CROSSFADE_MS, gains};
 use crate::dash::DashManifest;
 use crate::decode::{Container, decode};
@@ -292,6 +293,8 @@ struct FakeFetch {
     calls: Mutex<Vec<String>>,
     files: HashMap<String, Vec<u8>>,
     errors: Mutex<VecDeque<(String, FetchError)>>,
+    /// Latência artificial por busca (os testes do medidor adaptativo).
+    delay: Duration,
 }
 
 impl FakeFetch {
@@ -300,11 +303,18 @@ impl FakeFetch {
             calls: Mutex::new(Vec::new()),
             files: HashMap::new(),
             errors: Mutex::new(VecDeque::new()),
+            delay: Duration::ZERO,
         }
     }
 
     fn with_file(mut self, url: &str, bytes: Vec<u8>) -> Self {
         self.files.insert(url.to_string(), bytes);
+        self
+    }
+
+    /// Cada busca dorme `delay` antes de responder (o medidor mede).
+    fn with_delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
         self
     }
 
@@ -327,6 +337,9 @@ impl FakeFetch {
 impl Fetch for FakeFetch {
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
         self.calls.lock().expect("mutex").push(url.to_string());
+        if !self.delay.is_zero() {
+            thread::sleep(self.delay);
+        }
         let mut errors = self.errors.lock().expect("mutex");
         if let Some((target, _)) = errors.front()
             && target == url
@@ -2823,5 +2836,77 @@ fn long_crossfade_stays_audible() {
             (f64::from(out[at]) - (new * rise).round()).abs() > 100.0,
             "no frame {k} a antiga deixou de contribuir"
         );
+    }
+}
+
+// ===================== Qualidade adaptativa entre faixas =================
+
+/// Duas faixas de 15 s (245 KB: acima do piso de 128 KiB) baixadas na
+/// hora: a primeira só conta a folga; a segunda, com duas janelas
+/// seguidas, pede o degrau acima. O evento sai no FIM da segunda.
+#[test]
+fn adaptive_engine_up_after_two_fast_tracks() {
+    let bytes = fixture("fade.mp4");
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_FADE_A, bytes.clone())
+            .with_file(URL_FADE_B, bytes),
+    );
+    let resolver = FakeResolver::new()
+        .file(1, URL_FADE_A, Container::Mp4)
+        .file(2, URL_FADE_B, Container::Mp4);
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
+    wait_for(&harness.events, finished(1));
+    match wait_for(&harness.events, |event| {
+        matches!(event, Event::QualitySuggestion { .. })
+    }) {
+        Event::QualitySuggestion {
+            track_id,
+            direction,
+        } => {
+            assert_eq!(track_id, 2, "a faixa medida é a que terminou");
+            assert_eq!(
+                direction,
+                SuggestedQuality::Up,
+                "duas buscas rápidas seguidas pedem o degrau acima"
+            );
+        }
+        _ => unreachable!("o wait_for só devolve o que casou"),
+    }
+}
+
+/// Uma faixa declara 1 s mas pesa 245 KB (~1,96 Mbit/s); a busca leva 1 s
+/// — entrega a taxa "justa", que já é abaixo do KEEP 0.95 de histerese.
+/// O evento do fim da faixa pede o degrau abaixo.
+#[test]
+fn adaptive_engine_suggests_down_on_a_slow_fetch() {
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_FLAC, fixture("fade.mp4"))
+            .with_delay(Duration::from_millis(1000)),
+    );
+    let resolver = FakeResolver::new().file(1, URL_FLAC, Container::Mp4);
+    let slow = Track {
+        duration_secs: 1,
+        ..track(1)
+    };
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load_tracks(vec![slow]));
+    match wait_for(&harness.events, |event| {
+        matches!(event, Event::QualitySuggestion { .. })
+    }) {
+        Event::QualitySuggestion {
+            track_id,
+            direction,
+        } => {
+            assert_eq!(track_id, 1);
+            assert_eq!(
+                direction,
+                SuggestedQuality::Down,
+                "a busca não segura a taxa declarada"
+            );
+        }
+        _ => unreachable!("o wait_for só devolve o que casou"),
     }
 }
