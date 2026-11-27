@@ -194,8 +194,58 @@ pub enum PlayerState {
 struct TrackMeta {
     title: String,
     artist: String,
+    /// Os artistas um a um (o MPRIS os quer como lista); sem o catálogo à
+    /// mão, a linha `artist` inteira é o único item.
+    artists: Vec<String>,
+    /// O álbum e a capa vêm do catálogo; fila restaurada/enfileirada pelo
+    /// motor não os carrega.
+    album: Option<String>,
+    cover: Option<model::Image>,
     duration_secs: u32,
     actual_quality: AudioQuality,
+}
+
+impl TrackMeta {
+    /// A faixa do catálogo, com álbum e capa.
+    fn catalog(track: &model::Track, actual_quality: AudioQuality) -> Self {
+        Self {
+            title: track.title.clone(),
+            artist: artist_names(track),
+            artists: track
+                .artists
+                .iter()
+                .map(|artist| artist.name.clone())
+                .collect(),
+            album: track.album.as_ref().map(|album| album.title.clone()),
+            cover: track.album.as_ref().and_then(|album| album.cover.clone()),
+            duration_secs: track.duration_secs,
+            actual_quality,
+        }
+    }
+
+    /// A faixa leve do motor: só o que ele guarda.
+    fn plain(title: &str, artist: &str, duration_secs: u32, actual_quality: AudioQuality) -> Self {
+        Self {
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            artists: vec![artist.to_owned()],
+            album: None,
+            cover: None,
+            duration_secs,
+            actual_quality,
+        }
+    }
+}
+
+/// A faixa corrente como o MPRIS a descreve.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CurrentTrack {
+    pub(crate) id: TrackId,
+    pub(crate) title: String,
+    pub(crate) artists: Vec<String>,
+    pub(crate) album: Option<String>,
+    pub(crate) cover: Option<model::Image>,
+    pub(crate) duration_secs: u32,
 }
 
 /// O que uma fila resolvida leva para o motor: as faixas LEVES que
@@ -356,6 +406,9 @@ pub struct Player {
     report_seq: u64,
     /// Sequência de seeks: o reporter deteta stop+start ao redor de cada um.
     report_seek: u64,
+    /// O destino (segundos) do último seek: o `Seeked` do MPRIS o anuncia
+    /// antes de o motor confirmar a posição nova.
+    last_seek_secs: f64,
     /// O contexto de onde a faixa atual toca (vem do `QueueChanged`/`Load`).
     report_context: String,
     /// O nome humano do contexto, quando a página o carregou ("Abbey
@@ -845,6 +898,7 @@ impl Player {
             volume: 1.0,
             quality,
             generation: 0,
+            last_seek_secs: 0.0,
             pending: None,
             pending_context: None,
             reporter,
@@ -1139,15 +1193,9 @@ impl Player {
                         continue;
                     }
                     engine_tracks.push(engine_track(track));
-                    player.meta.insert(
-                        track.id.0,
-                        TrackMeta {
-                            title: track.title.clone(),
-                            artist: artist_names(track),
-                            duration_secs: track.duration_secs,
-                            actual_quality: quality,
-                        },
-                    );
+                    player
+                        .meta
+                        .insert(track.id.0, TrackMeta::catalog(track, quality));
                 }
                 if engine_tracks.is_empty() {
                     return;
@@ -1314,12 +1362,12 @@ impl Player {
         if let Some((track, _)) = &snapshot.current {
             self.meta.insert(
                 track.id,
-                TrackMeta {
-                    title: track.title.clone(),
-                    artist: track.artist.clone(),
-                    duration_secs: track.duration_secs,
-                    actual_quality: self.quality,
-                },
+                TrackMeta::plain(
+                    &track.title,
+                    &track.artist,
+                    track.duration_secs,
+                    self.quality,
+                ),
             );
             self.state = PlayerState::Playing {
                 id: TrackId(track.id),
@@ -1377,12 +1425,12 @@ impl Player {
                         if let Some((track, _)) = &remapped.current {
                             player.meta.insert(
                                 track.id,
-                                TrackMeta {
-                                    title: track.title.clone(),
-                                    artist: track.artist.clone(),
-                                    duration_secs: track.duration_secs,
-                                    actual_quality: player.quality,
-                                },
+                                TrackMeta::plain(
+                                    &track.title,
+                                    &track.artist,
+                                    track.duration_secs,
+                                    player.quality,
+                                ),
                             );
                             player.state = PlayerState::Playing {
                                 id: TrackId(track.id),
@@ -1498,15 +1546,7 @@ impl Player {
                 isrc: track.isrc.clone(),
                 artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
             });
-            meta.insert(
-                track.id.0,
-                TrackMeta {
-                    title: track.title.clone(),
-                    artist: artist_names(track),
-                    duration_secs: track.duration_secs,
-                    actual_quality: self.quality,
-                },
-            );
+            meta.insert(track.id.0, TrackMeta::catalog(track, self.quality));
         }
         if engine_tracks.is_empty() {
             self.state = PlayerState::Notice("nothing playable on this station".into());
@@ -1549,6 +1589,40 @@ impl Player {
         self.meta
             .get(&id)
             .map(|meta| (meta.title.as_str(), meta.artist.as_str()))
+    }
+
+    /// A faixa corrente (tocando, pausada ou carregando) com o que o MPRIS
+    /// publica; `None` sem faixa.
+    pub(crate) fn mpris_track(&self) -> Option<CurrentTrack> {
+        let id = match &self.state {
+            PlayerState::Playing { id, .. } | PlayerState::Loading { id } => *id,
+            PlayerState::Idle | PlayerState::Notice(_) => return None,
+        };
+        let meta = self.meta.get(&id.0)?;
+        Some(CurrentTrack {
+            id,
+            title: meta.title.clone(),
+            artists: meta.artists.clone(),
+            album: meta.album.clone(),
+            cover: meta.cover.clone(),
+            duration_secs: meta.duration_secs,
+        })
+    }
+
+    /// Põe o player num estado e faixa conhecidos, sem motor nem rede.
+    #[cfg(test)]
+    pub(crate) fn seed_for_test(&mut self, state: PlayerState, track: Option<&model::Track>) {
+        if let Some(track) = track {
+            self.meta
+                .insert(track.id.0, TrackMeta::catalog(track, self.quality));
+        }
+        self.state = state;
+    }
+
+    /// A sequência de seeks e o destino do último (segundos): cada seek
+    /// muda a sequência.
+    pub(crate) fn seek_mark(&self) -> (u64, f64) {
+        (self.report_seek, self.last_seek_secs)
     }
 
     /// O volume de software atual, de 0.0 a 1.0 — o que a barra do player
@@ -1605,6 +1679,7 @@ impl Player {
         self.handle.send(Command::Seek(secs));
         // O seek vira stop+start no play report (a sequência de seeks muda).
         self.report_seek += 1;
+        self.last_seek_secs = secs;
         let playback = match &self.state {
             PlayerState::Playing { paused, .. } => {
                 if *paused {
@@ -1790,6 +1865,10 @@ impl Player {
             allowed,
             cx,
         );
+        // A faixa leve do motor não leva álbum nem capa: o catálogo os dá.
+        if allowed && let Some(meta) = self.meta.get_mut(&track.id.0) {
+            *meta = TrackMeta::catalog(track, meta.actual_quality);
+        }
     }
 
     /// A mesma fila manual, com a faixa leve do motor já pronta (o drop
@@ -1806,16 +1885,16 @@ impl Player {
         if !allowed {
             return;
         }
+        // A qualidade real só é conhecida quando o motor resolve o
+        // manifesto; a pedida é o retrato até lá.
         self.meta.insert(
             track.id,
-            TrackMeta {
-                title: track.title.clone(),
-                artist: track.artist.clone(),
-                duration_secs: track.duration_secs,
-                // A qualidade real só é conhecida quando o motor resolve o
-                // manifesto; a pedida é o retrato até lá.
-                actual_quality: self.quality,
-            },
+            TrackMeta::plain(
+                &track.title,
+                &track.artist,
+                track.duration_secs,
+                self.quality,
+            ),
         );
         self.handle.send(Command::AddToQueue(track));
         cx.notify();
@@ -2076,12 +2155,7 @@ async fn resolve_one(
         isrc: track.isrc.clone(),
         artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
     };
-    let meta = TrackMeta {
-        title: track.title.clone(),
-        artist: artist_names(&track),
-        duration_secs: track.duration_secs,
-        actual_quality,
-    };
+    let meta = TrackMeta::catalog(&track, actual_quality);
     Ok((engine, meta))
 }
 

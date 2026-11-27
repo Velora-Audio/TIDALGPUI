@@ -7484,6 +7484,7 @@ dependencies = [
  "tidalgpui-tidal",
  "tokio",
  "ttf-parser",
+ "zbus 5.19.0",
 ]
 
 [[package]]

@@ -151,6 +151,10 @@ pub struct Shell {
     /// A ponte da instância única: verbos e links de outras execuções chegam
     /// ao player e ao roteador por ela (ligada com [`Shell::attach_handoff`]).
     handoff: Option<Handoff>,
+    /// O MPRIS (media keys, `playerctl`): ligado com
+    /// [`Shell::attach_mpris`] no Linux.
+    #[cfg(target_os = "linux")]
+    mpris: Option<crate::mpris::Handle>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -187,6 +191,16 @@ impl Shell {
             window.window_handle(),
             startup_link,
             cx,
+        ));
+    }
+
+    /// Liga o MPRIS a esta janela (Raise) e ao player.
+    #[cfg(target_os = "linux")]
+    pub fn attach_mpris(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.mpris = Some(crate::mpris::attach(
+            cx,
+            &self.player,
+            window.window_handle(),
         ));
     }
 
@@ -325,6 +339,8 @@ impl Shell {
             scroll_handles: HashMap::new(),
             scroll_order: VecDeque::new(),
             handoff: None,
+            #[cfg(target_os = "linux")]
+            mpris: None,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _queue_panel_subscription: queue_panel_subscription,

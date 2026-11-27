@@ -157,10 +157,7 @@ impl Remote {
     /// Traz a janela para a frente. Num compositor Wayland o pedido de
     /// ativação pode virar só um aviso de atenção: a decisão é dele.
     fn show(&self, cx: &mut App) {
-        cx.activate(true);
-        let _ = self
-            .window
-            .update(cx, |_, window, _| window.activate_window());
+        raise(self.window, cx);
     }
 
     fn toggle_mute(&self, cx: &mut App) {
@@ -234,6 +231,12 @@ impl Remote {
         }
         self.show(cx);
     }
+}
+
+/// Traz a janela para a frente (o `Show` do handoff e o `Raise` do MPRIS).
+pub(crate) fn raise(window: AnyWindowHandle, cx: &mut App) {
+    cx.activate(true);
+    let _ = window.update(cx, |_, window, _| window.activate_window());
 }
 
 /// O pedido que uma segunda execução entrega à primeira, derivado dos

@@ -3,6 +3,8 @@ mod blocks;
 mod handoff;
 mod http;
 mod lyrics;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod pages;
 mod play_report;
 mod player;
@@ -213,6 +215,8 @@ fn main() {
                 }
                 let shell =
                     cx.new(|cx| Shell::new(session, player, settings_entity, dirs, window, cx));
+                #[cfg(target_os = "linux")]
+                shell.update(cx, |shell, cx| shell.attach_mpris(window, cx));
                 if let Some(guard) = guard.take() {
                     shell.update(cx, |shell, cx| {
                         shell.attach_handoff(guard, startup_link, window, cx);
