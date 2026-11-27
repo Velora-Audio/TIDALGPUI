@@ -61,3 +61,4 @@
 | 2026-11-27 | F4/T1 fila: modelo, ordem, avanço | N4 zai-glm-5-3 | 1 | BOM | 24 pinos de regra; Resolver sob demanda; duplicata na ocorrência clicada |
 | 2026-11-27 | F4/T2 shuffle + recentes + autoplay | N4 zai-glm-5-3 | 1 | BOM | uniformidade testada; estação vira contexto; recent_plays.json ids+ISRCs |
 | 2026-11-27 | F4/T4 rádio, letras, créditos, isrc | N2 zai-glm-5-3-flash | 1 | BOM | LRC multi-carimbo; instrumental por ausência; isrc ligado pelo orquestrador |
+| 2026-11-27 | F4/T3 sessão da fila | N4 zai-glm-5-3 | 1 | BOM | restauração exata; rede fora segura posição; Place p/ T9 |
