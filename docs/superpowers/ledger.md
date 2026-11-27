@@ -58,3 +58,4 @@
 | 2026-11-27 | F3/T12 artista, mix, coleção, busca | N4 zai-glm-5-3 | 1 | BOM | dispatch completo com teste; percent-decode; 3 filtros reais |
 | 2026-11-27 | F3/epic revisão final + fixes | mistral-large-4 (revisor) + zai-glm-5-3 (fix) | 1 | BOM | 2 IMPORTANT (vazamento entre contas em memória; rolagem não restaurada) + MINOR 3-9 corrigidos (403 de imagens, query no log, duplicatas, disco na UI, allows); MINOR 10 (avisos PT) → F7 i18n |
 | 2026-11-27 | F3/épico FECHADO | — | — | BOM | 12/12 tarefas; 316 testes; check.sh/build/smoke verdes; fumaça ao vivo do autor pendente (roteiro no plano F3: navegar e tocar de cada página, Home offline, cache entre contas); bug real T1 (merge_into) pego no caminho |
+| 2026-11-27 | F4/T1 fila: modelo, ordem, avanço | N4 zai-glm-5-3 | 1 | BOM | 24 pinos de regra; Resolver sob demanda; duplicata na ocorrência clicada |
