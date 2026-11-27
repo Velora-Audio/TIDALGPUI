@@ -644,11 +644,29 @@ impl Queue {
     /// esse id na ordem em que o painel as lista, de 0; as da volta do
     /// Repeat all contam depois das demais. `false` quando não há.
     pub fn skip_context(&mut self, id: u64, occurrence: usize) -> bool {
+        self.remove_context_row(id, occurrence, None)
+    }
+
+    /// O X de uma linha de *Next up* vindo do painel: igual ao
+    /// [`Queue::skip_context`], mas `occurrence` conta só as linhas
+    /// VISÍVEIS — as bloqueadas já não aparecem no painel (regra 13).
+    pub fn remove_next_up(&mut self, id: u64, occurrence: usize, blocked: &BlockedSet) -> bool {
+        self.remove_context_row(id, occurrence, Some(blocked))
+    }
+
+    fn remove_context_row(
+        &mut self,
+        id: u64,
+        occurrence: usize,
+        blocked: Option<&BlockedSet>,
+    ) -> bool {
         let after = self.pos.map_or(0, |pos| pos + 1);
+        let visible = |track: &Track| blocked.is_none_or(|blocked| !is_blocked(track, blocked));
         let mut seen = 0;
         let mut found = None;
         for at in after..self.order.len() {
-            if self.context[self.order[at]].id == id {
+            let track = &self.context[self.order[at]];
+            if visible(track) && track.id == id {
                 if seen == occurrence {
                     found = Some(at);
                     break;
@@ -664,7 +682,8 @@ impl Queue {
             && !(self.shuffle && self.next_round.is_some())
         {
             for at in 0..after.min(self.order.len()) {
-                if self.context[self.order[at]].id == id {
+                let track = &self.context[self.order[at]];
+                if visible(track) && track.id == id {
                     if seen == occurrence {
                         found = Some(at);
                         break;
@@ -700,6 +719,183 @@ impl Queue {
         while self.cleared.len() > CLEARED_KEPT {
             self.cleared.pop_front();
         }
+    }
+
+    /// Tira da fila manual UMA ocorrência visível (regra 11: o X de uma
+    /// linha de *Playing next*). `occurrence` conta só as linhas que o
+    /// painel mostra — as bloqueadas não aparecem (regra 13). As outras
+    /// cópias ficam.
+    pub fn remove_queued(&mut self, id: u64, occurrence: usize, blocked: &BlockedSet) -> bool {
+        let mut seen = 0;
+        let mut found = None;
+        for (at, track) in self.queued.iter().enumerate() {
+            if is_blocked(track, blocked) {
+                continue;
+            }
+            if track.id == id {
+                if seen == occurrence {
+                    found = Some(at);
+                    break;
+                }
+                seen += 1;
+            }
+        }
+        let Some(at) = found else {
+            return false;
+        };
+        self.queued.remove(at);
+        true
+    }
+
+    /// Move uma linha de *Playing next* (regra 10: só a fila manual se
+    /// reordena; *Next up* nunca é alvo). `from` e `to` contam só as
+    /// linhas visíveis (as bloqueadas ficam de fora, regra 13), na
+    /// semântica do painel: `to` é o espaço ANTES da linha `to` depois
+    /// de a arrastada sair; `to == from` e `to == from + 1` são o
+    /// próprio lugar (não move). `false` fora desses limites.
+    pub fn reorder_queued(&mut self, from: usize, to: usize, blocked: &BlockedSet) -> bool {
+        let visible: Vec<usize> = self
+            .queued
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| !is_blocked(track, blocked))
+            .map(|(at, _)| at)
+            .collect();
+        if from >= visible.len() || to > visible.len() || to == from || to == from + 1 {
+            return false;
+        }
+        let Some(track) = self.queued.remove(visible[from]) else {
+            return false;
+        };
+        let remaining: Vec<usize> = self
+            .queued
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| !is_blocked(track, blocked))
+            .map(|(at, _)| at)
+            .collect();
+        let insert_at = if to >= remaining.len() {
+            remaining.last().map_or(0, |at| at + 1)
+        } else {
+            remaining[to]
+        };
+        self.queued.insert(insert_at, track);
+        true
+    }
+
+    /// (regra 5) Pula PARA uma linha de *Next up*: as linhas acima dela
+    /// são puladas e saem (como se o Next tivesse sido apertado até
+    /// ela), a linha clicada toca agora e as de baixo ficam. A
+    /// ocorrência conta só as linhas visíveis (regra 13). Uma linha da
+    /// volta do Repeat all também vale: a rodada preparada passa a ser
+    /// a que começa nela. `None` quando não há essa linha.
+    pub fn skip_to_next_up(
+        &mut self,
+        id: u64,
+        occurrence: usize,
+        blocked: &BlockedSet,
+    ) -> Option<Track> {
+        let after = self.pos.map_or(0, |pos| pos + 1);
+        let mut seen = 0;
+        let mut found = None;
+        for at in after..self.order.len() {
+            let track = &self.context[self.order[at]];
+            if is_blocked(track, blocked) {
+                continue;
+            }
+            if track.id == id {
+                if seen == occurrence {
+                    found = Some(at);
+                    break;
+                }
+                seen += 1;
+            }
+        }
+        let (at, wrapped) = match found {
+            Some(at) => (at, false),
+            None if self.repeat == RepeatMode::Context => {
+                // a volta que o painel lista: a rodada preparada quando o
+                // shuffle já a fez, senão o próprio `order`
+                let wrap = match &self.next_round {
+                    Some(round) if self.shuffle => round.clone(),
+                    _ => self.order.clone(),
+                };
+                let mut seen = 0;
+                let mut found = None;
+                for (at, index) in wrap.iter().enumerate().take(after.min(wrap.len())) {
+                    let track = &self.context[*index];
+                    if is_blocked(track, blocked) {
+                        continue;
+                    }
+                    if track.id == id {
+                        if seen == occurrence {
+                            found = Some(at);
+                            break;
+                        }
+                        seen += 1;
+                    }
+                }
+                (found?, true)
+            }
+            None => return None,
+        };
+        if wrapped {
+            let wrap = match self.next_round.take() {
+                Some(round) if self.shuffle => round,
+                _ => self.order.clone(),
+            };
+            // a rodada nova começa na linha clicada; as de cima (desta e
+            // da volta) foram puladas, e a volta continua inteira
+            self.order = wrap[at..]
+                .iter()
+                .chain(wrap[..at].iter())
+                .copied()
+                .collect();
+            self.pos = Some(0);
+            self.recent_from = self.order.len();
+        } else {
+            // as linhas entre a tocando e a clicada saem (regra 5)
+            self.order.drain(after..at);
+            let removed = at - after;
+            if self.recent_from > at {
+                self.recent_from -= removed;
+            } else if self.recent_from > after {
+                self.recent_from = after;
+            }
+            self.pos = Some(after);
+        }
+        let index = *self.order.get(self.pos?)?;
+        let track = self.context.get(index)?.clone();
+        self.begin(track.clone(), Origin::Context);
+        self.prepare_round();
+        Some(track)
+    }
+
+    /// (regra 5 + History) Volta a uma faixa que já tocou NESTE
+    /// contexto: a posição recua até ela e o que vem depois segue como
+    /// Next up. `back` conta as ocorrências da mesma faixa mais novas
+    /// que a clicada (0 = a mais recente antes da atual) — uma
+    /// duplicata no contexto volta à linha certa. `None` quando a faixa
+    /// não está no que já tocou.
+    pub fn replay_history(&mut self, id: u64, back: usize) -> Option<Track> {
+        let pos = self.pos?;
+        let mut seen = 0;
+        let mut found = None;
+        for at in (0..pos).rev() {
+            if self.context[self.order[at]].id == id {
+                if seen == back {
+                    found = Some(at);
+                    break;
+                }
+                seen += 1;
+            }
+        }
+        let at = found?;
+        self.pos = Some(at);
+        let track = self.context[self.order[at]].clone();
+        self.begin(track.clone(), Origin::Context);
+        self.prepare_round();
+        Some(track)
     }
 
     /// Liga o shuffle com uma ordem nova — a tocando fica e LIDERA a
@@ -2037,5 +2233,165 @@ mod tests {
             Some(hint.len()),
             "a que tocava fica atrás, alcançável por Previous"
         );
+    }
+
+    /// (regra 5) Clicar uma linha de *Next up* pula PARA ela: as de cima
+    /// saem, as de baixo ficam, e a faixa tocando passa a ser a clicada.
+    #[test]
+    fn skip_to_next_up_drains_above_and_keeps_below() {
+        let mut queue = Queue::seeded(21);
+        queue.load(
+            "tidal:album:1".into(),
+            album(5),
+            Start::Beginning,
+            &unblocked(),
+        );
+        let jumped = queue
+            .skip_to_next_up(4, 0, &unblocked())
+            .expect("a linha existe");
+        assert_eq!(jumped.id, 4);
+        let view = queue.view(100, &unblocked());
+        assert_eq!(view.current.expect("tocando").id, 4);
+        assert_eq!(ids(&view.next_up), [5], "só as de baixo ficam");
+        assert_eq!(
+            queue.previous().expect("volta").0.id,
+            1,
+            "as puladas antes da clicada saem do caminho"
+        );
+    }
+
+    /// (regra 5) Depois de pular, o contexto continua logo após a linha
+    /// clicada (não depois de onde estava).
+    #[test]
+    fn skip_to_next_up_continues_after_the_clicked_row() {
+        let mut queue = Queue::seeded(22);
+        queue.load(
+            "tidal:album:2".into(),
+            album(5),
+            Start::Beginning,
+            &unblocked(),
+        );
+        queue.skip_to_next_up(3, 0, &unblocked()).expect("a linha");
+        let Advance::Track(next, _) = queue.advance(false, &unblocked()) else {
+            panic!("o contexto continua");
+        };
+        assert_eq!(next.id, 4);
+    }
+
+    /// (regra 5) A linha da volta do Repeat all também é clicável: a
+    /// rodada nova começa nela e o resto da volta segue.
+    #[test]
+    fn skip_to_a_repeat_all_wrap_row_starts_the_next_round_there() {
+        let mut queue = Queue::seeded(23);
+        queue.set_repeat(RepeatMode::Context);
+        queue.load(
+            "tidal:album:3".into(),
+            album(3),
+            Start::Beginning,
+            &unblocked(),
+        );
+        // chega na última: a volta é a ordem inteira
+        for expected in [2, 3] {
+            let Advance::Track(next, _) = queue.advance(false, &unblocked()) else {
+                panic!("o contexto continua");
+            };
+            assert_eq!(next.id, expected);
+        }
+        let view = queue.view(100, &unblocked());
+        assert_eq!(ids(&view.next_up), [1, 2, 3]);
+        let jumped = queue
+            .skip_to_next_up(2, 0, &unblocked())
+            .expect("a linha da volta");
+        assert_eq!(jumped.id, 2);
+        let view = queue.view(100, &unblocked());
+        assert_eq!(view.current.expect("tocando").id, 2);
+        assert_eq!(
+            ids(&view.next_up),
+            [3, 1, 2],
+            "a volta continua de onde foi clicada e dá a volta inteira"
+        );
+    }
+
+    /// (regra 11) O X de *Playing next* tira UMA cópia: as outras ficam.
+    #[test]
+    fn remove_queued_leaves_one_occurrence() {
+        let mut queue = Queue::seeded(24);
+        queue.load(
+            "tidal:album:3".into(),
+            album(2),
+            Start::Beginning,
+            &unblocked(),
+        );
+        queue.add(track(9));
+        queue.add(track(9));
+        assert!(queue.remove_queued(9, 0, &unblocked()));
+        let view = queue.view(100, &unblocked());
+        assert_eq!(ids(&view.queued), [9], "a outra cópia fica");
+        assert!(!queue.remove_queued(9, 1, &unblocked()));
+        assert!(queue.remove_queued(9, 0, &unblocked()));
+        assert!(queue.view(100, &unblocked()).queued.is_empty());
+    }
+
+    /// (regra 11) O X de *Next up* tira uma ocorrência do contexto e a
+    /// outra cópia da mesma faixa fica.
+    #[test]
+    fn remove_next_up_leaves_one_occurrence() {
+        let mut queue = Queue::seeded(25);
+        queue.load(
+            "tidal:album:dup".into(),
+            vec![track(1), track(2), track(1), track(3)],
+            Start::Beginning,
+            &unblocked(),
+        );
+        assert!(queue.remove_next_up(1, 0, &unblocked()));
+        let view = queue.view(100, &unblocked());
+        assert_eq!(ids(&view.next_up), [2, 3]);
+        assert_eq!(view.current.expect("tocando").id, 1);
+    }
+
+    /// (regra 10) A fila manual se reordena; *Next up* não entra na
+    /// conta. `to` é o espaço antes da linha `to` depois da saída.
+    #[test]
+    fn reorder_queued_moves_only_manual_rows() {
+        let mut queue = Queue::seeded(26);
+        queue.load(
+            "tidal:album:4".into(),
+            album(2),
+            Start::Beginning,
+            &unblocked(),
+        );
+        for id in [7, 8, 9] {
+            queue.add(track(id));
+        }
+        assert!(queue.reorder_queued(0, 2, &unblocked()));
+        assert_eq!(ids(&queue.view(100, &unblocked()).queued), [8, 9, 7]);
+        assert_eq!(
+            ids(&queue.view(100, &unblocked()).next_up),
+            [2],
+            "a continuação do contexto não se mexe"
+        );
+        assert!(!queue.reorder_queued(0, 1, &unblocked()), "o próprio lugar");
+        assert!(!queue.reorder_queued(0, 4, &unblocked()), "fora da seção");
+    }
+
+    /// (regra 5 + History) Voltar a uma faixa que já tocou recua a
+    /// posição; o Next up volta a ser o que vem depois dela.
+    #[test]
+    fn replay_history_returns_to_the_context_position() {
+        let mut queue = Queue::seeded(27);
+        queue.load(
+            "tidal:album:5".into(),
+            album(5),
+            Start::Beginning,
+            &unblocked(),
+        );
+        queue.advance(false, &unblocked());
+        queue.advance(false, &unblocked());
+        assert_eq!(queue.view(100, &unblocked()).current.expect("3").id, 3);
+        let track = queue.replay_history(1, 0).expect("a faixa já tocou");
+        assert_eq!(track.id, 1);
+        let view = queue.view(100, &unblocked());
+        assert_eq!(view.current.expect("tocando").id, 1);
+        assert_eq!(ids(&view.next_up), [2, 3, 4, 5]);
     }
 }

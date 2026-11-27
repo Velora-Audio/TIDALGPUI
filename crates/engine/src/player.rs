@@ -89,6 +89,38 @@ pub enum Command {
         /// Qual ocorrência, na ordem do painel (de 0).
         occurrence: usize,
     },
+    /// (regra 11) Remove uma ocorrência da fila manual (`Playing next`).
+    RemoveQueued {
+        /// A faixa a tirar.
+        id: u64,
+        /// Qual ocorrência, na ordem do painel (de 0).
+        occurrence: usize,
+    },
+    /// (regra 10) Move uma linha de *Playing next*: `from`/`to` são os
+    /// espaços do painel (só a fila manual; *Next up* nunca é alvo).
+    ReorderQueued {
+        /// A linha que sai.
+        from: usize,
+        /// O espaço de entrada, antes da linha `to` depois da saída.
+        to: usize,
+    },
+    /// (regra 5) Pula PARA uma linha de *Next up*: as de cima saem, a
+    /// clicada toca agora e as de baixo ficam.
+    SkipToNextUp {
+        /// A faixa clicada.
+        id: u64,
+        /// Qual ocorrência visível no painel (de 0).
+        occurrence: usize,
+    },
+    /// (regra 5 + History) Volta a uma faixa que já tocou neste
+    /// contexto; `back` conta as cópias mais novas que a clicada.
+    ReplayHistory {
+        /// A faixa clicada no History.
+        id: u64,
+        /// Quantas ocorrências dela vieram depois da clicada (0 = a mais
+        /// recente antes da atual).
+        back: usize,
+    },
     /// (regra 8) Shuffle on/off: a tocando lidera a ordem nova, na hora.
     Shuffle(bool),
     /// Modo de repetição.
@@ -818,10 +850,28 @@ impl Engine {
                 self.queue_changed();
             }
             Command::RemoveFromQueue { id, occurrence } => {
-                // (regra 11 — a linha de Next up; o X da fila manual
-                // vem com o painel, Task 10)
-                self.queue.skip_context(id, occurrence);
+                // (regra 11 — a linha de Next up; a ocorrência conta só o
+                // que o painel mostra, sem as bloqueadas)
+                self.queue.remove_next_up(id, occurrence, &self.blocked);
                 self.queue_changed();
+            }
+            Command::RemoveQueued { id, occurrence } => {
+                // (regra 11 — a linha de Playing next)
+                self.queue.remove_queued(id, occurrence, &self.blocked);
+                self.queue_changed();
+            }
+            Command::ReorderQueued { from, to } => {
+                // (regra 10 — só a fila manual)
+                self.queue.reorder_queued(from, to, &self.blocked);
+                self.queue_changed();
+            }
+            Command::SkipToNextUp { id, occurrence } => {
+                // (regra 5 — tocar a linha do painel pula até ela)
+                self.skip_to_next_up(id, occurrence);
+            }
+            Command::ReplayHistory { id, back } => {
+                // (regra 5 + History — voltar a uma faixa já tocada)
+                self.replay_history(id, back);
             }
             Command::Shuffle(on) => {
                 // (regra 8)
@@ -1170,6 +1220,47 @@ impl Engine {
         }
         self.abandon_current();
         self.advance_play(false);
+    }
+
+    /// (regra 5) O clique numa linha de *Next up*: a fila recua as linhas
+    /// acima e a clicada começa AGORA (a intenção de tocar viaja, como
+    /// no Next). Pausado, a linha nova nasce pausada — o TIDAL pula em
+    /// silêncio. Com o contexto de um load cedo ainda vindo, o clique
+    /// espera como um Next (§21-44): o alvo só existe quando o contexto
+    /// chega.
+    fn skip_to_next_up(&mut self, id: u64, occurrence: usize) {
+        if self.status == Status::Idle {
+            return;
+        }
+        // o alvo de uma linha do painel só existe com o contexto já
+        // cheio: durante o load cedo (§21-44) o clique espera
+        if self.loading.is_some() {
+            return;
+        }
+        let play = self.status != Status::Paused;
+        let Some(track) = self.queue.skip_to_next_up(id, occurrence, &self.blocked) else {
+            return;
+        };
+        self.begin_track_at(&track, 0.0, play);
+        self.queue_changed();
+    }
+
+    /// (regra 5 + History) O clique numa linha do History: a posição do
+    /// contexto recua até a faixa e o que vem depois segue no *Next up*.
+    /// Como um Prev, de um motor pausado o alvo nasce pausado.
+    fn replay_history(&mut self, id: u64, back: usize) {
+        if self.status == Status::Idle {
+            return;
+        }
+        if self.loading.is_some() {
+            return; // o contexto ainda está vindo (§21-44)
+        }
+        let play = self.status != Status::Paused;
+        let Some(track) = self.queue.replay_history(id, back) else {
+            return;
+        };
+        self.begin_track_at(&track, 0.0, play);
+        self.queue_changed();
     }
 
     /// (§21-44) Next/Previous com o passo JÁ pendente (a faixa carregando
