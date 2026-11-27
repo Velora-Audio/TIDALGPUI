@@ -62,3 +62,4 @@
 | 2026-11-27 | F4/T2 shuffle + recentes + autoplay | N4 zai-glm-5-3 | 1 | BOM | uniformidade testada; estação vira contexto; recent_plays.json ids+ISRCs |
 | 2026-11-27 | F4/T4 rádio, letras, créditos, isrc | N2 zai-glm-5-3-flash | 1 | BOM | LRC multi-carimbo; instrumental por ausência; isrc ligado pelo orquestrador |
 | 2026-11-27 | F4/T3 sessão da fila | N4 zai-glm-5-3 | 1 | BOM | restauração exata; rede fora segura posição; Place p/ T9 |
+| 2026-11-27 | F4/T8 edição de playlist com etag | N3 mistral-large-4 | 1 | BOM | 412 retry 1x; remoção posicional em chunks; capa 256 KB base64; staging seletivo |
