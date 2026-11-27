@@ -51,3 +51,4 @@
 | 2026-11-27 | F3/T4 extras de álbum, mix, recomendações | N2 zai-glm-5-3-flash | 1 | BOM | review/créditos/shelves/mix header/recomendações; per-track credits adiado |
 | 2026-11-27 | F3/T5 busca v2 + sugestões | N2 zai-glm-5-3-flash | 1 | BOM | top hit + did-you-mean + vídeos; blank sem requisição |
 | 2026-11-27 | F3/T6 coleção e listas do usuário | N3 mistral-large-4 | 1 | BOM | favoritos/ids/playlists/folders/recentes/top; sinônimos tolerantes documentados |
+| 2026-11-27 | F3/T8 store de páginas + cache de conta | N4 zai-glm-5-3 | 1 (+1 fix) | BOM | geração/janelas/cache por conta/purge; Failed com retry |
