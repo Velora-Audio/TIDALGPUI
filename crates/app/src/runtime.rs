@@ -20,8 +20,8 @@ static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
 });
 
 /// O runtime compartilhado do app. A UI fala com ele pelo [`spawn`]; o
-/// acesso direto é dos testes (o servidor HTTP local roda nele).
-#[allow(dead_code)]
+/// acesso direto (`block_on`) é do fetch do player e dos testes (o
+/// servidor HTTP local roda nele).
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     &RUNTIME
 }

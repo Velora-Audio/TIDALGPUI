@@ -279,6 +279,12 @@ impl Player {
                 skipped,
             }) => {
                 if queue.is_empty() {
+                    // Tudo falhou: nada entra no motor — e, se a fila
+                    // velha ainda toca, o play novo a manda parar: o
+                    // pedido do usuário vence o que estava em curso.
+                    if matches!(self.state, PlayerState::Playing { .. }) {
+                        self.handle.send(Command::Stop);
+                    }
                     self.state = PlayerState::Notice(skip_notice(&skipped));
                 } else {
                     self.meta = meta;
@@ -340,7 +346,13 @@ impl Player {
             // O natural de cada faixa o motor resolve sozinho (o próximo
             // `Started` já atualiza o estado) e o hold é dele também.
             Event::Finished { .. } | Event::Held { .. } => {}
-            Event::Stopped => self.state = PlayerState::Idle,
+            // Parou (comando ou motor): nada tocando — e o aviso
+            // pendente, que explica a parada, permanece visível.
+            Event::Stopped => {
+                if !matches!(self.state, PlayerState::Notice(_)) {
+                    self.state = PlayerState::Idle;
+                }
+            }
         }
         cx.notify();
     }
@@ -567,12 +579,15 @@ impl Fetch for TidalFetcher {
         };
         match crate::runtime::runtime().block_on(api.get_bytes(url)) {
             Ok(bytes) => Ok(bytes),
-            // 5xx e rede caída são transitórios: o motor segura a faixa
-            // e retenta com backoff.
-            Err(ApiError::Status { status, .. }) if (500..600).contains(&status) => {
+            // 5xx e 429 são transitórios: o motor segura a faixa e retenta
+            // com backoff. O 429 do stream chega como `Status` (a busca é
+            // crua) e como `RateLimited` pelo pipeline — os dois seguram.
+            Err(ApiError::Status { status, .. })
+                if status == 429 || (500..600).contains(&status) =>
+            {
                 Err(FetchError::Transient)
             }
-            Err(ApiError::Network(_)) => Err(FetchError::Transient),
+            Err(ApiError::RateLimited | ApiError::Network(_)) => Err(FetchError::Transient),
             // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
             Err(error) => Err(FetchError::Permanent(error.to_string())),
         }

@@ -13,7 +13,12 @@ use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{AppContext, Entity, TestAppContext};
 use tidalgpui_engine::{Fetch, FetchError};
 use tidalgpui_model::{AudioQuality, TrackId};
+use tidalgpui_tidal::api::TidalApi;
+use tidalgpui_tidal::auth::TidalGrant;
+use tidalgpui_tidal::config::{Endpoints, Flow};
+use tidalgpui_tidal::http::{HttpConfig, ProxyConfig, build_client};
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
 
 use audio_out::fake::FakeStats;
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
@@ -66,6 +71,38 @@ fn now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("relógio do sistema")
         .as_secs()
+}
+
+/// A API de teste apontada ao servidor local, para os testes unitários do
+/// fetch: grant válido por uma hora (sem refresh) e persistência nula —
+/// o mesmo desenho dos testes do crate `tidal`.
+fn test_api(server: &TestServer) -> Arc<TidalApi> {
+    let http = build_client(&HttpConfig {
+        proxy: ProxyConfig::Off,
+        user_agent: "TidalGPUI-teste/0.1".into(),
+    })
+    .expect("cliente http");
+    let base = server.base_url();
+    let ep = Endpoints {
+        auth: format!("{base}/oauth2"),
+        v1: format!("{base}/v1"),
+        ..Endpoints::default()
+    };
+    let grant = TidalGrant {
+        flow: Flow::Device,
+        client_id: "dev-client".into(),
+        client_secret: "dev-secret".into(),
+        access_token: "at-teste".into(),
+        refresh_token: "rt-teste".into(),
+        expires_at: now_secs() + 3600,
+        user_id: 12_345_678,
+        country_code: "BR".into(),
+        client_unique_key: String::new(),
+        scope: "r_usr".into(),
+    };
+    let persist: PersistGrant = Arc::new(|_: &TidalGrant| {});
+    let tokens = Tokens::new(grant, http.clone(), ep.clone(), persist);
+    Arc::new(TidalApi::new(http, ep, tokens))
 }
 
 /// O fake de `audio-out` com passinho: cada write custa `pace`,
@@ -608,4 +645,104 @@ async fn all_failed_shows_notice(cx: &mut TestAppContext) {
             player.state()
         );
     });
+}
+
+/// O 429 do stream é TRANSITÓRIO (o motor segura a faixa e retenta com
+/// backoff), nunca definitivo; o 4xx segue definitivo. Unitário sobre o
+/// mapeamento do fetcher, com servidor local como nos testes do `tidal`.
+#[test]
+fn stream_429_is_transient_not_permanent() {
+    let server = crate::runtime::runtime().block_on(TestServer::start());
+    server.on("GET", "/stream/a.mp4", ScriptedResponse::json(429, "{}"));
+    server.on(
+        "GET",
+        "/stream/a.mp4",
+        ScriptedResponse::json(403, r#"{"status":403}"#),
+    );
+    let slot = Arc::new(Mutex::new(None));
+    let fetcher = super::TidalFetcher {
+        slot: Arc::clone(&slot),
+    };
+    *slot.lock().expect("slot da api") = Some(test_api(&server));
+    let url = format!("{}/stream/a.mp4?token=t1~x", server.base_url());
+
+    // O 429 segura a faixa…
+    assert_eq!(
+        fetcher.get_bytes(&url),
+        Err(FetchError::Transient),
+        "429 do stream é transitório"
+    );
+    // …e o 4xx pula.
+    assert_eq!(
+        fetcher.get_bytes(&url),
+        Err(FetchError::Permanent("o stream respondeu HTTP 403".into()))
+    );
+}
+
+/// O play novo que falha inteiro PÁRA a fila velha que tocava: o motor
+/// recebe `Stop` (a saída registra a parada) e o estado fica no aviso do
+/// novo pedido, nada em curso.
+#[gpui_kit::test]
+async fn all_failed_play_stops_the_old_queue(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A faixa 2 toca (catálogo + BTS + fixture)…
+    server.on(
+        "GET",
+        "/v1/tracks/2",
+        ScriptedResponse::json(200, &track_json(2)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/2/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(2, "https://cdn-teste/b.mp4?token=t1~b"),
+        ),
+    );
+    // …e a faixa 1, do play seguinte, não existe no catálogo.
+    server.on(
+        "GET",
+        "/v1/tracks/1",
+        ScriptedResponse::json(404, r#"{"status":404,"subStatus":404}"#),
+    );
+    let (factory, stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(2)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+
+    // O play seguinte pede só a faixa que falha: a fila velha PARA…
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(1)], cx));
+    until(cx, Duration::from_secs(3), || stats.stops() >= 1).await;
+    // …e o estado fica no aviso do novo pedido — nada em curso, e o
+    // `Stopped` do motor não apaga o aviso que explica a parada.
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Notice(notice) => {
+            assert_eq!(
+                notice, "1 track couldn't be played: o TIDAL não encontrou isso",
+                "{notice}"
+            );
+        }
+        other => panic!("estado: {other:?}"),
+    });
+    assert!(stats.stops() >= 1, "o motor recebeu o Stop do play novo");
 }
