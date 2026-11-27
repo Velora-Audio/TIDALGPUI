@@ -117,6 +117,8 @@ pub(crate) struct TrackDto {
     pub audio_quality: Option<String>,
     pub allow_streaming: Option<bool>,
     pub stream_ready: Option<bool>,
+    /// O ISRC da gravação (`tracks/{id}` e os itens das listas o trazem).
+    pub isrc: Option<String>,
     pub artist: Option<ArtistDto>,
     #[serde(deserialize_with = "null_default")]
     pub artists: Vec<ArtistDto>,
@@ -137,6 +139,7 @@ impl TrackDto {
             streamable: self.stream_ready.unwrap_or(false) || self.allow_streaming.unwrap_or(false),
             artists: artist_refs(self.artist, self.artists),
             album: self.album.map(AlbumRefDto::into_album_ref),
+            isrc: text(&self.isrc).map(str::to_string),
         }
     }
 }
@@ -474,6 +477,59 @@ pub(crate) fn into_credits(entries: Vec<CreditsEntryDto>) -> Vec<model::Credit> 
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// Uma entrada de `albums/{id}/items/credits`: os créditos de uma faixa
+/// do álbum e a própria faixa (vídeo entra como `type: "video"` e sai).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct CreditsItemDto {
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub credits: Vec<CreditsEntryDto>,
+    pub item: Option<TrackDto>,
+}
+
+impl CreditsItemDto {
+    /// Vídeos andam junto nas listas; os créditos por faixa são de faixa.
+    fn is_track(&self) -> bool {
+        self.kind
+            .as_deref()
+            .is_none_or(|kind| kind.eq_ignore_ascii_case("track"))
+    }
+
+    /// O id vem da faixa; entrada sem faixa (o TIDAL não manda, mas o id
+    /// 0 não pode vazar) é pulada.
+    fn into_track_credits(self) -> Option<model::TrackCredits> {
+        Some(model::TrackCredits {
+            track_id: model::TrackId(self.item?.id),
+            credits: into_credits(self.credits),
+        })
+    }
+}
+
+/// A página de créditos por faixa: cada entrada vira `TrackCredits`, o
+/// vídeo sai e o `total`/`limit` seguem o envelope (como em
+/// `into_track_page`, a paginação fica certa com o vídeo pulado).
+pub(crate) fn into_track_credits_page(
+    page: PageDto<CreditsItemDto>,
+    asked_limit: u32,
+) -> model::Page<model::TrackCredits> {
+    let offset = page.offset.unwrap_or(0);
+    let limit = page.limit.unwrap_or(asked_limit);
+    let total = page.total_number_of_items.unwrap_or(0);
+    model::Page {
+        items: page
+            .items
+            .into_iter()
+            .filter(CreditsItemDto::is_track)
+            .filter_map(CreditsItemDto::into_track_credits)
+            .collect(),
+        offset,
+        limit,
+        total,
+    }
 }
 
 // ---- openapi (JSON:API) ---------------------------------------------------------------

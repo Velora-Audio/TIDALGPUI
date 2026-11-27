@@ -30,6 +30,11 @@ pub struct Track {
     pub album: Option<AlbumRef>,
     pub quality: Option<AudioQuality>,
     pub streamable: bool,
+    /// O ISRC da gravação (o dedupe por gravação da fila usa — mesma
+    /// gravação sob outro id/álbum não volta a tocar). `#[serde(default)]`:
+    /// JSON guardado sem o campo (e fixture da F1) continua decodificando.
+    #[serde(default)]
+    pub isrc: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,6 +83,14 @@ pub struct Mix {
 pub struct Credit {
     pub name: String,
     pub role: Option<String>,
+}
+
+/// Os créditos de UMA faixa de um álbum (`albums/{id}/items/credits`):
+/// quem fez o quê naquela gravação.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackCredits {
+    pub track_id: TrackId,
+    pub credits: Vec<Credit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

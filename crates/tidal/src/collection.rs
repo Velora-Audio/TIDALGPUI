@@ -304,6 +304,7 @@ mod tests {
                 }),
                 quality: Some(model::AudioQuality::Lossless),
                 streamable: true,
+                isrc: Some("USQX91300108".into()),
             }
         );
         assert_eq!(page.items[1].id, model::TrackId(77_646_169));

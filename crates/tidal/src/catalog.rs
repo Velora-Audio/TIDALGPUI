@@ -78,6 +78,39 @@ impl TidalApi {
         Ok(dto::catalog::into_credits(entries))
     }
 
+    /// Os créditos da faixa (`tracks/{id}/credits`): uma linha por
+    /// pessoa, com o papel que a entrada nomeia — o que a aba de créditos
+    /// do agora tocando lista.
+    pub async fn track_credits(&self, id: model::TrackId) -> Result<Vec<model::Credit>, ApiError> {
+        let entries: Vec<dto::catalog::CreditsEntryDto> = self
+            .get_json(
+                Base::V1,
+                &format!("tracks/{}/credits", id.0),
+                &[("includeContributors", "true".to_string())],
+            )
+            .await?;
+        Ok(dto::catalog::into_credits(entries))
+    }
+
+    /// Uma página dos créditos POR FAIXA do álbum (`albums/{id}/items/credits`,
+    /// o que a página de créditos do álbum lista por música); vídeo sai e
+    /// o `total` é o do envelope.
+    pub async fn album_track_credits(
+        &self,
+        id: model::AlbumId,
+        offset: u32,
+        limit: u32,
+    ) -> Result<model::Page<model::TrackCredits>, ApiError> {
+        let dto: dto::catalog::PageDto<dto::catalog::CreditsItemDto> = self
+            .get_json(
+                Base::V1,
+                &format!("albums/{}/items/credits", id.0),
+                &[("offset", offset.to_string()), ("limit", limit.to_string())],
+            )
+            .await?;
+        Ok(dto::catalog::into_track_credits_page(dto, limit))
+    }
+
     /// As shelves do rodapé da página do álbum (`pages/album?albumId=` —
     /// outras versões, mais álbuns do artista, relacionados); o "view all"
     /// de cada módulo o app busca com `page_shelves` (o caminho vem no
@@ -483,6 +516,15 @@ mod tests {
     /// Sintética: a resposta de `artists/{id}/mix`, o id do ARTIST_MIX do
     /// artista das fixtures.
     const ARTIST_MIX: &str = include_str!("../tests/fixtures/artist_mix.json");
+    /// Sintética (o TidalFast não tem fixture de créditos de faixa): a
+    /// resposta de `tracks/{id}/credits`, `[{type, contributors}]` com
+    /// papel sem gente e gente sem nome.
+    const TRACK_CREDITS: &str = include_str!("../tests/fixtures/track_credits.json");
+    /// Copiada de
+    /// `labs/TidalFast/src/api/tidal/fixtures/album_items_credits.json`
+    /// (dados): a página de `albums/{id}/items/credits`, com faixa sem
+    /// créditos e um vídeo no meio.
+    const ALBUM_ITEMS_CREDITS: &str = include_str!("../tests/fixtures/album_items_credits.json");
 
     /// O artista, com os mesmos campos dos objetos de artista que vêm
     /// dentro das fixtures de faixa e álbum (não há fixture de artista).
@@ -525,6 +567,7 @@ mod tests {
                 }),
                 quality: Some(model::AudioQuality::Lossless),
                 streamable: true,
+                isrc: Some("USQX91300108".into()),
             }
         );
         assert_eq!(testing::gets_to(&server, "/v1/tracks/77646168").len(), 1);
@@ -1598,6 +1641,11 @@ mod tests {
             "/v1/artists/8847/mix",
             ScriptedResponse::json(200, ARTIST_MIX),
         );
+        server.on(
+            "GET",
+            "/v1/artists/1/mix",
+            ScriptedResponse::json(404, r#"{"status":404,"subStatus":null}"#),
+        );
         let (_tokens, api) = testing::api(&server);
 
         let mix = api
@@ -1625,10 +1673,126 @@ mod tests {
             model::MixId("000ec0b01da1ddd752ec5dee553d48".into())
         );
 
+        // Artista sem mix (404): `None`, não erro.
+        assert_eq!(
+            api.artist_mix_id(model::ArtistId(1))
+                .await
+                .expect("sem mix"),
+            None
+        );
+
         assert_eq!(
             testing::gets_to(&server, "/v1/tracks/77646168/mix").len(),
             1
         );
         assert_eq!(testing::gets_to(&server, "/v1/artists/8847/mix").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn isrc_parses_to_track() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/tracks/77646168",
+            ScriptedResponse::json(200, TRACK),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let track = api.track(model::TrackId(77_646_168)).await.expect("faixa");
+        // O ISRC é o que a dedupe por gravação da fila (Task 2) casa.
+        assert_eq!(track.isrc.as_deref(), Some("USQX91300108"));
+        assert_eq!(testing::gets_to(&server, "/v1/tracks/77646168").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn track_credits_map() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/tracks/77646168/credits",
+            ScriptedResponse::json(200, TRACK_CREDITS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let credits = api
+            .track_credits(model::TrackId(77_646_168))
+            .await
+            .expect("créditos");
+
+        // Uma linha por pessoa, na ordem do TIDAL, com o papel da entrada;
+        // papel sem gente (Mixing Engineer) e gente sem nome ("  ") somem.
+        assert_eq!(
+            credits,
+            vec![
+                model::Credit {
+                    name: "Daft Punk".into(),
+                    role: Some("Main Artist".into()),
+                },
+                model::Credit {
+                    name: "Thomas Bangalter".into(),
+                    role: Some("Producer".into()),
+                },
+                model::Credit {
+                    name: "Guy-Manuel de Homem-Christo".into(),
+                    role: Some("Producer".into()),
+                },
+            ]
+        );
+        let gets = testing::gets_to(&server, "/v1/tracks/77646168/credits");
+        assert_eq!(gets.len(), 1);
+        assert!(
+            gets[0].path.contains("includeContributors=true"),
+            "{}",
+            gets[0].path
+        );
+    }
+
+    #[tokio::test]
+    async fn album_track_credits_paged() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/albums/209237067/items/credits",
+            ScriptedResponse::json(200, ALBUM_ITEMS_CREDITS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let page = api
+            .album_track_credits(model::AlbumId(209_237_067), 0, 100)
+            .await
+            .expect("créditos por faixa");
+
+        // O total é o do envelope (com o vídeo); o vídeo sai e cada faixa
+        // segue com os próprios papéis.
+        assert_eq!(page.total, 3);
+        assert_eq!(page.limit, 100);
+        assert_eq!(page.offset, 0);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].track_id, model::TrackId(209_237_068));
+        assert_eq!(
+            page.items[0].credits,
+            vec![
+                model::Credit {
+                    name: "Ada Example".into(),
+                    role: Some("Producer".into()),
+                },
+                model::Credit {
+                    name: "Bo Sample".into(),
+                    role: Some("Composer".into()),
+                },
+                model::Credit {
+                    name: "Ada Example".into(),
+                    role: Some("Composer".into()),
+                },
+                model::Credit {
+                    name: "Cy Placeholder".into(),
+                    role: Some("AdditionalProducer".into()),
+                },
+            ]
+        );
+        assert_eq!(page.items[1].track_id, model::TrackId(209_237_069));
+        assert!(page.items[1].credits.is_empty(), "faixa sem créditos");
+
+        let gets = testing::gets_to(&server, "/v1/albums/209237067/items/credits");
+        assert_eq!(gets.len(), 1);
+        assert!(gets[0].path.contains("offset=0"), "{}", gets[0].path);
+        assert!(gets[0].path.contains("limit=100"), "{}", gets[0].path);
     }
 }

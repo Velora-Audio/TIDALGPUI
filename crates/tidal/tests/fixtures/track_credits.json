@@ -1,0 +1,18 @@
+[
+ {
+  "type": "Main Artist",
+  "contributors": [{"id": 8847, "name": "Daft Punk"}]
+ },
+ {
+  "type": "Producer",
+  "contributors": [{"name": "Thomas Bangalter"}, {"name": "Guy-Manuel de Homem-Christo"}]
+ },
+ {
+  "type": "Composer Lyricist",
+  "contributors": [{"name": "  "}]
+ },
+ {
+  "type": "Mixing Engineer",
+  "contributors": []
+ }
+]
