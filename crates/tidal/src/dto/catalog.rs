@@ -114,6 +114,8 @@ pub(crate) struct TrackDto {
     pub track_number: Option<u32>,
     pub volume_number: Option<u32>,
     pub explicit: Option<bool>,
+    /// O rótulo de conteúdo feito com IA do TIDAL (regra 14).
+    pub ai: Option<bool>,
     pub audio_quality: Option<String>,
     pub allow_streaming: Option<bool>,
     pub stream_ready: Option<bool>,
@@ -135,6 +137,7 @@ impl TrackDto {
             track_number: self.track_number.unwrap_or(0),
             volume_number: self.volume_number.unwrap_or(0),
             explicit: self.explicit.unwrap_or(false),
+            ai: self.ai.unwrap_or(false),
             quality: text(&self.audio_quality).and_then(model::AudioQuality::from_api),
             streamable: self.stream_ready.unwrap_or(false) || self.allow_streaming.unwrap_or(false),
             artists: artist_refs(self.artist, self.artists),
@@ -715,6 +718,16 @@ mod tests {
         assert_eq!(track.quality, None);
         assert!(!track.streamable);
         assert_eq!(track.duration_secs, 0);
+    }
+
+    /// (regra 14) O rótulo de IA do TIDAL: o campo `ai` chega no JSON e
+    /// vira `Track.ai`; ausente vale `false` (fixtures antigas).
+    #[test]
+    fn track_ai_label_parses_and_defaults_false() {
+        let dto: TrackDto = serde_json::from_str(r#"{"id":1,"ai":true}"#).expect("faixa");
+        assert!(dto.into_track().ai);
+        let dto: TrackDto = serde_json::from_str(r#"{"id":2}"#).expect("faixa");
+        assert!(!dto.into_track().ai);
     }
 
     #[test]

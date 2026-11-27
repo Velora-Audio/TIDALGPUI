@@ -26,6 +26,11 @@ pub struct Track {
     pub track_number: u32,
     pub volume_number: u32,
     pub explicit: bool,
+    /// O TIDAL rotula a faixa como feita com IA (regra 14: o filtro "Allow
+    /// AI content" a deixa de fora). `#[serde(default)]`: JSON guardado sem
+    /// o campo e a fixture da F1 continuam decodificando (ausente = false).
+    #[serde(default)]
+    pub ai: bool,
     pub artists: Vec<ArtistRef>,
     pub album: Option<AlbumRef>,
     pub quality: Option<AudioQuality>,

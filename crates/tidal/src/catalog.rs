@@ -550,6 +550,7 @@ mod tests {
                 track_number: 8,
                 volume_number: 1,
                 explicit: false,
+                ai: false,
                 artists: vec![
                     model::ArtistRef {
                         id: model::ArtistId(8847),

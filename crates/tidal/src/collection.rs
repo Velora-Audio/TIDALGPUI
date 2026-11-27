@@ -7,7 +7,7 @@
 use serde::de::DeserializeOwned;
 use tidalgpui_model as model;
 
-use crate::api::{Base, TidalApi};
+use crate::api::{Base, TidalApi, WriteBody};
 use crate::dto;
 use crate::error::ApiError;
 
@@ -24,6 +24,11 @@ const FOLDERS_PAGE_LIMIT: u32 = 50;
 /// Leituras de pasta no máximo ao andar a árvore (uma resposta cíclica
 /// não trava o cliente).
 const FOLDER_READS_CAP: u32 = 200;
+/// O `limit` de cada página das listas de bloqueio.
+const BLOCKS_PAGE_LIMIT: u32 = 100;
+/// Teto de ids lidos de uma lista de bloqueio (uma resposta patológica não
+/// prende o cliente — o mesmo teto do TidalFast).
+const BLOCKS_ITEMS_CAP: usize = 5_000;
 /// A pasta raiz do v2.
 const ROOT_FOLDER: &str = "root";
 
@@ -221,6 +226,137 @@ impl TidalApi {
             .into_page(TOP_TRACKS_LIMIT, dto::catalog::TrackDto::into_track)
             .items)
     }
+
+    /// A lista de bloqueio de um tipo (`artists` ou `tracks`), em TODAS as
+    /// páginas: o TIDAL pagina de 100 em 100 e o `item.id` de cada entrada
+    /// é o que interessa. Um teto de 5000 ids impede que uma resposta
+    /// patológica (total errado) prenda o cliente; um item sem id some.
+    async fn blocked_ids(&self, kind: &str) -> Result<Vec<u64>, ApiError> {
+        let user = self.tokens().user_id();
+        let path = format!("users/{user}/blocks/{kind}");
+        let mut ids = Vec::new();
+        let mut offset = 0u32;
+        loop {
+            let page: dto::catalog::PageDto<dto::collection::BlockEntryDto> = self
+                .get_json(
+                    Base::V1,
+                    &path,
+                    &[
+                        ("limit", BLOCKS_PAGE_LIMIT.to_string()),
+                        ("offset", offset.to_string()),
+                    ],
+                )
+                .await?;
+            let got = page.items.len() as u32;
+            let total = page.total_number_of_items.unwrap_or(0);
+            ids.extend(
+                page.items
+                    .into_iter()
+                    .filter_map(|entry| entry.item)
+                    .map(|item| item.id),
+            );
+            offset = offset.saturating_add(got);
+            if got == 0 || offset >= total || offset as usize >= BLOCKS_ITEMS_CAP {
+                break;
+            }
+        }
+        Ok(ids)
+    }
+
+    /// As listas de bloqueio da conta (regra 13), todas as páginas: os
+    /// artistas e as faixas que a fila nunca toca. É a leitura de UMA vez
+    /// por sessão que o app faz ao entrar (com retry de 30 s na falha).
+    pub async fn blocked_lists(&self) -> Result<model::BlockLists, ApiError> {
+        let artists = self.blocked_ids("artists").await?;
+        let tracks = self.blocked_ids("tracks").await?;
+        Ok(model::BlockLists {
+            artists: artists.into_iter().map(model::ArtistId).collect(),
+            tracks: tracks.into_iter().map(model::TrackId).collect(),
+        })
+    }
+
+    /// (regra 13) Bloqueia uma faixa: `POST users/{id}/blocks/tracks` com
+    /// o form `trackId` — o campo SINGULAR (o `trackIds` responde 404,
+    /// como o TidalFast viu ao vivo em 2026-10-17).
+    pub async fn block_track(&self, id: model::TrackId) -> Result<(), ApiError> {
+        let user = self.tokens().user_id();
+        self.send_write(
+            reqwest::Method::POST,
+            Base::V1,
+            &format!("users/{user}/blocks/tracks"),
+            &[],
+            &[],
+            Some(WriteBody::Form(vec![(
+                "trackId".to_string(),
+                id.0.to_string(),
+            )])),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// (regra 13) Levanta o bloqueio de uma faixa:
+    /// `DELETE users/{id}/blocks/tracks/{id}`. Um 404 significa que ela já
+    /// não estava bloqueada — o que foi pedido.
+    pub async fn unblock_track(&self, id: model::TrackId) -> Result<(), ApiError> {
+        let user = self.tokens().user_id();
+        match self
+            .send_write(
+                reqwest::Method::DELETE,
+                Base::V1,
+                &format!("users/{user}/blocks/tracks/{}", id.0),
+                &[],
+                &[],
+                None,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(ApiError::Status { status: 404, .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// (regra 13) Bloqueia um artista: `POST users/{id}/blocks/artists`
+    /// com o form `artistId`.
+    pub async fn block_artist(&self, id: model::ArtistId) -> Result<(), ApiError> {
+        let user = self.tokens().user_id();
+        self.send_write(
+            reqwest::Method::POST,
+            Base::V1,
+            &format!("users/{user}/blocks/artists"),
+            &[],
+            &[],
+            Some(WriteBody::Form(vec![(
+                "artistId".to_string(),
+                id.0.to_string(),
+            )])),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// (regra 13) Levanta o bloqueio de um artista:
+    /// `DELETE users/{id}/blocks/artists/{id}`; um 404 vale como já
+    /// desbloqueado.
+    pub async fn unblock_artist(&self, id: model::ArtistId) -> Result<(), ApiError> {
+        let user = self.tokens().user_id();
+        match self
+            .send_write(
+                reqwest::Method::DELETE,
+                Base::V1,
+                &format!("users/{user}/blocks/artists/{}", id.0),
+                &[],
+                &[],
+                None,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(ApiError::Status { status: 404, .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +423,7 @@ mod tests {
                 track_number: 8,
                 volume_number: 1,
                 explicit: false,
+                ai: false,
                 artists: vec![
                     model::ArtistRef {
                         id: model::ArtistId(8847),
@@ -693,5 +830,156 @@ mod tests {
         let gets = testing::gets_to(&server, "/v1/me/toptracks");
         assert_eq!(gets.len(), 1);
         assert!(gets[0].path.contains("limit=50"), "{}", gets[0].path);
+    }
+
+    // ===================== Bloqueios (regra 13) =====================
+
+    /// As listas de bloqueio vêm em TODAS as páginas (`limit`/`offset` do
+    /// envelope); o `item.id` de cada entrada vira o id do `model`.
+    #[tokio::test]
+    async fn blocked_lists_read_all_pages() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            &user_path("blocks/artists"),
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":2,"offset":0,"totalNumberOfItems":3,"items":[
+                    {"item":{"id":8847,"name":"Daft Punk"}},
+                    {"item":{"id":3532225,"name":"Pharrell Williams"}}
+                ]}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            &user_path("blocks/artists"),
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":2,"offset":2,"totalNumberOfItems":3,"items":[
+                    {"item":{"id":99,"name":"Terceiro"}}
+                ]}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            &user_path("blocks/tracks"),
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[
+                    {"item":{"id":77646168,"title":"Get Lucky"}},
+                    {"item":{"id":"77646169"}}
+                ]}"#,
+            ),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let lists = api.blocked_lists().await.expect("listas de bloqueio");
+
+        assert_eq!(
+            lists.artists,
+            vec![
+                model::ArtistId(8847),
+                model::ArtistId(3_532_225),
+                model::ArtistId(99)
+            ]
+        );
+        assert_eq!(
+            lists.tracks,
+            vec![model::TrackId(77_646_168), model::TrackId(77_646_169)]
+        );
+
+        let gets = testing::gets_to(&server, &user_path("blocks/artists"));
+        assert_eq!(gets.len(), 2, "andou as duas páginas");
+        assert!(gets[0].path.contains("offset=0"), "{}", gets[0].path);
+        assert!(gets[1].path.contains("offset=2"), "{}", gets[1].path);
+        assert!(
+            gets.iter().all(|get| get.path.contains("limit=100")),
+            "janela de 100"
+        );
+    }
+
+    /// Bloquear/desbloquear faixa: POST com o form `trackId` singular e
+    /// DELETE no caminho do id; um 404 do DELETE vale como já desbloqueada.
+    #[tokio::test]
+    async fn block_and_unblock_track_writes() {
+        let server = TestServer::start().await;
+        server.on(
+            "POST",
+            &user_path("blocks/tracks"),
+            ScriptedResponse::json(201, "{}"),
+        );
+        server.on(
+            "DELETE",
+            "/v1/users/12345678/blocks/tracks/77646168",
+            ScriptedResponse::json(204, ""),
+        );
+        server.on(
+            "DELETE",
+            "/v1/users/12345678/blocks/tracks/77646169",
+            ScriptedResponse::json(404, r#"{"status":404,"subStatus":404}"#),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        api.block_track(model::TrackId(77_646_168))
+            .await
+            .expect("bloquear");
+        let posts: Vec<_> = server
+            .requests()
+            .into_iter()
+            .filter(|request| {
+                request.method == "POST" && request.path.starts_with(&user_path("blocks/tracks"))
+            })
+            .collect();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].body_text(), "trackId=77646168");
+
+        api.unblock_track(model::TrackId(77_646_168))
+            .await
+            .expect("desbloquear");
+        api.unblock_track(model::TrackId(77_646_169))
+            .await
+            .expect("404 já está desbloqueada");
+    }
+
+    /// Bloquear/desbloquear artista: POST com o form `artistId` e DELETE
+    /// no caminho do id (404 também vale).
+    #[tokio::test]
+    async fn block_and_unblock_artist_writes() {
+        let server = TestServer::start().await;
+        server.on(
+            "POST",
+            &user_path("blocks/artists"),
+            ScriptedResponse::json(201, "{}"),
+        );
+        server.on(
+            "DELETE",
+            "/v1/users/12345678/blocks/artists/8847",
+            ScriptedResponse::json(204, ""),
+        );
+        server.on(
+            "DELETE",
+            "/v1/users/12345678/blocks/artists/3",
+            ScriptedResponse::json(404, "{}"),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        api.block_artist(model::ArtistId(8847))
+            .await
+            .expect("bloquear");
+        let posts: Vec<_> = server
+            .requests()
+            .into_iter()
+            .filter(|request| {
+                request.method == "POST" && request.path.starts_with(&user_path("blocks/artists"))
+            })
+            .collect();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].body_text(), "artistId=8847");
+
+        api.unblock_artist(model::ArtistId(8847))
+            .await
+            .expect("desbloquear");
+        api.unblock_artist(model::ArtistId(3))
+            .await
+            .expect("404 já está desbloqueado");
     }
 }

@@ -8,8 +8,25 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tidalgpui_model as model;
 
-use super::catalog::{AlbumDto, ArtistDto, PageDto, PlaylistDto, TrackDto, null_default};
+use super::catalog::{AlbumDto, ArtistDto, PageDto, PlaylistDto, TrackDto, id_u64, null_default};
 use super::text;
+
+/// Uma entrada das listas de bloqueio (`users/{id}/blocks/{artists,tracks}`
+/// embrulha cada item em `{item: {id, …}}`). O `model::BlockLists` só
+/// precisa do id; o resto (nome, título) é do diálogo da F7.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct BlockEntryDto {
+    pub item: Option<BlockIdDto>,
+}
+
+/// O id de um item bloqueado.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct BlockIdDto {
+    #[serde(deserialize_with = "id_u64")]
+    pub id: u64,
+}
 
 /// Uma entrada de favorito (`users/{id}/favorites/{kind}` embrulha cada
 /// item em `{created, item}` — o `created` não entra no `model`); entrada
