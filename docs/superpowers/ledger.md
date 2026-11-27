@@ -53,3 +53,4 @@
 | 2026-11-27 | F3/T6 coleção e listas do usuário | N3 mistral-large-4 | 1 | BOM | favoritos/ids/playlists/folders/recentes/top; sinônimos tolerantes documentados |
 | 2026-11-27 | F3/T8 store de páginas + cache de conta | N4 zai-glm-5-3 | 1 (+1 fix) | BOM | geração/janelas/cache por conta/purge; Failed com retry |
 | 2026-11-27 | F3/T9 sidebar viva + topbar de busca | N3 mistral-large-4 | 1 | BOM | cache-first; debounce; teclas verificadas com foco |
+| 2026-11-27 | F3/T10 Home com shelves e offline | N3 mistral-large-4 | 1 | BOM | cache-first pinado; offline blank; seções finais → T11 |
