@@ -298,8 +298,10 @@ fn file_name_safe(text: &str) -> String {
     }
 }
 
+/// Como [`claim`], num slot em `dir`: os testes de quem usa o crate isolam o
+/// canal do runtime do usuário por aqui.
 #[cfg(unix)]
-fn claim_in(dir: &Path, app: &str) -> Option<Guard> {
+pub fn claim_in(dir: &Path, app: &str) -> Option<Guard> {
     let lock = match lock(dir) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
@@ -334,7 +336,7 @@ fn claim_in(dir: &Path, app: &str) -> Option<Guard> {
 /// loopback com token). A execução roda sem guarda em vez de duplicar uma API
 /// sem transporte.
 #[cfg(not(unix))]
-fn claim_in(_dir: &Path, app: &str) -> Option<Guard> {
+pub fn claim_in(_dir: &Path, app: &str) -> Option<Guard> {
     log::warn!("{app}: instância única só está implementada no Unix; rodando sem guarda");
     Some(Guard::unguarded())
 }
@@ -605,7 +607,8 @@ fn open_link(text: &str) -> Option<String> {
     shaped.then(|| text.to_owned())
 }
 
-fn send_in(dir: &Path, request: &str) -> io::Result<Reply> {
+/// Como [`send`], para o slot em `dir`.
+pub fn send_in(dir: &Path, request: &str) -> io::Result<Reply> {
     if request.contains('\n') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

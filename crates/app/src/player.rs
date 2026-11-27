@@ -23,7 +23,7 @@ use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::player::EngineSnapshot;
 use tidalgpui_engine::{
     BlockedSet, Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Origin, QueueView,
-    Resolver, Start, SuggestedQuality, Track as EngineTrack, start_engine,
+    RepeatMode, Resolver, Start, SuggestedQuality, Track as EngineTrack, start_engine,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::{ArtistId, AudioQuality, TrackId};
@@ -403,6 +403,11 @@ pub struct Player {
     /// (regra 9) A gravação agendada da sessão de fila: uma por janela de
     /// 3 s sem mudança — uma troca de faixa reagenda a de antes.
     queue_save: Option<Task<()>>,
+    /// Shuffle e repetição como o motor os tem: quem muda é o app (controle
+    /// remoto) ou a restauração da sessão; guardá-los aqui evita um retrato
+    /// bloqueante do motor a cada leitura.
+    shuffle: bool,
+    repeat: RepeatMode,
 }
 
 impl Player {
@@ -862,6 +867,8 @@ impl Player {
             now_playing_open: false,
             queue_account: None,
             queue_save: None,
+            shuffle: false,
+            repeat: RepeatMode::Off,
         };
         // (regra 13) Sessão já de pé ao abrir: as listas de bloqueio são
         // lidas UMA vez agora; fora do `SignedIn`, o `session_changed` as
@@ -1328,6 +1335,8 @@ impl Player {
         self.context_name = None;
         self.context_name_uri = snapshot.context_uri.clone();
         self.resolver_restoring.store(true, Ordering::SeqCst);
+        self.shuffle = snapshot.shuffle;
+        self.repeat = snapshot.repeat;
         self.handle.send(Command::Restore(snapshot.clone()));
         // O contexto REAL (`tidal:album/playlist/artist/mix` ou
         // `list:<ids>`) volta do catálogo e completa a ordem exata em
@@ -1629,6 +1638,53 @@ impl Player {
         // lista nela em vez de duplicar
         self.history.going_back();
         self.handle.send(Command::Prev);
+        cx.notify();
+    }
+
+    /// Toca o contexto inteiro de uma página (álbum, playlist, artista ou mix)
+    /// que só se conhece pelo id — o link `tidal:` que chega de fora: busca as
+    /// faixas no catálogo e toca do começo. Sem sessão, nada acontece.
+    pub fn play_page_context(&mut self, context: PlayContext, cx: &mut Context<Self>) {
+        let Some(api) = self.api() else {
+            log::warn!("sem sessão: o contexto pedido de fora não toca");
+            return;
+        };
+        let content = self.content;
+        let uri = context.uri(&[]);
+        let task = cx.spawn(async move |this, cx| {
+            let tracks =
+                crate::runtime::spawn(async move { fetch_context(&api, content, &uri).await })
+                    .await
+                    .unwrap_or_default();
+            let ids: Vec<TrackId> = tracks.iter().map(|track| TrackId(track.id)).collect();
+            let _ = this.update(cx, |player, cx| {
+                player.play_context(context, None, &ids, StartAt::Beginning, cx);
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// Shuffle ligado? (o que o motor tem; a restauração da sessão o traz).
+    pub fn shuffle(&self) -> bool {
+        self.shuffle
+    }
+
+    /// O modo de repetição corrente.
+    pub fn repeat(&self) -> RepeatMode {
+        self.repeat
+    }
+
+    /// Liga/desliga o shuffle (regra 8: a tocando lidera a ordem nova).
+    pub fn set_shuffle(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.shuffle = on;
+        self.handle.send(Command::Shuffle(on));
+        cx.notify();
+    }
+
+    /// Troca o modo de repetição.
+    pub fn set_repeat(&mut self, repeat: RepeatMode, cx: &mut Context<Self>) {
+        self.repeat = repeat;
+        self.handle.send(Command::Repeat(repeat));
         cx.notify();
     }
 

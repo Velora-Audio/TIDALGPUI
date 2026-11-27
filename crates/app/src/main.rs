@@ -1,5 +1,6 @@
 mod account_cache;
 mod blocks;
+mod handoff;
 mod http;
 mod lyrics;
 mod pages;
@@ -58,12 +59,40 @@ fn play_ids_from_args() -> Option<Vec<TrackId>> {
     (!ids.is_empty()).then_some(ids)
 }
 
+/// O nome da instância única (e do `.desktop`): um slot por usuário.
+const INSTANCE_NAME: &str = "tidalgpui";
+
 fn main() {
     // O crate `tidal` loga pela fachada `log` (o GPUI-KIT só carrega
     // `tracing`, sem logger para ela). Filtro padrão `warn`; `RUST_LOG`
     // detalha. Tokens nunca aparecem: o `tidal` garante nos próprios logs.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let play_ids = play_ids_from_args();
+
+    // Instância única: uma segunda execução entrega o pedido (foco, `--play`,
+    // um link `tidal:`) à primeira e sai antes de abrir qualquer janela.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(guard) = desktop_platform::instance::claim(INSTANCE_NAME, "") else {
+        if let Some(request) = handoff::request_from_args(&args)
+            && let Err(error) = desktop_platform::instance::send(INSTANCE_NAME, "", &request)
+        {
+            log::warn!(
+                "a instância em execução não aceitou o pedido: {}",
+                error.kind()
+            );
+        }
+        return;
+    };
+    let startup_link = handoff::startup_link(&args);
+    // O desktop passa a entregar `tidal://` a este executável (refeito a cada
+    // início, para seguir o executável quando ele muda de lugar).
+    #[cfg(target_os = "linux")]
+    desktop_platform::scheme::register(&desktop_platform::scheme::SchemeHandler {
+        file_stem: INSTANCE_NAME,
+        name: "TidalGPUI",
+        scheme: "tidal",
+    });
+    let mut guard = Some(guard);
 
     // `AppAssets` serve os ícones próprios de `assets/icons` além dos ícones
     // dos componentes; sem um `AssetSource` os ícones renderizam em branco.
@@ -156,7 +185,14 @@ fn main() {
             // para o `Shell`, que a observa e mostra a tela de login fora de
             // `SignedIn`.
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Shell::new(session, player, settings_entity, dirs, window, cx))
+                let shell =
+                    cx.new(|cx| Shell::new(session, player, settings_entity, dirs, window, cx));
+                if let Some(guard) = guard.take() {
+                    shell.update(cx, |shell, cx| {
+                        shell.attach_handoff(guard, startup_link, window, cx);
+                    });
+                }
+                shell
             })
             .expect("falha ao abrir a janela do TidalGPUI");
         });

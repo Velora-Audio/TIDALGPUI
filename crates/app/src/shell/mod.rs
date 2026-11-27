@@ -35,6 +35,7 @@ pub use top_bar::{SearchBar, TopBar};
 
 use std::collections::{HashMap, VecDeque};
 
+use desktop_platform::instance::Guard;
 use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::base::{InteractiveElementExt, ScrollBounce};
@@ -47,6 +48,7 @@ use gpui_kit::{
     Subscription, Window, actions, div, px,
 };
 
+use crate::handoff::{self, Handoff};
 use crate::pages::store::Pages;
 use crate::player::Player;
 use crate::router::{self, Route, Router};
@@ -145,6 +147,9 @@ pub struct Shell {
     /// A ordem de uso dos handles (o fim é o mais recente; o começo cai
     /// no teto).
     scroll_order: VecDeque<String>,
+    /// A ponte da instância única: verbos e links de outras execuções chegam
+    /// ao player e ao roteador por ela (ligada com [`Shell::attach_handoff`]).
+    handoff: Option<Handoff>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -160,6 +165,27 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// Liga a instância única a esta janela: os verbos (`show`, `next`,
+    /// `play-uri`, …) e os links `tidal://` entregues por outras execuções
+    /// passam a agir no player e no roteador daqui, e o `nowplaying` reflete
+    /// o player. `startup_link` é o link da própria linha de comando.
+    pub fn attach_handoff(
+        &mut self,
+        guard: Guard,
+        startup_link: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handoff = Some(handoff::attach(
+            guard,
+            self.player.clone(),
+            self.router.clone(),
+            window.window_handle(),
+            startup_link,
+            cx,
+        ));
+    }
+
     pub fn new(
         session: Entity<Session>,
         player: Entity<Player>,
@@ -291,6 +317,7 @@ impl Shell {
             radio,
             scroll_handles: HashMap::new(),
             scroll_order: VecDeque::new(),
+            handoff: None,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _queue_panel_subscription: queue_panel_subscription,
