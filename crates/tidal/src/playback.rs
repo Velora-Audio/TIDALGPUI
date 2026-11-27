@@ -1,0 +1,328 @@
+//! O stream de uma faixa: `v1/tracks/{id}/playbackinfopostpaywall` e, para
+//! os tiers lossless quando o v1 recusa, o OpenAPI `v2/trackManifests/{id}`.
+//!
+//! O manifesto volta como `model::PlaybackManifest` com a qualidade REAL
+//! que o TIDAL devolveu (o downgrade silencioso fica visível) e um
+//! manifesto protegido (DRM) é recusado antes de qualquer URL — nunca há
+//! descriptografia.
+
+use tidalgpui_model as model;
+
+use crate::api::{Base, TidalApi};
+use crate::dto;
+use crate::error::ApiError;
+
+impl TidalApi {
+    /// O manifesto para tocar a faixa na qualidade pedida. O TIDAL pode
+    /// devolver menos que o pedido — o `actual_quality` do manifesto diz
+    /// o que veio. Um manifesto protegido é `ApiError::StreamProtected`.
+    pub async fn playback_info(
+        &self,
+        track: model::TrackId,
+        requested: model::AudioQuality,
+    ) -> Result<model::PlaybackManifest, ApiError> {
+        let path = format!("tracks/{}/playbackinfopostpaywall", track.0);
+        let query = [
+            ("audioQuality", requested.as_api().to_string()),
+            ("playbackMode", "STREAM".to_string()),
+            ("assetPresentation", "FULL".to_string()),
+        ];
+        match self
+            .get_json::<dto::playback::PlaybackInfoDto>(Base::V1, &path, &query)
+            .await
+        {
+            Ok(info) => {
+                // Manifesto vazio e tier lossless: a rota OpenAPI pode responder.
+                if info.manifest_is_blank() && lossless_tier(requested) {
+                    return self.track_manifest(track, requested).await;
+                }
+                info.into_manifest()
+            }
+            // O v1 recusou (código de protegido/disponibilidade) e o pedido
+            // é Lossless/HiRes: tenta o OpenAPI `trackManifests`. Recusado
+            // de novo, o erro volta.
+            Err(ApiError::Status { .. }) if lossless_tier(requested) => {
+                log::debug!("TIDAL GET /v1/{path} recusado; tentando trackManifests");
+                self.track_manifest(track, requested).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A rota OpenAPI `v2/trackManifests/{id}`: o MPD vem numa `data:` URL
+    /// base64 no `uri`. `drmData` na resposta é `ApiError::StreamProtected`.
+    async fn track_manifest(
+        &self,
+        track: model::TrackId,
+        requested: model::AudioQuality,
+    ) -> Result<model::PlaybackManifest, ApiError> {
+        let path = format!("trackManifests/{}", track.0);
+        let mut query: Vec<(&str, String)> = vec![
+            ("manifestType", "MPEG_DASH".to_string()),
+            ("uriScheme", "DATA".to_string()),
+            ("usage", "PLAYBACK".to_string()),
+            ("adaptive", "false".to_string()),
+        ];
+        for format in formats_for(requested) {
+            query.push(("formats", (*format).to_string()));
+        }
+        let document: dto::playback::TrackManifestsDto =
+            self.get_json(Base::OpenApi, &path, &query).await?;
+        document.into_manifest()
+    }
+}
+
+/// Os tiers que têm a rota OpenAPI como alternativa ao v1.
+fn lossless_tier(quality: model::AudioQuality) -> bool {
+    matches!(
+        quality,
+        model::AudioQuality::Lossless | model::AudioQuality::HiResLossless
+    )
+}
+
+/// Os formatos pedidos ao `trackManifests`, do pior para o melhor (o TIDAL
+/// devolve o melhor que tiver), como no player oficial.
+fn formats_for(quality: model::AudioQuality) -> &'static [&'static str] {
+    match quality {
+        model::AudioQuality::Low => &["HEAACV1"],
+        model::AudioQuality::High => &["HEAACV1", "AACLC"],
+        model::AudioQuality::Lossless => &["HEAACV1", "AACLC", "FLAC"],
+        model::AudioQuality::HiResLossless => &["HEAACV1", "AACLC", "FLAC", "FLAC_HIRES"],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use tidalgpui_model as model;
+
+    use crate::api::testing;
+    use crate::error::ApiError;
+    use crate::test_server::{ScriptedResponse, TestServer};
+
+    const BTS: &str = include_str!("../tests/fixtures/playbackinfo_bts.json");
+    const MPD: &str = include_str!("../tests/fixtures/manifest_dash.mpd");
+    const REFUSED: &str = include_str!("../tests/fixtures/manifest_refused.json");
+    const OPENAPI: &str = include_str!("../tests/fixtures/manifests_openapi.json");
+
+    const TRACK: u64 = 77_646_168;
+    const V1_PATH: &str = "/v1/tracks/77646168/playbackinfopostpaywall";
+    const V2_PATH: &str = "/v2/trackManifests/77646168";
+
+    /// A resposta `playbackinfopostpaywall` com o MPD dado em base64 no
+    /// campo `manifest`, como o TIDAL manda.
+    fn dash_response(mpd: &str) -> String {
+        format!(
+            r#"{{"trackId":{TRACK},"assetPresentation":"FULL","audioMode":"STEREO","audioQuality":"HI_RES_LOSSLESS","manifestMimeType":"application/dash+xml","manifestHash":"aGFzaA==","manifest":"{}"}}"#,
+            STANDARD.encode(mpd)
+        )
+    }
+
+    /// O MPD que vem na `data:` URL base64 da fixture OpenAPI.
+    fn openapi_fixture_mpd() -> String {
+        let document: serde_json::Value = serde_json::from_str(OPENAPI).expect("fixture");
+        let uri = document["data"]["attributes"]["uri"].as_str().expect("uri");
+        let encoded = uri
+            .strip_prefix("data:application/dash+xml;base64,")
+            .expect("data url");
+        String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("utf-8")
+    }
+
+    #[tokio::test]
+    async fn playbackinfo_bts_maps_url_and_quality() {
+        let server = TestServer::start().await;
+        server.on("GET", V1_PATH, ScriptedResponse::json(200, BTS));
+        let (_tokens, api) = testing::api(&server);
+        let manifest = api
+            .playback_info(model::TrackId(TRACK), model::AudioQuality::Lossless)
+            .await
+            .expect("manifesto BTS");
+        assert_eq!(manifest.actual_quality, model::AudioQuality::Lossless);
+        assert_eq!(manifest.codec, "flac");
+        let model::ManifestSource::Bts { url } = &manifest.source else {
+            panic!("fonte: {:?}", manifest.source)
+        };
+        assert_eq!(
+            url,
+            "https://sp-pr-fa.audio.tidal.com/mediatracks/abc/0.flac?token=t1~x"
+        );
+        // A requisição levou a qualidade pedida e os parâmetros do player.
+        let gets = testing::gets_to(&server, V1_PATH);
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("audioQuality=LOSSLESS"), "{path}");
+        assert!(path.contains("playbackMode=STREAM"), "{path}");
+        assert!(path.contains("assetPresentation=FULL"), "{path}");
+        // O Debug não entrega a URL (ela carrega token na query).
+        let debug = format!("{manifest:?}");
+        assert!(!debug.contains("t1~x"), "{debug}");
+        assert!(!debug.contains("sp-pr-fa"), "{debug}");
+        assert!(debug.contains("<stream url>"), "{debug}");
+    }
+
+    #[tokio::test]
+    async fn drm_manifest_refused_without_urls() {
+        let server = TestServer::start().await;
+        server.on("GET", V1_PATH, ScriptedResponse::json(200, REFUSED));
+        let (_tokens, api) = testing::api(&server);
+        let error = api
+            .playback_info(model::TrackId(TRACK), model::AudioQuality::Lossless)
+            .await
+            .expect_err("manifesto protegido");
+        assert_eq!(error, ApiError::StreamProtected);
+        assert_eq!(
+            error.to_string(),
+            "a faixa é protegida e não pode ser tocada"
+        );
+        // O erro não carrega URL nenhuma (nem no Debug).
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains("segredo-drm"), "{text}");
+        assert!(!text.contains("mediatracks"), "{text}");
+        assert!(!text.contains("http"), "{text}");
+        // Nada foi baixado: a única requisição foi a do próprio playbackinfo.
+        assert_eq!(server.requests().len(), 1, "servidor não recebe download");
+        assert_eq!(testing::gets_to(&server, V1_PATH).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn downgrade_surfaces_actual_quality() {
+        let server = TestServer::start().await;
+        // Pedido HI_RES_LOSSLESS, resposta LOSSLESS (a fixture BTS diz LOSSLESS).
+        server.on("GET", V1_PATH, ScriptedResponse::json(200, BTS));
+        let (_tokens, api) = testing::api(&server);
+        let manifest = api
+            .playback_info(model::TrackId(TRACK), model::AudioQuality::HiResLossless)
+            .await
+            .expect("manifesto");
+        assert_eq!(
+            manifest.actual_quality,
+            model::AudioQuality::Lossless,
+            "o downgrade fica visível: a qualidade real, não a pedida"
+        );
+        // O v1 respondeu 200: nenhuma chamada à rota OpenAPI.
+        assert_eq!(testing::gets_to(&server, "/v2/trackManifests").len(), 0);
+        let gets = testing::gets_to(&server, V1_PATH);
+        assert_eq!(gets.len(), 1);
+        assert!(
+            gets[0].path.contains("audioQuality=HI_RES_LOSSLESS"),
+            "{}",
+            gets[0].path
+        );
+    }
+
+    #[tokio::test]
+    async fn openapi_lossless_route_on_refusal() {
+        let server = TestServer::start().await;
+        // O v1 recusa (403 de assinatura/código de protegido)...
+        server.on(
+            "GET",
+            V1_PATH,
+            ScriptedResponse::json(
+                403,
+                r#"{"status":403,"subStatus":4033,"userMessage":"Subscription does not include this"}"#,
+            ),
+        );
+        server.on("GET", V2_PATH, ScriptedResponse::json(200, OPENAPI));
+        let (_tokens, api) = testing::api(&server);
+        let manifest = api
+            .playback_info(model::TrackId(TRACK), model::AudioQuality::Lossless)
+            .await
+            .expect("a rota OpenAPI responde");
+        // A resposta trackManifests da fixture é FLAC 16/44.1 em DASH.
+        assert_eq!(manifest.actual_quality, model::AudioQuality::Lossless);
+        assert_eq!(manifest.codec, "flac");
+        let model::ManifestSource::Dash(xml) = &manifest.source else {
+            panic!("fonte: {:?}", manifest.source)
+        };
+        // O MPD veio da data: URL base64 da fixture, passado como está.
+        assert_eq!(xml, &openapi_fixture_mpd());
+        // As duas chamadas aconteceram, com os parâmetros certos.
+        let v1 = testing::gets_to(&server, V1_PATH);
+        assert_eq!(v1.len(), 1);
+        assert!(
+            v1[0].path.contains("audioQuality=LOSSLESS"),
+            "{}",
+            v1[0].path
+        );
+        let v2 = testing::gets_to(&server, V2_PATH);
+        assert_eq!(v2.len(), 1);
+        let path = &v2[0].path;
+        assert!(path.contains("manifestType=MPEG_DASH"), "{path}");
+        assert!(path.contains("uriScheme=DATA"), "{path}");
+        assert!(path.contains("usage=PLAYBACK"), "{path}");
+        assert!(path.contains("adaptive=false"), "{path}");
+        assert!(path.contains("formats=FLAC"), "{path}");
+        assert!(!path.contains("FLAC_HIRES"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn openapi_also_refused_is_an_error() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            V1_PATH,
+            ScriptedResponse::json(403, r#"{"status":403,"subStatus":4033}"#),
+        );
+        server.on(
+            "GET",
+            V2_PATH,
+            ScriptedResponse::json(
+                404,
+                r#"{"errors":[{"status":"404","code":"CONTENT_NOT_FOUND"}]}"#,
+            ),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let error = api
+            .playback_info(model::TrackId(TRACK), model::AudioQuality::Lossless)
+            .await
+            .expect_err("recusado de novo");
+        assert!(
+            matches!(error, ApiError::Status { status: 404, .. }),
+            "{error:?}"
+        );
+        assert_eq!(testing::gets_to(&server, V1_PATH).len(), 1);
+        assert_eq!(testing::gets_to(&server, V2_PATH).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn dash_manifest_returns_xml() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            V1_PATH,
+            ScriptedResponse::json(200, &dash_response(MPD)),
+        );
+        let protected = MPD.replace(
+            "<Representation",
+            r#"<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/><Representation"#,
+        );
+        server.on(
+            "GET",
+            V1_PATH,
+            ScriptedResponse::json(200, &dash_response(&protected)),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        // Sem ContentProtection: o XML passa como está, com a qualidade real.
+        let manifest = api
+            .playback_info(model::TrackId(TRACK), model::AudioQuality::HiResLossless)
+            .await
+            .expect("manifesto DASH");
+        assert_eq!(manifest.actual_quality, model::AudioQuality::HiResLossless);
+        assert_eq!(manifest.codec, "flac");
+        let model::ManifestSource::Dash(xml) = &manifest.source else {
+            panic!("fonte: {:?}", manifest.source)
+        };
+        assert_eq!(xml, MPD, "o MPD passa para o engine sem alterar");
+
+        // Com ContentProtection no MPD: recusado antes de devolver o XML.
+        let error = api
+            .playback_info(model::TrackId(TRACK), model::AudioQuality::HiResLossless)
+            .await
+            .expect_err("MPD protegido");
+        assert_eq!(error, ApiError::StreamProtected);
+        // Só as duas chamadas de manifesto; nenhum download.
+        assert_eq!(server.requests().len(), 2);
+    }
+}

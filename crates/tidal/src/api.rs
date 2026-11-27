@@ -360,6 +360,7 @@ pub(crate) mod testing {
         let ep = Endpoints {
             auth: format!("{base}/oauth2"),
             v1: format!("{base}/v1"),
+            openapi: format!("{base}/v2"),
             ..Endpoints::default()
         };
         let persist: PersistGrant = Arc::new(|_: &TidalGrant| {});

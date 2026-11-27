@@ -27,6 +27,10 @@ pub enum ApiError {
     /// A resposta não decodificou como o tipo esperado.
     #[error("resposta ilegível: {0}")]
     Decode(String),
+    /// O manifesto veio protegido (DRM): recusado ANTES de qualquer
+    /// download; nunca há descriptografia.
+    #[error("a faixa é protegida e não pode ser tocada")]
+    StreamProtected,
 }
 
 #[cfg(test)]
@@ -42,6 +46,7 @@ mod tests {
             ApiError::RateLimited,
             ApiError::Network("conexão recusada".into()),
             ApiError::Decode("EOF while parsing".into()),
+            ApiError::StreamProtected,
             ApiError::Status {
                 status: 404,
                 sub_status: None,
