@@ -72,6 +72,14 @@ pub struct Mix {
     pub image_url: Option<String>,
 }
 
+/// Uma linha dos créditos de um lançamento: quem fez o quê; o papel vem
+/// quando o TIDAL o nomeia ("Main Artist", "Producer", …).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Credit {
+    pub name: String,
+    pub role: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchResults {
     pub artists: Page<Artist>,

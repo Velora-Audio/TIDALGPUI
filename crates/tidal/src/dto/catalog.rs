@@ -415,6 +415,51 @@ pub(crate) fn bio_plain(markup: &str) -> String {
     out
 }
 
+// ---- créditos -----------------------------------------------------------------------
+
+/// Uma entrada dos créditos do lançamento (`albums/{id}/credits`): o
+/// papel e quem o exerceu (`{"type": "Producer", "contributors":
+/// [{"name": "…"}]}`), a mesma forma de `tracks/{id}/credits`.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct CreditsEntryDto {
+    /// O papel: "Main Artist", "Producer", "Mixing Engineer", …
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub contributors: Vec<CreditContributorDto>,
+}
+
+/// Quem exerce um papel nos créditos.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct CreditContributorDto {
+    pub name: Option<String>,
+}
+
+/// Os créditos achatados: uma linha por pessoa, na ordem do TIDAL, com o
+/// papel da entrada (`None` quando a entrada não o nomeia). Papel sem
+/// gente e gente sem nome somem — nunca viram linha.
+pub(crate) fn into_credits(entries: Vec<CreditsEntryDto>) -> Vec<model::Credit> {
+    entries
+        .into_iter()
+        .flat_map(|entry| {
+            let role = text(&entry.kind).map(str::to_string);
+            entry
+                .contributors
+                .into_iter()
+                .filter_map(move |person| {
+                    let name = text(&person.name).map(str::to_string)?;
+                    Some(model::Credit {
+                        name,
+                        role: role.clone(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 // ---- openapi (JSON:API) ---------------------------------------------------------------
 
 /// Os artistas de um documento JSON:API de

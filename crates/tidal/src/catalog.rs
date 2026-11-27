@@ -55,6 +55,38 @@ impl TidalApi {
         Ok(dto.into_page(limit, dto::catalog::TrackDto::into_track))
     }
 
+    /// A resenha do álbum (TiVo), com a marcação do TIDAL em texto
+    /// corrido; `None` quando o TIDAL não tem uma — ele responde 404
+    /// (como na biografia do artista).
+    pub async fn album_review(&self, id: model::AlbumId) -> Result<Option<String>, ApiError> {
+        match self
+            .get_json::<dto::catalog::BioDto>(Base::V1, &format!("albums/{}/review", id.0), &[])
+            .await
+        {
+            Ok(review) => Ok(review.into_bio()),
+            Err(ApiError::Status { status: 404, .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Os créditos do lançamento (`albums/{id}/credits`): uma linha por
+    /// pessoa, com o papel que a entrada nomeia.
+    pub async fn album_credits(&self, id: model::AlbumId) -> Result<Vec<model::Credit>, ApiError> {
+        let entries: Vec<dto::catalog::CreditsEntryDto> = self
+            .get_json(Base::V1, &format!("albums/{}/credits", id.0), &[])
+            .await?;
+        Ok(dto::catalog::into_credits(entries))
+    }
+
+    /// As shelves do rodapé da página do álbum (`pages/album?albumId=` —
+    /// outras versões, mais álbuns do artista, relacionados); o "view all"
+    /// de cada módulo o app busca com `page_shelves` (o caminho vem no
+    /// `more`).
+    pub async fn album_page(&self, id: model::AlbumId) -> Result<Vec<model::Shelf>, ApiError> {
+        self.page_shelves(&format!("pages/album?albumId={}", id.0))
+            .await
+    }
+
     /// O artista pelo id.
     pub async fn artist(&self, id: model::ArtistId) -> Result<model::Artist, ApiError> {
         let dto: dto::catalog::ArtistDto = self
@@ -287,6 +319,17 @@ mod tests {
     /// Sintética: a página v1 do artista (`pages/artist?artistId=`), com
     /// os módulos na ordem da real (`tidal-api.md:211`).
     const ARTIST_PAGE: &str = include_str!("../tests/fixtures/artist_page.json");
+    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/album_review.json`
+    /// (dados).
+    const ALBUM_REVIEW: &str = include_str!("../tests/fixtures/album_review.json");
+    /// Sintética (o TidalFast só tem `album_items_credits.json`, de outro
+    /// endpoint): a resposta de `albums/{id}/credits`, `[{type,
+    /// contributors: [{name}]}]` com os cantos que o TIDAL manda (papel
+    /// sem gente, gente sem nome, entrada sem papel).
+    const ALBUM_CREDITS: &str = include_str!("../tests/fixtures/album_credits.json");
+    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/page_album.json`
+    /// (dados): a página v1 do álbum (`pages/album?albumId=`).
+    const ALBUM_PAGE: &str = include_str!("../tests/fixtures/album_page.json");
     /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/openapi_artist.json`
     /// (dados).
     const OPENAPI_ARTIST: &str = include_str!("../tests/fixtures/openapi_artist.json");
@@ -396,6 +439,206 @@ mod tests {
         assert_eq!(gets.len(), 1);
         assert!(gets[0].path.contains("offset=0"), "{}", gets[0].path);
         assert!(gets[0].path.contains("limit=100"), "{}", gets[0].path);
+    }
+
+    #[tokio::test]
+    async fn album_review_maps_markup_to_plain_text() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/albums/209237067/review",
+            ScriptedResponse::json(200, ALBUM_REVIEW),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let review = api
+            .album_review(model::AlbumId(209_237_067))
+            .await
+            .expect("resenha")
+            .expect("o TIDAL tem uma");
+        // A marcação do TIDAL vira texto: os links ficam só com o rótulo
+        // (o colchete dobrado do rodapé guarda o rótulo de dentro e deixa
+        // o fechamento de fora, como o conversor de bio faz).
+        assert_eq!(
+            review,
+            "Named for a street, First Light is the third record by Ada Example \
+             and the first without guests. It reads as a diary, \"heavy\" and plain. \
+             First Light was also released on vinyl.] ~ A Reviewer"
+        );
+        assert_eq!(
+            testing::gets_to(&server, "/v1/albums/209237067/review").len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn album_review_404_is_none() {
+        let server = TestServer::start().await;
+        // Álbum sem resenha: o TIDAL responde 404 (como na biografia).
+        server.on(
+            "GET",
+            "/v1/albums/1/review",
+            ScriptedResponse::json(404, r#"{"status":404,"subStatus":null}"#),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let review = api
+            .album_review(model::AlbumId(1))
+            .await
+            .expect("sem resenha não é erro");
+        assert_eq!(review, None);
+        assert_eq!(testing::gets_to(&server, "/v1/albums/1/review").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn album_credits_map() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/albums/77646164/credits",
+            ScriptedResponse::json(200, ALBUM_CREDITS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let credits = api
+            .album_credits(model::AlbumId(77_646_164))
+            .await
+            .expect("créditos");
+
+        // Uma linha por pessoa, na ordem do TIDAL, com o papel da entrada;
+        // papel sem gente (Mixing Engineer, Mastering Engineer) e gente sem
+        // nome ("  ") somem; entrada sem papel sai com role None.
+        assert_eq!(
+            credits,
+            vec![
+                model::Credit {
+                    name: "Daft Punk".into(),
+                    role: Some("Main Artist".into()),
+                },
+                model::Credit {
+                    name: "Daft Punk".into(),
+                    role: Some("Producer".into()),
+                },
+                model::Credit {
+                    name: "Thomas Bangalter".into(),
+                    role: Some("Producer".into()),
+                },
+                model::Credit {
+                    name: "Guy-Manuel de Homem-Christo".into(),
+                    role: Some("Producer".into()),
+                },
+                model::Credit {
+                    name: "Thomas Bangalter".into(),
+                    role: Some("Composer".into()),
+                },
+                model::Credit {
+                    name: "Guy-Manuel de Homem-Christo".into(),
+                    role: Some("Composer".into()),
+                },
+                model::Credit {
+                    name: "Sem Papel".into(),
+                    role: None,
+                },
+            ]
+        );
+        assert_eq!(
+            testing::gets_to(&server, "/v1/albums/77646164/credits").len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn album_page_shelves() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/pages/album",
+            ScriptedResponse::json(200, ALBUM_PAGE),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let shelves = api
+            .album_page(model::AlbumId(496_439_179))
+            .await
+            .expect("página do álbum");
+
+        // ALBUM_HEADER e ALBUM_ITEMS (as faixas, que o app já tem por
+        // `album_tracks`) não viram shelf; o rodapé, sim, na ordem.
+        let titles: Vec<&str> = shelves
+            .iter()
+            .filter_map(|shelf| shelf.title.as_deref())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Other versions",
+                "More Albums by J. Cole",
+                "Related Albums",
+                "Related Artists",
+            ]
+        );
+
+        // Outras versões do mesmo disco: cada uma com os próprios dados.
+        let versions = &shelves[0].items;
+        assert_eq!(versions.len(), 3);
+        assert!(
+            matches!(&versions[0].item, model::ShelfItem::Album(album)
+                if album.id == model::AlbumId(497_910_903)
+                    && album.title == "The Fall-Off"
+                    && album.cover == Some(model::Image("147f169d-5234-4445-be76-2eed47ff9c17".into()))
+                    && album.quality == Some(model::AudioQuality::Lossless)
+                    && !album.explicit),
+            "{:?}",
+            versions[0]
+        );
+        assert!(
+            matches!(&versions[1].item, model::ShelfItem::Album(album)
+                if album.id == model::AlbumId(555_528_761) && album.explicit),
+            "{:?}",
+            versions[1]
+        );
+        assert!(
+            matches!(&versions[2].item, model::ShelfItem::Album(album)
+                if album.id == model::AlbumId(555_528_786)
+                    && album.quality == Some(model::AudioQuality::Low)),
+            "{:?}",
+            versions[2]
+        );
+
+        // O "View all" de cada módulo segue o caminho do showMore.
+        assert_eq!(
+            shelves[1].more.as_deref(),
+            Some(
+                "pages/single-module-page/e6e3ff1b-d6c4-4773-88d0-0cf97ccfcb59/13/\
+                 3f410242-777b-43b6-9acf-6ed91cb95327/1?albumId=496439179&artistId=3652822"
+            )
+        );
+        assert!(
+            matches!(&shelves[1].items[0].item, model::ShelfItem::Album(album)
+                if album.id == model::AlbumId(432_959_631)
+                    && album.title == "The Come Up Mixtape Vol. 1"),
+            "{:?}",
+            shelves[1].items[0]
+        );
+        assert!(
+            matches!(&shelves[2].items[0].item, model::ShelfItem::Album(album)
+                if album.id == model::AlbumId(541_730_786) && album.title == "NEVER SAY DIE"),
+            "{:?}",
+            shelves[2].items[0]
+        );
+
+        // Artistas relacionados, com a capa.
+        assert!(
+            matches!(&shelves[3].items[0].item, model::ShelfItem::Artist(artist)
+                if artist.id == model::ArtistId(15_390_768)
+                    && artist.name == "Dreamville"
+                    && artist.picture == Some(model::Image("456d092d-b86b-438e-9e83-c2bb4dc14cf6".into()))),
+            "{:?}",
+            shelves[3].items[0]
+        );
+
+        let gets = testing::gets_to(&server, "/v1/pages/album");
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("albumId=496439179"), "{path}");
+        assert!(path.contains("deviceType=BROWSER"), "{path}");
+        assert!(path.contains("locale=en-US"), "{path}");
     }
 
     #[tokio::test]
