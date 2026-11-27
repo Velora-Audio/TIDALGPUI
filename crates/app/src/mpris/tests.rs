@@ -122,7 +122,7 @@ pub(crate) fn playing(id: u64, paused: bool) -> PlayerState {
     }
 }
 
-fn seed(cx: &mut TestAppContext, player: &Entity<Player>, state: PlayerState, id: u64) {
+pub(crate) fn seed(cx: &mut TestAppContext, player: &Entity<Player>, state: PlayerState, id: u64) {
     cx.update(|cx| {
         player.update(cx, |p, _| {
             p.seed_for_test(state, Some(&track(id, Some("aa-bb"))))

@@ -155,6 +155,10 @@ pub struct Shell {
     /// [`Shell::attach_mpris`] no Linux.
     #[cfg(target_os = "linux")]
     mpris: Option<crate::mpris::Handle>,
+    /// A bandeja do sistema (menu e fechar-esconde): ligada com
+    /// [`Shell::attach_tray`] no Linux.
+    #[cfg(target_os = "linux")]
+    tray: Option<crate::tray::Handle>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -202,6 +206,14 @@ impl Shell {
             &self.player,
             window.window_handle(),
         ));
+    }
+
+    /// Liga a bandeja a esta janela e ao player: o menu age no player, o
+    /// clique no ícone alterna a janela e fechar a janela esconde (com a
+    /// bandeja à vista) ou sai.
+    #[cfg(target_os = "linux")]
+    pub fn attach_tray(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.tray = Some(crate::tray::attach(cx, &self.player, window));
     }
 
     pub fn new(
@@ -341,6 +353,8 @@ impl Shell {
             handoff: None,
             #[cfg(target_os = "linux")]
             mpris: None,
+            #[cfg(target_os = "linux")]
+            tray: None,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _queue_panel_subscription: queue_panel_subscription,

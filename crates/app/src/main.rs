@@ -16,6 +16,8 @@ mod session;
 mod settings;
 mod shell;
 mod theme;
+#[cfg(target_os = "linux")]
+mod tray;
 
 use std::sync::Arc;
 
@@ -76,10 +78,9 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let play_ids = play_ids_from_args();
     // `--minimized`: um início pelo login (a entrada de autostart carrega a
-    // flag) abre com a janela MINIMIZADA. A bandeja (T4), quando existir,
-    // passa a esconder (e mostrar); sem bandeja, esconder de vez deixaria a
-    // janela inalcançável — minimizada, o usuário ainda a alcança pelo
-    // painel de tarefas.
+    // flag) abre com a janela MINIMIZADA — o mais perto de "escondida" que o
+    // GPUI oferece; a bandeja (`tray`) a mostra de volta e, sem bandeja, o
+    // usuário a alcança pelo painel de tarefas.
     let minimized = std::env::args().skip(1).any(|arg| arg == MINIMIZED_FLAG);
 
     // Instância única: uma segunda execução entrega o pedido (foco, `--play`,
@@ -207,9 +208,10 @@ fn main() {
             // para o `Shell`, que a observa e mostra a tela de login fora de
             // `SignedIn`.
             gpui_kit::open_window(options, cx, |window, cx| {
-                // `--minimized`: minimizada, para o usuário ainda alcançá-la
-                // pelo painel de tarefas (com a bandeja da T4, passa a ser
-                // escondida e mostrada por ela).
+                // `--minimized`: o GPUI não esconde janelas, só minimiza —
+                // com a bandeja à vista é o "iniciar escondido" (o ícone a
+                // traz de volta); sem ela, o painel de tarefas ainda a
+                // alcança. Nos dois casos o gesto é o mesmo.
                 if minimized {
                     window.minimize_window();
                 }
@@ -217,6 +219,8 @@ fn main() {
                     cx.new(|cx| Shell::new(session, player, settings_entity, dirs, window, cx));
                 #[cfg(target_os = "linux")]
                 shell.update(cx, |shell, cx| shell.attach_mpris(window, cx));
+                #[cfg(target_os = "linux")]
+                shell.update(cx, |shell, cx| shell.attach_tray(window, cx));
                 if let Some(guard) = guard.take() {
                     shell.update(cx, |shell, cx| {
                         shell.attach_handoff(guard, startup_link, window, cx);

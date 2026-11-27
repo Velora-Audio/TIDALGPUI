@@ -409,7 +409,12 @@ pub(crate) fn resolve(stamped: &Stamped, now: &Snapshot, at: Instant) -> Option<
 }
 
 /// Executa `action` no player (ou na janela).
-fn perform(action: Action, player: &Entity<Player>, window: AnyWindowHandle, cx: &mut App) {
+pub(crate) fn perform(
+    action: Action,
+    player: &Entity<Player>,
+    window: AnyWindowHandle,
+    cx: &mut App,
+) {
     match action {
         Action::Raise => crate::handoff::raise(window, cx),
         Action::Quit => cx.quit(),

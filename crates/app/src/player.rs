@@ -1612,6 +1612,12 @@ impl Player {
         })
     }
 
+    /// Dá ao player a conta dona da sessão de fila, sem passar pelo login.
+    #[cfg(test)]
+    pub(crate) fn set_queue_account_for_test(&mut self, account: &str) {
+        self.queue_account = Some(account.to_owned());
+    }
+
     /// Põe o player num estado e faixa conhecidos, sem motor nem rede.
     #[cfg(test)]
     pub(crate) fn seed_for_test(&mut self, state: PlayerState, track: Option<&model::Track>) {
