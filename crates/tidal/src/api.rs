@@ -276,6 +276,241 @@ impl TidalApi {
         let mut cooldown = self.cooldown.lock().expect("cooldown");
         *cooldown = Some((*cooldown).map_or(until, |current| current.max(until)));
     }
+    /// GET como o `get_json`, mas devolve também o cabeçalho `ETag` da
+    /// resposta — a leitura da versão de uma playlist precisa dele.
+    pub(crate) async fn get_json_etag<T: DeserializeOwned>(
+        &self,
+        base: Base,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<(T, Option<String>), ApiError> {
+        let mut attempt = 1u32;
+        loop {
+            let reply = self
+                .send_raw(reqwest::Method::GET, base, path, query, &[], None)
+                .await?;
+            // Corpo truncado ou embaralhado: como se nada tivesse chegado.
+            match serde_json::from_str::<T>(&reply.body) {
+                Ok(value) => return Ok((value, reply.etag)),
+                Err(error) => {
+                    if attempt < MAX_ATTEMPTS {
+                        attempt += 1;
+                        tokio::time::sleep(backoff(attempt - 1)).await;
+                        continue;
+                    }
+                    return Err(ApiError::Decode(error.to_string()));
+                }
+            }
+        }
+    }
+
+    /// Uma mutação (POST/PATCH/DELETE) com corpo de formulário ou JSON:API
+    /// e cabeçalhos extras (ex. `If-None-Match`). Mesma disciplina do
+    /// `get_json`: semáforo de 6, cooldown de 429, um refresh de token,
+    /// retentativas em rede/5xx. Um 412 sai como
+    /// `ApiError::Status { status: 412, .. }` para o chamador repetir.
+    pub(crate) async fn send_write(
+        &self,
+        method: reqwest::Method,
+        base: Base,
+        path: &str,
+        query: &[(&str, String)],
+        headers: &[(&str, String)],
+        body: Option<WriteBody>,
+    ) -> Result<RawReply, ApiError> {
+        self.send_raw(method, base, path, query, headers, body)
+            .await
+    }
+
+    /// O pipeline das chamadas com corpo (e do GET que devolve o ETag):
+    /// igual ao do `get_json`, só que devolve a resposta 2xx crua.
+    async fn send_raw(
+        &self,
+        method: reqwest::Method,
+        base: Base,
+        path: &str,
+        query: &[(&str, String)],
+        headers: &[(&str, String)],
+        body: Option<WriteBody>,
+    ) -> Result<RawReply, ApiError> {
+        let url = self.url(base, path);
+        let bare = url.split('?').next().unwrap_or_default().to_string();
+        let mut attempt = 1u32;
+        let mut refreshed = false;
+        loop {
+            self.wait_cooldown().await;
+            let permit = self
+                .limiter
+                .acquire()
+                .await
+                .map_err(|_| ApiError::NotSignedIn)?;
+            let token = self.tokens.access_token(None).await?;
+            let country = self.tokens.country_code();
+            let started = tokio::time::Instant::now();
+            let mut request = self
+                .http
+                .request(method.clone(), &url)
+                .bearer_auth(&token)
+                .header("x-tidal-client-version", CLIENT_VERSION);
+            if !country.is_empty() {
+                request = request.query(&[("countryCode", country.as_str())]);
+            }
+            for (name, value) in headers {
+                request = request.header(*name, value.as_str());
+            }
+            match &body {
+                Some(WriteBody::Form(form)) => request = request.form(form),
+                Some(WriteBody::JsonApi(document)) => {
+                    request = request
+                        .header(reqwest::header::CONTENT_TYPE, "application/vnd.api+json")
+                        .body(document.to_string());
+                }
+                None => {}
+            }
+            let response = match request.query(query).send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    drop(permit);
+                    if attempt < MAX_ATTEMPTS {
+                        attempt += 1;
+                        log::debug!("TIDAL {method} {bare} sem resposta; tentativa {attempt}");
+                        tokio::time::sleep(backoff(attempt - 1)).await;
+                        continue;
+                    }
+                    return Err(ApiError::Network(error.without_url().to_string()));
+                }
+            };
+            let status = response.status().as_u16();
+            let reply_headers = response.headers().clone();
+            let body_text = match response.text().await {
+                Ok(body) => body,
+                Err(error) => {
+                    drop(permit);
+                    if attempt < MAX_ATTEMPTS {
+                        attempt += 1;
+                        log::debug!("TIDAL {method} {bare} resposta cortada; tentativa {attempt}");
+                        tokio::time::sleep(backoff(attempt - 1)).await;
+                        continue;
+                    }
+                    return Err(ApiError::Network(error.without_url().to_string()));
+                }
+            };
+            // Só método, caminho sem query, status e ms: nunca a query, o
+            // corpo ou um cabeçalho.
+            log::debug!(
+                "TIDAL {method} {bare} {status} {}ms",
+                started.elapsed().as_millis()
+            );
+            match status {
+                200..=299 => {
+                    drop(permit);
+                    return Ok(RawReply {
+                        etag: reply_headers
+                            .get(reqwest::header::ETAG)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_string),
+                        body: body_text,
+                    });
+                }
+                401 => {
+                    let error = ErrorBody::parse(&body_text);
+                    if error.token_expired() || error.token_invalid() {
+                        if refreshed {
+                            return Err(ApiError::SignInExpired);
+                        }
+                        refreshed = true;
+                        log::debug!("TIDAL {method} {bare} 401 de token; renovando uma vez");
+                        self.tokens.access_token(Some(&token)).await?;
+                        drop(permit);
+                        continue;
+                    }
+                    return Err(status_error(status, &error));
+                }
+                429 => {
+                    drop(permit);
+                    if attempt >= MAX_ATTEMPTS {
+                        return Err(ApiError::RateLimited);
+                    }
+                    attempt += 1;
+                    let wait = reply_headers
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.trim().parse::<u64>().ok())
+                        .map(Duration::from_secs)
+                        .unwrap_or_else(|| backoff(attempt - 1))
+                        .min(MAX_RETRY_AFTER);
+                    log::debug!("TIDAL {method} {bare} 429; esperando {wait:?}");
+                    self.arm_cooldown(wait);
+                    continue;
+                }
+                500..=599 => {
+                    drop(permit);
+                    if attempt < MAX_ATTEMPTS {
+                        attempt += 1;
+                        tokio::time::sleep(backoff(attempt - 1)).await;
+                        continue;
+                    }
+                    let error = ErrorBody::parse(&body_text);
+                    return Err(status_error(status, &error));
+                }
+                _ => {
+                    let error = ErrorBody::parse(&body_text);
+                    return Err(status_error(status, &error));
+                }
+            }
+        }
+    }
+
+    /// Envia bytes a uma URL de upload assinada: sem token, e a URL (que
+    /// leva a assinatura na query) nunca é logada.
+    pub(crate) async fn put_signed(
+        &self,
+        url: &str,
+        method: &str,
+        headers: &[(String, String)],
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<(), ApiError> {
+        let method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|_| ApiError::Decode("o método do link de upload".into()))?;
+        let mut request = self
+            .http
+            .request(method, url)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(bytes.to_vec());
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| ApiError::Network(error.without_url().to_string()))?;
+        let status = response.status().as_u16();
+        log::debug!("TIDAL upload respondeu {status}");
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(ApiError::Status {
+                status,
+                sub_status: None,
+                message: format!("o upload respondeu HTTP {status}"),
+            })
+        }
+    }
+}
+
+/// A resposta crua de uma chamada 2xx: o `ETag` (quando o TIDAL manda) e o
+/// corpo. Nunca carrega cabeçalhos de token.
+pub(crate) struct RawReply {
+    pub etag: Option<String>,
+    pub body: String,
+}
+
+/// O corpo de uma mutação: formulário (`application/x-www-form-urlencoded`)
+/// ou documento JSON:API (`application/vnd.api+json`).
+pub(crate) enum WriteBody {
+    Form(Vec<(String, String)>),
+    JsonApi(serde_json::Value),
 }
 
 /// Recuo exponencial: 500 ms * 2^(n-1), `n` a tentativa seguinte.

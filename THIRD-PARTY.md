@@ -51,6 +51,22 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
   `tidalgpui-engine` (Apache-2.0/MIT, ver https://github.com/tafia/quick-xml).
   Uso por dependência do Cargo.
 
+### image (MIT/Apache-2.0)
+
+- Crate `image` 0.25 (features `jpeg`, `png`): decode de JPEG/PNG com
+  limites e EXIF, downscale e re-encode da capa de playlist no
+  `tidalgpui-tidal`. Já estava na árvore de build (via gpui); adicioná-la
+  como dependência direta não entra crate novo no `Cargo.lock`.
+  Licenças MIT/Apache-2.0 — uso por dependência do Cargo. Copyright The
+  image-rs Project Developers.
+
+### md-5 (MIT/Apache-2.0)
+
+- Crate `md-5` 0.10: hash MD5 em hex do anúncio de artwork no upload
+  assinado (`POST artworks`), no `tidalgpui-tidal`. Já estava na árvore de
+  build; nenhum crate novo entra no `Cargo.lock`. Licenças MIT/Apache-2.0 —
+  uso por dependência do Cargo. Copyright The md-5 Developers.
+
 ## Código e dados de referência
 
 ### TidalFast (MIT)

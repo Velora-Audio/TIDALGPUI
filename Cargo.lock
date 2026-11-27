@@ -7510,7 +7510,9 @@ name = "tidalgpui-tidal"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "image",
  "log",
+ "md-5",
  "rand 0.9.5",
  "reqwest",
  "serde",

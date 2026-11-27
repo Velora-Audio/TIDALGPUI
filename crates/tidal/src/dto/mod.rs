@@ -7,6 +7,7 @@ pub(crate) mod collection;
 pub(crate) mod lyrics;
 pub(crate) mod pages;
 pub(crate) mod playback;
+pub(crate) mod playlist_edit;
 pub(crate) mod search;
 
 /// Texto presente e não vazio (aparado): ausente, `null` e em branco
