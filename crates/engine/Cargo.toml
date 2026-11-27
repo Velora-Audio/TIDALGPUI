@@ -11,10 +11,14 @@ rusty_aac = { workspace = true }
 thiserror = { workspace = true }
 quick-xml = { workspace = true }
 rand = { workspace = true } # semente/ordem do shuffle da fila (queue.rs)
+serde = { workspace = true } # DTOs do recent_plays.json (ids+ISRCs, recent.rs)
+serde_json = { workspace = true } # leitura/escrita do recent_plays.json (recent.rs)
 
 [dev-dependencies]
 # expõe o `FakeOutput` do `audio-out` para os testes do motor
 audio-out = { workspace = true, features = ["test-support"] }
+# diretórios temporários dos testes da memória de recentes
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

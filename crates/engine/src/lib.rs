@@ -11,8 +11,10 @@
 
 pub mod dash;
 pub mod decode;
+pub mod dedupe;
 pub mod player;
 pub mod queue;
+pub mod recent;
 pub mod ring;
 pub mod source;
 

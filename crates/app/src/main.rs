@@ -101,7 +101,16 @@ fn main() {
             // O player: dono do motor de reprodução. Vai para o `Shell`
             // (que o renderiza na Task 7) e, com `--play`, já pede as
             // faixas — a resolução espera o `SignedIn` da restauração.
-            let player = cx.new(|cx| Player::new(session.clone(), &settings, cx));
+            // O dir de state alimenta a memória de recentes do shuffle
+            // (queue.md §71-73).
+            let player = cx.new(|cx| {
+                Player::new(
+                    session.clone(),
+                    &settings,
+                    dirs.as_ref().map(|dirs| dirs.state.clone()),
+                    cx,
+                )
+            });
             if let Some(ids) = play_ids {
                 player.update(cx, |player, cx| player.play_ids(&ids, cx));
             }

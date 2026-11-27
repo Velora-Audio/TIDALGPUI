@@ -18,6 +18,7 @@
 //! resolve SOB DEMANDA pela costura [`Resolver`] ao iniciar a faixa —
 //! nunca a fila inteira de uma vez (ruling da F4).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -54,6 +55,9 @@ const HOLD_BACKOFF_MAX: Duration = Duration::from_secs(15);
 /// Quantas linhas de *Next up* o retrato da fila carrega (o painel é a
 /// Task 10; 100 casa com o máximo de History dele).
 const QUEUE_VIEW_LIMIT: usize = 100;
+/// O arquivo da memória de recentes, no dir de state (ids+ISRCs só —
+/// queue.md §71-73).
+const RECENT_PLAYS_FILE: &str = "recent_plays.json";
 
 /// Comando para o motor. A fila vem no `Load` (contexto + começo); o
 /// resto dos comandos muda o modelo [`Queue`] de dentro.
@@ -240,13 +244,31 @@ impl Drop for EngineHandle {
 /// HORA de tocá-la (o app implementa sobre `playback_info`). O
 /// `on_event` é chamado NA thread do motor; o app decide para onde vai
 /// (a ponte do F2 usa um canal).
+///
+/// O `state_dir` (a costura da memória de recentes, queue.md §71-73)
+/// é o diretório de state do app: nele vive `recent_plays.json`
+/// (ids+ISRCs, gravado com debounce de 3 s numa thread própria, lido
+/// uma vez, danificado → memória nova). `None` (testes) → memória só
+/// em RAM, sem arquivo nem thread. Escolha de costura documentada: um
+/// `Option<PathBuf>` em vez de um trait `RecentStore` — a memória é um
+/// detalhe do engine, o app só diz ONDE ela mora, e nada de I/O no
+/// caminho do áudio (o `Recent` cuida do debounce e da gravação
+/// atômica sozinho).
 pub fn start_engine(
     factory: Box<dyn OutputFactory>,
     fetch: Arc<dyn Fetch>,
     resolver: Arc<dyn Resolver>,
     on_event: Box<dyn Fn(Event) + Send>,
+    state_dir: Option<PathBuf>,
 ) -> EngineHandle {
-    start_with(factory, fetch, resolver, on_event, Arc::new(RealClock))
+    start_with(
+        factory,
+        fetch,
+        resolver,
+        on_event,
+        state_dir,
+        Arc::new(RealClock),
+    )
 }
 
 /// `start_engine` com relógio injetado — os testes avançam o tempo em vez
@@ -257,9 +279,10 @@ pub(crate) fn start_engine_with_clock(
     fetch: Arc<dyn Fetch>,
     resolver: Arc<dyn Resolver>,
     on_event: Box<dyn Fn(Event) + Send>,
+    state_dir: Option<PathBuf>,
     clock: Arc<dyn Clock>,
 ) -> EngineHandle {
-    start_with(factory, fetch, resolver, on_event, clock)
+    start_with(factory, fetch, resolver, on_event, state_dir, clock)
 }
 
 fn start_with(
@@ -267,6 +290,7 @@ fn start_with(
     fetch: Arc<dyn Fetch>,
     resolver: Arc<dyn Resolver>,
     on_event: Box<dyn Fn(Event) + Send>,
+    state_dir: Option<PathBuf>,
     clock: Arc<dyn Clock>,
 ) -> EngineHandle {
     let (tx, rx) = mpsc::channel();
@@ -277,6 +301,7 @@ fn start_with(
         resolver,
         on_event,
         clock,
+        state_dir,
         tx.clone(),
         Arc::clone(&position),
     );
@@ -470,15 +495,22 @@ struct Engine {
 }
 
 impl Engine {
+    #[allow(clippy::too_many_arguments)] // a montagem do motor: saída, rede, fila e state
     fn new(
         factory: Box<dyn OutputFactory>,
         fetch: Arc<dyn Fetch>,
         resolver: Arc<dyn Resolver>,
         on_event: Box<dyn Fn(Event) + Send>,
         clock: Arc<dyn Clock>,
+        state_dir: Option<PathBuf>,
         tx: Sender<Msg>,
         position: Arc<PositionShared>,
     ) -> Self {
+        let mut queue = Queue::new();
+        // a memória de recentes mora no dir de state (queue.md §71-73)
+        if let Some(dir) = state_dir {
+            queue.remember_in(dir.join(RECENT_PLAYS_FILE));
+        }
         Self {
             factory,
             fetch,
@@ -486,7 +518,7 @@ impl Engine {
             on_event,
             clock,
             tx,
-            queue: Queue::new(),
+            queue,
             blocked: BlockedSet::default(),
             status: Status::Idle,
             volume: 1.0,
@@ -558,6 +590,8 @@ impl Engine {
     }
 
     fn shutdown(mut self) {
+        // a memória de recentes não espera o debounce no fim da sessão
+        self.queue.flush_recent();
         self.abandon_current();
         self.cancel_next_slot();
         self.close_stream();

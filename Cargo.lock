@@ -7484,7 +7484,10 @@ dependencies = [
  "quick-xml 0.38.4",
  "rand 0.9.5",
  "rusty_aac",
+ "serde",
+ "serde_json",
  "symphonia",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

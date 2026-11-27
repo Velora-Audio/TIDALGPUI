@@ -6,17 +6,26 @@
 //! A lei é a das 14 regras numeradas de `queue.md` (cada método cita a
 //! sua): as enfileiradas tocam antes de o contexto seguir, um contexto
 //! novo as mantém, o Clear remove só elas, e a faixa que começa sai da
-//! fila — seja como começou.
+//! fila — seja como começou. No shuffle (§67-77): cada GRAVAÇÃO uma vez
+//! (id, senão ISRC, senão título+artista ± 2 s — `dedupe`), as tocadas
+//! ultimamente por último e lembradas entre execuções (`recent`), a
+//! volta do Repeat all sem abrir com as últimas 50, e o autoplay na
+//! exaustão.
 //!
 //! Os bloqueios (regra 13) não moram aqui: o modelo é puro e as decisões
 //! recebem o conjunto vigente (`&BlockedSet`) — nada é removido, uma
 //! faixa é passada na vez dela, e o lifting de um bloqueio a devolve.
 
 use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
 
+use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
+
+use crate::dedupe::Dedupe;
+use crate::recent::{self, Avoid, Recent};
 
 /// Faixa leve da fila: o que a UI mostra e os bloqueios precisam. O
 /// manifesto NÃO mora aqui — resolve sob demanda pela costura
@@ -117,21 +126,9 @@ impl BlockedSet {
     }
 }
 
-/// O que o embaralhado já segurou. STUB da Task 1: conjunto simples por
-/// id de faixa. A Task 2 troca pela dedupe por gravação — ISRC, senão
-/// título normalizado + primeiro artista ± 2 s, `explicit`/`clean` como
-/// uma só (queue.md §67-71) — no módulo `dedupe`.
-#[derive(Clone, Debug, Default)]
-struct Dedupe {
-    seen: HashSet<u64>,
-}
-
-impl Dedupe {
-    /// Admite a faixa; `false` quando o id já foi segurado.
-    fn admit(&mut self, track: &Track) -> bool {
-        self.seen.insert(track.id)
-    }
-}
+/// Uma rodada de Repeat all embaralhada não começa com as faixas em
+/// que a anterior terminou: até tantas (queue.md §75-76).
+const NO_REPEAT_WINDOW: usize = 50;
 
 /// Quantas faixas os Clears lembram para o re-add sem busca nova.
 const CLEARED_KEPT: usize = 500;
@@ -159,8 +156,25 @@ pub struct Queue {
     shuffle: bool,
     repeat: RepeatMode,
     rng: StdRng,
-    /// O que a ordem embaralhada já segurou (stub por id — Task 2).
+    /// O que a ordem embaralhada já segurou, por gravação (queue.md
+    /// §67-71: id, senão ISRC, senão título+artista ± 2 s).
     seen: Dedupe,
+    /// O contexto é a continuação do autoplay (uma estação, não o que
+    /// foi carregado): páginas não se juntam, "Playing from" nomeia a
+    /// rádio e as tocadas não sujam a memória por contexto.
+    autoplay: bool,
+    /// Tocadas ultimamente, mantidas no fim da ordem embaralhada
+    /// (queue.md §74-75).
+    avoid: Avoid,
+    /// Onde, em `order`, as recentes começam.
+    recent_from: usize,
+    /// A próxima rodada de um Repeat all embaralhado, pronta quando a
+    /// última faixa desta começa a tocar — o que pré-carrega é o que
+    /// toca (peek/advance/view tiram daqui; queue.md §75-76).
+    next_round: Option<Vec<usize>>,
+    /// A memória das tocadas, persistida entre execuções (queue.md
+    /// §71-73).
+    recent: Recent,
     /// O contexto é só a faixa que um load começou antes do resto
     /// chegar (queue.md §21-44): `Some` guarda o índice dela no
     /// contexto — Repeat all não dá a volta nela sozinha, e
@@ -204,9 +218,32 @@ impl Queue {
             repeat: RepeatMode::Off,
             rng,
             seen: Dedupe::default(),
+            autoplay: false,
+            avoid: Avoid::default(),
+            recent_from: 0,
+            next_round: None,
+            recent: Recent::default(),
             partial: None,
             cleared: VecDeque::new(),
         }
+    }
+
+    /// A fila lembra o que tocou em `path` (entre execuções): o
+    /// `recent_plays.json` do dir de state, ids+ISRCs apenas (queue.md
+    /// §71-73). Sem chamada (testes), a memória vive só em RAM.
+    pub fn remember_in(&mut self, path: PathBuf) {
+        self.recent = Recent::at(path);
+    }
+
+    /// Grava a memória das recentes AGORA (no fim da sessão), sem
+    /// esperar o debounce de 3 s.
+    pub fn flush_recent(&self) {
+        self.recent.flush();
+    }
+
+    /// O contexto é uma estação do autoplay?
+    pub fn is_autoplay(&self) -> bool {
+        self.autoplay
     }
 
     /// O contexto de onde a faixa toca ("Playing from").
@@ -251,6 +288,9 @@ impl Queue {
         self.context_uri = Some(context_uri);
         self.context = context;
         self.partial = None;
+        // um load novo não é continuação de estação
+        self.autoplay = false;
+        self.next_round = None;
         if self.context.is_empty() {
             self.order.clear();
             self.pos = None;
@@ -287,20 +327,56 @@ impl Queue {
         }
         let track = self.context[self.order[pos]].clone();
         self.begin(track.clone(), Origin::Context);
+        self.prepare_round();
         Some(track)
     }
 
-    /// As páginas seguintes do contexto juntam DEPOIS das que já há, na
-    /// ordem delas — a ordem tocada não muda e nada do que já passou
-    /// volta (queue.md §28-30; o intercalar de páginas no shuffle é a
-    /// Task 2). `false` quando não havia contexto ou nada veio.
+    /// As páginas seguintes do contexto juntam à ordem — SEM trazer de
+    /// volta o que já passou nem mexer no que já tocou (queue.md
+    /// §28-30). Sem shuffle, as novas seguem as antigas na ordem delas;
+    /// COM shuffle, cada faixa nova toma um lugar aleatório entre as
+    /// NÃO tocadas — um passo Fisher-Yates inside-out: o embaralhado do
+    /// que falta fica uniforme quando a última página chega, e o
+    /// trabalho é o tamanho da página (não da fila inteira). Uma
+    /// gravação que a ordem já segurou fica de fora (§67-71), e as
+    /// tocadas ultimamente seguem na região do fim (§74-75). `false`
+    /// sem contexto (ou numa estação) ou com página vazia.
     pub fn extend_context(&mut self, tracks: Vec<Track>) -> bool {
-        if tracks.is_empty() || self.context.is_empty() {
+        if tracks.is_empty() || self.autoplay || self.context.is_empty() {
             return false;
         }
         let first = self.context.len();
         self.context.extend(tracks);
-        self.order.extend(first..self.context.len());
+        self.next_round = None;
+        if self.shuffle {
+            let keep = self.pos.map_or(0, |pos| pos + 1).min(self.order.len());
+            self.recent_from = self.recent_from.clamp(keep, self.order.len());
+            for index in first..self.context.len() {
+                let track = &self.context[index];
+                // (queue.md §67-71) a gravação já entrou na ordem: fora
+                if !self.seen.admit(track) {
+                    continue;
+                }
+                let end = self.order.len();
+                self.order.push(index);
+                if self.avoid.hit(track) {
+                    // recente: lugar aleatório na região do fim
+                    let place = self.rng.random_range(self.recent_from..=end);
+                    self.order.swap(place, end);
+                } else {
+                    let boundary = self.recent_from;
+                    // a primeira recente abre espaço no fim
+                    self.order.swap(boundary, end);
+                    let place = self.rng.random_range(keep..=boundary);
+                    self.order.swap(place, boundary);
+                    self.recent_from += 1;
+                }
+            }
+        } else {
+            self.order.extend(first..self.context.len());
+            self.recent_from = self.order.len();
+        }
+        self.prepare_round();
         true
     }
 
@@ -316,7 +392,9 @@ impl Queue {
             .pos
             .and_then(|pos| self.order.get(pos))
             .map(|index| self.context[*index].clone());
-        let Some(started) = started.filter(|started| started.id == id) else {
+        // uma estação não recebe o lugar da linha clicada (não foi um
+        // load começado cedo que a nomeou)
+        let Some(started) = started.filter(|started| !self.autoplay && started.id == id) else {
             return false;
         };
         let mut tracks = tracks;
@@ -330,9 +408,18 @@ impl Queue {
             }
         };
         self.context = tracks;
+        self.next_round = None;
         self.order = self.play_order(Some(at));
         self.pos = Some(if self.shuffle { 0 } else { at });
+        self.prepare_round();
         true
+    }
+
+    /// Quantas faixas do contexto ainda vêm depois da atual.
+    pub fn ahead(&self) -> usize {
+        self.order
+            .len()
+            .saturating_sub(self.pos.map_or(0, |pos| pos + 1))
     }
 
     /// Anda para o que toca depois da atual (regra 3: a linha da faixa
@@ -364,8 +451,17 @@ impl Queue {
             return Advance::NeedAutoplay;
         };
         let next = if wraps {
-            // Repeat all dá a volta na própria ordem, pulando bloqueadas
-            // (regra 13; a volta reembaralhada é a Task 2)
+            if self.shuffle {
+                // Repeat all embaralhado: toca a rodada preparada (ou
+                // uma nova) — a volta não abre com as últimas que
+                // tocaram (queue.md §75-76)
+                self.order = match self.next_round.take() {
+                    Some(round) => round,
+                    None => self.reshuffled(),
+                };
+                self.recent_from = self.order.len();
+            }
+            // Repeat all dá a volta, pulando as bloqueadas (regra 13)
             (0..self.order.len())
                 .find(|at| !is_blocked(&self.context[self.order[*at]], blocked))
                 .unwrap_or(0)
@@ -375,6 +471,7 @@ impl Queue {
         self.pos = Some(next);
         let track = self.context[self.order[next]].clone();
         self.begin(track.clone(), Origin::Context);
+        self.prepare_round();
         Advance::Track(track, Origin::Context)
     }
 
@@ -389,7 +486,18 @@ impl Queue {
             return Advance::Track(track.clone(), Origin::Queued);
         }
         match self.next_position(blocked) {
-            Some((at, _)) => Advance::Track(self.context[self.order[at]].clone(), Origin::Context),
+            Some((at, false)) => {
+                Advance::Track(self.context[self.order[at]].clone(), Origin::Context)
+            }
+            // a volta embaralhada toca a rodada preparada, não a que
+            // acaba — o peek aponta o que vai tocar
+            Some((at, true)) => {
+                let round = match &self.next_round {
+                    Some(round) if self.shuffle => round,
+                    _ => &self.order,
+                };
+                Advance::Track(self.context[round[at]].clone(), Origin::Context)
+            }
             None => Advance::NeedAutoplay,
         }
     }
@@ -415,6 +523,7 @@ impl Queue {
         self.pos = Some(pos);
         let track = self.context[self.order[pos]].clone();
         self.begin(track.clone(), Origin::Context);
+        self.prepare_round();
         Some((track, Origin::Context))
     }
 
@@ -443,8 +552,13 @@ impl Queue {
                 seen += 1;
             }
         }
-        // as linhas da volta do Repeat all contam depois das demais
-        if found.is_none() && self.repeat == RepeatMode::Context {
+        // as linhas da volta do Repeat all contam depois das demais —
+        // com shuffle e rodada preparada, o que volta é a rodada NOVA:
+        // as linhas velhas da volta não valem
+        if found.is_none()
+            && self.repeat == RepeatMode::Context
+            && !(self.shuffle && self.next_round.is_some())
+        {
             for at in 0..after.min(self.order.len()) {
                 if self.context[self.order[at]].id == id {
                     if seen == occurrence {
@@ -459,11 +573,16 @@ impl Queue {
             return false;
         };
         self.order.remove(at);
+        // a fronteira das recentes anda junto com a ordem
+        if at < self.recent_from {
+            self.recent_from -= 1;
+        }
         // a remoção antes/at da posição anda `pos` junto, para o
         // próximo passo continuar alinhado
         if self.pos.is_some_and(|pos| at <= pos) {
             self.pos = self.pos.and_then(|pos| pos.checked_sub(1));
         }
+        self.prepare_round();
         true
     }
 
@@ -481,9 +600,8 @@ impl Queue {
 
     /// Liga o shuffle com uma ordem nova — a tocando fica e LIDERA a
     /// ordem (regra 8: a mudança aparece na hora) — ou desliga e volta
-    /// à ordem do contexto. (O Fisher-Yates das páginas e a memória de
-    /// recentes são a Task 2; aqui um reembaralhar simples, cada id uma
-    /// vez.)
+    /// à ordem do contexto. A ordem nova guarda cada GRAVAÇÃO uma vez
+    /// (§67-71) e as recentes por último (§74-75).
     pub fn set_shuffle(&mut self, shuffle: bool) {
         if self.shuffle == shuffle {
             return;
@@ -497,10 +615,13 @@ impl Queue {
             (true, Some(_)) => Some(0),
             (false, Some(anchor)) => Some(anchor),
         };
+        self.next_round = None;
+        self.prepare_round();
     }
 
     pub fn set_repeat(&mut self, repeat: RepeatMode) {
         self.repeat = repeat;
+        self.prepare_round();
     }
 
     /// Tira da ordem a próxima ocorrência futura de `id` — a pré-carga
@@ -547,12 +668,15 @@ impl Queue {
             .cloned()
             .collect();
         // Repeat all: as linhas da volta vêm depois, no espaço que sobra
+        // — com shuffle, a rodada preparada (é ela que toca)
         if self.repeat == RepeatMode::Context {
             let room = limit.saturating_sub(next_up.len());
+            let wrap: &[usize] = match &self.next_round {
+                Some(round) if self.shuffle => round,
+                _ => &self.order,
+            };
             next_up.extend(
-                self.order
-                    .iter()
-                    .take(after)
+                wrap.iter()
                     .map(|index| &self.context[*index])
                     .filter(|track| !is_blocked(track, blocked))
                     .take(room.min(after))
@@ -572,29 +696,80 @@ impl Queue {
         }
     }
 
-    /// A ordem de tocar o contexto: a identidade sem shuffle; com
-    /// shuffle, `first` (quando dado) na frente e o resto reembaralhado
-    /// — cada id uma vez (stub da Task 1; por gravação é a Task 2).
+    /// A ordem de tocar o contexto. Sem shuffle, a identidade — com as
+    /// duplicatas: a linha clicada de uma duplicata começa NELA
+    /// (queue.md §39-41). Com shuffle, cada GRAVAÇÃO uma vez (§67-71),
+    /// `first` (quando dado) na frente, e as tocadas ultimamente por
+    /// último, embaralhadas entre si: a janela é no máximo a metade,
+    /// para um contexto curto sempre sobrar faixas que não são
+    /// recentes (§74-75).
     fn play_order(&mut self, first: Option<usize>) -> Vec<usize> {
         self.seen = Dedupe::default();
         if !self.shuffle {
-            // a ordem do contexto, duplicatas incluídas (a linha clicada
-            // de uma duplicata começa NELA — queue.md §39-41)
+            self.avoid = Avoid::default();
+            self.recent_from = self.context.len();
             return (0..self.context.len()).collect();
         }
         if let Some(first) = first {
             self.seen.admit(&self.context[first]);
         }
-        // cada id uma vez (stub da Task 1; por gravação é a Task 2)
         let mut songs: Vec<usize> = (0..self.context.len())
             .filter(|index| Some(*index) != first)
             .filter(|index| self.seen.admit(&self.context[*index]))
             .collect();
+        let window = recent::PER_CONTEXT.min(songs.len().div_ceil(2)).max(1);
+        self.avoid = match self.context_uri.as_deref() {
+            Some(context) => self.recent.in_context(context, window),
+            None => Avoid::default(),
+        };
         songs.shuffle(&mut self.rng);
-        let mut order = Vec::with_capacity(songs.len() + usize::from(first.is_some()));
+        let (fresh, lately): (Vec<usize>, Vec<usize>) = songs
+            .into_iter()
+            .partition(|index| !self.avoid.hit(&self.context[*index]));
+        let mut order =
+            Vec::with_capacity(fresh.len() + lately.len() + usize::from(first.is_some()));
         order.extend(first);
-        order.extend(songs);
+        order.extend(fresh);
+        self.recent_from = order.len();
+        order.extend(lately);
         order
+    }
+
+    /// Prepara a próxima rodada de um Repeat all embaralhado assim que
+    /// a última faixa desta é alcançada — o que pré-carrega é o que
+    /// toca — e descarta a preparada quando ela não vale mais.
+    fn prepare_round(&mut self) {
+        let at_end = self.shuffle
+            && self.repeat == RepeatMode::Context
+            && self.order.len() > 1
+            && self.pos == Some(self.order.len() - 1);
+        if !at_end {
+            self.next_round = None;
+        } else if self.next_round.is_none() {
+            self.next_round = Some(self.reshuffled());
+        }
+    }
+
+    /// A ordem toda reembaralhada, com os primeiros lugares livres das
+    /// últimas [`NO_REPEAT_WINDOW`] (no máximo metade) que tocaram
+    /// (queue.md §75-76).
+    fn reshuffled(&mut self) -> Vec<usize> {
+        let count = self.order.len();
+        let window = NO_REPEAT_WINDOW.min(count / 2);
+        let lately: HashSet<usize> = self.order[count - window..].iter().copied().collect();
+        let mut all = self.order.clone();
+        all.shuffle(&mut self.rng);
+        let mut head = Vec::with_capacity(count);
+        let mut rest = Vec::with_capacity(count);
+        for index in all {
+            if head.len() < window && !lately.contains(&index) {
+                head.push(index);
+            } else {
+                rest.push(index);
+            }
+        }
+        head.extend(rest);
+        head
     }
 
     /// A próxima posição da ordem depois da atual, pulando bloqueadas
@@ -609,25 +784,35 @@ impl Queue {
         {
             return Some((at, false));
         }
-        // Repeat all dá a volta no próprio `order` — a menos que o
-        // contexto seja só a faixa começada cedo (§38-39); um contexto
-        // sem nada de desbloqueado não laço (regra 13: autoplay)
-        if self.repeat == RepeatMode::Context
-            && self.partial.is_none()
-            && !self.order.is_empty()
-            && let Some(at) = self
-                .order
+        // Repeat all dá a volta — na rodada preparada quando o shuffle
+        // já a fez (é ela que toca), no próprio `order` caso contrário
+        // — a menos que o contexto seja só a faixa começada cedo
+        // (§38-39); um contexto sem nada de desbloqueado não laço
+        // (regra 13: autoplay)
+        if self.repeat == RepeatMode::Context && self.partial.is_none() && !self.order.is_empty() {
+            let round = match &self.next_round {
+                Some(round) if self.shuffle => round,
+                _ => &self.order,
+            };
+            if let Some(at) = round
                 .iter()
                 .position(|index| !is_blocked(&self.context[*index], blocked))
-        {
-            return Some((at, true));
+            {
+                return Some((at, true));
+            }
         }
         None
     }
 
-    /// Marca a faixa tocando (o modelo lembra; a memória de recentes é
-    /// a Task 2).
+    /// Marca a faixa tocando e a lembra como tocada (queue.md §71-72):
+    /// no contexto dela — quando veio do contexto e não é estação — e
+    /// no total (as de fila manual e as da estação só no total).
     fn begin(&mut self, track: Track, origin: Origin) {
+        let context = match origin {
+            Origin::Context if !self.autoplay => self.context_uri.as_deref(),
+            _ => None,
+        };
+        self.recent.note(context, &track);
         self.current = Some((track, origin));
     }
 }
@@ -1066,5 +1251,447 @@ mod tests {
             "no contexto, um passo para trás"
         );
         assert_eq!(queue.previous(), None, "nada antes: quem chamou recomeça");
+    }
+
+    // ==================== Task 2: shuffle, dedupe, recentes ====================
+
+    /// Gravação `n` (ISRC `ISRC{n}`) sob o id `id` — o caso de uma
+    /// mesma gravação listada sob outro id/álbum.
+    fn recording(n: u64, id: u64) -> Track {
+        Track {
+            title: format!("Song {n}"),
+            isrc: Some(format!("ISRC{n}")),
+            ..track(id)
+        }
+    }
+
+    /// Toca a fila até exaurir (a tocando + o que vier), sem bloqueios.
+    fn play_all(queue: &mut Queue) -> Vec<Track> {
+        let mut played = vec![queue.current().expect("tocando").clone()];
+        while let Advance::Track(next, _) = queue.advance(false, &unblocked()) {
+            played.push(next);
+        }
+        played
+    }
+
+    /// (queue.md §67-71) O embaralhado toca cada GRAVAÇÃO uma vez: id
+    /// duplicado, ISRC repetido e `explicit`/`clean` sem ISRC (título ±
+    /// 2 s) são uma só.
+    #[test]
+    fn shuffle_plays_each_once() {
+        let tracks = vec![
+            track(1),
+            track(1), // mesmo id
+            recording(2, 50),
+            recording(2, 51), // mesmo ISRC, outro id
+            Track {
+                title: "Tune [Explicit]".into(),
+                ..track(60)
+            },
+            Track {
+                title: "tune (Clean)".into(),
+                duration_secs: 181, // ± 2 s
+                ..track(61)
+            },
+            track(3),
+            track(4),
+        ];
+        let mut queue = Queue::seeded(3);
+        queue.set_shuffle(true);
+        queue.load(
+            "tidal:album:s".into(),
+            tracks,
+            Start::Beginning,
+            &unblocked(),
+        );
+        let played = play_all(&mut queue);
+        assert_eq!(played.len(), 5, "gravações, não ids: {played:?}");
+        let mut ids: Vec<u64> = played.iter().map(|track| track.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 5, "nenhuma tocou duas vezes");
+        assert_eq!(
+            played.iter().filter(|track| track.isrc.is_some()).count(),
+            1,
+            "o ISRC repetido entrou uma vez"
+        );
+    }
+
+    /// (queue.md §67-71) Páginas que chegam depois também dedupem por
+    /// gravação: o ISRC que a ordem já segurou não entra de novo — e
+    /// todas as gravações tocam.
+    #[test]
+    fn isrc_dedupe_across_merges() {
+        for seed in 0..8 {
+            let mut queue = Queue::seeded(seed);
+            // gravações 1..=10; um segundo id (100+n) partilha cada ISRC
+            let first: Vec<Track> = (1..=10)
+                .map(|n| recording(n, n))
+                .chain((1..=3).map(|n| recording(n, 100 + n)))
+                .collect();
+            queue.set_shuffle(true);
+            queue.load(
+                "tidal:artist:1".into(),
+                first,
+                Start::Beginning,
+                &unblocked(),
+            );
+            let page = |range: std::ops::RangeInclusive<u64>| -> Vec<Track> {
+                range
+                    .flat_map(|n| [recording(n, n), recording(n, 200 + n)])
+                    .collect()
+            };
+            queue.extend_context(page(8..=20));
+            queue.extend_context(page(18..=30));
+            let played = play_all(&mut queue);
+            let mut ids: Vec<u64> = played.iter().map(|track| track.id).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            let mut isrcs: Vec<String> = played
+                .iter()
+                .map(|track| track.isrc.clone().expect("isrc"))
+                .collect();
+            isrcs.sort_unstable();
+            isrcs.dedup();
+            assert_eq!(ids.len(), played.len(), "ids, seed {seed}");
+            assert_eq!(isrcs.len(), played.len(), "isrcs, seed {seed}");
+            assert_eq!(played.len(), 30, "cada gravação toca, seed {seed}");
+        }
+    }
+
+    /// (queue.md §69-70) Sem ISRC, `explicit` e `clean` são a mesma
+    /// gravação (título normalizado, duração a menos de 2 s); `Live` é
+    /// outra.
+    #[test]
+    fn explicit_clean_same_recording() {
+        let version = |id: u64, title: &str, secs: u32| Track {
+            title: title.into(),
+            duration_secs: secs,
+            ..track(id)
+        };
+        let tracks = vec![
+            version(1, "Tune (Explicit)", 200),
+            version(2, "Tune", 202),
+            version(3, "Tune (Live)", 200),
+            version(4, "Other", 200),
+        ];
+        let mut queue = Queue::seeded(3);
+        queue.set_shuffle(true);
+        queue.load(
+            "tidal:album:v".into(),
+            tracks,
+            Start::Beginning,
+            &unblocked(),
+        );
+        assert_eq!(play_all(&mut queue).len(), 3);
+    }
+
+    /// (queue.md §74-75) As tocadas ultimamente ficam no FIM da ordem
+    /// embaralhada (janela = metade no máximo), um embaralhado novo não
+    /// ABRE com elas — nem no mesmo contexto nem 50 vezes seguidas — e
+    /// as páginas que chegam depois as mantêm no fim.
+    #[test]
+    fn new_shuffle_avoids_recent() {
+        // (a) recentes no fim da ordem; começo fora delas
+        for seed in 0..40 {
+            let mut queue = Queue::seeded(seed);
+            for n in 1..=10 {
+                queue.recent.note(Some("tidal:album:2"), &track(n));
+            }
+            queue.set_shuffle(true);
+            let first = queue
+                .load(
+                    "tidal:album:2".into(),
+                    album(20),
+                    Start::Beginning,
+                    &unblocked(),
+                )
+                .expect("primeira");
+            assert!(first.id > 10, "não abre com recente, seed {seed}");
+            let order: Vec<u64> = queue
+                .view(100, &unblocked())
+                .next_up
+                .iter()
+                .map(|track| track.id)
+                .collect();
+            assert!(order[..9].iter().all(|id| *id > 10), "{order:?}");
+            assert!(order[9..].iter().all(|id| *id <= 10), "{order:?}");
+        }
+        // (b) 50 embaralhados do mesmo contexto: nenhum abre repetida
+        let mut queue = Queue::seeded(21);
+        queue.set_shuffle(true);
+        let mut firsts = Vec::new();
+        for _ in 0..50 {
+            let first = queue
+                .load(
+                    "tidal:artist:9".into(),
+                    album(100),
+                    Start::Beginning,
+                    &unblocked(),
+                )
+                .expect("primeira");
+            firsts.push(first.id);
+        }
+        let mut distinct = firsts.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 50, "nenhuma abriu duas vezes: {firsts:?}");
+        assert!(
+            distinct.iter().any(|n| *n <= 25) && distinct.iter().any(|n| *n > 75),
+            "espalhadas pelo contexto: {distinct:?}"
+        );
+        // (c) páginas que chegam depois mantêm as recentes no fim
+        let mut queue = Queue::seeded(8);
+        for n in [3, 14, 15] {
+            queue.recent.note(Some("tidal:album:2"), &track(n));
+        }
+        queue.set_shuffle(true);
+        queue.load(
+            "tidal:album:2".into(),
+            album(10),
+            Start::Track(track(1)),
+            &unblocked(),
+        );
+        queue.extend_context((11..=20).map(track).collect());
+        let order: Vec<u64> = queue
+            .view(100, &unblocked())
+            .next_up
+            .iter()
+            .map(|track| track.id)
+            .collect();
+        assert_eq!(order.len(), 19);
+        assert!(
+            order[16..].iter().all(|id| [3, 14, 15].contains(id)),
+            "{order:?}"
+        );
+    }
+
+    /// (queue.md §75-76) A volta de um Repeat all embaralhado não ABRE
+    /// com as últimas 50 (no máximo metade) da rodada anterior — e o
+    /// que o peek aponta é o que toca (pré-carga == reprodução).
+    #[test]
+    fn repeat_all_fresh_window() {
+        for seed in 0..12 {
+            let mut queue = Queue::seeded(seed);
+            queue.set_repeat(RepeatMode::Context);
+            queue.set_shuffle(true);
+            queue.load(
+                "tidal:album:1".into(),
+                album(120),
+                Start::Beginning,
+                &unblocked(),
+            );
+            let mut first_round = vec![queue.current().expect("tocando").id];
+            while first_round.len() < 120 {
+                let Advance::Track(next, _) = queue.advance(true, &unblocked()) else {
+                    panic!("a rodada não exauriu, seed {seed}")
+                };
+                first_round.push(next.id);
+            }
+            let peeked = match queue.peek(&unblocked()) {
+                Advance::Track(track, _) => track.id,
+                _ => panic!("a volta tem faixa, seed {seed}"),
+            };
+            let wrapped = match queue.advance(true, &unblocked()) {
+                Advance::Track(track, _) => track.id,
+                _ => panic!("a volta tem faixa, seed {seed}"),
+            };
+            assert_eq!(wrapped, peeked, "peek == advance na volta, seed {seed}");
+            let last_50 = &first_round[70..];
+            let mut round = vec![wrapped];
+            while round.len() < 50 {
+                let Advance::Track(next, _) = queue.advance(true, &unblocked()) else {
+                    panic!("a rodada 2 não exauriu, seed {seed}")
+                };
+                round.push(next.id);
+            }
+            assert!(
+                round.iter().all(|id| !last_50.contains(id)),
+                "a volta abre com faixas novas, seed {seed}"
+            );
+        }
+    }
+
+    /// (queue.md §75-76) Contexto pequeno (n ≤ 6): a volta nunca repete
+    /// na hora (janela = metade no máximo).
+    #[test]
+    fn small_context_never_repeats_immediately() {
+        for count in [2u64, 3, 6] {
+            let mut queue = Queue::seeded(4);
+            queue.set_repeat(RepeatMode::Context);
+            queue.set_shuffle(true);
+            queue.load(
+                "tidal:album:small".into(),
+                album(count),
+                Start::Beginning,
+                &unblocked(),
+            );
+            let mut previous = queue.current().expect("tocando").id;
+            for _ in 0..60 {
+                let Advance::Track(next, _) = queue.advance(true, &unblocked()) else {
+                    panic!("não exauriu, count {count}")
+                };
+                assert_ne!(next.id, previous, "não repete na hora, count {count}");
+                previous = next.id;
+            }
+        }
+    }
+
+    /// No fim de um Repeat all embaralhado, o painel lista a rodada que
+    /// VAI tocar (a preparada), e é ela que toca (porta do teste
+    /// `next_up_at_the_end_of_a_shuffled_round_shows_the_next_round`).
+    #[test]
+    fn shuffled_round_wrap_lists_and_plays_the_next_round() {
+        let mut queue = Queue::seeded(9);
+        queue.set_repeat(RepeatMode::Context);
+        queue.set_shuffle(true);
+        queue.load(
+            "tidal:album:6".into(),
+            album(6),
+            Start::Beginning,
+            &unblocked(),
+        );
+        for _ in 0..5 {
+            assert!(matches!(
+                queue.advance(true, &unblocked()),
+                Advance::Track(..)
+            ));
+        }
+        let shown: Vec<u64> = queue
+            .view(3, &unblocked())
+            .next_up
+            .iter()
+            .map(|track| track.id)
+            .collect();
+        assert_eq!(shown.len(), 3, "a rodada preparada aparece no Next up");
+        let peeked = match queue.peek(&unblocked()) {
+            Advance::Track(track, _) => track.id,
+            _ => panic!("a volta tem faixa"),
+        };
+        assert_eq!(shown[0], peeked, "o painel lista o que vai tocar");
+        let played: Vec<u64> = (0..3)
+            .map(|_| match queue.advance(true, &unblocked()) {
+                Advance::Track(track, _) => track.id,
+                _ => panic!("a volta tem faixa"),
+            })
+            .collect();
+        assert_eq!(shown, played, "o que listou é o que tocou");
+    }
+
+    /// Pearson chi-quadrado de `counts` contra a expectativa uniforme.
+    fn chi_square(counts: &[u32]) -> f64 {
+        let total: u32 = counts.iter().sum();
+        let expected = f64::from(total) / counts.len() as f64;
+        counts
+            .iter()
+            .map(|count| (f64::from(*count) - expected).powi(2) / expected)
+            .sum()
+    }
+
+    /// O shuffle é uniforme: toda faixa igualmente provável na PRIMEIRA
+    /// e na ÚLTIMA posição, e a página que chega depois mistura sem
+    /// favorecer velhas nem novas (versão enxuta dos testes
+    /// chi-quadrado do TidalFast: 20 posições → limiar 60; 19 → 50).
+    #[test]
+    fn shuffle_uniformity() {
+        // primeira e última posição, 20 faixas, 3000 sementes
+        let mut first = [0u32; 20];
+        let mut last = [0u32; 20];
+        for seed in 0..3000u64 {
+            let mut queue = Queue::seeded(seed);
+            queue.set_shuffle(true);
+            let started = queue
+                .load(
+                    "tidal:album:u1".into(),
+                    album(20),
+                    Start::Beginning,
+                    &unblocked(),
+                )
+                .expect("primeira");
+            first[(started.id - 1) as usize] += 1;
+            let view = queue.view(100, &unblocked());
+            let ended = view.next_up.last().expect("última");
+            last[(ended.id - 1) as usize] += 1;
+        }
+        assert!(chi_square(&first) < 60.0, "primeira: {first:?}");
+        assert!(chi_square(&last) < 60.0, "última: {last:?}");
+        // a página que chega: a próxima é igualmente provável entre as
+        // outras 19, da primeira página ou não
+        let mut next = [0u32; 19];
+        for seed in 0..3800u64 {
+            let mut queue = Queue::seeded(10_000 + seed);
+            queue.set_shuffle(true);
+            queue.load(
+                "tidal:album:u2".into(),
+                album(10),
+                Start::Index(0),
+                &unblocked(),
+            );
+            assert!(queue.extend_context((11..=20).map(track).collect()));
+            let coming = queue.view(1, &unblocked()).next_up.remove(0);
+            next[(coming.id - 2) as usize] += 1;
+        }
+        assert!(chi_square(&next) < 50.0, "página mistura: {next:?}");
+    }
+
+    /// (queue.md §67-73) A memória sobrevive a um reinício: a segunda
+    /// instância, no MESMO dir de state, evita as recentes da primeira —
+    /// e o arquivo guarda ids+ISRCs apenas (nada de títulos).
+    #[test]
+    fn recent_persists_across_instances() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("recent_plays.json");
+        let mut before = Queue::seeded(1);
+        before.remember_in(path.clone());
+        before.load(
+            "tidal:album:3".into(),
+            album(40),
+            Start::Beginning,
+            &unblocked(),
+        );
+        let mut heard = vec![before.current().expect("tocando").id];
+        for _ in 0..9 {
+            let Advance::Track(next, _) = before.advance(false, &unblocked()) else {
+                panic!("não exauriu")
+            };
+            heard.push(next.id);
+        }
+        before.flush_recent();
+        // o "reinício": outra fila, a mesma memória
+        for seed in 0..40u64 {
+            let mut after = Queue::seeded(seed);
+            after.remember_in(path.clone());
+            after.set_shuffle(true);
+            let first = after
+                .load(
+                    "tidal:album:3".into(),
+                    album(40),
+                    Start::Beginning,
+                    &unblocked(),
+                )
+                .expect("primeira");
+            assert!(!heard.contains(&first.id), "seed {seed}: {heard:?}");
+        }
+        // o arquivo guarda ids+ISRCs APENAS
+        let bytes = std::fs::read(&path).expect("recent_plays.json");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("Song"), "sem títulos: {text}");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json válido");
+        let all = value.get("all").expect("all").as_array().expect("lista");
+        assert_eq!(all.len(), 10, "as dez tocadas: {all:?}");
+        for entry in all {
+            let keys: Vec<&str> = entry
+                .as_object()
+                .expect("entrada")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert!(keys.contains(&"u"), "tem o id: {keys:?}");
+            assert!(
+                keys.iter().all(|key| matches!(*key, "u" | "i")),
+                "só id+isrc: {keys:?}"
+            );
+        }
+        assert!(value.get("contexts").is_some(), "por contexto também");
     }
 }

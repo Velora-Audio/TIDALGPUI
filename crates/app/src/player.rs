@@ -13,6 +13,7 @@
 //! log nem em `Debug` (o `TidalApi` garante nos próprios erros e logs).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -120,8 +121,15 @@ pub struct Player {
 
 impl Player {
     /// Cria o player sobre a saída padrão da plataforma (ALSA `default`
-    /// no Linux) e a API da sessão.
-    pub fn new(session: Entity<Session>, settings: &Settings, cx: &mut Context<Self>) -> Self {
+    /// no Linux) e a API da sessão. O `state_dir` é o dir de state do
+    /// app: lá mora `recent_plays.json`, a memória de recentes do
+    /// shuffle (queue.md §71-73).
+    pub fn new(
+        session: Entity<Session>,
+        settings: &Settings,
+        state_dir: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         #[cfg(target_os = "linux")]
         let factory: Box<dyn OutputFactory> = Box::new(AlsaFactory::default());
         #[cfg(not(target_os = "linux"))]
@@ -130,7 +138,15 @@ impl Player {
         let fetch: Arc<dyn Fetch> = Arc::new(TidalFetcher {
             slot: Arc::clone(&api),
         });
-        Self::start(factory, fetch, api, session, settings.tidal_quality, cx)
+        Self::start(
+            factory,
+            fetch,
+            api,
+            session,
+            settings.tidal_quality,
+            state_dir,
+            cx,
+        )
     }
 
     /// Monta o player com a saída e o fetch injetados — o seam dos
@@ -150,6 +166,7 @@ impl Player {
             Arc::new(Mutex::new(None)),
             session,
             quality,
+            None,
             cx,
         )
     }
@@ -173,12 +190,14 @@ impl Player {
     }
 
     /// Monta o motor, a bomba de eventos e o relógio da posição.
+    #[allow(clippy::too_many_arguments)]
     fn start(
         factory: Box<dyn OutputFactory>,
         fetch: Arc<dyn Fetch>,
         api: Arc<Mutex<Option<Arc<TidalApi>>>>,
         session: Entity<Session>,
         quality: AudioQuality,
+        state_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
         // A API da sessão, se já houver; o observe mantém o slot a par.
@@ -198,6 +217,7 @@ impl Player {
                 // O canal é sem limites: o motor nunca bloqueia.
                 let _ = events_tx.send_blocking(event);
             }),
+            state_dir,
         );
         // A bomba de eventos: cada evento do motor vira estado da entidade,
         // aplicado na thread da UI pelo `WeakEntity::update` + `notify`.

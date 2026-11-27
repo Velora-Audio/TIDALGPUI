@@ -509,7 +509,21 @@ impl Harness {
                 pace,
             }))),
         };
-        (Self::build(Box::new(factory), fetch, resolver), stats)
+        (Self::build(Box::new(factory), fetch, resolver, None), stats)
+    }
+
+    /// Motor com dir de state: a memória de recentes vira arquivo no fim
+    /// da sessão (queue.md §71-73).
+    fn on_fake_with_state(
+        fetch: Arc<FakeFetch>,
+        resolver: FakeResolver,
+        state_dir: std::path::PathBuf,
+    ) -> Self {
+        let (output, _stats) = FakeOutput::shared();
+        let factory = FakeFactory {
+            slot: Mutex::new(Some(output)),
+        };
+        Self::build(Box::new(factory), fetch, resolver, Some(state_dir))
     }
 
     /// Motor sobre a saída que grava bytes (sem passinho).
@@ -521,13 +535,14 @@ impl Harness {
         let factory = FakeFactory {
             slot: Mutex::new(Some(Box::new(output))),
         };
-        (Self::build(Box::new(factory), fetch, resolver), state)
+        (Self::build(Box::new(factory), fetch, resolver, None), state)
     }
 
     fn build(
         factory: Box<dyn OutputFactory>,
         fetch: Arc<FakeFetch>,
         resolver: FakeResolver,
+        state_dir: Option<std::path::PathBuf>,
     ) -> Self {
         let (event_tx, events) = std::sync::mpsc::channel::<Event>();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -544,6 +559,7 @@ impl Harness {
             fetch,
             resolver,
             on_event,
+            state_dir,
             Arc::clone(&clock) as Arc<dyn Clock>,
         );
         Self {
@@ -993,6 +1009,29 @@ fn resolver_permanent_skips_to_next() {
     }
     wait_for(&harness.events, started(2));
     wait_for(&harness.events, queue_ended);
+}
+
+/// (queue.md §71-73) A costura do dir de state: o que tocou vira
+/// `recent_plays.json` (ids+ISRCs só) quando a sessão do motor acaba.
+#[test]
+fn state_dir_remember_recent_plays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("recent_plays.json");
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[3], URL_A);
+    let harness = Harness::on_fake_with_state(fetch, resolver, dir.path().to_path_buf());
+    harness.send(load(&[3]));
+    wait_for(&harness.events, started(3));
+    wait_for(&harness.events, queue_ended);
+    drop(harness); // o Shutdown da thread grava a memória agora
+    let bytes = std::fs::read(&path).expect("recent_plays.json gravado");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        text.contains("\"u\":3"),
+        "o id da tocada está lá, ids+ISRCs só: {text}"
+    );
+    assert!(!text.contains("faixa"), "sem títulos: {text}");
 }
 
 // ============================== Reprodução ===============================
