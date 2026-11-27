@@ -1,0 +1,577 @@
+#![allow(dead_code)]
+//! O armazenamento de páginas da navegação: a entidade [`Pages`] guarda,
+//! por [`Route`], os dados de cada página (`PageData`) com a **geração**
+//! que os buscou — resposta atrasada nunca sobrescreve a navegação do
+//! usuário (o padrão de guarda da F2, aplicado a cada fluxo por página).
+//!
+//! As listas longas (faixas de álbum, de playlist, top tracks do artista
+//! e itens de mix) vivem em [`WindowedList`] e o scroll fundo pede as
+//! janelas por [`Pages::request_window`] — a janela que falta é pedida
+//! UMA vez; o pedido em voo cobre as visões repetidas, e a resposta só
+//! entra na geração que a pediu (uma página renovada substitui a lista
+//! inteira; a janela velha nunca é reabsorvida).
+//!
+//! O despejo é LRU pelas capas do desktop do TIDAL (12 playlists, 16
+//! álbuns, 10 artistas, 8 mixes, 8 shelves), com o relógio de uso de
+//! cada visita: a página recém-aberta é sempre a mais usada — voltar
+//! para ela nunca a deixa cair.
+//!
+//! Ainda sem chamadores: as telas (T10–T12) observam esta entidade — o
+//! `allow(dead_code)` cobre o interregno, como no roteador.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui_kit::{Context, Entity, Subscription, Task};
+use tidalgpui_model as model;
+use tidalgpui_model::{WindowedList, WindowNeed};
+use tidalgpui_tidal::api::TidalApi;
+use tidalgpui_tidal::error::ApiError;
+
+use crate::router::Route;
+use crate::session::{AuthState, Session};
+
+#[cfg(test)]
+mod tests;
+
+/// A janela pedida ao abrir cada página de lista; o scroll fundo pede as
+/// outras (o `playlist_items` da API cala em 100).
+const WINDOW: u32 = 100;
+
+/// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem
+/// ecoar a mensagem do pânico.
+const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
+
+/// Capas do despejo LRU, por tipo de página (como no desktop do TIDAL).
+const MAX_PLAYLISTS: usize = 12;
+const MAX_ALBUMS: usize = 16;
+const MAX_ARTISTS: usize = 10;
+const MAX_MIXES: usize = 8;
+const MAX_SHELVES: usize = 8;
+
+/// O estado de uma página: a caminho, ou pronta com a geração que a
+/// buscou. A geração é o guardião: uma resposta de geração velha é
+/// descartada, nunca desfaz a navegação do usuário.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Loadable<T> {
+    /// Buscando: a tela mostra o esqueleto (e o "tentar de novo" é
+    /// navegar de novo — a rota re-emite).
+    Loading,
+    /// Pronta, com os dados e a geração que os buscou.
+    Ready { data: T, generation: u64 },
+}
+
+/// O que uma página mostra, por tipo de rota.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PageData {
+    Home(HomeData),
+    Album(AlbumData),
+    Playlist(PlaylistData),
+    Artist(ArtistData),
+    ArtistTopTracks(ArtistTopTracksData),
+    Mix(MixData),
+    Shelf(ShelfData),
+}
+
+/// A Home: as shelves do feed (e do cache da conta, na T10).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HomeData {
+    pub shelves: Vec<model::Shelf>,
+}
+
+/// A página de álbum: o herói e as faixas na ordem do disco.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumData {
+    pub album: model::Album,
+    pub tracks: WindowedList<model::Track>,
+}
+
+/// A página de playlist: o herói e os itens na ordem em que foram
+/// adicionados.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaylistData {
+    pub playlist: model::Playlist,
+    pub tracks: WindowedList<model::Track>,
+}
+
+/// A página de artista: o herói e as top tracks (as primeiras 10 na
+/// tela; o resto é a rota [`Route::ArtistTopTracks`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArtistData {
+    pub artist: model::Artist,
+    pub top_tracks: WindowedList<model::Track>,
+}
+
+/// O "show all" das top tracks do artista: a lista inteira.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArtistTopTracksData {
+    pub artist: model::Artist,
+    pub tracks: WindowedList<model::Track>,
+}
+
+/// A página de mix: as faixas de `mix_items`; o cabeçalho chega com o
+/// endpoint `mix` (T4) — o campo é o encaixe, sem `TODO`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MixData {
+    pub mix: Option<model::Mix>,
+    pub tracks: WindowedList<model::Track>,
+}
+
+/// A shelf do "View all" (`pages/data/<uuid>`, `v2/...`): as shelves da
+/// página de dados.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShelfData {
+    pub shelves: Vec<model::Shelf>,
+}
+
+/// O armazenamento de páginas da navegação: o dono dos dados de cada
+/// rota, com a geração de cada busca e o despejo LRU.
+///
+/// Sem `Debug` de propósito: os dados carregam a API viva da sessão nas
+/// tarefas em voo.
+pub struct Pages {
+    session: Entity<Session>,
+    /// As páginas, por rota.
+    pages: HashMap<Route, Loadable<PageData>>,
+    /// A geração esperada da resposta de cada rota (a da última emissão).
+    era_of: HashMap<Route, u64>,
+    /// O relógio das gerações (global: cada emissão abre uma nova).
+    next_era: u64,
+    /// O carimbo de uso de cada rota (o relógio do despejo LRU).
+    used: HashMap<Route, u64>,
+    used_clock: u64,
+    /// As janelas em voo por rota: `(offset, limit)` — o pedido em voo
+    /// cobre as visões repetidas do scroll.
+    windows_in_flight: HashMap<Route, Vec<(u32, u32)>>,
+    /// Observa a sessão: a saída da conta derruba as páginas.
+    _observe: Subscription,
+    /// As pontes das respostas em voo.
+    _tasks: Vec<Task<()>>,
+}
+
+impl Pages {
+    /// O armazenamento sobre a sessão dada. Observa a sessão: fora do
+    /// `SignedIn` as páginas caem — nada de uma conta sobra para a outra.
+    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&session, |pages, _session, cx| {
+            pages.session_changed(cx);
+        });
+        let mut pages = Self {
+            session,
+            pages: HashMap::new(),
+            era_of: HashMap::new(),
+            next_era: 0,
+            used: HashMap::new(),
+            used_clock: 0,
+            windows_in_flight: HashMap::new(),
+            _observe: observe,
+            _tasks: Vec::new(),
+        };
+        pages.session_changed(cx);
+        pages
+    }
+
+    /// Garante que a página de `route` esteja carregada. Só dispara
+    /// requisição quando a rota está `Loading` ou ausente — página `Ready`
+    /// NUNCA é buscada de novo (voltar/avançar reusa a página viva).
+    ///
+    /// Chame na navegação (o `open`/`back`/`forward` do roteador), não a
+    /// cada quadro: `Loading` re-emite com uma geração nova — a resposta
+    /// velha é descartada pela geração, e a nova vence (é também o
+    /// "tentar de novo" de uma carga que falhou).
+    pub fn ensure_loaded(&mut self, route: &Route, cx: &mut Context<Self>) {
+        self.touch(route);
+        // Pronta é pronta: voltar/avançar reusa a página viva, sem re-fetch.
+        if matches!(self.pages.get(route), Some(Loadable::Ready { .. })) || !has_page(route) {
+            return;
+        }
+        let Some(api) = self.session.read(cx).api() else {
+            // Sem sessão não há nada a buscar; a tela re-age quando o
+            // `SignedIn` chegar.
+            return;
+        };
+        // Cada emissão abre uma geração: a resposta dela só vale se
+        // ninguém re-emitiu enquanto isso.
+        self.next_era = self.next_era.wrapping_add(1);
+        let era = self.next_era;
+        self.era_of.insert(route.clone(), era);
+        self.pages.insert(route.clone(), Loadable::Loading);
+        self.fetch_page(route.clone(), api, era, cx);
+    }
+
+    /// A visão `[offset, offset + limit)` da lista da página, para o
+    /// scroll fundo. O que já é conhecido não pede nada; a janela que
+    /// falta é pedida UMA vez — o pedido em voo cobre a mesma visão
+    /// pedida de novo, e a resposta só entra na geração que a pediu.
+    pub fn request_window(&mut self, route: &Route, offset: u32, limit: u32, cx: &mut Context<Self>) {
+        // A página precisa estar pronta e ter lista: a carga inicial já
+        // cobre a primeira janela. A visão pedida vira um par (geração,
+        // falta?) — o empréstimo da página acaba aqui.
+        let (era, missing) = {
+            let Some(Loadable::Ready { data, generation }) = self.pages.get_mut(route) else {
+                return;
+            };
+            let Some(list) = windowed_tracks_mut(data) else {
+                return;
+            };
+            (
+                *generation,
+                matches!(list.window_at(offset, limit), WindowNeed::Missing(..)),
+            )
+        };
+        if !missing {
+            return;
+        }
+        // O pedido em voo cobre esta visão? Então não dispara outro.
+        let covered = self.windows_in_flight.get(route).is_some_and(|windows| {
+            windows.iter().any(|&(start, len)| {
+                start <= offset && start.saturating_add(len) >= offset.saturating_add(limit)
+            })
+        });
+        if covered {
+            return;
+        }
+        self.windows_in_flight
+            .entry(route.clone())
+            .or_default()
+            .push((offset, limit));
+        let Some(api) = self.session.read(cx).api() else {
+            self.remove_window(route, offset, limit);
+            return;
+        };
+        self.fetch_window(route.clone(), era, offset, limit, api, cx);
+    }
+
+    /// O estado da página da rota (a tela observa: `Loading` esqueleto,
+    /// `Ready` os dados).
+    pub fn page(&self, route: &Route) -> Option<&Loadable<PageData>> {
+        self.pages.get(route)
+    }
+
+    /// A sessão mudou: fora do `SignedIn` as páginas caem — o dado de uma
+    /// conta não sobra para a outra.
+    fn session_changed(&mut self, cx: &mut Context<Self>) {
+        let signed_in = matches!(
+            self.session.read(cx).state(),
+            AuthState::SignedIn { .. }
+        );
+        if signed_in {
+            return;
+        }
+        self.pages.clear();
+        self.used.clear();
+        self.era_of.clear();
+        self.windows_in_flight.clear();
+    }
+
+    /// Marca a rota como usada — o relógio do despejo LRU (toda visita
+    /// conta, inclusive à página que já está pronta).
+    fn touch(&mut self, route: &Route) {
+        self.used_clock += 1;
+        self.used.insert(route.clone(), self.used_clock);
+    }
+
+    /// Busca a página da rota no runtime e aplica pela geração: resposta
+    /// de geração velha é descartada — a navegação do usuário vence.
+    fn fetch_page(&mut self, route: Route, api: Arc<TidalApi>, era: u64, cx: &mut Context<Self>) {
+        let load = crate::runtime::spawn({
+            let route = route.clone();
+            async move { load_page(&api, &route).await }
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let result = load
+                .await
+                .map_err(|_| CRASH_NOTICE.to_string())
+                .and_then(|page| page.map_err(|error| error.to_string()));
+            // A entidade pode ter sumido; a resposta morre com ela.
+            let _ = this.update(cx, |pages, cx| pages.apply_page(route, era, result, cx));
+        });
+        self._tasks.push(task);
+    }
+
+    /// A resposta da página chegou: SE a geração ainda é a corrente da
+    /// rota, os dados entram (com o despejo LRU); geração velha é
+    /// descartada. Falha deixa a página `Loading` — a próxima navegação
+    /// tenta de novo.
+    fn apply_page(
+        &mut self,
+        route: Route,
+        era: u64,
+        result: Result<PageData, String>,
+        cx: &mut Context<Self>,
+    ) {
+        // Geração velha: a rota foi re-emissa (ou caiu) — a resposta não
+        // sobrescreve nada.
+        if self.era_of.get(&route) != Some(&era) {
+            return;
+        }
+        match result {
+            Ok(data) => {
+                self.pages.insert(
+                    route.clone(),
+                    Loadable::Ready {
+                        data,
+                        generation: era,
+                    },
+                );
+                // Cada entrada despeja além da capa — e a geração das
+                // despejadas morre com elas.
+                for evicted in evict_over_cap(&mut self.pages, &mut self.used) {
+                    self.era_of.remove(&evicted);
+                    self.windows_in_flight.remove(&evicted);
+                }
+            }
+            // Falha: a página fica `Loading` (ou o que já está na tela) —
+            // navegar de novo tenta de novo.
+            Err(notice) => {
+                log::warn!("a página {} não carregou: {}", route.encode(), notice);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Busca a janela da lista da rota no runtime; a resposta volta pela
+    /// geração da página que a pediu.
+    fn fetch_window(
+        &mut self,
+        route: Route,
+        era: u64,
+        offset: u32,
+        limit: u32,
+        api: Arc<TidalApi>,
+        cx: &mut Context<Self>,
+    ) {
+        let load = crate::runtime::spawn({
+            let route = route.clone();
+            async move { load_window(&api, &route, offset, limit).await }
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let result = load
+                .await
+                .map_err(|_| CRASH_NOTICE.to_string())
+                .and_then(|window| window.map_err(|error| error.to_string()));
+            let _ = this.update(cx, |pages, cx| {
+                pages.apply_window(route, era, offset, limit, result, cx)
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// A janela chegou: entra na lista SE a página ainda for a geração
+    /// que a pediu — uma página renovada substitui a lista inteira; a
+    /// janela velha nunca é reabsorvida.
+    fn apply_window(
+        &mut self,
+        route: Route,
+        era: u64,
+        offset: u32,
+        limit: u32,
+        result: Result<model::Page<model::Track>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        // Chegou: o lugar na fila de pedidos em voo fica livre, tenha a
+        // janela entrado ou não.
+        self.remove_window(&route, offset, limit);
+        let Some(Loadable::Ready { data, generation }) = self.pages.get_mut(&route) else {
+            return; // a página caiu (despejo/saída): a janela morre com ela
+        };
+        if *generation != era {
+            return; // geração velha: a lista foi substituída, nunca reabsorve
+        }
+        match result {
+            Ok(window) => {
+                if let Some(list) = windowed_tracks_mut(data) {
+                    list.absorb(offset, window.items, window.total);
+                }
+            }
+            Err(notice) => {
+                log::warn!(
+                    "a janela {offset}..{} de {} não veio: {}",
+                    offset.saturating_add(limit),
+                    route.encode(),
+                    notice
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// Tira a janela da lista de pedidos em voo (chegou — aplicada ou
+    /// não, o lugar fica livre para o próximo scroll).
+    fn remove_window(&mut self, route: &Route, offset: u32, limit: u32) {
+        if let Some(windows) = self.windows_in_flight.get_mut(route) {
+            windows.retain(|&(start, len)| start != offset || len != limit);
+        }
+    }
+}
+
+/// A página inteira da rota: os dados de cabeçalho e a primeira janela
+/// das listas (o scroll fundo pede as outras).
+async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
+    match route {
+        Route::Album(id) => {
+            let (album, tracks) = tokio::join!(api.album(*id), api.album_tracks(*id, 0, WINDOW));
+            Ok(PageData::Album(AlbumData {
+                album: album?,
+                tracks: windowed(tracks?),
+            }))
+        }
+        Route::Playlist(id) => {
+            let (playlist, tracks) =
+                tokio::join!(api.playlist(id), api.playlist_items(id, 0, WINDOW));
+            Ok(PageData::Playlist(PlaylistData {
+                playlist: playlist?,
+                tracks: windowed(tracks?),
+            }))
+        }
+        Route::Artist(id) => {
+            let (artist, top) =
+                tokio::join!(api.artist(*id), api.artist_top_tracks(*id, 0, WINDOW));
+            Ok(PageData::Artist(ArtistData {
+                artist: artist?,
+                top_tracks: windowed(top?),
+            }))
+        }
+        Route::ArtistTopTracks(id) => {
+            let (artist, top) =
+                tokio::join!(api.artist(*id), api.artist_top_tracks(*id, 0, WINDOW));
+            Ok(PageData::ArtistTopTracks(ArtistTopTracksData {
+                artist: artist?,
+                tracks: windowed(top?),
+            }))
+        }
+        Route::Mix(id) => {
+            let tracks = api.mix_items(id, 0, WINDOW).await?;
+            Ok(PageData::Mix(MixData {
+                mix: None, // o cabeçalho chega com o endpoint `mix` (T4)
+                tracks: windowed(tracks),
+            }))
+        }
+        Route::Home => Ok(PageData::Home(HomeData {
+            shelves: api.home().await?,
+        })),
+        Route::Shelf { path, .. } => Ok(PageData::Shelf(ShelfData {
+            shelves: api.page_shelves(path).await?,
+        })),
+        Route::Search { .. } | Route::Collection | Route::LikedSongs => {
+            unreachable!("rota sem página: o ensure_loaded não dispara")
+        }
+    }
+}
+
+/// A janela pedida da lista da rota.
+async fn load_window(
+    api: &TidalApi,
+    route: &Route,
+    offset: u32,
+    limit: u32,
+) -> Result<model::Page<model::Track>, ApiError> {
+    match route {
+        Route::Album(id) => api.album_tracks(*id, offset, limit).await,
+        Route::Playlist(id) => api.playlist_items(id, offset, limit).await,
+        Route::Artist(id) | Route::ArtistTopTracks(id) => {
+            api.artist_top_tracks(*id, offset, limit).await
+        }
+        Route::Mix(id) => api.mix_items(id, offset, limit).await,
+        _ => unreachable!("rota sem lista: o request_window não dispara"),
+    }
+}
+
+/// As rotas que o armazenamento sabe carregar hoje. Busca, Coleção e
+/// Curtidas chegam com os endpoints delas (T5/T6) — sem despacho, a
+/// tela fica com o seu estado vazio.
+fn has_page(route: &Route) -> bool {
+    !matches!(
+        route,
+        Route::Search { .. } | Route::Collection | Route::LikedSongs
+    )
+}
+
+/// A primeira janela de uma lista como `WindowedList`.
+fn windowed(page: model::Page<model::Track>) -> WindowedList<model::Track> {
+    let mut list = WindowedList::new();
+    list.absorb(0, page.items, page.total);
+    list
+}
+
+/// A lista de faixas da página, se o tipo tem uma (para o scroll fundo).
+fn windowed_tracks_mut(data: &mut PageData) -> Option<&mut WindowedList<model::Track>> {
+    match data {
+        PageData::Album(page) => Some(&mut page.tracks),
+        PageData::Playlist(page) => Some(&mut page.tracks),
+        PageData::Artist(page) => Some(&mut page.top_tracks),
+        PageData::ArtistTopTracks(page) => Some(&mut page.tracks),
+        PageData::Mix(page) => Some(&mut page.tracks),
+        PageData::Home(_) | PageData::Shelf(_) => None,
+    }
+}
+
+/// Os tipos com capa de despejo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bucket {
+    Playlist,
+    Album,
+    Artist,
+    Mix,
+    Shelf,
+}
+
+/// O tipo de despejo da rota; `None` = sem despejo (Home, Busca,
+/// Coleção e Curtidas: uma página só).
+fn bucket_of(route: &Route) -> Option<Bucket> {
+    match route {
+        Route::Playlist(_) => Some(Bucket::Playlist),
+        Route::Album(_) => Some(Bucket::Album),
+        Route::Artist(_) | Route::ArtistTopTracks(_) => Some(Bucket::Artist),
+        Route::Mix(_) => Some(Bucket::Mix),
+        Route::Shelf { .. } => Some(Bucket::Shelf),
+        Route::Home | Route::Search { .. } | Route::Collection | Route::LikedSongs => None,
+    }
+}
+
+/// A capa do tipo de despejo.
+fn cap_of(bucket: Bucket) -> usize {
+    match bucket {
+        Bucket::Playlist => MAX_PLAYLISTS,
+        Bucket::Album => MAX_ALBUMS,
+        Bucket::Artist => MAX_ARTISTS,
+        Bucket::Mix => MAX_MIXES,
+        Bucket::Shelf => MAX_SHELVES,
+    }
+}
+
+/// Despeja as páginas além da capa do seu tipo, as menos usadas primeiro
+/// (o carimbo de [`Pages::touch`]). Devolve as rotas despejadas — quem
+/// despejou mata a geração delas (a resposta em voo não ressuscita
+/// página).
+fn evict_over_cap(
+    pages: &mut HashMap<Route, Loadable<PageData>>,
+    used: &mut HashMap<Route, u64>,
+) -> Vec<Route> {
+    let mut evicted = Vec::new();
+    for bucket in [
+        Bucket::Playlist,
+        Bucket::Album,
+        Bucket::Artist,
+        Bucket::Mix,
+        Bucket::Shelf,
+    ] {
+        let cap = cap_of(bucket);
+        let mut routes: Vec<Route> = pages
+            .keys()
+            .filter(|route| bucket_of(route) == Some(bucket))
+            .cloned()
+            .collect();
+        if routes.len() <= cap {
+            continue;
+        }
+        // As menos usadas primeiro; a recém-aberta é sempre a mais usada.
+        routes.sort_by_key(|route| used.get(route).copied().unwrap_or(0));
+        for route in routes.drain(..routes.len() - cap) {
+            pages.remove(&route);
+            used.remove(&route);
+            evicted.push(route);
+        }
+    }
+    evicted
+}

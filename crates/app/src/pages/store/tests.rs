@@ -1,0 +1,565 @@
+//! Testes do armazenamento de páginas: voltar/avançar reusa a página
+//! viva sem re-buscar, a janela do scroll fundo não duplica o pedido em
+//! voo, a resposta de geração velha é descartada, cada tipo de rota
+//! carrega a sua página e o despejo LRU segue as capas do TIDAL. A rede
+//! é só contra o servidor HTTP local do `tidal`, no runtime real do app.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use desktop_platform::secrets::{MemoryStore, SecretStore};
+use gpui_kit::{AppContext, Entity, TestAppContext};
+use tidalgpui_model as model;
+use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+use crate::router::{Route, Router};
+use crate::session::tests::{USER_JSON, endpoints, local_server, until};
+use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+use crate::settings::{ProxyMode, Settings};
+
+use super::{HomeData, Loadable, PageData, Pages, evict_over_cap};
+
+/// A página de dados de uma shelf: itens crus que o app adivinha
+/// (playlist pelo `uuid`), como no fixture `shelf_data` do crate `tidal`.
+const SHELF_PAGE: &str = r#"{"limit":20,"offset":0,"totalNumberOfItems":2,"title":"Editor's picks","items":[{"uuid":"bbbbbbbb-0000-4000-8000-000000000001","title":"Sample One","squareImage":"cccc1111-2222-3333-4444-555566667777","numberOfTracks":30},{"uuid":"bbbbbbbb-0000-4000-8000-000000000002","title":"Sample Two","numberOfTracks":12}]}"#;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("relógio do sistema")
+        .as_secs()
+}
+
+/// O grant no cofre, válido por uma hora: o restore não refresca.
+fn grant_json() -> String {
+    format!(
+        r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#,
+        now_secs() + 3600
+    )
+}
+
+/// A sessão logada no servidor local — a conta 12345678 do `USER_JSON`.
+async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
+    let store = Arc::new(MemoryStore::default());
+    store
+        .save(VAULT_KEY, &grant_json())
+        .expect("grant no cofre de teste");
+    let session = cx.new(|cx| {
+        Session::new(
+            SessionDeps {
+                store,
+                settings: Settings {
+                    proxy_mode: ProxyMode::Off,
+                    ..Settings::default()
+                },
+                endpoints: endpoints(server),
+                user_agent: "TidalGPUI-teste/0.1".into(),
+            },
+            cx,
+        )
+    });
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+    session
+}
+
+/// O álbum do catálogo (`v1/albums/{id}`).
+fn album_json(id: u64, title: &str) -> String {
+    format!(
+        r#"{{"id":{id},"title":"{title}","artists":[{{"id":8847,"name":"Daft Punk"}}],"numberOfTracks":300,"duration":3600}}"#
+    )
+}
+
+/// A página de faixas com `total` no envelope (itens crus: álbum e top
+/// tracks). A mesma resposta serve qualquer janela — o teste conta as
+/// requisições; a fusão é do `WindowedList`.
+fn tracks_json(offset: u32, total: u32) -> String {
+    let end = (offset + 100).min(total);
+    let items: Vec<String> = (offset..end)
+        .map(|index| {
+            format!(
+                r#"{{"id":{},"title":"Track {index}","duration":200}}"#,
+                100_000 + index
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"limit":100,"offset":{offset},"totalNumberOfItems":{total},"items":[{}]}}"#,
+        items.join(",")
+    )
+}
+
+/// A página de itens embrulhados (`{type, item}`: playlist e mix).
+fn wrapped_tracks_json(offset: u32, total: u32) -> String {
+    let end = (offset + 100).min(total);
+    let items: Vec<String> = (offset..end)
+        .map(|index| {
+            format!(
+                r#"{{"type":"track","item":{{"id":{},"title":"Track {index}","duration":200}}}}"#,
+                100_000 + index
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"limit":100,"offset":{offset},"totalNumberOfItems":{total},"items":[{}]}}"#,
+        items.join(",")
+    )
+}
+
+/// O álbum inteiro no servidor: o cabeçalho e as faixas (300 no total).
+fn script_album(server: &TestServer, id: u64, title: &str) {
+    server.on(
+        "GET",
+        &format!("/v1/albums/{id}"),
+        ScriptedResponse::json(200, &album_json(id, title)),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/albums/{id}/tracks"),
+        ScriptedResponse::json(200, &tracks_json(0, 300)),
+    );
+}
+
+/// Os GETs de um caminho exato (a query fica de fora do casamento — as
+/// faixas de `…/1/tracks` não contam para o álbum `…/1`).
+fn gets_to(server: &TestServer, path: &str) -> Vec<String> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| {
+            request.method == "GET" && request.path.split('?').next() == Some(path)
+        })
+        .map(|request| request.path)
+        .collect()
+}
+
+/// Os GETs de um caminho com a query dada (ex.: `offset=100`).
+fn gets_with(server: &TestServer, path: &str, query: &str) -> Vec<String> {
+    gets_to(server, path)
+        .into_iter()
+        .filter(|full| full.contains(query))
+        .collect()
+}
+
+/// O que a shell fará a cada navegação: carrega a rota corrente.
+fn ensure_current(cx: &mut TestAppContext, router: &Entity<Router>, pages: &Entity<Pages>) {
+    let current = router.update(cx, |router, _| router.current().clone());
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&current, cx));
+}
+
+/// Espera a página da rota ficar pronta.
+async fn wait_ready(cx: &mut TestAppContext, pages: &Entity<Pages>, route: &Route) {
+    cx.condition(pages, |pages, _| {
+        matches!(pages.page(route), Some(Loadable::Ready { .. }))
+    })
+    .await;
+}
+
+/// Voltar/avançar restaura a página viva SEM re-buscar: o dado está no
+/// armazenamento, com a geração que o buscou (Review Focus 4).
+#[gpui_kit::test]
+async fn back_forward_reuses_page_without_refetch(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_album(&server, 1, "Album One");
+    script_album(&server, 2, "Album Two");
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, cx));
+    let router = cx.new(|cx| Router::new(Route::Home, cx));
+
+    let a = Route::Album(model::AlbumId(1));
+    let b = Route::Album(model::AlbumId(2));
+
+    router.update(cx, |router, cx| router.open(a.clone(), cx));
+    ensure_current(cx, &router, &pages);
+    wait_ready(cx, &pages, &a).await;
+
+    router.update(cx, |router, cx| router.open(b.clone(), cx));
+    ensure_current(cx, &router, &pages);
+    wait_ready(cx, &pages, &b).await;
+
+    let a_requests = gets_to(&server, "/v1/albums/1").len();
+    let b_requests = gets_to(&server, "/v1/albums/2").len();
+
+    // Voltar → A: a página viva volta na hora, sem nova requisição.
+    router.update(cx, |router, cx| assert_eq!(router.back(cx), Some(a.clone())));
+    ensure_current(cx, &router, &pages);
+    pages.read_with(cx, |pages, _| {
+        assert!(
+            matches!(pages.page(&a), Some(Loadable::Ready { .. })),
+            "A volta pronta, sem espera"
+        );
+    });
+    assert_eq!(
+        gets_to(&server, "/v1/albums/1").len(),
+        a_requests,
+        "voltar não buscou A de novo"
+    );
+
+    // Avançar → B: também não.
+    router.update(cx, |router, cx| assert_eq!(router.forward(cx), Some(b.clone())));
+    ensure_current(cx, &router, &pages);
+    pages.read_with(cx, |pages, _| {
+        assert!(
+            matches!(pages.page(&b), Some(Loadable::Ready { .. })),
+            "B volta pronta, sem espera"
+        );
+    });
+    assert_eq!(
+        gets_to(&server, "/v1/albums/2").len(),
+        b_requests,
+        "avançar não buscou B de novo"
+    );
+}
+
+/// O scroll fundo pede a janela que falta UMA vez: o pedido em voo cobre
+/// as visões repetidas (Review Focus 2 — o `WindowedList` garante a
+/// fusão; o armazenamento garante que não dispara em cascata).
+#[gpui_kit::test]
+async fn window_request_deduplicated(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_album(&server, 1, "Deep Cuts");
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, cx));
+
+    let route = Route::Album(model::AlbumId(1));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+
+    // A mesma visão pedida duas vezes antes da resposta, e uma visão
+    // menor DENTRO da janela em voo.
+    pages.update(cx, |pages, cx| pages.request_window(&route, 100, 100, cx));
+    pages.update(cx, |pages, cx| pages.request_window(&route, 100, 100, cx));
+    pages.update(cx, |pages, cx| pages.request_window(&route, 120, 50, cx));
+
+    // A janela chega e funde; as visões já conhecidas não pedem de novo.
+    until(cx, Duration::from_secs(3), || {
+        pages.read_with(cx, |pages, _| {
+            matches!(
+                pages.page(&route),
+                Some(Loadable::Ready {
+                    data: PageData::Album(album),
+                    ..
+                }) if album.tracks.item_at(150).is_some()
+            )
+        })
+    })
+    .await;
+    // Um pedido só saiu para esta janela (duplicado teria sido
+    // registrado antes da resposta chegar).
+    assert_eq!(
+        gets_with(&server, "/v1/albums/1/tracks", "offset=100").len(),
+        1,
+        "a janela foi pedida uma vez só"
+    );
+
+    // Depois de absorvida, a mesma visão não pede de novo.
+    pages.update(cx, |pages, cx| pages.request_window(&route, 100, 100, cx));
+    pages.update(cx, |pages, cx| pages.request_window(&route, 120, 50, cx));
+    assert_eq!(
+        gets_with(&server, "/v1/albums/1/tracks", "offset=100").len(),
+        1,
+        "a janela conhecida não pede de novo"
+    );
+}
+
+/// A resposta atrasada de uma geração velha é descartada: quem manda é a
+/// navegação mais recente (a geração de cada fluxo por página).
+#[gpui_kit::test]
+async fn stale_generation_discarded(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A primeira resposta do álbum demora 400 ms; a re-emissão chega na
+    // hora e vence.
+    server.on(
+        "GET",
+        "/v1/albums/7",
+        ScriptedResponse::json(200, &album_json(7, "Resposta Lenta"))
+            .with_delay(Duration::from_millis(400)),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/7",
+        ScriptedResponse::json(200, &album_json(7, "Resposta Viva")),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/7/tracks",
+        ScriptedResponse::json(200, &tracks_json(0, 300)),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, cx));
+
+    let route = Route::Album(model::AlbumId(7));
+    // Primeira carga (geração 1, lenta)…
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    until(cx, Duration::from_secs(2), || {
+        !gets_to(&server, "/v1/albums/7").is_empty()
+    })
+    .await;
+    // …e a re-emissão enquanto carrega: geração 2 vence.
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Album(album),
+            ..
+        }) => assert_eq!(album.album.title, "Resposta Viva", "a geração viva venceu"),
+        other => panic!("a página não ficou pronta: {other:?}"),
+    });
+
+    // A resposta lenta da geração 1 chega agora — e é descartada.
+    cx.executor().timer(Duration::from_millis(700)).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Album(album),
+            ..
+        }) => assert_eq!(
+            album.album.title, "Resposta Viva",
+            "a resposta atrasada não sobrescreveu"
+        ),
+        other => panic!("a página sumiu: {other:?}"),
+    });
+    // Uma re-emissão só: sem cascata de recargas.
+    assert_eq!(
+        gets_to(&server, "/v1/albums/7").len(),
+        2,
+        "duas cargas: a original e a re-emissão"
+    );
+}
+
+/// Cada tipo de rota carrega a sua página: artista (herói + top tracks),
+/// top tracks completas, mix (as faixas; o cabeçalho chega com o
+/// endpoint `mix`, T4) e shelf (a página de dados do "View all").
+#[gpui_kit::test]
+async fn each_route_kind_loads_its_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5",
+        ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/toptracks",
+        ScriptedResponse::json(200, &tracks_json(0, 100)),
+    );
+    server.on(
+        "GET",
+        "/v1/mixes/mix-0001/items",
+        ScriptedResponse::json(200, &wrapped_tracks_json(0, 100)),
+    );
+    server.on(
+        "GET",
+        "/v1/pages/data/aaaaaaaa-0000-4000-8000-000000000001",
+        ScriptedResponse::json(200, SHELF_PAGE),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, cx));
+
+    // Artista: o herói e a primeira janela das top tracks.
+    let artist = Route::Artist(model::ArtistId(5));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&artist, cx));
+    wait_ready(cx, &pages, &artist).await;
+    pages.read_with(cx, |pages, _| match pages.page(&artist) {
+        Some(Loadable::Ready {
+            data: PageData::Artist(data),
+            ..
+        }) => {
+            assert_eq!(data.artist.name, "Daft Punk");
+            assert!(
+                data.top_tracks.item_at(0).is_some(),
+                "a primeira janela das top tracks chegou"
+            );
+        }
+        other => panic!("a página do artista não ficou pronta: {other:?}"),
+    });
+
+    // Top tracks completas (a rota do "show all").
+    let top = Route::ArtistTopTracks(model::ArtistId(5));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&top, cx));
+    wait_ready(cx, &pages, &top).await;
+    pages.read_with(cx, |pages, _| match pages.page(&top) {
+        Some(Loadable::Ready {
+            data: PageData::ArtistTopTracks(data),
+            ..
+        }) => {
+            assert_eq!(data.artist.name, "Daft Punk");
+            assert!(data.tracks.item_at(0).is_some());
+        }
+        other => panic!("a página de top tracks não ficou pronta: {other:?}"),
+    });
+
+    // Mix: as faixas de `mix_items` (o cabeçalho é do endpoint `mix`, T4).
+    let mix = Route::Mix(model::MixId("mix-0001".into()));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&mix, cx));
+    wait_ready(cx, &pages, &mix).await;
+    pages.read_with(cx, |pages, _| match pages.page(&mix) {
+        Some(Loadable::Ready {
+            data: PageData::Mix(data),
+            ..
+        }) => {
+            assert!(
+                data.mix.is_none(),
+                "o cabeçalho do mix chega com o endpoint `mix` (T4)"
+            );
+            assert!(data.tracks.item_at(0).is_some());
+        }
+        other => panic!("a página do mix não ficou pronta: {other:?}"),
+    });
+
+    // Shelf: a página de dados vira uma shelf de cards.
+    let shelf = Route::Shelf {
+        title: "Para você".into(),
+        path: "pages/data/aaaaaaaa-0000-4000-8000-000000000001".into(),
+    };
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&shelf, cx));
+    wait_ready(cx, &pages, &shelf).await;
+    pages.read_with(cx, |pages, _| match pages.page(&shelf) {
+        Some(Loadable::Ready {
+            data: PageData::Shelf(data),
+            ..
+        }) => {
+            assert_eq!(data.shelves.len(), 1);
+            assert_eq!(data.shelves[0].title.as_deref(), Some("Editor's picks"));
+            assert_eq!(data.shelves[0].items.len(), 2);
+        }
+        other => panic!("a página da shelf não ficou pronta: {other:?}"),
+    });
+}
+
+/// Uma página pronta tocada com o carimbo de uso dado (o relógio do LRU).
+fn visit(
+    pages: &mut HashMap<Route, Loadable<PageData>>,
+    used: &mut HashMap<Route, u64>,
+    route: &Route,
+    stamp: u64,
+) {
+    pages.insert(
+        route.clone(),
+        Loadable::Ready {
+            data: PageData::Home(HomeData {
+                shelves: Vec::new(),
+            }),
+            generation: 1,
+        },
+    );
+    used.insert(route.clone(), stamp);
+}
+
+/// Quantas páginas do tipo dado estão guardadas.
+fn count(pages: &HashMap<Route, Loadable<PageData>>, of_kind: impl Fn(&Route) -> bool) -> usize {
+    pages.keys().filter(|route| of_kind(route)).count()
+}
+
+/// O despejo LRU segue as capas do desktop do TIDAL — 12 playlists, 16
+/// álbuns, 10 artistas, 8 mixes, 8 shelves — e é pelo USO, não pela
+/// ordem de chegada (Review Focus: páginas vivas ficam).
+#[test]
+fn eviction_caps_hold() {
+    let mut pages: HashMap<Route, Loadable<PageData>> = HashMap::new();
+    let mut used: HashMap<Route, u64> = HashMap::new();
+
+    let playlist =
+        |i: u32| Route::Playlist(model::PlaylistId(format!("playlist-{i}")));
+    let album = |i: u32| Route::Album(model::AlbumId(u64::from(i)));
+    let artist = |i: u32| Route::Artist(model::ArtistId(u64::from(i)));
+    let top = |i: u32| Route::ArtistTopTracks(model::ArtistId(u64::from(i)));
+    let mix = |i: u32| Route::Mix(model::MixId(format!("mix-{i}")));
+    let shelf = |i: u32| Route::Shelf {
+        title: format!("Shelf {i}"),
+        path: format!("pages/data/{i}"),
+    };
+    let is_playlist =
+        |route: &Route| matches!(route, Route::Playlist(_));
+    let is_album = |route: &Route| matches!(route, Route::Album(_));
+    let is_artist_kind = |route: &Route| {
+        matches!(route, Route::Artist(_) | Route::ArtistTopTracks(_))
+    };
+    let is_mix = |route: &Route| matches!(route, Route::Mix(_));
+    let is_shelf = |route: &Route| matches!(route, Route::Shelf { .. });
+
+    // 13 playlists tocadas em ordem: além da capa, a menos usada cai.
+    for i in 0..13u32 {
+        visit(&mut pages, &mut used, &playlist(i), u64::from(i));
+    }
+    let evicted = evict_over_cap(&mut pages, &mut used);
+    assert_eq!(evicted, vec![playlist(0)], "a playlist menos usada caiu");
+    assert_eq!(count(&pages, is_playlist), 12);
+    assert!(!pages.contains_key(&playlist(0)));
+    assert!(pages.contains_key(&playlist(12)));
+
+    // 17 álbuns → 16.
+    for i in 0..17u32 {
+        visit(&mut pages, &mut used, &album(i), 100 + u64::from(i));
+    }
+    evict_over_cap(&mut pages, &mut used);
+    assert_eq!(count(&pages, is_album), 16);
+    assert!(!pages.contains_key(&album(0)));
+    assert!(pages.contains_key(&album(16)));
+
+    // Artistas: `Artist` e `ArtistTopTracks` contam no mesmo balde (11 → 10).
+    for i in 0..6u32 {
+        visit(&mut pages, &mut used, &artist(i), 200 + u64::from(i));
+    }
+    for i in 0..5u32 {
+        visit(&mut pages, &mut used, &top(i), 300 + u64::from(i));
+    }
+    evict_over_cap(&mut pages, &mut used);
+    assert_eq!(count(&pages, is_artist_kind), 10);
+    assert!(!pages.contains_key(&artist(0)), "o artista menos usado caiu");
+    assert!(pages.contains_key(&top(4)));
+
+    // 9 mixes → 8; 9 shelves → 8.
+    for i in 0..9u32 {
+        visit(&mut pages, &mut used, &mix(i), 400 + u64::from(i));
+    }
+    for i in 0..9u32 {
+        visit(&mut pages, &mut used, &shelf(i), 500 + u64::from(i));
+    }
+    evict_over_cap(&mut pages, &mut used);
+    assert_eq!(count(&pages, is_mix), 8);
+    assert!(!pages.contains_key(&mix(0)));
+    assert_eq!(count(&pages, is_shelf), 8);
+    assert!(!pages.contains_key(&shelf(0)));
+
+    // Home não tem capa: nunca cai.
+    visit(&mut pages, &mut used, &Route::Home, 1);
+    evict_over_cap(&mut pages, &mut used);
+    assert!(pages.contains_key(&Route::Home));
+
+    // Pelo USO, não pela ordem: tornar a usar a mais antiga muda quem
+    // cai — a retocada sobrevive e a seguinte menos usada vai em vez dela.
+    visit(&mut pages, &mut used, &playlist(1), 999);
+    visit(&mut pages, &mut used, &playlist(13), 1000);
+    let evicted = evict_over_cap(&mut pages, &mut used);
+    assert_eq!(evicted, vec![playlist(2)], "a menos usada agora é a playlist 2");
+    assert!(pages.contains_key(&playlist(1)), "a retocada sobreviveu");
+}

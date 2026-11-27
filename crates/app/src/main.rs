@@ -1,3 +1,4 @@
+mod pages;
 mod player;
 mod router;
 mod runtime;
