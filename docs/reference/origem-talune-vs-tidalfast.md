@@ -128,3 +128,26 @@ quando quiser; (2) **docs/specs** — sempre salvos e em dia (obrigação
 contínua: design, roteiros, ledger, recons arquivados em `docs/`); (3)
 **decisões de portar** — futuras, do autor, com o mapa completo na mão. Sem
 compromissos cruzados: cada projeto otimiza interfaces para si mesmo.
+
+---
+
+## Fontes do Talune (atualização 2026-11-27)
+
+O Talune agora tem DUAS casas válidas — ambas em
+`/home/gusmunix/Developer/Velora Audio/`:
+
+1. **Monorepo mesclado (NOVO, preferir daqui em diante):**
+   `labs/monorepo-candidate/talune/` — as partes que estavam espalhadas
+   consolidadas em `audio/` (saída ALSA etc.), `client/`, `core/` e `src/`
+   num só workspace (ADR 0006, fusão documentada no ledger da fusão).
+   Referência de futuros ports: **esta árvore**.
+2. **Repositórios separados (históricos, ainda válidos):**
+   `talune-core/` (talune-api, talune-player, talune-playback, talune-library,
+   talune-protocol…), `talune-audio/`, `talune-client/`, `talune-app/`,
+   `talune-design/` — foram as bases dos ports da F0–F4 e continuam sendo a
+   procedência citada nos levantamentos arquivados em `docs/recon/`.
+
+Portado até aqui veio dos separados; a partir da F5 (áudio exclusivo WASAPI/
+CoreAudio/ALSA hw:) o caminho canônico é o monorepo. Briefs e levantamentos
+futuros apontam para lá; os históricos citam os caminhos antigos que
+permanecem verdadeiros.
