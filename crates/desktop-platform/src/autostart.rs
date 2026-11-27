@@ -68,7 +68,6 @@ fn folder() -> Result<PathBuf, String> {
     let base = directories::BaseDirs::new().ok_or("sem diretório de configuração do usuário")?;
     Ok(base.config_dir().join("autostart"))
 }
-
 /// O programa que o login deve rodar: o AppImage (`$APPIMAGE` sobrevive ao
 /// fim do processo) ou o executável atual — trocando o binário embrulhado
 /// do Nix pelo wrapper, como o `.desktop` do esquema faz.

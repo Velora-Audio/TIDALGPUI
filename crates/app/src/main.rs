@@ -6,6 +6,7 @@ mod lyrics;
 mod pages;
 mod play_report;
 mod player;
+mod power;
 mod queue_session;
 mod router;
 mod runtime;
@@ -62,12 +63,22 @@ fn play_ids_from_args() -> Option<Vec<TrackId>> {
 /// O nome da instância única (e do `.desktop`): um slot por usuário.
 const INSTANCE_NAME: &str = "tidalgpui";
 
+/// A flag do início escondido (a mesma que a entrada de autostart carrega —
+/// `desktop_platform::autostart::MINIMIZED_FLAG`, no Linux).
+const MINIMIZED_FLAG: &str = "--minimized";
+
 fn main() {
     // O crate `tidal` loga pela fachada `log` (o GPUI-KIT só carrega
     // `tracing`, sem logger para ela). Filtro padrão `warn`; `RUST_LOG`
     // detalha. Tokens nunca aparecem: o `tidal` garante nos próprios logs.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let play_ids = play_ids_from_args();
+    // `--minimized`: um início pelo login (a entrada de autostart carrega a
+    // flag) abre com a janela MINIMIZADA. A bandeja (T4), quando existir,
+    // passa a esconder (e mostrar); sem bandeja, esconder de vez deixaria a
+    // janela inalcançável — minimizada, o usuário ainda a alcança pelo
+    // painel de tarefas.
+    let minimized = std::env::args().skip(1).any(|arg| arg == MINIMIZED_FLAG);
 
     // Instância única: uma segunda execução entrega o pedido (foco, `--play`,
     // um link `tidal:`) à primeira e sai antes de abrir qualquer janela.
@@ -194,6 +205,12 @@ fn main() {
             // para o `Shell`, que a observa e mostra a tela de login fora de
             // `SignedIn`.
             gpui_kit::open_window(options, cx, |window, cx| {
+                // `--minimized`: minimizada, para o usuário ainda alcançá-la
+                // pelo painel de tarefas (com a bandeja da T4, passa a ser
+                // escondida e mostrada por ela).
+                if minimized {
+                    window.minimize_window();
+                }
                 let shell =
                     cx.new(|cx| Shell::new(session, player, settings_entity, dirs, window, cx));
                 if let Some(guard) = guard.take() {

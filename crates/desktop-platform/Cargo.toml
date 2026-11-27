@@ -15,6 +15,7 @@ url = { workspace = true } # normaliza o endereço antes de entregá-lo ao siste
 # Backends nativos do keyring, só no alvo correspondente.
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { workspace = true, features = ["sync-secret-service", "crypto-rust"] } # Secret Service via D-Bus (libdbus)
+zbus = { workspace = true } # login1 (inibição de sono) e D-Bus em geral; puro Rust, sem libdbus
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { workspace = true, features = ["apple-native"] } # Keychain

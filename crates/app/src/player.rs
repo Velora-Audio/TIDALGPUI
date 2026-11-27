@@ -1404,9 +1404,10 @@ impl Player {
     }
 
     /// (regra 9) O retrato do motor vai para o arquivo da conta, 3 s
-    /// depois da última mudança (o debounce); o quit grava SEM esperar a
-    /// janela. O arquivo é o envelope do cache de conta.
-    fn save_queue_session(&mut self) {
+    /// depois da última mudança (o debounce); o quit e a suspensão do
+    /// sistema (a energia, `power.rs`) gravam SEM esperar a janela. O
+    /// arquivo é o envelope do cache de conta.
+    pub(crate) fn save_queue_session(&mut self) {
         let Some(account) = self.queue_account.clone() else {
             return;
         };

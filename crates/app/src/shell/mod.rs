@@ -51,6 +51,7 @@ use gpui_kit::{
 use crate::handoff::{self, Handoff};
 use crate::pages::store::Pages;
 use crate::player::Player;
+use crate::power;
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
@@ -162,6 +163,9 @@ pub struct Shell {
     /// Re-renderiza o shell quando as configurações mudam (sidebar
     /// recolhida).
     _settings_subscription: Subscription,
+    /// Mantém viva a energia (inibidor de sono enquanto toca e salvamento
+    /// da sessão ao suspender); soltá-la desligaria os observadores.
+    _power: power::PowerHandle,
 }
 
 impl Shell {
@@ -292,6 +296,9 @@ impl Shell {
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
         let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
+        // A energia: inibidor de sono enquanto toca e salvamento da sessão
+        // quando o sistema avisa que vai dormir (o ack é a sessão de fila).
+        let _power = power::attach(cx, &player);
         let mut this = Self {
             session,
             player,
@@ -323,6 +330,7 @@ impl Shell {
             _queue_panel_subscription: queue_panel_subscription,
             _router_subscription: router_subscription,
             _settings_subscription: settings_subscription,
+            _power,
         };
         // A rota inicial (Home) já entra carregada.
         this.route_changed(cx);

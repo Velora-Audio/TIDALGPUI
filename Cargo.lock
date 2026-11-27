@@ -1523,6 +1523,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
+ "zbus 5.19.0",
 ]
 
 [[package]]

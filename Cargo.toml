@@ -37,6 +37,7 @@ quick-xml = "0.38" # leitura do MPD do DASH (Apache-2.0/MIT, ver THIRD-PARTY.md)
 anyhow = "1" # erros do cliente HTTP de imagens do GPUI (já no lock via gpui)
 alsa = "0.12" # bindings ALSA (snd_pcm_*) do backend Linux de `audio-out` (Apache-2.0/MIT, ver THIRD-PARTY.md)
 libc = "0.2" # códigos de errno (EPIPE etc.) na classificação de erros do ALSA
+zbus = "5" # D-Bus puro Rust (login1: inibição de sono; já no lock via gpui — sem libdbus nova)
 tidalgpui-model = { path = "crates/model" }
 tidalgpui-tidal = { path = "crates/tidal" }
 tidalgpui-library = { path = "crates/library" }
