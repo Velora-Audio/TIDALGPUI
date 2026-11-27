@@ -543,9 +543,9 @@ async fn resolve(api: &TidalApi, quality: AudioQuality, ids: &[TrackId]) -> Reso
                     title: track.title.clone(),
                     artist: artist_names(&track),
                     duration_secs: track.duration_secs,
-                    // O catálogo desta fase não traz ISRC; a dedupe por
-                    // gravação (Task 2) preenche quando ele chegar.
-                    isrc: None,
+                    // O catálogo traz ISRC desde a F4/T4; a dedupe por
+                    // gravação (Task 2) usa.
+                    isrc: track.isrc.clone(),
                     artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
                 });
                 meta.insert(
