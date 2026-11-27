@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
 use crate::crossfade::{MAX_CROSSFADE_MS, MIN_CROSSFADE_MS};
+use crate::limiter::Limiter;
 use crate::queue::{Advance, BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
 use crate::source::{
     Fetch, FetchError, LoadError, LoadPhase, LoadShared, ManifestSpec, Resolver, spawn_load,
@@ -626,6 +627,10 @@ struct Engine {
     /// A faixa que sai, ainda esvaziando o anel por baixo da que entra
     /// (crossfade de potência igual).
     outgoing: Option<crate::crossfade::Crossfade>,
+    /// Ganho do limitador `catch_overs` — **diferente de `1.0` só depois
+    /// de um over** (um sinal acima do fundo de escala, a soma de um
+    /// crossfade). Em `1.0` ele não paga o custo por sample.
+    limiter_gain: f64,
 }
 
 impl Engine {
@@ -672,6 +677,7 @@ impl Engine {
             restoring: None,
             crossfade_ms: 0,
             outgoing: None,
+            limiter_gain: 1.0,
         }
     }
 
@@ -1859,6 +1865,9 @@ impl Engine {
         params: StreamParams,
         origin: u64,
     ) {
+        // faixa nova, cadeia nova: o limiter não carrega ganho nem
+        // look-ahead de da outra (bit-perfect desde o primeiro sample)
+        self.limiter_gain = 1.0;
         self.current = Some(Current {
             track,
             manifest,
@@ -2066,6 +2075,21 @@ impl Engine {
             if fade.finished() {
                 self.outgoing = None;
             }
+        } else if self.limiter_gain != 1.0 {
+            // limiter (`catch_overs`): em `1.0` não toca na cadeia —
+            // passthrough bit-exato. Só um over (a soma do crossfade)
+            // liga a cadeia, até o ganho voltar a 1. O look-ahead roda
+            // num limitador do bloco com o ganho guardado: sem estado
+            // entre blocos, e os bytes só são reescritos com ganho
+            // diferente de um (abaixo do fundo de escala, exatos).
+            let mut limiter = Limiter::new(f64::from(params.sample_rate));
+            limiter.restore_gain(self.limiter_gain);
+            let mut samples = decode_samples(&self.scratch, params.format);
+            limiter.catch_overs(&mut samples, 1.0);
+            if limiter.gain() != 1.0 {
+                encode_samples(&mut self.scratch, params.format, &samples);
+            }
+            self.limiter_gain = limiter.gain();
         }
         let buffer = PcmBuffer {
             params,
@@ -2178,6 +2202,49 @@ fn apply_volume(bytes: &mut [u8], format: PcmFormat, volume: f32) {
                     .clamp(i32::MIN as f64, i32::MAX as f64)
                     .round() as i32;
                 chunk.copy_from_slice(&scaled.to_le_bytes());
+            }
+        }
+    }
+}
+
+/// Amostras PCM little-endian como f64 na escala do formato (`i16`/`i32`
+/// como estão): a entrada do limitador.
+fn decode_samples(bytes: &[u8], format: PcmFormat) -> Vec<f64> {
+    match format {
+        PcmFormat::S16Le => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| f64::from(i16::from_le_bytes(*chunk)))
+            .collect(),
+        PcmFormat::S32Le => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f64::from(i32::from_le_bytes(*chunk)))
+            .collect(),
+    }
+}
+
+/// De volta ao PCM, arredondando e segurando no fundo de escala do formato.
+fn encode_samples(bytes: &mut [u8], format: PcmFormat, samples: &[f64]) {
+    match format {
+        PcmFormat::S16Le => {
+            for (chunk, sample) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
+                let value = sample
+                    .round()
+                    .clamp(f64::from(i16::MIN), f64::from(i16::MAX))
+                    as i16;
+                chunk.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        PcmFormat::S32Le => {
+            for (chunk, sample) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(samples) {
+                let value = sample
+                    .round()
+                    .clamp(f64::from(i32::MIN), f64::from(i32::MAX))
+                    as i32;
+                chunk.copy_from_slice(&value.to_le_bytes());
             }
         }
     }
