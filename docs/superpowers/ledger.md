@@ -68,3 +68,4 @@
 | 2026-11-27 | F4/T6a crossfade + limiter | N1 deepseek-v4-1-flash-1017 | 1 (+1 fix) | BOM | equal-power 8 pinos; fade longo vivo; limiter bit-exato |
 | 2026-11-27 | F4/T6b adaptativo entre faixas | N1 deepseek-v4-1-flash-1017#max | 1 | BOM | medidor 8s; nunca acima do pedido; escada no app |
 | 2026-11-27 | F4/T7 bloqueios + filtro de conteúdo | N1 deepseek-v4-1-flash-1017#max | 1 | BOM | otimista c/ restore; E/AI cinza e fora do play; mutation checks |
+| 2026-11-27 | RULING backport TidalGPUI → Talune | autor | — | — | Letras (LRCLIB+cache+LRC), engine F4 (crossfade/limiter/adaptive — já TIDAL-free por design), regras de fila e o material de referência GPUI alimentarão o Talune no futuro; um dia o Svelte dele porta para GPUI. Briefs relevantes passam a pedir módulos autocontidos (sem tipos GPUI na camada de dados) |
