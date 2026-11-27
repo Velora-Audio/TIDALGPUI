@@ -15,9 +15,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
@@ -38,6 +38,12 @@ const OPEN_RETRY: Duration = Duration::from_millis(80);
 const PREVIOUS_RESTART_SECS: f64 = 3.0;
 /// Recusas definitivas em série param a reprodução (porta do MAX_FAILURES).
 const MAX_CONSECUTIVE_SKIPS: u32 = 5;
+/// Faltando isso para o fim, a próxima faixa é pré-carregada (gapless).
+const PRELOAD_REMAINING_SECS: f64 = 15.0;
+/// Backoff do hold: 2 s dobrando a cada tentativa…
+const HOLD_BACKOFF_BASE: Duration = Duration::from_secs(2);
+/// …com teto de 15 s (porta do TidalFast).
+const HOLD_BACKOFF_MAX: Duration = Duration::from_secs(15);
 
 /// Comando para o motor (a fila de reprodução vem no `Play`).
 #[derive(Debug, Clone)]
@@ -133,6 +139,8 @@ impl PositionShared {
 /// Mensagem interna da thread do motor.
 enum Msg {
     Cmd(Command),
+    /// O relógio acordou a thread (prazo do hold).
+    Tick,
     Shutdown,
 }
 
@@ -173,9 +181,37 @@ pub fn start_engine(
     fetch: Arc<dyn Fetch>,
     on_event: Box<dyn Fn(Event) + Send>,
 ) -> EngineHandle {
+    start_with(factory, fetch, on_event, Arc::new(RealClock))
+}
+
+/// `start_engine` com relógio injetado — os testes avançam o tempo em vez
+/// de dormir o backoff de verdade.
+#[cfg(test)]
+pub(crate) fn start_engine_with_clock(
+    factory: Box<dyn OutputFactory>,
+    fetch: Arc<dyn Fetch>,
+    on_event: Box<dyn Fn(Event) + Send>,
+    clock: Arc<dyn Clock>,
+) -> EngineHandle {
+    start_with(factory, fetch, on_event, clock)
+}
+
+fn start_with(
+    factory: Box<dyn OutputFactory>,
+    fetch: Arc<dyn Fetch>,
+    on_event: Box<dyn Fn(Event) + Send>,
+    clock: Arc<dyn Clock>,
+) -> EngineHandle {
     let (tx, rx) = mpsc::channel();
     let position = Arc::new(PositionShared::default());
-    let engine = Engine::new(factory, fetch, on_event, Arc::clone(&position));
+    let engine = Engine::new(
+        factory,
+        fetch,
+        on_event,
+        clock,
+        tx.clone(),
+        Arc::clone(&position),
+    );
     let join = thread::Builder::new()
         .name("tidalgpui-engine".to_string())
         .spawn(move || engine.run(rx))
@@ -184,6 +220,37 @@ pub fn start_engine(
         tx,
         position,
         join: Some(join),
+    }
+}
+
+/// Relógio do motor: agora e um despertar agendado (o hold espera o prazo
+/// do backoff sem polling).
+pub(crate) trait Clock: Send + Sync {
+    /// Agora.
+    fn now(&self) -> Instant;
+    /// Arranja que a thread do motor acorde em `at` (ou antes).
+    fn schedule_wake(&self, at: Instant, wake: Box<dyn Fn() + Send>);
+}
+
+/// Relógio de parede: o despertar é uma thread curta que dorme até `at`.
+struct RealClock;
+
+impl Clock for RealClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn schedule_wake(&self, at: Instant, wake: Box<dyn Fn() + Send>) {
+        thread::Builder::new()
+            .name("tidalgpui-engine-wake".to_string())
+            .spawn(move || {
+                let now = Instant::now();
+                if at > now {
+                    thread::sleep(at - now);
+                }
+                wake();
+            })
+            .expect("thread do despertador");
     }
 }
 
@@ -219,6 +286,72 @@ struct Current {
     announce_at_ready: bool,
     /// `Started` já saiu para esta faixa.
     ever_started: bool,
+    /// Tentativas de hold já gastas nesta faixa/posição.
+    attempts: u32,
+}
+
+/// Faixa transitória segurada: o motor espera o backoff e recarrega a
+/// MESMA faixa na posição ouvida.
+struct Hold {
+    index: usize,
+    request: PlayRequest,
+    /// Posição (segundos) onde retomar.
+    base_secs: f64,
+    /// Tentativa que vai rodar (conta os `Held` já emitidos).
+    attempt: u32,
+    /// Quando tentar de novo.
+    retry_at: Instant,
+    ever_started: bool,
+}
+
+/// Pré-carga da próxima faixa (gapless): um segundo anel enchendo enquanto
+/// a corrente toca.
+enum NextSlot {
+    /// Carregando (params ainda desconhecidos).
+    Loading {
+        index: usize,
+        request: PlayRequest,
+        shared: Arc<LoadShared>,
+    },
+    /// Pronto: anel enchendo com esses params.
+    Ready {
+        index: usize,
+        request: PlayRequest,
+        shared: Arc<LoadShared>,
+        params: StreamParams,
+    },
+}
+
+impl NextSlot {
+    fn index(&self) -> usize {
+        match self {
+            NextSlot::Loading { index, .. } | NextSlot::Ready { index, .. } => *index,
+        }
+    }
+
+    fn request_id(&self) -> u64 {
+        match self {
+            NextSlot::Loading { request, .. } | NextSlot::Ready { request, .. } => request.id,
+        }
+    }
+
+    fn shared(&self) -> &Arc<LoadShared> {
+        match self {
+            NextSlot::Loading { shared, .. } | NextSlot::Ready { shared, .. } => shared,
+        }
+    }
+
+    fn cancel(&self) {
+        self.shared().cancel();
+    }
+
+    fn park(&self) {
+        self.shared().park();
+    }
+
+    fn unpark(&self) {
+        self.shared().unpark();
+    }
 }
 
 /// Fronteira ouvida pendente: o `Finished` da faixa anterior (e o
@@ -242,6 +375,8 @@ struct Engine {
     factory: Box<dyn OutputFactory>,
     fetch: Arc<dyn Fetch>,
     on_event: Box<dyn Fn(Event) + Send>,
+    clock: Arc<dyn Clock>,
+    tx: Sender<Msg>,
     queue: Queue,
     status: Status,
     volume: f32,
@@ -253,7 +388,11 @@ struct Engine {
     /// Frames escritos desde o último `start`.
     enqueued: u64,
     current: Option<Current>,
+    /// Pré-carga da próxima faixa (gapless).
+    next: Option<NextSlot>,
     pending_finished: Option<PendingFinish>,
+    /// Faixa segurada esperando o backoff.
+    hold: Option<Hold>,
     consecutive_skips: u32,
     position: Arc<PositionShared>,
     /// Bloco de trabalho reutilizado entre writes.
@@ -265,12 +404,16 @@ impl Engine {
         factory: Box<dyn OutputFactory>,
         fetch: Arc<dyn Fetch>,
         on_event: Box<dyn Fn(Event) + Send>,
+        clock: Arc<dyn Clock>,
+        tx: Sender<Msg>,
         position: Arc<PositionShared>,
     ) -> Self {
         Self {
             factory,
             fetch,
             on_event,
+            clock,
+            tx,
             queue: Queue::new(),
             status: Status::Idle,
             volume: 1.0,
@@ -279,7 +422,9 @@ impl Engine {
             install_played: 0,
             enqueued: 0,
             current: None,
+            next: None,
             pending_finished: None,
+            hold: None,
             consecutive_skips: 0,
             position,
             scratch: Vec::new(),
@@ -288,6 +433,30 @@ impl Engine {
 
     fn run(mut self, rx: Receiver<Msg>) {
         loop {
+            if self.hold.is_some() {
+                // esperando o backoff: acorda em comando, no prazo do
+                // relógio — nada de polling
+                let wait = self
+                    .hold
+                    .as_ref()
+                    .expect("hold")
+                    .retry_at
+                    .saturating_duration_since(self.clock.now());
+                match rx.recv_timeout(wait) {
+                    Ok(Msg::Shutdown) => return self.shutdown(),
+                    Ok(msg) => self.handle(msg),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return self.shutdown(),
+                }
+                // fronteira ouvida pode cruzar durante a espera
+                self.advance_heard();
+                if let Some(hold) = &self.hold
+                    && self.clock.now() >= hold.retry_at
+                {
+                    self.retry_hold();
+                }
+                continue;
+            }
             match self.status {
                 Status::Playing => {
                     // drena os comandos pendentes e escreve um bloco por volta
@@ -317,6 +486,7 @@ impl Engine {
 
     fn shutdown(mut self) {
         self.abandon_current();
+        self.cancel_next_slot();
         self.close_stream();
         self.status = Status::Idle;
         self.position.clear();
@@ -325,6 +495,7 @@ impl Engine {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Cmd(command) => self.command(command),
+            Msg::Tick => {} // o hold reavalia o prazo no seu ramo do run()
             Msg::Shutdown => {}
         }
     }
@@ -354,6 +525,7 @@ impl Engine {
     /// Começa a faixa `index` da fila na posição `base_secs`.
     fn begin_index(&mut self, index: usize, base_secs: f64, announce: bool) {
         self.abandon_current();
+        self.cancel_next_slot();
         self.queue.begin(index);
         let Some(request) = self.queue.current().cloned() else {
             return;
@@ -373,16 +545,26 @@ impl Engine {
             ended: false,
             announce_at_ready: announce,
             ever_started: false,
+            attempts: 0,
         });
         self.status = Status::Playing;
     }
 
-    /// Cancela a carga corrente e a fronteira pendente (a saída fica).
+    /// Cancela a carga corrente, a fronteira pendente e o hold (a saída
+    /// fica; a pré-carga é decisão de quem chama).
     fn abandon_current(&mut self) {
         if let Some(current) = self.current.take() {
             current.shared.cancel();
         }
         self.pending_finished = None;
+        self.hold = None;
+    }
+
+    /// Cancela a pré-carga.
+    fn cancel_next_slot(&mut self) {
+        if let Some(slot) = self.next.take() {
+            slot.cancel();
+        }
     }
 
     /// `Next`: abandona a atual e consome a próxima candidata.
@@ -394,12 +576,81 @@ impl Engine {
         self.advance_track();
     }
 
-    /// Consome a próxima da fila — ou encerra quando acabou.
+    /// Consome a próxima da fila — adota a pré-carga se for ela, ou
+    /// encerra quando acabou.
     fn advance_track(&mut self) {
+        if let Some(slot) = self.take_slot_for_candidate() {
+            self.adopt_manual(slot);
+            return;
+        }
         match self.queue.consume_candidate().map(|(index, _)| index) {
             Some(index) => self.begin_index(index, 0.0, true),
             None => self.end_queue(),
         }
+    }
+
+    /// Tira a pré-carga se ela for a candidata da fila; senão a cancela.
+    fn take_slot_for_candidate(&mut self) -> Option<NextSlot> {
+        let candidate = self.queue.candidate().map(|(index, _)| index);
+        match (self.next.take(), candidate) {
+            (Some(slot), Some(index)) if slot.index() == index => Some(slot),
+            (Some(slot), _) => {
+                slot.cancel();
+                None
+            }
+            (None, _) => None,
+        }
+    }
+
+    /// Adota a pré-carga como faixa corrente (comando manual ou avanço):
+    /// sem buscar de novo — pronto toca na hora, carregando segue.
+    fn adopt_manual(&mut self, slot: NextSlot) {
+        self.queue.consume_candidate();
+        let index = slot.index();
+        self.queue.begin(index);
+        match slot {
+            NextSlot::Loading {
+                request, shared, ..
+            } => {
+                self.current = Some(Current {
+                    index,
+                    request,
+                    shared,
+                    params: None,
+                    origin: 0,
+                    base: 0,
+                    base_secs: 0.0,
+                    written: 0,
+                    ended: false,
+                    announce_at_ready: true,
+                    ever_started: false,
+                    attempts: 0,
+                });
+            }
+            NextSlot::Ready {
+                request,
+                shared,
+                params,
+                ..
+            } => {
+                self.current = Some(Current {
+                    index,
+                    request,
+                    shared,
+                    params: None,
+                    origin: 0,
+                    base: 0,
+                    base_secs: 0.0,
+                    written: 0,
+                    ended: false,
+                    announce_at_ready: true,
+                    ever_started: false,
+                    attempts: 0,
+                });
+                self.activate_current(params);
+            }
+        }
+        self.status = Status::Playing;
     }
 
     /// `Prev`: recomeça a atual além de 3 s ouvidos; senão volta uma.
@@ -422,6 +673,7 @@ impl Engine {
     fn end_queue(&mut self) {
         self.flush_pending_finished();
         self.abandon_current();
+        self.cancel_next_slot();
         self.close_stream();
         self.status = Status::Idle;
         self.position.clear();
@@ -432,9 +684,12 @@ impl Engine {
         if self.status != Status::Playing {
             return;
         }
-        // estaciona o carregador (zero CPU) e drena/libera o dispositivo
+        // estaciona os carregadores (zero CPU) e drena/libera o dispositivo
         if let Some(current) = &self.current {
             current.shared.park();
+        }
+        if let Some(slot) = &self.next {
+            slot.park();
         }
         if self.output_params.is_some()
             && let Some(output) = self.output.as_mut()
@@ -455,6 +710,9 @@ impl Engine {
         if let Some(current) = &self.current {
             current.shared.unpark();
         }
+        if let Some(slot) = &self.next {
+            slot.unpark();
+        }
         if self.output_params.is_some()
             && let Some(output) = self.output.as_mut()
             && let Err(error) = output.resume()
@@ -470,6 +728,7 @@ impl Engine {
             return;
         }
         self.abandon_current();
+        self.cancel_next_slot();
         self.close_stream();
         self.status = Status::Idle;
         self.position.clear();
@@ -478,14 +737,24 @@ impl Engine {
 
     /// Seek: recarrega a MESMA faixa no alvo — HttpFile reabre e descarta
     /// na decodificação; Dash começa no segmento certo (via `tfdt`).
+    /// Vale para a faixa corrente e para a que está segurada em hold.
     fn seek(&mut self, secs: f64) {
-        let Some(current) = self.current.as_ref() else {
+        let info = self.current.as_ref().map(|current| {
+            (
+                current.index,
+                current.request.clone(),
+                current.ever_started,
+                current.params.map(|params| params.sample_rate),
+            )
+        });
+        let info = info.or_else(|| {
+            self.hold
+                .as_ref()
+                .map(|hold| (hold.index, hold.request.clone(), hold.ever_started, None))
+        });
+        let Some((index, request, ever_started, rate)) = info else {
             return;
         };
-        let index = current.index;
-        let request = current.request.clone();
-        let ever_started = current.ever_started;
-        let rate = current.params.map(|params| params.sample_rate);
         let mut target = secs.max(0.0);
         if request.duration_secs > 0 {
             target = target.min(f64::from(request.duration_secs));
@@ -511,6 +780,7 @@ impl Engine {
             ended: false,
             announce_at_ready: !ever_started,
             ever_started,
+            attempts: 0,
         });
         // o status não muda: tocando segue tocando, pausado segue pausado
     }
@@ -518,6 +788,7 @@ impl Engine {
     /// Uma volta da bomba: observa as cargas, avança o ouvido, escreve.
     fn pump(&mut self) {
         self.observe_loads();
+        self.observe_next();
         self.advance_heard();
         if self.status != Status::Playing {
             return;
@@ -526,6 +797,7 @@ impl Engine {
         if !wrote {
             thread::sleep(STARVED_WAIT);
         }
+        self.maybe_preload();
     }
 
     /// Transições da carga corrente.
@@ -552,6 +824,104 @@ impl Engine {
             }
             LoadPhase::Failed(error) => self.on_load_failed(error),
         }
+    }
+
+    /// Transições da pré-carga.
+    fn observe_next(&mut self) {
+        let phase = match self.next.as_ref() {
+            Some(slot) => slot.shared().phase(),
+            None => return,
+        };
+        match phase {
+            LoadPhase::Opening => {}
+            LoadPhase::Streaming(params) => self.promote_next(params),
+            LoadPhase::Ended => {
+                if let Some(params) = self.next.as_ref().and_then(|slot| slot.shared().params()) {
+                    self.promote_next(params);
+                }
+            }
+            LoadPhase::Failed(error) => self.on_next_failed(error),
+        }
+    }
+
+    /// Pré-carga com o primeiro PCM: vira `Ready`.
+    fn promote_next(&mut self, params: StreamParams) {
+        if let Some(NextSlot::Loading {
+            index,
+            request,
+            shared,
+        }) = self.next.take()
+        {
+            self.next = Some(NextSlot::Ready {
+                index,
+                request,
+                shared,
+                params,
+            });
+        }
+    }
+
+    /// A pré-carga morreu: transitória é solta (a fronteira carrega a
+    /// faixa como corrente e aí vale o hold); definitiva é pulada e a
+    /// seguinte é pré-carregada no lugar.
+    fn on_next_failed(&mut self, error: LoadError) {
+        let Some(slot) = self.next.take() else {
+            return;
+        };
+        match error {
+            LoadError::Transient(_) => {} // solta sem evento
+            LoadError::Permanent(reason) => {
+                let id = slot.request_id();
+                if self.register_skip(id, reason) {
+                    self.stop_after_skips();
+                    return;
+                }
+                self.queue.consume_candidate();
+                self.maybe_preload();
+            }
+        }
+    }
+
+    /// Faltando ≤ 15 s para o fim, pré-carrega a próxima da fila num
+    /// segundo anel (gapless).
+    fn maybe_preload(&mut self) {
+        if self.next.is_some() {
+            return;
+        }
+        let Some(current) = self.current.as_ref() else {
+            return;
+        };
+        let Some(params) = current.params else {
+            return;
+        };
+        let duration = f64::from(current.request.duration_secs);
+        if duration <= 0.0 {
+            return;
+        }
+        let position = current.base
+            + self
+                .output
+                .as_ref()
+                .map(|output| output.played_frames())
+                .unwrap_or(0)
+                .saturating_sub(current.origin);
+        let position_secs = position as f64 / f64::from(params.sample_rate);
+        if duration - position_secs > PRELOAD_REMAINING_SECS {
+            return;
+        }
+        let Some((index, request)) = self
+            .queue
+            .candidate()
+            .map(|(index, request)| (index, request.clone()))
+        else {
+            return;
+        };
+        let shared = spawn_load(&request, 0.0, &self.fetch, false);
+        self.next = Some(NextSlot::Loading {
+            index,
+            request,
+            shared,
+        });
     }
 
     /// Ativa a corrente se for a primeira vez que os params aparecem.
@@ -655,20 +1025,90 @@ impl Engine {
         }
     }
 
-    /// O anel da faixa corrente esvaziou e a carga acabou: avança.
+    /// O anel da faixa corrente esvaziou e a carga acabou: troca de faixa
+    /// (gapless quando a pré-carga está pronta), avança ou encerra a fila.
     fn on_ring_drained(&mut self) {
         let Some(current) = self.current.as_ref() else {
             return;
         };
+        let (cur_id, cur_params) = (current.request.id, current.params);
+        let at_heard = current.origin + current.written;
         let pending = PendingFinish {
-            id: current.request.id,
-            at_heard: current.origin + current.written,
+            id: cur_id,
+            at_heard,
             start_next: None,
             queue_ends: false,
             prev_origin: current.origin,
             prev_base: current.base,
             prev_rate: current.params.map(|params| params.sample_rate).unwrap_or(1),
         };
+
+        // 1) pré-carga pronta: troca de anéis SEM stop/start nos mesmos params
+        if let Some(NextSlot::Ready {
+            index,
+            request,
+            shared,
+            params,
+        }) = self.next.take()
+        {
+            // a candidata virou corrente: o cursor anda junto
+            self.queue.consume_candidate();
+            if cur_params == Some(params) {
+                // gapless: a mesma saída segue noutro anel; Finished e
+                // Started disparam na fronteira ouvida
+                self.pending_finished = Some(PendingFinish {
+                    start_next: Some((request.id, params)),
+                    ..pending
+                });
+                self.install_ready(index, request, shared, params, at_heard);
+                return;
+            }
+            // params diferentes: drena (a atual é ouvida até o fim), reabre
+            // no formato novo e recomeça a contagem
+            self.close_stream();
+            self.emit(Event::Finished { id: cur_id });
+            if !self.ensure_output(params) {
+                return;
+            }
+            let origin = self.install_played + self.enqueued;
+            let next_id = request.id;
+            self.install_ready(index, request, shared, params, origin);
+            self.emit(Event::Started {
+                id: next_id,
+                params,
+            });
+            return;
+        }
+
+        // 2) pré-carga ainda carregando: adota como corrente (o anel dela
+        // já está enchendo); o Started vem na fronteira ou depois dela
+        if let Some(NextSlot::Loading {
+            index,
+            request,
+            shared,
+        }) = self.next.take()
+        {
+            self.queue.consume_candidate();
+            self.pending_finished = Some(pending);
+            self.queue.begin(index);
+            self.current = Some(Current {
+                index,
+                request,
+                shared,
+                params: None,
+                origin: 0,
+                base: 0,
+                base_secs: 0.0,
+                written: 0,
+                ended: false,
+                announce_at_ready: true,
+                ever_started: false,
+                attempts: 0,
+            });
+            return;
+        }
+
+        // 3) próxima da fila: carrega como corrente
         match self.queue.consume_candidate().map(|(index, _)| index) {
             Some(index) => {
                 // o Finished da atual dispara na fronteira ouvida
@@ -686,25 +1126,126 @@ impl Engine {
         }
     }
 
-    /// A carga corrente morreu: recusa, pula para a próxima.
+    /// Instala um anel já pronto como faixa corrente (troca gapless).
+    fn install_ready(
+        &mut self,
+        index: usize,
+        request: PlayRequest,
+        shared: Arc<LoadShared>,
+        params: StreamParams,
+        origin: u64,
+    ) {
+        self.queue.begin(index);
+        self.current = Some(Current {
+            index,
+            request,
+            shared,
+            params: Some(params),
+            origin,
+            base: 0,
+            base_secs: 0.0,
+            written: 0,
+            ended: false,
+            announce_at_ready: false,
+            ever_started: true,
+            attempts: 0,
+        });
+    }
+
+    /// A carga corrente morreu: transitória segura a MESMA faixa com
+    /// backoff; definitiva pula para a próxima.
     fn on_load_failed(&mut self, error: LoadError) {
         let Some(current) = self.current.take() else {
             return;
         };
-        self.emit(Event::Skipped {
-            id: current.request.id,
-            reason: error.reason().to_string(),
-        });
-        self.consecutive_skips += 1;
-        if self.consecutive_skips >= MAX_CONSECUTIVE_SKIPS {
-            // recusas em série: para a reprodução (porta o MAX_FAILURES)
-            self.close_stream();
-            self.status = Status::Idle;
-            self.position.clear();
-            self.emit(Event::Stopped);
-            return;
+        match error {
+            LoadError::Transient(_) => {
+                // segura: retenta de onde foi ouvido, 2 s dobrando (teto 15 s)
+                let attempt = current.attempts + 1;
+                let heard = self
+                    .position
+                    .position_secs()
+                    .unwrap_or(current.base_secs.max(0.0));
+                self.emit(Event::Held {
+                    id: current.request.id,
+                    attempt,
+                });
+                self.hold = Some(Hold {
+                    index: current.index,
+                    request: current.request,
+                    base_secs: heard,
+                    attempt,
+                    retry_at: self.clock.now() + hold_backoff(attempt),
+                    ever_started: current.ever_started,
+                });
+                self.schedule_retry();
+                // o status não muda: a thread espera o prazo no run()
+            }
+            LoadError::Permanent(reason) => {
+                if self.register_skip(current.request.id, reason) {
+                    self.stop_after_skips();
+                    return;
+                }
+                self.advance_track();
+            }
         }
-        self.advance_track();
+    }
+
+    /// O prazo do hold chegou: recarrega a mesma faixa na posição ouvida.
+    fn retry_hold(&mut self) {
+        let Some(hold) = self.hold.take() else {
+            return;
+        };
+        let parked = self.status == Status::Paused;
+        let shared = spawn_load(&hold.request, hold.base_secs, &self.fetch, parked);
+        self.queue.begin(hold.index);
+        self.current = Some(Current {
+            index: hold.index,
+            request: hold.request,
+            shared,
+            params: None,
+            origin: 0,
+            base: 0,
+            base_secs: hold.base_secs,
+            written: 0,
+            ended: false,
+            announce_at_ready: !hold.ever_started,
+            ever_started: hold.ever_started,
+            attempts: hold.attempt,
+        });
+        // o status permanece: tocando segue tocando, pausado espera o Resume
+    }
+
+    /// Pede ao relógio um despertar no prazo do hold.
+    fn schedule_retry(&mut self) {
+        let Some(hold) = &self.hold else {
+            return;
+        };
+        let at = hold.retry_at;
+        let tx = self.tx.clone();
+        self.clock.schedule_wake(
+            at,
+            Box::new(move || {
+                let _ = tx.send(Msg::Tick);
+            }),
+        );
+    }
+
+    /// Registra uma recusa definitiva; `true` quando a série manda parar.
+    fn register_skip(&mut self, id: u64, reason: String) -> bool {
+        self.emit(Event::Skipped { id, reason });
+        self.consecutive_skips += 1;
+        self.consecutive_skips >= MAX_CONSECUTIVE_SKIPS
+    }
+
+    /// Recusas em série: para a reprodução (porta o MAX_FAILURES).
+    fn stop_after_skips(&mut self) {
+        self.abandon_current();
+        self.cancel_next_slot();
+        self.close_stream();
+        self.status = Status::Idle;
+        self.position.clear();
+        self.emit(Event::Stopped);
     }
 
     /// Escreve um bloco do anel na saída: volume em software, teto de
@@ -859,6 +1400,15 @@ fn apply_volume(bytes: &mut [u8], format: PcmFormat, volume: f32) {
             }
         }
     }
+}
+
+/// Backoff do hold: 2 s dobrando a cada tentativa, teto 15 s (porta do
+/// TidalFast).
+fn hold_backoff(attempt: u32) -> Duration {
+    let shift = attempt.saturating_sub(1).min(3);
+    HOLD_BACKOFF_BASE
+        .saturating_mul(1_u32 << shift)
+        .min(HOLD_BACKOFF_MAX)
 }
 
 #[cfg(test)]

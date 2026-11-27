@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use audio_out::fake::{FakeOutput, FakeStats};
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
-use super::{Command, EngineHandle, Event, apply_volume, start_engine};
+use super::{
+    Clock, Command, EngineHandle, Event, apply_volume, hold_backoff, start_engine_with_clock,
+};
 use crate::decode::{Container, decode};
 use crate::source::{Fetch, FetchError, ManifestSpec, PlayRequest};
 
@@ -27,6 +29,7 @@ const WRITE_PACE: Duration = Duration::from_millis(1);
 const URL_A: &str = "https://teste/audio/a.mp4";
 const URL_B: &str = "https://teste/audio/b.mp4";
 const URL_LONG: &str = "https://teste/audio/long.mp4";
+const URL_FLAC: &str = "https://teste/audio/hires.flac";
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -48,6 +51,10 @@ fn decoded(bytes: Vec<u8>, container: Container) -> (StreamParams, Vec<u8>, u64)
 }
 
 fn mp4_request(id: u64, url: &str, duration_secs: u32) -> PlayRequest {
+    file_request(id, url, Container::Mp4, duration_secs)
+}
+
+fn file_request(id: u64, url: &str, container: Container, duration_secs: u32) -> PlayRequest {
     PlayRequest {
         id,
         title: format!("faixa {id}"),
@@ -55,7 +62,7 @@ fn mp4_request(id: u64, url: &str, duration_secs: u32) -> PlayRequest {
         duration_secs,
         manifest: ManifestSpec::HttpFile {
             url: url.to_string(),
-            container: Container::Mp4,
+            container,
         },
     }
 }
@@ -117,6 +124,62 @@ impl Fetch for FakeFetch {
             .get(url)
             .cloned()
             .ok_or_else(|| FetchError::Permanent("HTTP 404".to_string()))
+    }
+}
+
+// ============================ Relógio falso ==============================
+
+/// Relógio injetado: o teste avança o tempo (o backoff não dorme de
+/// verdade) e o motor acorda no prazo agendado.
+struct MockClock {
+    state: Mutex<MockState>,
+}
+
+struct MockState {
+    now: Instant,
+    wake_at: Option<Instant>,
+    wake: Option<Box<dyn Fn() + Send>>,
+}
+
+impl MockClock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(MockState {
+                now: Instant::now(),
+                wake_at: None,
+                wake: None,
+            }),
+        })
+    }
+
+    /// Avança o relógio falso, acordando o motor se um prazo vencer.
+    fn advance(&self, step: Duration) {
+        let fire = {
+            let mut state = self.state.lock().expect("mutex");
+            state.now += step;
+            match state.wake_at {
+                Some(at) if state.now >= at => {
+                    state.wake_at = None;
+                    state.wake.take()
+                }
+                _ => None,
+            }
+        };
+        if let Some(wake) = fire {
+            wake();
+        }
+    }
+}
+
+impl Clock for MockClock {
+    fn now(&self) -> Instant {
+        self.state.lock().expect("mutex").now
+    }
+
+    fn schedule_wake(&self, at: Instant, wake: Box<dyn Fn() + Send>) {
+        let mut state = self.state.lock().expect("mutex");
+        state.wake_at = Some(at);
+        state.wake = Some(wake);
     }
 }
 
@@ -234,11 +297,12 @@ impl Output for RecordingOutput {
 
 // ============================== Cenário ==================================
 
-/// Motor de teste: handle + eventos gravados.
+/// Motor de teste: handle + eventos gravados + relógio falso.
 struct Harness {
     handle: EngineHandle,
     events: Receiver<Event>,
     seen: Arc<Mutex<Vec<Event>>>,
+    clock: Arc<MockClock>,
 }
 
 impl Harness {
@@ -274,12 +338,19 @@ impl Harness {
             seen_for_events.lock().expect("mutex").push(event.clone());
             let _ = event_tx.send(event);
         });
+        let clock = MockClock::new();
         let fetch: Arc<dyn Fetch> = fetch;
-        let handle = start_engine(factory, fetch, on_event);
+        let handle = start_engine_with_clock(
+            factory,
+            fetch,
+            on_event,
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
         Self {
             handle,
             events,
             seen,
+            clock,
         }
     }
 
@@ -355,8 +426,10 @@ fn pause_stops_all_writes() {
 
     let before = stats.writes();
     assert!(!before.is_empty(), "nada foi escrito antes da pausa");
-    // 1 s inteiro sem nenhuma escrita: a thread está estacionada em recv()
-    thread::sleep(Duration::from_secs(1));
+    // 1 s inteiro (relógio falso) sem nenhuma escrita: a thread está
+    // estacionada em recv() e o carregador está no portão
+    harness.clock.advance(Duration::from_secs(1));
+    thread::sleep(Duration::from_millis(100));
     let after = stats.writes();
     assert_eq!(after.len(), before.len(), "escreveu durante a pausa");
     assert!(
@@ -546,6 +619,174 @@ fn append_next_plays_after_current() {
 }
 
 // ======================== Unidades do player ==============================
+
+/// Gapless: a próxima faixa é pré-carregada (≤ 15 s restando) e a troca
+/// natural NÃO reinicia a saída — um único `start`, frames contínuos,
+/// `Finished` e depois `Started`.
+#[test]
+fn gapless_swap_does_not_restart_output() {
+    let track1 = fixture("gapless.mp4");
+    let track2 = fixture("long.mp4");
+    let (_, _, frames1) = decoded(track1.clone(), Container::Mp4);
+    let (_, _, frames2) = decoded(track2.clone(), Container::Mp4);
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_A, track1)
+            .with_file(URL_LONG, track2),
+    );
+    let calls = Arc::clone(&fetch);
+    let (harness, stats) = Harness::on_fake(fetch);
+    harness.send(Command::Play {
+        queue: vec![mp4_request(1, URL_A, 1), mp4_request(2, URL_LONG, 6)],
+        index: 0,
+    });
+    wait_for(&harness.events, started(1));
+    // a pré-carga acontece ENQUANTO a faixa 1 toca (faltam ≤ 15 s)
+    wait_until(|| calls.calls().iter().any(|url| url == URL_LONG));
+    wait_for(&harness.events, finished(1));
+    wait_for(&harness.events, started(2));
+    wait_for(&harness.events, queue_ended);
+
+    assert_eq!(stats.starts().len(), 1, "gapless reiniciou a saída");
+    assert_eq!(stats.stops(), 1, "só o stop do fim da fila");
+    assert_eq!(stats.played_frames(), frames1 + frames2);
+    let seen = harness.seen();
+    let first = seen
+        .iter()
+        .position(|event| matches!(event, Event::Finished { id: 1 }))
+        .expect("Finished da faixa 1");
+    let second = seen
+        .iter()
+        .position(|event| matches!(event, Event::Started { id: 2, .. }))
+        .expect("Started da faixa 2");
+    assert!(first < second, "Finished(1) deve vir antes de Started(2)");
+}
+
+/// Gapless com params diferentes: a troca drena, reabre no formato novo
+/// e recomeça o contador — um stop + um start a mais.
+#[test]
+fn gapless_swap_with_different_params_restarts_output() {
+    let track1 = fixture("gapless.mp4");
+    let track2 = fixture("hires.flac");
+    let (_, _, frames1) = decoded(track1.clone(), Container::Mp4);
+    let (_, _, frames2) = decoded(track2.clone(), Container::Flac);
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_A, track1)
+            .with_file(URL_FLAC, track2),
+    );
+    let (harness, stats) = Harness::on_fake(fetch);
+    harness.send(Command::Play {
+        queue: vec![
+            mp4_request(1, URL_A, 1),
+            file_request(2, URL_FLAC, Container::Flac, 1),
+        ],
+        index: 0,
+    });
+    wait_for(&harness.events, finished(1));
+    wait_for(&harness.events, started(2));
+    wait_for(&harness.events, queue_ended);
+    assert_eq!(stats.starts().len(), 2, "params novos exigem stop+start");
+    assert_eq!(stats.stops(), 2);
+    assert_eq!(stats.played_frames(), frames1 + frames2);
+}
+
+/// Transitório (2 falhas, depois funciona): Held ×2 na MESMA faixa com
+/// backoff 2 s → 4 s (relógio falso), e a faixa toca.
+#[test]
+fn transient_failure_holds_and_retries() {
+    let bytes = fixture("gapless.mp4");
+    let (_, _, frames) = decoded(bytes.clone(), Container::Mp4);
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes).with_error(
+        URL_A,
+        FetchError::Transient,
+        2,
+    ));
+    let calls = Arc::clone(&fetch);
+    let (harness, stats) = Harness::on_fake(fetch);
+    harness.send(Command::Play {
+        queue: vec![mp4_request(5, URL_A, 1)],
+        index: 0,
+    });
+
+    wait_for(&harness.events, |event| {
+        matches!(event, Event::Held { id: 5, attempt: 1 })
+    });
+    harness.clock.advance(Duration::from_secs(2)); // backoff da 1ª
+    wait_for(&harness.events, |event| {
+        matches!(event, Event::Held { id: 5, attempt: 2 })
+    });
+    harness.clock.advance(Duration::from_secs(4)); // backoff dobrado da 2ª
+    wait_for(&harness.events, started(5));
+    wait_for(&harness.events, queue_ended);
+
+    let seen = harness.seen();
+    let held: Vec<u32> = seen
+        .iter()
+        .filter_map(|event| match event {
+            Event::Held { attempt, .. } => Some(*attempt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, vec![1, 2], "dois Held, tentativas 1 e 2");
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, Event::Skipped { .. })),
+        "transitório não pode pular"
+    );
+    assert_eq!(
+        calls.calls(),
+        vec![URL_A.to_string(), URL_A.to_string(), URL_A.to_string()],
+        "três buscas: falhou, falhou, funcionou"
+    );
+    assert_eq!(stats.played_frames(), frames);
+}
+
+/// Permanente (4xx): Skipped e a próxima faixa toca.
+#[test]
+fn permanent_failure_skips_to_next() {
+    let good = fixture("gapless.mp4");
+    let (_, _, frames) = decoded(good.clone(), Container::Mp4);
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_A, fixture("gapless.mp4"))
+            .with_error(URL_A, FetchError::Permanent("HTTP 403".to_string()), 1)
+            .with_file(URL_B, good),
+    );
+    let calls = Arc::clone(&fetch);
+    let (harness, stats) = Harness::on_fake(fetch);
+    harness.send(Command::Play {
+        queue: vec![mp4_request(1, URL_A, 1), mp4_request(2, URL_B, 1)],
+        index: 0,
+    });
+    let skipped = wait_for(&harness.events, |event| {
+        matches!(event, Event::Skipped { id: 1, .. })
+    });
+    match skipped {
+        Event::Skipped { reason, .. } => {
+            assert_eq!(reason, "HTTP 403");
+            assert!(!reason.contains("https://"), "URL vazou na razão");
+        }
+        _ => unreachable!("já conferido no wait_for"),
+    }
+    wait_for(&harness.events, started(2));
+    wait_for(&harness.events, finished(2));
+    wait_for(&harness.events, queue_ended);
+    assert_eq!(stats.played_frames(), frames);
+    assert_eq!(calls.calls(), vec![URL_A.to_string(), URL_B.to_string()]);
+}
+
+/// Backoff do hold: 2 s dobrando, teto 15 s.
+#[test]
+fn hold_backoff_doubles_to_the_cap() {
+    assert_eq!(hold_backoff(1), Duration::from_secs(2));
+    assert_eq!(hold_backoff(2), Duration::from_secs(4));
+    assert_eq!(hold_backoff(3), Duration::from_secs(8));
+    assert_eq!(hold_backoff(4), Duration::from_secs(15));
+    assert_eq!(hold_backoff(5), Duration::from_secs(15));
+    assert_eq!(hold_backoff(9), Duration::from_secs(15));
+}
 
 #[test]
 fn unity_volume_is_passthrough() {

@@ -89,15 +89,6 @@ pub(crate) enum LoadError {
     Permanent(String),
 }
 
-impl LoadError {
-    /// A razão curta, sem URL e sem bytes.
-    pub(crate) fn reason(&self) -> &str {
-        match self {
-            LoadError::Transient(reason) | LoadError::Permanent(reason) => reason,
-        }
-    }
-}
-
 /// Fase de uma carga: o carregador avança `Opening → Streaming → Ended`,
 /// ou `Failed` de qualquer ponto.
 #[derive(Debug, Clone)]
@@ -405,11 +396,5 @@ mod tests {
             assert!(!text.contains("http"), "URL vazou: {text}");
             assert!(!text.contains('?'), "query vazou: {text}");
         }
-    }
-
-    #[test]
-    fn load_error_reason_is_bare() {
-        assert_eq!(LoadError::Transient("x".into()).reason(), "x");
-        assert_eq!(LoadError::Permanent("DRM".into()).reason(), "DRM");
     }
 }

@@ -50,6 +50,13 @@ impl Queue {
         self.current
     }
 
+    /// Próxima candidata, sem consumir (alvo da pré-carga).
+    pub(crate) fn candidate(&self) -> Option<(usize, &PlayRequest)> {
+        self.tracks
+            .get(self.cursor)
+            .map(|request| (self.cursor, request))
+    }
+
     /// Consome a próxima candidata e a devolve.
     pub(crate) fn consume_candidate(&mut self) -> Option<(usize, &PlayRequest)> {
         if self.cursor >= self.tracks.len() {
