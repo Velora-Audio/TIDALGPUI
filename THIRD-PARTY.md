@@ -19,6 +19,25 @@ this repository, with their licenses.
 - Alguns ícones são derivados de Feather (Cole Bemis, MIT); os textos das
   duas licenças estão em `crates/app/assets/icons/LICENSE.txt`.
 
+## Componentes de código
+
+Crates de terceiros usados pelo binário, com a licença de cada uma.
+
+### symphonia (MPL-2.0)
+
+- Crate `symphonia` 0.6.1 (features `flac`, `aac`, `isomp4`, `opt-simd`):
+  demux e decodificação de FLAC e MP4 no `tidalgpui-engine`.
+- Licença Mozilla Public License 2.0 — com a exceção de arquivo do MPL, o
+  código do symphonia não é distribuído neste repositório; uso é por
+  dependência do Cargo. Copyright The Project Symphonia Developers.
+
+### rusty_aac (Apache-2.0)
+
+- Crate `rusty_aac` 2.0.1: decodificação de AAC-LC/HE-AAC (SBR/PS) de ADTS
+  e MP4 no `tidalgpui-engine`.
+- Licença Apache License 2.0 — uso por dependência do Cargo. Copyright dos
+  autores do rusty_aac.
+
 ## Código e dados de referência
 
 ### TidalFast (MIT)

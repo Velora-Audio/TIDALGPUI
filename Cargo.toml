@@ -26,6 +26,8 @@ sha2 = "0.10" # desafio S256 do PKCE
 rand = "0.9" # verifier e client_unique_key aleatórios
 url = "2" # parsing de URLs e query strings (redirect colado)
 tempfile = "3" # (dev) diretórios temporários para testes
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "aac", "isomp4", "opt-simd"] } # demux/decode de FLAC e MP4 (MPL-2.0, ver THIRD-PARTY.md)
+rusty_aac = { version = "2.0.1", default-features = false } # AAC-LC/HE-AAC com SBR/PS (Apache-2.0, ver THIRD-PARTY.md)
 tidalgpui-model = { path = "crates/model" }
 tidalgpui-tidal = { path = "crates/tidal" }
 tidalgpui-library = { path = "crates/library" }
