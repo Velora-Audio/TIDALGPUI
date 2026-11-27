@@ -8,7 +8,9 @@ publish.workspace = true
 directories = { workspace = true }
 keyring = { workspace = true }
 log = { workspace = true }
+open = { workspace = true } # abre o link no navegador do desktop
 thiserror = { workspace = true }
+url = { workspace = true } # normaliza o endereço antes de entregá-lo ao sistema
 
 # Backends nativos do keyring, só no alvo correspondente.
 [target.'cfg(target_os = "linux")'.dependencies]

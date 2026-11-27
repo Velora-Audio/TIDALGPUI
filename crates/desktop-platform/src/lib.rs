@@ -2,5 +2,6 @@
 
 pub mod fs;
 pub mod instance;
+pub mod opener;
 pub mod paths;
 pub mod secrets;

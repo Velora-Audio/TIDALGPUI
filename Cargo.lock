@@ -1519,8 +1519,10 @@ dependencies = [
  "directories",
  "keyring",
  "log",
+ "open",
  "tempfile",
  "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]

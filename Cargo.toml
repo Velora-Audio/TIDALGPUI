@@ -26,6 +26,7 @@ base64 = "0.22" # base64url do PKCE e ids embutidos em base64 duplo
 sha2 = "0.10" # desafio S256 do PKCE
 sha1 = "0.10" # chave sha1 do cache de letras LRCLIB (já no lock)
 rand = "0.9" # verifier e client_unique_key aleatórios
+open = "5" # abre links no navegador do desktop (já no lock via gpui; arrasta só `is-wsl` e `libc`, também já no lock)
 url = "2" # parsing de URLs e query strings (redirect colado)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] } # decode/downscale/re-encode da capa de playlist (já no lock via gpui; nenhuma crate nova entra na árvore)
 md-5 = "0.10" # md5 hex do anúncio de artwork no upload assinado (já no lock)
