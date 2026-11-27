@@ -72,3 +72,4 @@
 | 2026-11-27 | F4/T9 sessão de fila persistida | N2 zai-glm-5-3-flash#max | 1 | BOM | regra 9 inteira: pausado na posição, morta pula, por conta, debounce |
 | 2026-11-27 | RULING fontes do Talune | autor | — | — | Monorepo mesclado em Velora Audio/labs/monorepo-candidate/talune é o MAPA p/ ports futuros (F5+) — NÃO REVISADO pelo autor, pode ter erros que os separados não têm; repositórios separados são a fonte revisada |
 | 2026-11-27 | F4/T10 painel de fila | N1 deepseek-v4-1-flash-1017#max | 1 | BOM | 6 pinos; drag só em Playing next; QueueFollow; skip uma vez |
+| 2026-11-27 | F4/T11 now playing | N1 deepseek-v4-1-flash-1017#max | 1 | BOM | abas Similar/Credits/Lyrics; backdrop animado; FIX latente: cliente HTTP das imagens do GPUI |
