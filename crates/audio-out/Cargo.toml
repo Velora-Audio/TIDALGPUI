@@ -4,5 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+thiserror = { workspace = true }
+
+[features]
+test-support = [] # expõe o módulo `fake` (FakeOutput/FakeFactory) para os testes dos outros crates
+
 [lints]
 workspace = true
