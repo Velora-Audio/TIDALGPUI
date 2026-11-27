@@ -1,0 +1,12 @@
+### Task 1: `engine`: fila — modelo, ordem e avanço (N4, GLM 5.3)
+
+**Files:** Rewrite `crates/engine/src/queue.rs`; Modify `player.rs` (Commands), `source.rs` (se preciso).
+
+**Interfaces:**
+- Porta a ESTRUTURA do `labs/TidalFast/src/tidal_engine/queue.rs` para nossos tipos (leia o recon §1; regra por regra de queue.md §106-226 é a lei): `Queue { context_uri, context: Vec<Track>, order: Vec<usize>, pos, queued: VecDeque<Track>, current: Option<(Track, Origin)>, shuffle, repeat: RepeatMode::{Off, Context, Track}, rng, seen: Dedupe, partial, cleared }`; `enum Origin { Context, Queued }`; `Start::{Beginning, Track(Track), Index(usize)}`; `Advance::{Track(Track), NeedAutoplay}`; `QueueView { context_uri, current, queued, next_up }` para a UI.
+- Métodos com as semânticas das regras: `load(context_uri, context, start)` (mantém `queued` — regra 6; começa na primeira DESBLOQUEADA se sem faixa nomeada — r. 13), `extend_context` (páginas juntam; ordem inalterada), `place()` (linha clicada cedo assume seu lugar — §21-44), `advance(ended)` (natural: repeat-track replaya; senão `queued` (r. 3); senão próxima posição pulando bloqueadas; exaustão → `NeedAutoplay`; repeat-all dá a volta), `previous()` (fila→contexto; pos−1; volta no repeat-all; None = reiniciar), `add` (r. 2: duplicatas mantidas), `skip_context(uri, occurrence)` (r. 11), `clear_queued()` (r. 7, stash `cleared` ≤500), `view(limit)` (bloqueadas omitidas do painel — r. 13), `set_shuffle` (tocando lidera a nova ordem), `start_consuming_row`.
+- `Command` novos: `Load { context_uri, tracks, start }` (start com `Index` = offset_row p/ duplicata clicada), `AddToQueue(Track)`, `ClearQueue`, `RemoveFromQueue { uri, occurrence }`, `Shuffle(bool)`, `Repeat(RepeatMode)`; o `Play { queue, index }` da F2 fica p/ compat ou é removido com os callers atualizados (decida e documente).
+- [ ] **Step 1: Testes que falham** (nomes do recon §1 — os pinos das regras): `start_consumes_the_row`, `queued_first_and_started_leaves`, `load_keeps_queued_and_clear_removes_only_them`, `next_removes_top_row_immediately`, `skip_to_row_drains_above_keeps_below`, `previous_steps_and_wraps`, `repeat_track_only_on_natural_end`, `repeat_context_wraps`, `duplicate_starts_at_clicked_occurrence`, `page_merges_in_order`.
+- [ ] **Steps 2–4:** FAIL → implementar → `cargo test -p tidalgpui-engine` PASS.
+- [ ] **Step 5: Commit** `feat(engine): fila com contexto e ordem`.
+
