@@ -46,3 +46,4 @@
 | 2026-11-27 | F2/épico FECHADO | — | — | BOM | 7/7 tarefas; 210 testes; check.sh/build/smoke verdes; fumaça AUTOMÁTICO com conta real: --play 77646168 tocou Lossless pelo PipeWire (CPU 13%), sessão restaurada do cofre; pendente do autor: pausa-CPU-0 no clique, troca sem lacuna, pill visual (roteiro f2-notas.md) |
 | 2026-11-27 | F3/T1 janelas + shelves + video | N1 deepseek-v4-1-flash-1017 | 1 | BOM | absorb sem buraco; pending sem duplicar; conhecido-vence anotado |
 | 2026-11-27 | F3/T7 roteador | N2 zai-glm-5-3-flash | 1 | BOM | cap 60; encode estável; deep-link tidal:// sem rede |
+| 2026-11-27 | F3/T2 home + shelves (+fix marcas) | N3 mistral-large-4 + N1 fix | 1 (+1 fix) | BOM | v2 cursor + fallback v1; badges preservados via ShelfCard |
