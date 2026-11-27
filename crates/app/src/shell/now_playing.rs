@@ -26,10 +26,11 @@ mod backdrop;
 mod tests;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use desktop_platform::paths::AppDirs;
-use gpui_kit::base::{ElementExt, TestSupportExt, box_shadow};
+use gpui_kit::base::{Easing, Transition};
+use gpui_kit::base::{ElementExt, TestSupportExt, box_shadow, transition};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::v_flex;
@@ -41,7 +42,7 @@ use gpui_kit::{
 };
 use tidalgpui_model as model;
 
-use crate::player::Player;
+use crate::player::{Player, PlayerState};
 use crate::router::{RadioSeed, Route, Router};
 use crate::runtime;
 use crate::session::Session;
@@ -74,6 +75,16 @@ const CONTENT_LEFT_SHARE: f32 = 0.4225;
 const CONTENT_LEFT_OFFSET: f32 = 171.0;
 /// O teto da coluna de conteúdo (900 de palavras, como o TidalFast).
 const CONTENT_MAX_WIDTH: f32 = 900.0;
+
+/// 360°/min = 6°/s; a costa da pausa é 30° em 1.5 s ease-out.
+const SPIN_DEGREES_PER_SECOND: f32 = 6.0;
+const COAST_DEGREES: f32 = 30.0;
+const COAST_SECONDS: f32 = 1.5;
+/// O fade da capa nova sobre a velha.
+const COVER_FADE: Duration = Duration::from_millis(650);
+/// A escala do fundo tocando e pausado (referência).
+const SCALE_PLAYING: f32 = 1.26;
+const SCALE_PAUSED: f32 = 1.18;
 
 const TAB_LABEL: typography::TextStyle = typography::TextStyle {
     size: 14.0,
@@ -243,8 +254,15 @@ pub struct NowPlaying {
     suggested: DataState<Vec<model::Track>>,
     /// A geração da faixa: toda resposta de outra geração é descartada.
     generation: u64,
-    /// O fundo da faixa atual.
+    /// O fundo da faixa atual e o anterior durante o fade de .65 s.
     backdrop: Option<backdrop::Backdrop>,
+    previous_backdrop: Option<backdrop::Backdrop>,
+    backdrop_started: Option<Instant>,
+    /// O relógio do giro (mutado no render, fora da thread de tasks).
+    angle: f32,
+    playing: bool,
+    coast: Option<Coast>,
+    last_frame: Instant,
     /// O deslocamento do parallax da capa (até 6 px).
     cover_tilt: (f32, f32),
     cover_bounds: Option<Bounds<Pixels>>,
@@ -252,6 +270,12 @@ pub struct NowPlaying {
     _tasks: Vec<Task<()>>,
     _player: Subscription,
     _settings: Subscription,
+}
+
+#[derive(Clone, Copy)]
+struct Coast {
+    from: f32,
+    started: Instant,
 }
 
 impl NowPlaying {
@@ -283,6 +307,12 @@ impl NowPlaying {
             suggested: DataState::Loading,
             generation: 0,
             backdrop: None,
+            previous_backdrop: None,
+            backdrop_started: None,
+            angle: 0.0,
+            playing: false,
+            coast: None,
+            last_frame: Instant::now(),
             cover_tilt: (0.0, 0.0),
             cover_bounds: None,
             _tasks: Vec::new(),
@@ -301,6 +331,21 @@ impl NowPlaying {
     /// O player mudou (faixa, play/pause): a faixa nova abre as buscas; a
     /// pausa dispara a costa de 30°.
     fn sync_player(&mut self, cx: &mut Context<Self>) {
+        let state = self.player.read(cx).state().clone();
+        let playing = matches!(state, PlayerState::Playing { paused: false, .. });
+        if self.playing && !playing {
+            self.coast = Some(Coast {
+                from: self.angle,
+                started: Instant::now(),
+            });
+        } else if !self.playing
+            && playing
+            && let Some(coast) = self.coast.take()
+        {
+            let elapsed = coast.started.elapsed().as_secs_f32() / COAST_SECONDS;
+            self.angle = coast.from + COAST_DEGREES * ease_out_cubic(elapsed.min(1.0));
+        }
+        self.playing = playing;
         let id = self.player.read(cx).current_track();
         if id != self.player_track {
             self.player_track = id;
@@ -314,7 +359,11 @@ impl NowPlaying {
             self.credits = DataState::Loading;
             self.suggested = DataState::Loading;
             self.tab = NowPlayingTab::Similar;
+            release_backdrop(self.previous_backdrop.take(), cx);
             release_backdrop(self.backdrop.take(), cx);
+            self.backdrop_started = None;
+            self.angle = 0.0;
+            self.coast = None;
             self.cover_tilt = (0.0, 0.0);
             if let Some(id) = id {
                 self.load_track(id, cx);
@@ -486,7 +535,9 @@ impl NowPlaying {
                     return;
                 }
                 if let Some(prepared) = prepared {
-                    release_backdrop(now.backdrop.take(), cx);
+                    release_backdrop(now.previous_backdrop.take(), cx);
+                    now.previous_backdrop = now.backdrop.take();
+                    now.backdrop_started = Some(Instant::now());
                     now.backdrop = Some(prepared);
                     cx.notify();
                 }
@@ -519,18 +570,55 @@ impl NowPlaying {
         }
     }
 
+    /// O relógio do fundo: só corre enquanto a tela está montada e algo se
+    /// move (nunca um `notify` incondicional).
+    fn advance_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if cx.reduce_motion() {
+            self.last_frame = now;
+            self.coast = None;
+            return;
+        }
+        let dt = (now - self.last_frame).as_secs_f32();
+        if self.playing {
+            if dt >= 1.0 / 30.0 {
+                self.angle = (self.angle + SPIN_DEGREES_PER_SECOND * dt) % 360.0;
+                self.last_frame = now;
+            }
+            window.request_animation_frame();
+        } else if let Some(coast) = self.coast {
+            let elapsed = (now - coast.started).as_secs_f32() / COAST_SECONDS;
+            self.angle = coast.from + COAST_DEGREES * ease_out_cubic(elapsed.min(1.0));
+            if elapsed < 1.0 {
+                window.request_animation_frame();
+            } else {
+                self.coast = None;
+                self.last_frame = now;
+            }
+        } else {
+            self.last_frame = now;
+        }
+        if let Some(started) = self.backdrop_started
+            && now.duration_since(started) > COVER_FADE
+        {
+            release_backdrop(self.previous_backdrop.take(), cx);
+            self.backdrop_started = None;
+        }
+    }
+
     /// O fundo: a capa desfocada girando (BLUR) ou a cor média clareada
     /// (COLOR), sob os scrims radiais/verticais do TIDAL.
     fn backdrop_layer(
         &self,
         window: &mut Window,
         tidal: &Palette,
+        scale: f32,
         background: PlayerBackground,
     ) -> AnyElement {
         let size = window.viewport_size();
         let width = f32::from(size.width);
         let height = f32::from(size.height);
-        let base = 1.6 * width.max(height);
+        let base = 1.6 * width.max(height) * scale;
         let mut layer = div()
             .id("np-backdrop")
             .test_support()
@@ -548,7 +636,31 @@ impl NowPlaying {
         } else if let Some(current) = &self.backdrop {
             let left = (width - base) / 2.0;
             let top = (height - base) / 2.0;
-            layer = layer.child(backdrop_image(current.frame(0.0).clone(), base, left, top));
+            if let Some(previous) = &self.previous_backdrop {
+                layer = layer.child(backdrop_image(
+                    previous.frame(self.angle).clone(),
+                    base,
+                    left,
+                    top,
+                ));
+                let fading = backdrop_image(current.frame(self.angle).clone(), base, left, top)
+                    .with_animation(
+                        (
+                            "np-backdrop-fade",
+                            self.track_id.map(|id| id.0).unwrap_or_default(),
+                        ),
+                        Animation::new(COVER_FADE).with_easing(ease_out_cubic),
+                        |element, progress| element.opacity(progress),
+                    );
+                layer = layer.child(fading);
+            } else {
+                layer = layer.child(backdrop_image(
+                    current.frame(self.angle).clone(),
+                    base,
+                    left,
+                    top,
+                ));
+            }
         } else {
             // Sem capa: um degradê morno da cor padrão, sem imagem.
             layer = layer.child(div().absolute().inset_0().bg(linear_gradient(
@@ -1279,6 +1391,7 @@ fn release_backdrop(backdrop: Option<backdrop::Backdrop>, cx: &mut Context<NowPl
 impl Render for NowPlaying {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
+        self.advance_motion(window, cx);
         let tabs = self.available_tabs();
         let tab = self.effective_tab(&tabs);
         let size = window.viewport_size();
@@ -1292,7 +1405,18 @@ impl Render for NowPlaying {
             content_bottom,
             !tabs.is_empty(),
         );
-        let backdrop = self.backdrop_layer(window, &tidal, self.background(cx));
+        let scale = transition(
+            "np-backdrop-scale",
+            if self.playing {
+                SCALE_PLAYING
+            } else {
+                SCALE_PAUSED
+            },
+            Transition::new(Duration::from_millis(200)).easing(Easing::EaseOut),
+            window,
+            cx,
+        );
+        let backdrop = self.backdrop_layer(window, &tidal, scale, self.background(cx));
         let header = self.header(&tidal, &tabs, cx);
         let cover = match placement.cover {
             Some(rect) => self.big_cover(&tidal, rect, cx),
