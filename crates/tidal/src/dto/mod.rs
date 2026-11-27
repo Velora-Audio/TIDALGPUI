@@ -5,6 +5,7 @@ pub(crate) mod account;
 pub(crate) mod catalog;
 pub(crate) mod pages;
 pub(crate) mod playback;
+pub(crate) mod search;
 
 /// Texto presente e não vazio (aparado): ausente, `null` e em branco
 /// valem ausente, para nada vazio vazar para o `model`.

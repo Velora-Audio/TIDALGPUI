@@ -1,0 +1,131 @@
+{
+ "topHits": [
+  {
+   "type": "ARTISTS",
+   "value": {
+    "id": 8847,
+    "name": "Daft Punk",
+    "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1",
+    "popularity": 82
+   }
+  },
+  {
+   "type": "TRACKS",
+   "value": {
+    "id": 77646168,
+    "title": "Get Lucky",
+    "duration": 369,
+    "allowStreaming": true,
+    "streamReady": true,
+    "artists": [
+     {"id": 8847, "name": "Daft Punk", "type": "MAIN"}
+    ],
+    "album": {"id": 77646164, "title": "Random Access Memories", "cover": "7e58f111-5b1a-492a-aaf1-88fb55ce8a44"}
+   }
+  },
+  {
+   "type": "SOMETHING_NEW",
+   "value": {"id": 1}
+  },
+  {
+   "type": "VIDEOS",
+   "value": {
+    "id": 113264,
+    "title": "Around the World",
+    "duration": 244,
+    "imageId": "9a2b8c3d-1a2b-4c3d-8e4f-0a1b2c3d4e5f",
+    "artists": [
+     {"id": 8847, "name": "Daft Punk", "type": "MAIN"}
+    ],
+    "releaseDate": "2007-05-14"
+   }
+  }
+ ],
+ "artists": {
+  "limit": 8,
+  "offset": 0,
+  "totalNumberOfItems": 40,
+  "items": [
+   {"id": 8847, "name": "Daft Punk", "picture": null}
+  ]
+ },
+ "albums": {
+  "limit": 8,
+  "offset": 0,
+  "totalNumberOfItems": 1,
+  "items": [
+   {
+    "id": 77646164,
+    "title": "Random Access Memories",
+    "duration": 4473,
+    "numberOfTracks": 13,
+    "releaseDate": "2013-05-17",
+    "cover": "7e58f111-5b1a-492a-aaf1-88fb55ce8a44",
+    "explicit": false,
+    "audioQuality": "LOSSLESS",
+    "artists": [
+     {"id": 8847, "name": "Daft Punk", "type": "MAIN"}
+    ]
+   }
+  ]
+ },
+ "tracks": {
+  "limit": 8,
+  "offset": 0,
+  "totalNumberOfItems": 300,
+  "items": [
+   {
+    "id": 77646168,
+    "title": "Get Lucky",
+    "duration": 369,
+    "trackNumber": 4,
+    "volumeNumber": 1,
+    "explicit": false,
+    "allowStreaming": true,
+    "streamReady": true,
+    "audioQuality": "LOSSLESS",
+    "artists": [
+     {"id": 8847, "name": "Daft Punk", "type": "MAIN"},
+     {"id": 124, "name": "Pharrell Williams", "type": "FEATURED"}
+    ],
+    "album": {"id": 77646164, "title": "Random Access Memories", "cover": "7e58f111-5b1a-492a-aaf1-88fb55ce8a44"}
+   }
+  ]
+ },
+ "playlists": {
+  "limit": 8,
+  "offset": 0,
+  "totalNumberOfItems": 1,
+  "items": [
+   {
+    "uuid": "0e8f0d0f-1c66-4c4b-9e7e-2c4e2f8e1a11",
+    "title": "Pop Life",
+    "numberOfTracks": 3,
+    "numberOfVideos": 1,
+    "creator": {},
+    "description": "",
+    "duration": 900,
+    "type": "EDITORIAL",
+    "image": "4261748a-4475-4829-bb02-d0a7c16bb7e6"
+   }
+  ]
+ },
+ "videos": {
+  "limit": 8,
+  "offset": 0,
+  "totalNumberOfItems": 2,
+  "items": [
+   {
+    "id": 113264,
+    "title": "Around the World",
+    "duration": 244,
+    "imageId": "9a2b8c3d-1a2b-4c3d-8e4f-0a1b2c3d4e5f",
+    "artists": [
+     {"id": 8847, "name": "Daft Punk", "type": "MAIN"}
+    ],
+    "releaseDate": "2007-05-14"
+   }
+  ]
+ },
+ "didYouMean": "daft punk"
+}

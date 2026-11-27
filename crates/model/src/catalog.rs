@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AlbumId, ArtistId, AudioQuality, Image, MixId, Page, PlaylistId, TrackId};
+use crate::{AlbumId, ArtistId, AudioQuality, Image, MixId, Page, PlaylistId, TrackId, Video};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtistRef {
@@ -86,6 +86,32 @@ pub struct SearchResults {
     pub albums: Page<Album>,
     pub tracks: Page<Track>,
     pub playlists: Page<Playlist>,
+}
+
+/// Um destaque da busca v2 (`topHits`/`directHits`): o item na forma do
+/// `model`, de um dos cinco tipos que este cliente mostra. Tipos novos do
+/// TIDAL ficam de fora (o app não os entende — e os desconhecidos somem).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SearchTopHit {
+    Track(Track),
+    Album(Album),
+    Artist(Artist),
+    Playlist(Playlist),
+    Video(Video),
+}
+
+/// A resposta da busca v2 (`v2/search/`, a da página de resultados do
+/// player web): o primeiro hit ranqueado, uma página por tipo — vídeo
+/// incluído, que o v1 não traz — e a correção ortográfica sugerida.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchResultsV2 {
+    pub top_hits: Option<SearchTopHit>,
+    pub tracks: Page<Track>,
+    pub albums: Page<Album>,
+    pub artists: Page<Artist>,
+    pub playlists: Page<Playlist>,
+    pub videos: Page<Video>,
+    pub did_you_mean: Option<String>,
 }
 
 /// O grupo da discografia de um artista, como os chips da página do
