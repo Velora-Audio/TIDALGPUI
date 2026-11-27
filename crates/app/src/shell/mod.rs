@@ -1,10 +1,11 @@
 //! Esqueleto da janela do TIDAL: sidebar viva (navegação + playlists do
 //! usuário, T9) em altura total, coluna principal com a top bar dentro da
-//! barra de título desenhada pelo app, área de conteúdo e player bar
-//! sobreposto na base.
+//! barra de título desenhada pelo app (setas voltar/avançar + busca com
+//! sugestões, T9), área de conteúdo e player bar sobreposto na base.
 //!
 //! A shell é a dona do roteador (T7) e das entidades da chrome: a sidebar
-//! recolhe/expande com Ctrl+B (persistido no arquivo de configurações).
+//! recolhe/expande com Ctrl+B (persistido em `Settings`), Persistida no
+//! arquivo de configurações.
 
 mod login;
 mod player_bar;
@@ -17,7 +18,7 @@ mod top_bar;
 pub use login::LoginView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
-pub use top_bar::TopBar;
+pub use top_bar::{SearchBar, TopBar};
 
 use desktop_platform::paths::AppDirs;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -68,10 +69,9 @@ pub struct Shell {
     player_bar: Entity<PlayerBar>,
     login: Entity<LoginView>,
     /// O roteador da navegação: dono do histórico voltar/avançar (nascido
-    /// na Home; as ações globais Alt+←/→ caem nele). A top bar (T9) lê
+    /// na Home; as ações globais Alt+←/→ caem nele). A top bar lê
     /// `can_back/can_forward` e despacha as ações; o conteúdo despacha por
     /// `current()` (T12).
-    #[allow(dead_code)] // lido pela top bar no commit da busca e pelos testes
     router: Entity<Router>,
     /// As configurações persistidas (a sidebar recolhe/expande aqui).
     settings: Entity<Settings>,
@@ -80,6 +80,8 @@ pub struct Shell {
     dirs: Option<AppDirs>,
     /// A sidebar viva (T9): navegação + playlists do usuário.
     sidebar: Entity<Sidebar>,
+    /// A busca do topo (T9): input + dropdown de sugestões.
+    search: Entity<SearchBar>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -118,6 +120,7 @@ impl Shell {
                 cx,
             )
         });
+        let search = cx.new(|cx| SearchBar::new(session.clone(), router.clone(), window, cx));
         let session_subscription = cx.observe(&session, |_, _, cx| cx.notify());
         let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
         let router_subscription = cx.observe(&router, |_, _, cx| cx.notify());
@@ -130,6 +133,7 @@ impl Shell {
             settings,
             dirs,
             sidebar,
+            search,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _router_subscription: router_subscription,
@@ -194,7 +198,11 @@ impl Render for Shell {
                             // semáforos ficam sobre a sidebar (a 16,20), não
                             // sobre a coluna.
                             .pl(px(16.0))
-                            .child(TopBar::new(self.session.clone())),
+                            .child(TopBar::new(
+                                self.session.clone(),
+                                self.router.clone(),
+                                self.search.clone(),
+                            )),
                     )
                     .child(content),
             )

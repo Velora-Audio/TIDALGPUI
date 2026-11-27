@@ -1,37 +1,79 @@
 //! Top bar do app desktop do TIDAL (spec §4 + referência): pílula
-//! voltar/avançar à esquerda e, à direita, campo de busca e avatar. Ela é o
-//! conteúdo da barra de título desenhada pelo app; os controles de janela
-//! vêm depois do avatar, no fim da linha.
+//! voltar/avançar à esquerda (habilitada por `Router::can_back`/
+//! `can_forward`, despachando as ações do roteador) e, à direita, o campo
+//! de busca VIVO com dropdown de sugestões e o avatar. Ela é o conteúdo da
+//! barra de título desenhada pelo app; os controles de janela vêm depois
+//! do avatar, no fim da linha.
+//!
+//! A busca (`SearchBar`, entidade própria): o input é o `Input` do
+//! GPUI-KIT; cada tecla agenda um `suggest` com debounce de ~200 ms (só a
+//! consulta mais recente dispara o pedido — digitar de novo cancela o
+//! anterior pela geração; consulta em branco nem sai, regra F1); as setas
+//! navegam no dropdown, Enter abre a rota de busca com a consulta e o
+//! clique numa sugestão abre a rota do item (faixa/vídeo ainda não têm
+//! tela própria: vai para a busca). Escape fecha o dropdown.
 //!
 //! No `SignedIn` o avatar mostra a foto do usuário (`Image::url(100, 100)`)
 //! ou a inicial do nome sobre `IMAGE_PLACEHOLDER`, com o nome no tooltip, e
 //! abre um menu com "Log out" (`Session::sign_out`).
 
+use std::time::Duration;
+
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Entity, IntoElement, ObjectFit, ParentElement, RenderOnce, Styled,
-    StyledImage, Window, div, img, px,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton,
+    ObjectFit, ParentElement, Render, RenderOnce, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Task, Window, div, img, px,
 };
 use tidalgpui_model as model;
+use tidalgpui_model::SearchTopHit;
 
+use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{layout, space, typography};
+use crate::theme::tokens::{layout, radius, space, typography};
 
-use super::with_text_style;
+use super::{icon, with_text_style};
+
+/// Debounce das sugestões (~200 ms, como o desktop do TIDAL).
+const SUGGEST_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// Largura do campo de busca (spec §4).
+const SEARCH_WIDTH: f32 = 280.0;
+
+/// Altura do campo/linha do dropdown.
+const SEARCH_HEIGHT: f32 = 36.0;
+const SUGGESTION_ROW_HEIGHT: f32 = 40.0;
+
+/// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem ecoar
+/// a mensagem do pânico.
+const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
 
 /// A top bar, conteúdo da barra de título da coluna principal.
 #[derive(IntoElement)]
 pub struct TopBar {
     session: Entity<Session>,
+    router: Entity<Router>,
+    search: Entity<SearchBar>,
 }
 
 impl TopBar {
-    pub fn new(session: Entity<Session>) -> Self {
-        Self { session }
+    pub fn new(
+        session: Entity<Session>,
+        router: Entity<Router>,
+        search: Entity<SearchBar>,
+    ) -> Self {
+        Self {
+            session,
+            router,
+            search,
+        }
     }
 }
 
@@ -43,9 +85,9 @@ impl RenderOnce for TopBar {
             .w_full()
             .items_center()
             .pr(px(space::SCALE[3]))
-            .child(nav_pill(&tidal))
+            .child(nav_pill(&self.router, &tidal, cx))
             .child(div().flex_1().min_w_0())
-            .child(search_field(&tidal))
+            .child(self.search.clone())
             // Depois do avatar, os controles de janela (desenhados pela
             // `TitleBar` no fim da linha).
             .child(div().w(px(space::SCALE[3])).flex_shrink_0())
@@ -54,59 +96,354 @@ impl RenderOnce for TopBar {
 }
 
 /// Pílula voltar/avançar: 70x36, raio `FULL`, fundo `HEADER_CHIP`, padding 2,
-/// gap 2, dois botões 32x32 circulares desabilitados com ícone `TEXT_30`
-/// (spec §4/§13).
-fn nav_pill(tidal: &Palette) -> impl IntoElement {
+/// gap 2, dois botões 32x32 circulares (spec §4/§13). Habilitados por
+/// `Router::can_back`/`can_forward`; o clique despacha as ações
+/// [`router::Back`]/[`router::Forward`] (as mesmas do Alt+←/→, ligadas em
+/// `router::init`).
+fn nav_pill(router: &Entity<Router>, tidal: &Palette, cx: &mut App) -> impl IntoElement {
+    let can_back = router.read(cx).can_back();
+    let can_forward = router.read(cx).can_forward();
     h_flex()
         .h(px(36.0))
         .p(px(space::SCALE[1]))
         .gap(px(space::SCALE[1]))
         .rounded_full()
         .bg(tidal.header_chip)
-        .child(nav_button("nav-back", IconName::ChevronLeft, "Back", tidal))
+        .child(nav_button(
+            "nav-back",
+            IconName::ChevronLeft,
+            "Back",
+            can_back,
+            router::Back,
+            tidal,
+        ))
         .child(nav_button(
             "nav-forward",
             IconName::ChevronRight,
             "Forward",
+            can_forward,
+            router::Forward,
             tidal,
         ))
 }
 
-/// Botão circular desabilitado do pill de navegação; ícone em `TEXT_30`.
-fn nav_button(
+/// Botão circular do pill de navegação: habilitado só quando há histórico
+/// naquela direção; o clique despacha a ação de navegação na janela (o
+/// handler global do roteador recebe).
+fn nav_button<A: gpui_kit::Action + Clone>(
     id: &'static str,
     icon: IconName,
     tooltip: &'static str,
+    enabled: bool,
+    action: A,
     tidal: &Palette,
 ) -> impl IntoElement {
     Button::new(id)
         .ghost()
-        .disabled(true)
+        .disabled(!enabled)
         .tooltip(tooltip)
         .icon(Icon::new(icon).text_color(tidal.text_30))
         .h(px(32.0))
         .w(px(32.0))
         .p_0()
         .rounded_full()
+        .when(enabled, move |button| {
+            button
+                .on_click(move |_, window, cx| window.dispatch_action(Box::new(action.clone()), cx))
+        })
 }
 
-/// Campo de busca placeholder: 280x36, raio `FULL`, fundo `HEADER_CHIP`,
-/// lupa à esquerda e placeholder "Search" 14/22 w400 `TEXT_20` (spec §4).
-fn search_field(tidal: &Palette) -> impl IntoElement {
-    h_flex()
-        .h(px(36.0))
-        .w(px(280.0))
-        .items_center()
-        .pl(px(space::SCALE[4]))
-        .gap(px(space::SCALE[3]))
-        .rounded_full()
-        .bg(tidal.header_chip)
-        .text_color(tidal.text_20)
-        .child(Icon::new(IconName::Search).with_size(px(16.0)))
-        .child(with_text_style(
-            div().child("Search"),
-            typography::PARAGRAPH_20,
-        ))
+/// O campo de busca vivo com o dropdown de sugestões: uma entidade à parte
+/// (`SearchBar`), dono do `InputState`, do debounce e da navegação pelo
+/// teclado.
+pub struct SearchBar {
+    session: Entity<Session>,
+    router: Entity<Router>,
+    /// O estado do input (o `Input` do kit renderiza em cima dele).
+    input: Entity<InputState>,
+    /// As sugestões da consulta corrente.
+    suggestions: Vec<SearchTopHit>,
+    /// O dropdown está aberto?
+    open: bool,
+    /// A linha selecionada pelas setas (`None` = nenhuma).
+    selected: Option<usize>,
+    /// A geração do debounce: só a consulta mais recente dispara pedido.
+    era: u64,
+    /// Observa o input (Change → debounce; Enter → rota de busca).
+    _observe_input: Subscription,
+    /// A ponte do pedido de sugestões em voo.
+    _task: Option<Task<()>>,
+}
+
+impl SearchBar {
+    pub fn new(
+        session: Entity<Session>,
+        router: Entity<Router>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let observe_input = cx.subscribe(&input, |this, _input, event, cx| match event {
+            InputEvent::Change => this.on_change(cx),
+            InputEvent::PressEnter { .. } => this.submit(cx),
+            _ => {}
+        });
+        Self {
+            session,
+            router,
+            input,
+            suggestions: Vec::new(),
+            open: false,
+            selected: None,
+            era: 0,
+            _observe_input: observe_input,
+            _task: None,
+        }
+    }
+
+    /// Mudou o texto: agenda o `suggest` com debounce. Consulta em branco
+    /// nem agenda (regra F1 — sem requisição); cada tecla nova cancela o
+    /// pedido anterior pela geração.
+    fn on_change(&mut self, cx: &mut Context<Self>) {
+        self.era = self.era.wrapping_add(1);
+        let era = self.era;
+        let query = self.input.read(cx).value().to_string();
+        if query.trim().is_empty() {
+            self.suggestions.clear();
+            self.open = false;
+            self.selected = None;
+            cx.notify();
+            return;
+        }
+        self.open = true;
+        self.selected = None;
+        cx.notify();
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SUGGEST_DEBOUNCE).await;
+            // Só a era corrente dispara o pedido: digitou de novo no meio
+            // do debounce, o timer velho morre aqui sem requisição.
+            let alive = this.update(cx, |this, _| this.era == era).unwrap_or(false);
+            if !alive {
+                return;
+            }
+            let load = crate::runtime::spawn({
+                let api = api.clone();
+                let query = query.clone();
+                async move { api.suggest(&query).await }
+            });
+            let result = load
+                .await
+                .map_err(|_| CRASH_NOTICE.to_string())
+                .and_then(|hits| hits.map_err(|error| error.to_string()));
+            let _ = this.update(cx, |this, cx| this.apply(era, result, cx));
+        });
+        self._task = Some(task);
+    }
+
+    /// A resposta do `suggest` chegou: entra só se a geração ainda é a
+    /// corrente (resposta atrasada não sobrescreve a consulta do usuário).
+    fn apply(
+        &mut self,
+        era: u64,
+        result: Result<Vec<SearchTopHit>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.era != era {
+            return;
+        }
+        match result {
+            Ok(hits) => {
+                self.suggestions = hits;
+                self.open = !self.suggestions.is_empty();
+                self.selected = None;
+            }
+            Err(_) => {
+                // Falha: o dropdown fecha, a consulta segue no campo.
+                self.suggestions.clear();
+                self.open = false;
+                self.selected = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Enter: abre a página de busca com a consulta corrente (e fecha o
+    /// dropdown).
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).value().to_string();
+        self.open = false;
+        self.selected = None;
+        cx.notify();
+        if query.trim().is_empty() {
+            return;
+        }
+        let route = Route::Search { query };
+        self.router.update(cx, |router, cx| router.open(route, cx));
+    }
+
+    /// Seta para baixo/alto no dropdown: move a linha selecionada.
+    fn move_selection(&mut self, delta: i64, cx: &mut Context<Self>) {
+        if !self.open || self.suggestions.is_empty() {
+            return;
+        }
+        let len = self.suggestions.len() as i64;
+        self.selected = Some(match self.selected {
+            None => {
+                if delta > 0 {
+                    0
+                } else {
+                    (len - 1) as usize
+                }
+            }
+            Some(index) => (index as i64 + delta).clamp(0, len - 1) as usize,
+        });
+        cx.notify();
+    }
+
+    /// Escape: fecha o dropdown.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// Clique numa sugestão: abre a rota do item (álbum/artista/playlist);
+    /// faixa e vídeo ainda não têm tela própria nesta fase — vão para a
+    /// busca com a consulta corrente.
+    fn open_hit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.suggestions.get(index).cloned() else {
+            return;
+        };
+        let route = match hit {
+            SearchTopHit::Album(album) => Some(Route::Album(album.id)),
+            SearchTopHit::Artist(artist) => Some(Route::Artist(artist.id)),
+            SearchTopHit::Playlist(playlist) => Some(Route::Playlist(playlist.id)),
+            SearchTopHit::Track(_) | SearchTopHit::Video(_) => None,
+        };
+        self.close(cx);
+        let query = self.input.read(cx).value().to_string();
+        let route = route.unwrap_or(Route::Search { query });
+        self.router.update(cx, |router, cx| router.open(route, cx));
+    }
+}
+
+impl Render for SearchBar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        let input = self.input.clone();
+        let dropdown = self.open && !self.suggestions.is_empty();
+        div()
+            .id("search-bar")
+            .relative()
+            // Teclado com o input focado: as setas do dropdown llegan aqui
+            // porque o input single-line não as consome (só em multi-linha)
+            // e o Escape propaga. O Enter chega pelo evento `PressEnter`.
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_selection(1, cx)))
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &Escape, _, cx| this.close(cx)))
+            .child(
+                h_flex()
+                    .id("search-field")
+                    .h(px(SEARCH_HEIGHT))
+                    .w(px(SEARCH_WIDTH))
+                    .items_center()
+                    .pl(px(space::SCALE[4]))
+                    .pr(px(space::SCALE[3]))
+                    .gap(px(space::SCALE[3]))
+                    .rounded_full()
+                    .bg(tidal.header_chip)
+                    .text_color(tidal.text_20)
+                    .child(
+                        Input::new(&input)
+                            .id("search-input")
+                            .appearance(false)
+                            .prefix(Icon::new(IconName::Search).with_size(px(16.0))),
+                    ),
+            )
+            .when(dropdown, |this| {
+                this.child(self.render_dropdown(&tidal, cx))
+            })
+    }
+}
+
+impl SearchBar {
+    /// O dropdown de sugestões, absolute embaixo do campo.
+    fn render_dropdown(&self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.selected;
+        v_flex()
+            .id("suggestions-dropdown")
+            .test_support()
+            .absolute()
+            .top(px(SEARCH_HEIGHT + 4.0))
+            .left_0()
+            .w(px(SEARCH_WIDTH + 40.0))
+            .max_h(px(SUGGESTION_ROW_HEIGHT * 8.0))
+            .overflow_hidden()
+            .bg(tidal.floating_surface)
+            .border_1()
+            .border_color(tidal.divider_20)
+            .rounded(px(radius::REGULAR))
+            .shadow_lg()
+            .py(px(space::SCALE[1]))
+            .children(self.suggestions.iter().enumerate().map(|(index, hit)| {
+                let is_selected = selected == Some(index);
+                h_flex()
+                    .id(format!("suggestion-{index}"))
+                    .test_support()
+                    .w_full()
+                    .h(px(SUGGESTION_ROW_HEIGHT))
+                    .items_center()
+                    .gap(px(space::SCALE[3]))
+                    .px(px(space::SCALE[3]))
+                    .cursor_pointer()
+                    .rounded(px(radius::REGULAR))
+                    .when(is_selected, |row| row.bg(tidal.surface_10))
+                    .hover(|style| style.bg(tidal.surface_10))
+                    .text_color(if is_selected {
+                        tidal.text_10
+                    } else {
+                        tidal.text_20
+                    })
+                    // Segura o foco no input (o clique não derruba o dropdown
+                    // antes do click).
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_hit(index, cx)))
+                    .child(hit_icon(hit, tidal))
+                    .child(
+                        with_text_style(div().child(hit_title(hit)), typography::PARAGRAPH_20)
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    )
+                    .into_any_element()
+            }))
+    }
+}
+
+/// O ícone da linha, pelo tipo do hit.
+fn hit_icon(hit: &SearchTopHit, tidal: &Palette) -> Icon {
+    let icon = match hit {
+        SearchTopHit::Track(_) => icon("music", 16.0),
+        SearchTopHit::Album(_) => icon("disc-3", 16.0),
+        // Artista cai no lucide do kit (não há `user.svg` nos ícones próprios).
+        SearchTopHit::Artist(_) => Icon::new(IconName::User).with_size(px(16.0)),
+        SearchTopHit::Playlist(_) => icon("list-music", 16.0),
+        SearchTopHit::Video(_) => icon("videos", 16.0),
+    };
+    icon.text_color(tidal.text_30)
+}
+
+/// O texto da linha, pelo tipo do hit.
+fn hit_title(hit: &SearchTopHit) -> String {
+    match hit {
+        SearchTopHit::Track(track) => track.title.clone(),
+        SearchTopHit::Album(album) => album.title.clone(),
+        SearchTopHit::Artist(artist) => artist.name.clone(),
+        SearchTopHit::Playlist(playlist) => playlist.title.clone(),
+        SearchTopHit::Video(video) => video.title.clone(),
+    }
 }
 
 /// Avatar da conta: no `SignedIn`, foto do usuário (ou a inicial do nome)

@@ -39,6 +39,12 @@ fn playlists_json(title: &str) -> String {
     )
 }
 
+/// As sugestões do dropdown (2 hits: artista e playlist).
+const SUGGESTIONS_JSON: &str = r#"{"directHits":[
+  {"type":"ARTISTS","value":{"id":18,"name":"Eminem","picture":null,"popularity":98}},
+  {"type":"PLAYLISTS","value":{"uuid":"0e8f0d0f-1c66-4c4b-9e7e-2c4e2f8e1a22","title":"Eminem Essentials","numberOfTracks":50,"duration":12000,"creator":{"id":0},"image":null}}
+]}"#;
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -228,6 +234,15 @@ async fn sidebar_opens_route(cx: &mut TestAppContext) {
         );
     });
 
+    // A seta voltar da top bar ficou habilitada e volta para a Home.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-back", cx);
+    })
+    .unwrap();
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::Home, "voltar voltou para a Home");
+    });
     assert!(
         gets_to(&server, "/v1/users/12345678/playlists").len() == 1,
         "uma única requisição de playlists"
@@ -300,4 +315,108 @@ async fn sidebar_playlists_cache_first(cx: &mut TestAppContext) {
         1,
         "a resposta viva foi pedida uma única vez"
     );
+}
+
+/// `suggestions_dropdown_debounces_and_navigates`: digitar no campo agenda
+/// UM único `suggest` depois do debounce (~200 ms), o dropdown abre, Escape
+/// fecha, Enter abre a rota de busca — e, com o campo focado, o Alt+← do
+/// T7 continua voltando no histórico (carry-forward).
+#[gpui_kit::test]
+async fn suggestions_dropdown_debounces_and_navigates(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v2/suggestions/",
+        ScriptedResponse::json(200, SUGGESTIONS_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+    // Foca o campo e digita letra por letra (cada tecla agenda o debounce).
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("search-input", cx);
+        for letter in ["d", "a", "f"] {
+            window.input(letter, cx);
+        }
+        assert_eq!(
+            window.find("search-input").value(),
+            Some("daf"),
+            "o campo mostra o texto digitado"
+        );
+    })
+    .unwrap();
+
+    // O debounce disparou UMA única requisição de sugestões.
+    cx.run_until_parked();
+    until(cx, Duration::from_secs(5), || {
+        gets_to(&server, "/v2/suggestions/").len() == 1
+    })
+    .await;
+    assert_eq!(
+        gets_to(&server, "/v2/suggestions/").len(),
+        1,
+        "três teclas → um único suggest (debounce)"
+    );
+    assert!(
+        gets_to(&server, "/v2/suggestions/")[0].contains("query=daf"),
+        "a consulta foi a última digitada: {}",
+        gets_to(&server, "/v2/suggestions/")[0]
+    );
+
+    // O dropdown abriu com as sugestões.
+    until_visible(cx, window, "suggestion-0").await;
+
+    // Setas navegam no dropdown e Escape fecha.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("up", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("suggestions-dropdown").is_none(),
+            "Escape fechou o dropdown"
+        );
+    })
+    .unwrap();
+
+    // Enter abre a rota de busca com a consulta (campo ainda focado).
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    router.read_with(cx, |router, _| {
+        assert_eq!(
+            router.current(),
+            &Route::Search {
+                query: "daf".into()
+            },
+            "Enter abriu a busca com a consulta"
+        );
+    });
+
+    // Carry-forward do T7: com o campo de texto focado, o Alt+← global
+    // ainda volta no histórico (o input não consome a tecla).
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("alt-left", cx);
+    })
+    .unwrap();
+    router.read_with(cx, |router, _| {
+        assert_eq!(
+            router.current(),
+            &Route::Home,
+            "Alt+← com o campo focado voltou no histórico"
+        );
+    });
 }
