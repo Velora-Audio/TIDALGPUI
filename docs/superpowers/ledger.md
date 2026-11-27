@@ -41,3 +41,4 @@
 | 2026-11-27 | F2/T2 ALSA Linux | N3 mistral-large-4 | 1 | BOM | EPIPE→prepare; pausa libera o dispositivo; live no PipeWire |
 | 2026-11-27 | F2/T5 engine do player | N4 zai-glm-5-3 | 1 | BOM | gapless sem restart da saída; pausa estaciona; segurar 2s→15s vs pular; DASH recusa ContentProtection |
 | 2026-11-27 | F2/T6 ponte do player + --play | N2 zai-glm-5-3-flash | 1 (+1 fix) | BOM | geração guardada; id morto pula, não mata a fila; get_bytes sem retry |
+| 2026-11-27 | F2/T7 player bar + quality pill | N3 mistral-large-4 | 1 | BOM | drag-preview testado com janela real; pill com a qualidade REAL |
