@@ -10,6 +10,9 @@ thiserror = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = { workspace = true }
 libc = { workspace = true }
+log = { workspace = true } # reserva de dispositivo: debug/info sem segredos
+tokio = { workspace = true } # runtime current-thread da thread da reserva
+zbus = { workspace = true, features = ["tokio"] } # ReserveDevice1 no executor tokio
 
 [features]
 test-support = [] # expõe o módulo `fake` (FakeOutput/FakeFactory) para os testes dos outros crates

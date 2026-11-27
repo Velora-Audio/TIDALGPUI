@@ -11,6 +11,9 @@ pub use output::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, Strea
 /// Backend ALSA no Linux (modo compartilhado, dispositivo `default`).
 #[cfg(target_os = "linux")]
 mod linux;
+/// Saída exclusiva ALSA (`hw:` com reserva de dispositivo) no Linux.
+#[cfg(target_os = "linux")]
+pub mod exclusive;
 #[cfg(target_os = "linux")]
 pub use linux::{AlsaFactory, AlsaOutput};
 
