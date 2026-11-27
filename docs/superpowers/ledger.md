@@ -70,3 +70,4 @@
 | 2026-11-27 | F4/T7 bloqueios + filtro de conteúdo | N1 deepseek-v4-1-flash-1017#max | 1 | BOM | otimista c/ restore; E/AI cinza e fora do play; mutation checks |
 | 2026-11-27 | RULING backport TidalGPUI → Talune | autor | — | — | Letras (LRCLIB+cache+LRC), engine F4 (crossfade/limiter/adaptive — já TIDAL-free por design), regras de fila e o material de referência GPUI alimentarão o Talune no futuro; um dia o Svelte dele porta para GPUI. Sem ônus nos briefs: nenhum requisito extra de portabilidade — só manter specs/docs salvos; o autor colhe o código direto quando quiser |
 | 2026-11-27 | F4/T9 sessão de fila persistida | N2 zai-glm-5-3-flash#max | 1 | BOM | regra 9 inteira: pausado na posição, morta pula, por conta, debounce |
+| 2026-11-27 | RULING fontes do Talune | autor | — | — | Monorepo mesclado em Velora Audio/labs/monorepo-candidate/talune é o canônico p/ ports futuros (F5+); repositórios separados (talune-core, talune-audio…) históricos e válidos |
