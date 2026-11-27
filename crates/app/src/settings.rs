@@ -67,6 +67,15 @@ pub struct Settings {
     /// antigos, sem o campo, carregam com `true`.
     #[serde(default = "default_true")]
     pub report_plays: bool,
+    /// (regra 14) Tocar conteúdo explícito. Padrão LIGADO, como o TIDAL
+    /// começa; desligado, as faixas E ficam cinzas nas listas e fora do
+    /// play/add-to-queue/shuffle.
+    #[serde(default = "default_true")]
+    pub allow_explicit: bool,
+    /// (regra 14) Tocar conteúdo rotulado como feito com IA. Padrão
+    /// LIGADO; desligado, vale o mesmo que o filtro de explícito.
+    #[serde(default = "default_true")]
+    pub allow_ai: bool,
     /// Crossfade entre faixas, em segundos (porta do TidalFast; o motor
     /// segura em [`MAX_CROSSFADE_SECS`]). Padrão DESLIGADO (`0`, o padrão
     /// do TidalFast — escolha documentada nesta fase), e o modo bit-perfect
@@ -100,6 +109,8 @@ impl Default for Settings {
             proxy_username: None,
             sidebar_collapsed: false,
             report_plays: true,
+            allow_explicit: true,
+            allow_ai: true,
             crossfade_secs: 0,
         }
     }
@@ -131,6 +142,8 @@ impl fmt::Debug for Settings {
             .field("proxy_username", &self.proxy_username)
             .field("sidebar_collapsed", &self.sidebar_collapsed)
             .field("report_plays", &self.report_plays)
+            .field("allow_explicit", &self.allow_explicit)
+            .field("allow_ai", &self.allow_ai)
             .field("crossfade_secs", &self.crossfade_secs)
             .finish()
     }
@@ -400,6 +413,32 @@ mod tests {
         assert!(!Settings::load(&dirs).report_plays, "desligar grava");
         let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
         assert!(json.contains("\"report_plays\": false"), "{json}");
+    }
+
+    /// (regra 14) Os filtros de conteúdo nascem LIGADOS (o TIDAL começa
+    /// permitindo tudo), um arquivo antigo sem os campos usa o padrão e
+    /// desligar grava.
+    #[test]
+    fn content_filters_default_on_and_persist_off() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert!(Settings::default().allow_explicit);
+        assert!(Settings::default().allow_ai);
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert!(Settings::load(&dirs).allow_explicit, "arquivo antigo");
+        assert!(Settings::load(&dirs).allow_ai, "arquivo antigo");
+
+        let mut settings = Settings::load(&dirs);
+        settings.allow_explicit = false;
+        settings.allow_ai = false;
+        settings.save(&dirs).unwrap();
+        let reloaded = Settings::load(&dirs);
+        assert!(!reloaded.allow_explicit, "desligado persiste");
+        assert!(!reloaded.allow_ai, "desligado persiste");
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"allow_explicit\": false"), "{json}");
+        assert!(json.contains("\"allow_ai\": false"), "{json}");
     }
 
     /// O recolher da sidebar é `false` por padrão, sobrevive a um arquivo

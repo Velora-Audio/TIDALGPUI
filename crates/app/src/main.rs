@@ -1,4 +1,5 @@
 mod account_cache;
+mod blocks;
 mod pages;
 mod play_report;
 mod player;

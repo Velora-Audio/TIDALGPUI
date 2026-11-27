@@ -15,17 +15,17 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, Entity, Subscription, Task};
 use tidalgpui_engine::Track as EngineTrack;
 use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::{
-    Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Resolver, Start,
+    BlockedSet, Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Resolver, Start,
     SuggestedQuality, start_engine,
 };
 use tidalgpui_model as model;
-use tidalgpui_model::{AudioQuality, TrackId};
+use tidalgpui_model::{ArtistId, AudioQuality, TrackId};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::error::ApiError;
 
@@ -35,8 +35,9 @@ use audio_out::OutputFactory;
 #[cfg(not(target_os = "linux"))]
 use audio_out::{Output, OutputError};
 
+use crate::blocks::{BLOCK_RETRY, BlockTarget, Blocks, ContentFilter};
 use crate::play_report::{PlayReporter, Playback, Report, ReportTrack};
-use crate::session::Session;
+use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 
 /// Intervalo do tique que atualiza a posição ouvida da faixa em curso.
@@ -184,6 +185,15 @@ pub struct Player {
     report_seek: u64,
     /// O contexto de onde a faixa atual toca (vem do `QueueChanged`/`Load`).
     report_context: String,
+    /// (regra 13) Os bloqueios da conta: listas do TIDAL + desejos
+    /// otimistas, uma leitura por sessão com retry de 30 s.
+    blocks: Blocks,
+    /// O último `BlockedSet` enviado ao motor (não reenvia à toa).
+    blocked_sent: BlockedSet,
+    /// A conta dona das listas lidas: trocar de conta limpa e relê.
+    blocked_user: Option<u64>,
+    /// (regra 14) O que a conta permite tocar (explícito/IA).
+    content: ContentFilter,
     /// A bomba de eventos do motor e o relógio da posição.
     _tasks: Vec<Task<()>>,
     /// Observa a sessão: api nova e o logout que para a reprodução.
@@ -217,6 +227,7 @@ impl Player {
             api,
             session,
             settings.tidal_quality,
+            ContentFilter::from_settings(settings),
             settings.report_plays,
             settings.crossfade_secs,
             state_dir,
@@ -241,6 +252,7 @@ impl Player {
             Arc::new(Mutex::new(None)),
             session,
             quality,
+            ContentFilter::default(),
             true,
             0,
             None,
@@ -287,6 +299,7 @@ impl Player {
         api: Arc<Mutex<Option<Arc<TidalApi>>>>,
         session: Entity<Session>,
         quality: AudioQuality,
+        content: ContentFilter,
         report_plays: bool,
         crossfade_secs: u32,
         state_dir: Option<PathBuf>,
@@ -365,7 +378,7 @@ impl Player {
                 }
             }
         });
-        Self {
+        let mut player = Self {
             session,
             api,
             handle,
@@ -379,10 +392,23 @@ impl Player {
             report_seq: 0,
             report_seek: 0,
             report_context: String::new(),
+            blocks: Blocks::default(),
+            blocked_sent: BlockedSet::default(),
+            blocked_user: None,
+            content,
             _tasks: vec![drain, position],
             _observe: observe,
             _on_quit: on_quit,
+        };
+        // (regra 13) Sessão já de pé ao abrir: as listas de bloqueio são
+        // lidas UMA vez agora; fora do `SignedIn`, o `session_changed` as
+        // pede quando o login chegar.
+        let user = signed_in_user(player.session.read(cx));
+        if let Some(user) = user {
+            player.blocked_user = Some(user);
+            player.start_block_read(cx);
         }
+        player
     }
 
     /// A API corrente da sessão, lida do slot.
@@ -400,9 +426,10 @@ impl Player {
         cx: &mut Context<Self>,
     ) {
         let quality = self.quality;
+        let content = self.content;
         let task = cx.spawn(async move |this, cx| {
             let resolved: Result<Resolved, String> =
-                crate::runtime::spawn(async move { resolve(&api, quality, &ids).await })
+                crate::runtime::spawn(async move { resolve(&api, quality, content, &ids).await })
                     .await
                     .map_err(|_| CRASH_NOTICE.to_string());
             // A entidade pode ter sumido; a resolução morre com ela.
@@ -646,6 +673,17 @@ impl Player {
             self.session.read(cx).state(),
             crate::session::AuthState::SignedIn { .. }
         );
+        // (regra 13) Outra conta (ou logout): as listas de bloqueio não
+        // são dela. Limpa, manda o vazio ao motor e relê quando entrar.
+        let user = signed_in_user(self.session.read(cx));
+        if user != self.blocked_user {
+            self.blocked_user = user;
+            self.blocks.clear();
+            self.sync_blocked();
+            if user.is_some() {
+                self.start_block_read(cx);
+            }
+        }
         if let Some(reporter) = &self.reporter {
             if signed_in {
                 reporter.set_account(self.api());
@@ -753,6 +791,280 @@ impl Player {
         self.handle.send(Command::Prev);
         cx.notify();
     }
+
+    /// (regra 14) O filtro de conteúdo vigente.
+    #[allow(dead_code)] // as configurações da F7 o leem
+    pub fn content_filter(&self) -> ContentFilter {
+        self.content
+    }
+
+    /// (regra 14) Troca o filtro de conteúdo (as configurações da F7 o
+    /// chamam; os testes o usam para o caso desligado).
+    #[allow(dead_code)] // as configurações da F7 o chamam
+    pub fn set_content_filter(&mut self, content: ContentFilter, cx: &mut Context<Self>) {
+        if self.content != content {
+            self.content = content;
+            cx.notify();
+        }
+    }
+
+    /// (regra 14) A linha fica cinza e o duplo clique não toca? Só o
+    /// filtro de conteúdo — as linhas de bloqueio continuam normais nas
+    /// páginas (regra 13).
+    pub fn row_greyed(&self, track: &model::Track) -> bool {
+        !self.content.allows(track)
+    }
+
+    /// (regra 13) A faixa é bloqueada para a conta (id ou artista).
+    #[allow(dead_code)] // o painel da fila (Task 10) e o diálogo da F7 usam
+    pub fn is_blocked(&self, track: &model::Track) -> bool {
+        self.blocks.blocks_track(track)
+    }
+
+    /// (regra 13) O id está na lista de faixas bloqueadas (o rótulo do
+    /// menu "Don't play this"/"Allow this track").
+    pub fn track_blocked(&self, id: TrackId) -> bool {
+        self.blocks.is_blocked(BlockTarget::Track(id))
+    }
+
+    /// (regra 13) O último `BlockedSet` sincronizado no motor.
+    #[allow(dead_code)] // os testes e o diálogo da F7 conferem
+    pub fn blocked(&self) -> &BlockedSet {
+        &self.blocked_sent
+    }
+
+    /// A faixa da barra (tocando ou carregando).
+    pub fn current_track(&self) -> Option<TrackId> {
+        match &self.state {
+            PlayerState::Playing { id, .. } | PlayerState::Loading { id } => Some(*id),
+            PlayerState::Idle | PlayerState::Notice(_) => None,
+        }
+    }
+
+    /// (regra 13) Bloqueia uma faixa: o estado local vale na hora (o motor
+    /// recebe `SetBlocked` e a fila a passa), "Don't play this" na faixa
+    /// que toca pula JÁ, e a escrita vai ao TIDAL; uma recusa restaura o
+    /// estado anterior e o rótulo.
+    pub fn block_track(&mut self, id: TrackId, cx: &mut Context<Self>) {
+        self.set_blocked(BlockTarget::Track(id), true, cx);
+    }
+
+    /// (regra 13) Levanta o bloqueio de uma faixa (otimista).
+    pub fn unblock_track(&mut self, id: TrackId, cx: &mut Context<Self>) {
+        self.set_blocked(BlockTarget::Track(id), false, cx);
+    }
+
+    /// (regra 13) Bloqueia um artista; uma escrita por artista viaja de
+    /// cada vez e um desejo mais novo espera a resposta.
+    #[allow(dead_code)] // o diálogo Settings > Blocked é da F7
+    pub fn block_artist(&mut self, id: ArtistId, cx: &mut Context<Self>) {
+        self.set_blocked(BlockTarget::Artist(id), true, cx);
+    }
+
+    /// (regra 13) Levanta o bloqueio de um artista (otimista).
+    #[allow(dead_code)] // o diálogo Settings > Blocked é da F7
+    pub fn unblock_artist(&mut self, id: ArtistId, cx: &mut Context<Self>) {
+        self.set_blocked(BlockTarget::Artist(id), false, cx);
+    }
+
+    /// (regra 13) "Don't play this": bloqueia a faixa que toca e a passa
+    /// na hora (`Next`) — o mesmo que o menu da barra do player faz.
+    pub fn dont_play_this(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.current_track() else {
+            return;
+        };
+        self.block_track(id, cx);
+    }
+
+    /// (regra 14) Enfileira uma faixa à mão (*Playing next*). O filtro de
+    /// conteúdo é aplicado aqui — explícita/IA desligadas não entram; o
+    /// bloqueio NÃO tira a faixa da fila (ela é passada na vez, regra 13).
+    #[allow(dead_code)] // o painel da fila (Task 10) chama
+    pub fn queue_track(&mut self, track: &model::Track, cx: &mut Context<Self>) {
+        if !self.content.allows(track) {
+            return;
+        }
+        self.meta.insert(
+            track.id.0,
+            TrackMeta {
+                title: track.title.clone(),
+                artist: artist_names(track),
+                duration_secs: track.duration_secs,
+                // A qualidade real só é conhecida quando o motor resolve o
+                // manifesto; a pedida é o retrato até lá.
+                actual_quality: self.quality,
+            },
+        );
+        self.handle.send(Command::AddToQueue(EngineTrack {
+            id: track.id.0,
+            title: track.title.clone(),
+            artist: artist_names(track),
+            duration_secs: track.duration_secs,
+            isrc: track.isrc.clone(),
+            artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
+        }));
+        cx.notify();
+    }
+
+    /// (regra 9) O retrato exato da fila do motor (a sessão persistida da
+    /// Task 9 o lê no quit). Não chame de dentro do motor.
+    #[allow(dead_code)] // a sessão de fila (Task 9) chama
+    pub fn snapshot(&self) -> tidalgpui_engine::player::EngineSnapshot {
+        self.handle.snapshot()
+    }
+
+    /// Aplica um desejo de bloqueio: otimista no estado e no motor; a
+    /// escrita vai uma por alvo (uma nova espera a resposta da primeira).
+    fn set_blocked(&mut self, target: BlockTarget, blocked: bool, cx: &mut Context<Self>) {
+        let send = self.blocks.want(target, blocked);
+        self.sync_blocked();
+        // "Don't play this" na faixa que toca: ela sai JÁ — o motor a
+        // passaria na vez, mas o pedido é agora.
+        if blocked
+            && let BlockTarget::Track(id) = target
+            && self.current_track() == Some(id)
+        {
+            self.next(cx);
+        }
+        if send {
+            self.send_block_write(target, blocked, cx);
+        }
+        cx.notify();
+    }
+
+    /// Manda ao motor o conjunto de bloqueios quando ele mudou (nada de um
+    /// `SetBlocked` por quadro).
+    fn sync_blocked(&mut self) {
+        let blocked = self.blocks.for_queue();
+        if self.blocked_sent != blocked {
+            self.handle.send(Command::SetBlocked(blocked.clone()));
+            self.blocked_sent = blocked;
+        }
+    }
+
+    /// (regra 13) Lê as listas de bloqueio UMA vez por sessão; uma falha
+    /// agenda o retry de 30 s.
+    fn start_block_read(&mut self, cx: &mut Context<Self>) {
+        if !self.blocks.start_loading(Instant::now()) {
+            return;
+        }
+        let Some(api) = self.api() else {
+            self.blocks.loaded(None, Instant::now());
+            self.schedule_block_retry(cx);
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let result = crate::runtime::spawn(async move { api.blocked_lists().await }).await;
+            let retry = this
+                .update(cx, |player, cx| {
+                    let lists = result.ok().and_then(|lists| lists.ok());
+                    player.apply_block_lists(lists, cx)
+                })
+                .unwrap_or(false);
+            if retry {
+                cx.background_executor().timer(BLOCK_RETRY).await;
+                let _ = this.update(cx, |player, cx| player.start_block_read(cx));
+            }
+        });
+        self._tasks.push(task);
+    }
+
+    /// Espera o retry de 30 s quando não há API (o login que chegar
+    /// dispara a leitura pelo `session_changed`, mas o timer mantém a
+    /// porta do TidalFast).
+    fn schedule_block_retry(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BLOCK_RETRY).await;
+            let _ = this.update(cx, |player, cx| player.start_block_read(cx));
+        });
+        self._tasks.push(task);
+    }
+
+    /// A resposta das listas: guarda (se nenhuma escrita nossa é mais
+    /// nova), sincroniza o motor e diz se o retry deve ser agendado.
+    fn apply_block_lists(
+        &mut self,
+        lists: Option<model::BlockLists>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if lists.is_none() {
+            log::warn!("não foi possível ler as listas de bloqueio; tentando de novo em 30 s");
+        }
+        self.blocks.loaded(lists, Instant::now());
+        self.sync_blocked();
+        cx.notify();
+        !self.blocks.list_loaded()
+    }
+
+    /// Uma escrita de bloqueio no runtime; a resposta volta pela entidade.
+    fn send_block_write(&mut self, target: BlockTarget, blocked: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.api() else {
+            self.block_write_finished(target, blocked, false, cx);
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let result = crate::runtime::spawn(async move {
+                match target {
+                    BlockTarget::Artist(id) => {
+                        if blocked {
+                            api.block_artist(id).await
+                        } else {
+                            api.unblock_artist(id).await
+                        }
+                    }
+                    BlockTarget::Track(id) => {
+                        if blocked {
+                            api.block_track(id).await
+                        } else {
+                            api.unblock_track(id).await
+                        }
+                    }
+                }
+            })
+            .await;
+            let ok = matches!(result, Ok(Ok(())));
+            let _ = this.update(cx, |player, cx| {
+                player.block_write_finished(target, blocked, ok, cx)
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// A escrita respondeu: confirma (ou restaura na recusa), sincroniza
+    /// o motor e envia o desejo mais novo que chegou durante a viagem.
+    fn block_write_finished(
+        &mut self,
+        target: BlockTarget,
+        blocked: bool,
+        ok: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !ok {
+            log::warn!("o TIDAL recusou a mudança de bloqueio; o estado anterior voltou");
+        }
+        let next = self.blocks.written(target, blocked, ok);
+        self.sync_blocked();
+        if let Some(next) = next {
+            self.send_block_write(target, next, cx);
+        }
+        // Sem lista lida (a sessão abriu antes de o login chegar, ou uma
+        // escrita correu antes da leitura), tenta a leitura de novo — o
+        // retry de 30 s continua valendo na falha.
+        if !self.blocks.list_loaded()
+            && self.blocks.retry_at().is_none_or(|at| Instant::now() >= at)
+        {
+            self.start_block_read(cx);
+        }
+        cx.notify();
+    }
+}
+
+/// A conta logada (o dono das listas de bloqueio), quando há.
+fn signed_in_user(session: &Session) -> Option<u64> {
+    match session.state() {
+        AuthState::SignedIn { user } => Some(user.id.0),
+        _ => None,
+    }
 }
 
 /// Resolve os metadados de cada id (a fila leve para o motor) e o que a
@@ -760,53 +1072,62 @@ impl Player {
 /// `playbackinfo` — o manifesto em si o motor pede na hora de tocar,
 /// pela costura [`Resolver`]. Política da fase (pular e continuar): o id
 /// que falhou é pulado com o aviso legível dele — o resto da fila toca.
-async fn resolve(api: &TidalApi, quality: AudioQuality, ids: &[TrackId]) -> Resolved {
+async fn resolve(
+    api: &TidalApi,
+    quality: AudioQuality,
+    content: ContentFilter,
+    ids: &[TrackId],
+) -> Resolved {
     let mut tracks = Vec::with_capacity(ids.len());
     let mut meta = HashMap::with_capacity(ids.len());
     let mut skipped = Vec::new();
     for &id in ids {
-        match resolve_one(api, quality, id).await {
-            Ok((track, info)) => {
-                let actual_quality = info.actual_quality;
-                tracks.push(EngineTrack {
-                    id: id.0,
-                    title: track.title.clone(),
-                    artist: artist_names(&track),
-                    duration_secs: track.duration_secs,
-                    // O catálogo traz ISRC desde a F4/T4; a dedupe por
-                    // gravação (Task 2) usa.
-                    isrc: track.isrc.clone(),
-                    artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
-                });
-                meta.insert(
-                    id.0,
-                    TrackMeta {
-                        title: track.title.clone(),
-                        artist: artist_names(&track),
-                        duration_secs: track.duration_secs,
-                        actual_quality,
-                    },
-                );
+        // (regra 14) O filtro de conteúdo é aplicado no que o app resolve:
+        // E e IA desligados não entram na fila nem tocam.
+        let track = match api.track(id).await {
+            Ok(track) => track,
+            Err(error) => {
+                skipped.push((id, error.to_string()));
+                continue;
             }
-            Err(error) => skipped.push((id, error.to_string())),
+        };
+        if let Some(reason) = content.refusal(&track) {
+            skipped.push((id, reason.to_string()));
+            continue;
         }
+        let info = match api.playback_info(track.id, quality).await {
+            Ok(info) => info,
+            Err(error) => {
+                skipped.push((id, error.to_string()));
+                continue;
+            }
+        };
+        let actual_quality = info.actual_quality;
+        tracks.push(EngineTrack {
+            id: id.0,
+            title: track.title.clone(),
+            artist: artist_names(&track),
+            duration_secs: track.duration_secs,
+            // O catálogo traz ISRC desde a F4/T4; a dedupe por gravação
+            // (Task 2) usa.
+            isrc: track.isrc.clone(),
+            artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
+        });
+        meta.insert(
+            id.0,
+            TrackMeta {
+                title: track.title.clone(),
+                artist: artist_names(&track),
+                duration_secs: track.duration_secs,
+                actual_quality,
+            },
+        );
     }
     Resolved {
         tracks,
         meta,
         skipped,
     }
-}
-
-/// Um id da fila: o catálogo e o manifesto dele.
-async fn resolve_one(
-    api: &TidalApi,
-    quality: AudioQuality,
-    id: TrackId,
-) -> Result<(model::Track, model::PlaybackManifest), ApiError> {
-    let track = api.track(id).await?;
-    let info = api.playback_info(track.id, quality).await?;
-    Ok((track, info))
 }
 
 /// O aviso das faixas que não puderam ser tocadas: a contagem e a razão

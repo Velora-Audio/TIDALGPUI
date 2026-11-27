@@ -12,7 +12,7 @@ use std::time::Duration;
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{AppContext, Entity, TestAppContext};
 use tidalgpui_engine::{Fetch, FetchError, SuggestedQuality};
-use tidalgpui_model::{AudioQuality, TrackId};
+use tidalgpui_model::{ArtistId, ArtistRef, AudioQuality, Track, TrackId};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::auth::TidalGrant;
 use tidalgpui_tidal::config::{Endpoints, Flow};
@@ -24,6 +24,7 @@ use audio_out::fake::FakeStats;
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
 use super::{AdaptiveQuality, Player, PlayerState};
+use crate::blocks::{BlockTarget, ContentFilter};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
@@ -879,4 +880,408 @@ fn suggestion_never_below_low() {
     // Keep não move nada.
     assert!(!quality.apply(SuggestedQuality::Keep));
     assert_eq!(quality.next(), AudioQuality::Low);
+}
+
+// ===================== Bloqueios (regra 13) e filtro (regra 14) ==========
+
+/// O caminho das listas de bloqueio da conta das fixtures.
+const BLOCK_ARTISTS: &str = "/v1/users/12345678/blocks/artists";
+const BLOCK_TRACKS: &str = "/v1/users/12345678/blocks/tracks";
+
+/// A página vazia de uma lista de bloqueio.
+const EMPTY_BLOCKS: &str = r#"{"limit":100,"offset":0,"totalNumberOfItems":0,"items":[]}"#;
+
+/// Serve as duas listas de bloqueio vazias (a leitura da sessão).
+fn serve_block_lists(server: &TestServer, artists: &str, tracks: &str) {
+    server.on("GET", BLOCK_ARTISTS, ScriptedResponse::json(200, artists));
+    server.on("GET", BLOCK_TRACKS, ScriptedResponse::json(200, tracks));
+}
+
+fn serve_empty_block_lists(server: &TestServer) {
+    serve_block_lists(server, EMPTY_BLOCKS, EMPTY_BLOCKS);
+}
+
+/// A página da lista de faixas com os ids dados (o `{item:{id}}`).
+fn blocked_tracks_json(ids: &[u64]) -> String {
+    let items = ids
+        .iter()
+        .map(|id| format!(r#"{{"item":{{"id":{id}}}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"limit":100,"offset":0,"totalNumberOfItems":{},"items":[{items}]}}"#,
+        ids.len()
+    )
+}
+
+/// O catálogo da faixa com os rótulos de conteúdo (regra 14).
+fn track_json_flags(id: u64, explicit: bool, ai: bool) -> String {
+    format!(
+        r#"{{"id":{id},"title":"Faixa {id}","duration":369,"explicit":{explicit},"ai":{ai},"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+    )
+}
+
+/// A faixa do `model` que as tabelas entregam.
+fn model_track(id: u64, explicit: bool, ai: bool) -> Track {
+    Track {
+        id: TrackId(id),
+        title: format!("Faixa {id}"),
+        version: None,
+        duration_secs: 369,
+        track_number: 1,
+        volume_number: 1,
+        explicit,
+        ai,
+        artists: vec![ArtistRef {
+            id: ArtistId(8847),
+            name: "Artista".into(),
+        }],
+        album: None,
+        quality: None,
+        streamable: true,
+        isrc: None,
+    }
+}
+
+/// Prepara as duas faixas do cenário e o cenário do catálogo/playback.
+fn serve_two_tracks(server: &TestServer, first: &str, second: &str) {
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on("GET", "/v1/tracks/1", ScriptedResponse::json(200, first));
+    server.on(
+        "GET",
+        "/v1/tracks/1/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(1, "https://cdn-teste/1.mp4?token=t1~1"),
+        ),
+    );
+    server.on("GET", "/v1/tracks/2", ScriptedResponse::json(200, second));
+    server.on(
+        "GET",
+        "/v1/tracks/2/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(2, "https://cdn-teste/2.mp4?token=t1~2"),
+        ),
+    );
+}
+
+async fn test_player(
+    cx: &mut TestAppContext,
+    server: &TestServer,
+    factory: Box<dyn OutputFactory>,
+) -> Entity<Player> {
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    signed_in_player(
+        cx,
+        server,
+        factory,
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await
+}
+
+/// (regra 13) Bloquear a faixa que toca a passa NA HORA (`Next`), antes de
+/// o TIDAL responder; a recusa da escrita restaura o estado e o motor
+/// recebe o conjunto antigo de novo (a faixa volta a tocar num contexto
+/// sem nome).
+#[gpui_kit::test]
+async fn optimistic_block_skips_and_restore_on_refusal(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_empty_block_lists(&server);
+    serve_two_tracks(&server, &track_json(1), &track_json(2));
+    // O TIDAL recusa a escrita (400): nada de retry de 5xx no caminho.
+    server.on(
+        "POST",
+        BLOCK_TRACKS,
+        ScriptedResponse::json(400, r#"{"status":400,"subStatus":400}"#),
+    );
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(1)),
+    )
+    .await;
+
+    player.update(cx, |player, cx| player.block_track(TrackId(1), cx));
+    // Otimista: o conjunto já a bloqueia — e o `Next` a passa agora.
+    player.read_with(cx, |player, _| {
+        assert!(
+            player.blocked().tracks.contains(&1),
+            "o bloqueio vale antes da resposta: {:?}",
+            player.blocked()
+        );
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
+    )
+    .await;
+
+    // A recusa chega: o estado anterior volta (o rótulo do menu também).
+    until(cx, Duration::from_secs(3), || {
+        player.read_with(cx, |player, _| !player.blocked().tracks.contains(&1))
+    })
+    .await;
+
+    // O motor recebeu o conjunto restaurado: um contexto sem nome com a
+    // faixa 1 de novo a toca (a fila não a passa mais).
+    player.read_with(cx, |player, _| {
+        assert!(!player.track_blocked(TrackId(1)), "o rótulo voltou");
+    });
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(1)], cx));
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(1)),
+    )
+    .await;
+
+    let posts: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "POST" && request.path.starts_with(BLOCK_TRACKS))
+        .collect();
+    assert_eq!(posts.len(), 1, "uma escrita só: {posts:?}");
+}
+
+/// (regra 13) As listas lidas na entrada da sessão alimentam o `SetBlocked`:
+/// um contexto sem nome começa na primeira faixa que não está bloqueada.
+#[gpui_kit::test]
+async fn blocked_never_autoplays(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_block_lists(&server, EMPTY_BLOCKS, &blocked_tracks_json(&[1]));
+    serve_two_tracks(&server, &track_json(1), &track_json(2));
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    // A leitura da sessão chega e sincroniza o motor.
+    until(cx, Duration::from_secs(3), || {
+        player.read_with(cx, |player, _| player.blocked().tracks.contains(&1))
+    })
+    .await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
+    )
+    .await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Playing { id, .. } => assert_eq!(*id, TrackId(2)),
+        other => panic!("estado: {other:?}"),
+    });
+}
+
+/// (regra 13) Um contexto sem faixa nomeada começa na primeira DESBLOQUEADA
+/// — o bloqueio feito no app (otimista) já está no motor quando o load
+/// chega.
+#[gpui_kit::test]
+async fn unnamed_start_skips_blocked(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_empty_block_lists(&server);
+    serve_two_tracks(&server, &track_json(1), &track_json(2));
+    server.on("POST", BLOCK_TRACKS, ScriptedResponse::json(201, "{}"));
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    player.update(cx, |player, cx| player.block_track(TrackId(1), cx));
+    player.read_with(cx, |player, _| {
+        assert!(player.blocked().tracks.contains(&1), "otimista")
+    });
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
+    )
+    .await;
+}
+
+/// (regra 14) Com explícito desligado a linha fica cinza e a faixa não
+/// entra no play nem no Add to queue; a permitida segue normal.
+#[gpui_kit::test]
+async fn explicit_filter_greys_and_skips(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_empty_block_lists(&server);
+    serve_two_tracks(
+        &server,
+        &track_json_flags(1, true, false),
+        &track_json_flags(2, false, false),
+    );
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    let explicit = model_track(1, true, false);
+    let clean = model_track(2, false, false);
+    player.update(cx, |player, cx| {
+        player.set_content_filter(
+            ContentFilter {
+                explicit: false,
+                ai: true,
+            },
+            cx,
+        )
+    });
+    player.read_with(cx, |player, _| {
+        assert!(player.row_greyed(&explicit), "a linha E fica cinza");
+        assert!(!player.row_greyed(&clean), "a limpa fica normal");
+    });
+
+    // Add to queue: só a permitida entra na fila manual.
+    player.update(cx, |player, cx| {
+        player.queue_track(&explicit, cx);
+        player.queue_track(&clean, cx);
+    });
+    let queued = player.read_with(cx, |player, _| player.snapshot().queued);
+    assert_eq!(queued.len(), 1, "só a limpa entrou: {queued:?}");
+    assert_eq!(queued[0].id, 2);
+
+    // Play start: a explícita é recusada antes do playbackinfo; a limpa toca.
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
+    )
+    .await;
+    let infos: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| {
+            request.method == "GET"
+                && request
+                    .path
+                    .starts_with("/v1/tracks/1/playbackinfopostpaywall")
+        })
+        .collect();
+    assert!(
+        infos.is_empty(),
+        "a faixa barrada nem pede o manifesto: {infos:?}"
+    );
+}
+
+/// (regra 13) As listas são lidas UMA vez por sessão: nem o render, nem
+/// uma notificação da sessão da mesma conta, pedem de novo.
+#[gpui_kit::test]
+async fn block_lists_read_once_per_session(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    until(cx, Duration::from_secs(3), || {
+        let requests = server.requests();
+        requests
+            .iter()
+            .filter(|request| request.path.starts_with(BLOCK_ARTISTS))
+            .count()
+            >= 1
+            && requests
+                .iter()
+                .filter(|request| request.path.starts_with(BLOCK_TRACKS))
+                .count()
+                >= 1
+    })
+    .await;
+
+    // Pedir de novo (o seam que o app chama) não relê; a sessão da mesma
+    // conta também não limpa/relê.
+    player.update(cx, |player, cx| {
+        player.start_block_read(cx);
+        player.start_block_read(cx);
+        player.session_changed(cx);
+    });
+    cx.executor().timer(Duration::from_millis(100)).await;
+
+    let requests = server.requests();
+    let artists = requests
+        .iter()
+        .filter(|request| request.path.starts_with(BLOCK_ARTISTS))
+        .count();
+    let tracks = requests
+        .iter()
+        .filter(|request| request.path.starts_with(BLOCK_TRACKS))
+        .count();
+    assert_eq!(artists, 1, "uma leitura de artistas por sessão");
+    assert_eq!(tracks, 1, "uma leitura de faixas por sessão");
+}
+
+/// (regra 13) "Don't play this" na faixa que toca: bloqueia e passa na
+/// hora, com a escrita indo ao TIDAL em paralelo.
+#[gpui_kit::test]
+async fn dont_play_this_skips_at_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_empty_block_lists(&server);
+    serve_two_tracks(&server, &track_json(1), &track_json(2));
+    server.on("POST", BLOCK_TRACKS, ScriptedResponse::json(201, "{}"));
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(1)),
+    )
+    .await;
+
+    player.update(cx, |player, cx| player.dont_play_this(cx));
+    player.read_with(cx, |player, _| {
+        assert!(player.blocked().tracks.contains(&1), "bloqueada na hora");
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
+    )
+    .await;
+    until(cx, Duration::from_secs(3), || {
+        server
+            .requests()
+            .iter()
+            .filter(|request| request.method == "POST" && request.path.starts_with(BLOCK_TRACKS))
+            .count()
+            == 1
+    })
+    .await;
+}
+
+/// (regra 13) A escrita de artista é uma por vez: o desejo mais novo espera
+/// a resposta da primeira e é enviado depois (o estado otimista mostra o
+/// último desde já).
+#[test]
+fn one_write_per_artist_newer_wish_waits() {
+    use crate::blocks::Blocks;
+
+    let mut blocks = Blocks::default();
+    let target = BlockTarget::Artist(ArtistId(7));
+    assert!(blocks.want(target, true));
+    assert!(blocks.is_blocked(target), "o primeiro aparece já");
+    assert!(!blocks.want(target, false), "a primeira ainda viaja");
+    assert!(!blocks.is_blocked(target), "o último desejo manda");
+    assert_eq!(blocks.written(target, true, true), Some(false));
+    assert_eq!(blocks.written(target, false, true), None);
+    assert!(!blocks.for_queue().artists.contains(&7));
 }

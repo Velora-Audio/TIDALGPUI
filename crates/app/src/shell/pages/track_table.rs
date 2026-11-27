@@ -249,7 +249,16 @@ impl TrackTable {
     /// carregados dela ao fim do que está carregado (a janela em voo não
     /// entra — a fila é o que a página já tem). Uma faixa morta pula com
     /// aviso no player (Review Focus 1); a página segue viva.
+    ///
+    /// (regra 14) A linha cinza (explícita/IA barrada pelos filtros) não
+    /// toca no duplo clique nem no Play do menu: o pedido não sai.
     pub fn play_from(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self
+            .track_at(index, cx)
+            .is_some_and(|track| self.player.read(cx).row_greyed(&track))
+        {
+            return;
+        }
         let ids = self.loaded_ids_from(index, cx);
         if ids.is_empty() {
             return;
@@ -309,6 +318,9 @@ impl TrackTable {
             self.player.read(cx).state(),
             PlayerState::Playing { id, .. } | PlayerState::Loading { id } if *id == track.id
         );
+        // (regra 14) Faixa barrada pelos filtros de conteúdo: a linha fica
+        // cinza (como o `tableRowIsDisabled` do TIDAL) e não toca.
+        let greyed = self.player.read(cx).row_greyed(&track);
         let table = self
             .handle
             .upgrade()
@@ -327,6 +339,9 @@ impl TrackTable {
             .gap(px(space::SCALE[4]))
             .cursor_pointer()
             .hover(|style| style.bg(tidal.fill_30));
+        if greyed {
+            row = row.opacity(0.5);
+        }
         // 1ª coluna: capa (playlist/Home) ou o número — e o ícone de tocando.
         if self.config.covers {
             let cover = track

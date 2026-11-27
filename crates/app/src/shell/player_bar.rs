@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -146,6 +147,8 @@ impl Render for PlayerBar {
             .now_playing()
             .map(|(title, artist)| (title.to_owned(), artist.to_owned()));
         let volume = self.player.read(cx).volume_level();
+        let current = self.player.read(cx).current_track();
+        let blocked = current.is_some_and(|id| self.player.read(cx).track_blocked(id));
 
         let playing = match &state {
             PlayerState::Playing {
@@ -216,59 +219,108 @@ impl Render for PlayerBar {
             .bg(tidal.floating_surface)
             .border_t_1()
             .border_color(tidal.divider_20)
-            .child(track_info(&tidal, &title, &artist, playing.is_some()))
+            .child(self.track_info(&tidal, &title, &artist, playing.is_some(), current, blocked))
             .child(self.transport(window, cx, &tidal, view))
             .child(self.utilities(window, cx, &tidal, view, volume))
     }
 }
 
-/// Esquerda: capa 52x52 raio `COVER`, título 14/20 w600, artista 12/18,
-/// depois `heart` e "..." 20px `TEXT_20` (spec §11). No `Notice` a linha de
-/// aviso toma o lugar do título.
-fn track_info(tidal: &Palette, title: &str, artist: &str, enabled: bool) -> impl IntoElement {
-    h_flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(space::SCALE[3]))
-        .child(
-            div()
-                .w(px(52.0))
-                .h(px(52.0))
-                .flex_shrink_0()
-                .rounded(px(radius::COVER))
-                .bg(tidal.image_placeholder),
-        )
-        .child(
-            v_flex()
-                .min_w_0()
-                .child(with_text_style(
-                    div().child(title.to_owned()).text_ellipsis(),
-                    TRACK_TITLE,
-                ))
-                .child(
-                    with_text_style(div().child(artist.to_owned()), typography::PARAGRAPH_10)
-                        .text_color(tidal.text_20),
-                ),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(space::SCALE[2]))
-                .child(player_button(
-                    "like",
-                    icon("heart", 20.0).text_color(tidal.text_20),
-                    "Like",
-                    !enabled,
-                ))
-                .child(player_button(
-                    "track-menu",
-                    Icon::new(IconName::Ellipsis)
-                        .with_size(px(20.0))
-                        .text_color(tidal.text_20),
-                    "More",
-                    !enabled,
-                )),
-        )
+impl PlayerBar {
+    /// Esquerda: capa 52x52 raio `COVER`, título 14/20 w600, artista 12/18,
+    /// depois `heart` e "..." 20px `TEXT_20` (spec §11). No `Notice` a linha
+    /// de aviso toma o lugar do título.
+    ///
+    /// (regra 13) O menu `...` traz **Don't play this** na faixa que toca
+    /// (bloqueia e passa na hora) — ou **Allow this track**, quando ela já
+    /// está bloqueada. O diálogo Settings > Blocked completo é da F7; o
+    /// menu daqui é o atalho desta fase.
+    fn track_info(
+        &self,
+        tidal: &Palette,
+        title: &str,
+        artist: &str,
+        enabled: bool,
+        current: Option<tidalgpui_model::TrackId>,
+        blocked: bool,
+    ) -> AnyElement {
+        let player = self.player.clone();
+        let menu_id = "track-menu";
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .child(
+                div()
+                    .w(px(52.0))
+                    .h(px(52.0))
+                    .flex_shrink_0()
+                    .rounded(px(radius::COVER))
+                    .bg(tidal.image_placeholder),
+            )
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(with_text_style(
+                        div().child(title.to_owned()).text_ellipsis(),
+                        TRACK_TITLE,
+                    ))
+                    .child(
+                        with_text_style(div().child(artist.to_owned()), typography::PARAGRAPH_10)
+                            .text_color(tidal.text_20),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(space::SCALE[2]))
+                    .child(player_button(
+                        "like",
+                        icon("heart", 20.0).text_color(tidal.text_20),
+                        "Like",
+                        !enabled,
+                    ))
+                    .child(
+                        Popover::new(menu_id)
+                            .trigger(player_button(
+                                "track-menu",
+                                Icon::new(IconName::Ellipsis)
+                                    .with_size(px(20.0))
+                                    .text_color(tidal.text_20),
+                                "More",
+                                !enabled,
+                            ))
+                            .content(move |_, _, _cx| {
+                                let mut menu = v_flex().w(px(200.0));
+                                if let Some(id) = current {
+                                    let player = player.clone();
+                                    let (label, unblock) = if blocked {
+                                        ("Allow this track", true)
+                                    } else {
+                                        ("Don't play this", false)
+                                    };
+                                    menu = menu.child(
+                                        Button::new(format!("{menu_id}-block"))
+                                            .ghost()
+                                            .label(label)
+                                            .w_full()
+                                            .on_click(move |_, _, cx| {
+                                                player.update(cx, |player, cx| {
+                                                    if unblock {
+                                                        player.unblock_track(id, cx)
+                                                    } else {
+                                                        player.dont_play_this(cx)
+                                                    }
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
+                            })
+                            .into_any_element(),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 impl PlayerBar {
