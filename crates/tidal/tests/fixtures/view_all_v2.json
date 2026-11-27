@@ -1,0 +1,20 @@
+{
+  "title": "Albums",
+  "itemLayout": "GRID",
+  "limit": 50,
+  "offset": 0,
+  "totalNumberOfItems": 2,
+  "items": [
+    {"type": "ALBUM", "data": {
+      "id": 1000001, "title": "Sample Album", "cover": "aaaa1111-2222-3333-4444-555566667777",
+      "duration": 4473, "numberOfTracks": 13, "releaseDate": "2026-01-02", "explicit": false,
+      "audioQuality": "LOSSLESS",
+      "artists": [{"id": 2000001, "name": "Sample Artist", "type": "MAIN"}]
+    }},
+    {"type": "ALBUM", "data": {
+      "id": 1000002, "title": "Another Sample", "cover": "aaaa1111-2222-3333-4444-555566667778",
+      "duration": 3000, "numberOfTracks": 10, "explicit": true,
+      "artists": [{"id": 2000002, "name": "Other Artist", "type": "MAIN"}]
+    }}
+  ]
+}

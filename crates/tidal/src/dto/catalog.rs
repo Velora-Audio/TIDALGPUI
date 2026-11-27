@@ -8,7 +8,7 @@ use tidalgpui_model as model;
 
 /// O id do TIDAL: chega como número, mas alguns endpoints o mandam como
 /// texto.
-fn id_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+pub(crate) fn id_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -25,7 +25,7 @@ where
 }
 
 /// Um campo que veio `null` vale o padrão (o TIDAL manda `null` em listas).
-fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::Deserialize<'de> + Default,
@@ -62,7 +62,10 @@ impl ArtistDto {
 
 /// Os artistas da resposta: a lista, ou o campo único quando a lista não
 /// veio (alguns endpoints mandam só `artist`).
-fn artist_refs(single: Option<ArtistDto>, list: Vec<ArtistDto>) -> Vec<model::ArtistRef> {
+pub(crate) fn artist_refs(
+    single: Option<ArtistDto>,
+    list: Vec<ArtistDto>,
+) -> Vec<model::ArtistRef> {
     let mut artists = list;
     if artists.is_empty() {
         artists.extend(single);

@@ -387,8 +387,8 @@ pub(crate) mod testing {
         let ep = Endpoints {
             auth: format!("{base}/oauth2"),
             v1: format!("{base}/v1"),
+            v2: format!("{base}/v2"),
             openapi: format!("{base}/v2"),
-            ..Endpoints::default()
         };
         let persist: PersistGrant = Arc::new(|_: &TidalGrant| {});
         let tokens = Tokens::new(grant(), http.clone(), ep.clone(), persist);
