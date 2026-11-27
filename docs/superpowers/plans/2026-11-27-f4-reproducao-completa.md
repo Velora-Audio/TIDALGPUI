@@ -156,3 +156,4 @@
 - `scripts/check.sh` → 0; testes de fila: TODAS as 14 regras com teste nomeado (mapear regra→teste no ledger).
 - Fumaça ao vivo (autor): fila do `queue.md` (add-to-queue, skip, clear, shuffle, repeat, rádio na exaustão); now playing com letras seguindo; créditos; crossfade audível entre faixas de mesma taxa; bloquear uma faixa pula; play report chega ao ec.tidal.com (verificar com ajuste desligado por padrão? — ruling ON com toggle); restaurar sessão pausado.
 - Revisão final com revisor fresco; veredito no ledger; apagar workspace SDD.
+- Save radio/queue → playlist adiado até create_playlist (F5/F7).

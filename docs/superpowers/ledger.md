@@ -74,3 +74,23 @@
 | 2026-11-27 | F4/T10 painel de fila | N1 deepseek-v4-1-flash-1017#max | 1 | BOM | 6 pinos; drag só em Playing next; QueueFollow; skip uma vez |
 | 2026-11-27 | F4/T11 now playing | N1 deepseek-v4-1-flash-1017#max | 1 | BOM | abas Similar/Credits/Lyrics; backdrop animado; FIX latente: cliente HTTP das imagens do GPUI |
 | 2026-11-27 | F4/T12 letras sincronizadas + rádio | meta/muse-spark-1.3-contributor#xhigh | 1 | BOM | LRCLIB c/ score e cache 30d; spring w11; estação como contexto; NeedAutoplay ligado no app |
+
+### F4 — mapa regra→teste (saída do épico)
+
+| Lei (queue.md) | Teste (nome vinculante) | Onde |
+|---|---|---|
+| r.1 fila mostra a ordem | `start_consumes_the_row` | `player_tests.rs` |
+| r.2 Add to queue (duplicatas) | `queued_first_and_started_leaves` | `player_tests.rs` |
+| r.3 tocada sai da fila | `next_removes_top_row_immediately` | `player_tests.rs` |
+| r.4 lista anda na hora | `next_removes_top_row_immediately` | `player_tests.rs` |
+| r.5 pular para linha / History | `skip_to_row_drains_above_keeps_below`, `history_click_replays_that_context`, `panel_click_next_up_skips_once` | `player_tests.rs`, `queue_panel/tests.rs` |
+| r.6 load mantém a manual | `load_keeps_queued_and_clear_removes_only_them`, `clear_stashes_the_songs_for_readding` | `player_tests.rs`, `queue.rs` |
+| r.7 Clear só a manual | `clear_removes_only_manual`, `clear_stashes_the_songs_for_readding` | `queue_panel/tests.rs`, `queue.rs` |
+| r.8 resposta atrasada só completa | `next_while_loading_applies_when_known` | `player_tests.rs` |
+| r.9 sessão da fila | `restore_resumes_paused_with_exact_order`, `played_not_replayed_after_restore`, `quit_and_restore_paused_at_position`, `missing_saved_track_skips_to_context_next`, `per_account_files_do_not_leak`, `signout_clears_queue_session` | `player_tests.rs`, `queue_session/tests.rs` |
+| r.10 arraste só em Playing next | `drag_reorders_playing_next_only` | `queue_panel/tests.rs` |
+| r.11 remover uma ocorrência | `remove_from_queue_leaves_one_occurrence` | `queue_panel/tests.rs` |
+| r.12 fila local (sem plugin) | sem pino — ruling "fila é local"; M8 registrado | — |
+| r.13 bloqueios passam na vez | `unnamed_start_skips_blocked`, `blocked_are_passed_over…`, `named_start_plays_even_when_blocked`, `repeat_all_skips_blocked…`, `autoplay_filters_blocked_and_recent` | `player_tests.rs`, `queue.rs` |
+| r.14 filtro de conteúdo | `explicit_filter_greys_and_skips`, `content_filter_allows_by_default…`, `restore_fetch_applies_the_content_filter` (T12 fix) | `player/tests.rs`, `blocks.rs` |
+| shuffle/dedupe/recentes/autoplay | `shuffle_plays_each_once`, `isrc_dedupe_across_merges`, `explicit_clean_same_recording`, `new_shuffle_avoids_recent`, `repeat_all_fresh_window`, `continue_with_becomes_station_context`, `shuffle_uniformity` | `queue.rs` |
