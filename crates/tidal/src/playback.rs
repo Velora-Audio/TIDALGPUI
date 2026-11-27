@@ -325,4 +325,28 @@ mod tests {
         // Só as duas chamadas de manifesto; nenhum download.
         assert_eq!(server.requests().len(), 2);
     }
+
+    #[tokio::test]
+    async fn drm_data_inside_bts_manifest_is_refused_before_any_url() {
+        let server = TestServer::start().await;
+        // Variante teórica: `drmData` dentro do próprio manifesto BTS.
+        let bts = r#"{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","drmData":{"drmSystem":"WIDEVINE"},"urls":["https://sp-pr-fa.audio.tidal.com/mediatracks/drm/0.mp4?token=token-drm-interno"]}"#;
+        let body = format!(
+            r#"{{"trackId":{TRACK},"assetPresentation":"FULL","audioQuality":"LOSSLESS","manifestMimeType":"application/vnd.tidal.bts","manifest":"{}"}}"#,
+            STANDARD.encode(bts)
+        );
+        server.on("GET", V1_PATH, ScriptedResponse::json(200, &body));
+        let (_tokens, api) = testing::api(&server);
+        let error = api
+            .playback_info(model::TrackId(TRACK), model::AudioQuality::Lossless)
+            .await
+            .expect_err("drmData no manifesto");
+        assert_eq!(error, ApiError::StreamProtected);
+        // O erro não carrega a URL do manifesto.
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains("token-drm-interno"), "{text}");
+        assert!(!text.contains("mediatracks"), "{text}");
+        // Nada foi baixado: só a requisição do próprio playbackinfo.
+        assert_eq!(server.requests().len(), 1, "servidor não recebe download");
+    }
 }
