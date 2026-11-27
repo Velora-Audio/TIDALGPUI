@@ -23,7 +23,7 @@ use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
 use super::{
     Clock, Command, EngineHandle, EngineSnapshot, Event, POSITION_MAX_FRAMES, POSITION_RATE_MASK,
-    PositionShared, apply_volume, hold_backoff, start_engine_with_clock,
+    PositionShared, apply_volume, hold_backoff, limiter_needed, start_engine_with_clock,
 };
 use crate::adaptive::SuggestedQuality;
 use crate::crossfade::{MAX_CROSSFADE_MS, gains};
@@ -1481,6 +1481,42 @@ fn next_while_loading_applies_when_known() {
     wait_for(&harness.events, |event| matches!(event, Event::Stopped));
 }
 
+/// (§21-44) As páginas seguintes da lista podem chegar antes OU depois
+/// do `Place`: antes, esperam na janela e entram com o contexto; depois,
+/// juntam ao fim da ordem. Nenhuma duplica a que já estava.
+#[test]
+fn late_pages_join_the_context() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[7, 8, 9, 10], URL_A);
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(Command::Load {
+        context_uri: "tidal:album:1".into(),
+        tracks: vec![track(7)],
+        start: Start::Track(track(7)),
+    });
+    wait_for(&harness.events, started(7));
+    // A página chega antes do contexto completo: entra junto com ele.
+    harness.send(Command::ExtendContext {
+        tracks: vec![track(9)],
+    });
+    harness.send(Command::Place {
+        tracks: vec![track(7), track(8)],
+        at: Some(0),
+    });
+    let view = wait_for_view(&harness.events, |view| {
+        view.current.as_ref().is_some_and(|track| track.id == 7)
+    });
+    assert_eq!(ids(&view.next_up), vec![8, 9]);
+    // E uma página que chega DEPOIS do Place junta no fim.
+    harness.send(Command::ExtendContext {
+        tracks: vec![track(10)],
+    });
+    wait_for_view(&harness.events, |view| ids(&view.next_up) == vec![8, 9, 10]);
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
 /// (§34-44) Play/Space durante a carga decide a faixa carregando: com o
 /// passo pendente, Pause faz o ALVO nascer pausado — nada soa até o
 /// Resume entregar.
@@ -2341,6 +2377,17 @@ fn unity_volume_is_passthrough() {
     apply_volume(&mut bytes, audio_out::PcmFormat::S16Le, 1.0);
     assert_eq!(i16::from_le_bytes([bytes[0], bytes[1]]), 1234);
     assert_eq!(i16::from_le_bytes([bytes[2], bytes[3]]), -2);
+}
+
+/// (M3) Volume de volta em 1.0 no MEIO do fade: o limiter continua
+/// enquanto a faixa que sai ainda mistura (o `outgoing` carrega o fator
+/// antigo); sem fade, 1.0 volta ao passthrough bit-perfect.
+#[test]
+fn limiter_stays_while_the_outgoing_mixes_at_volume_one() {
+    assert!(limiter_needed(3_000, 1.0, true), "fade ainda misturando");
+    assert!(!limiter_needed(3_000, 1.0, false), "sem fade: passthrough");
+    assert!(limiter_needed(3_000, 0.5, false), "volume fora de 1.0");
+    assert!(!limiter_needed(0, 0.5, true), "crossfade desligado");
 }
 
 #[test]

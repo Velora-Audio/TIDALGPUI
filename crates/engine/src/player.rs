@@ -63,6 +63,15 @@ const QUEUE_VIEW_LIMIT: usize = 100;
 /// queue.md §71-73).
 const RECENT_PLAYS_FILE: &str = "recent_plays.json";
 
+/// O limiter precisa rodar neste bloco? Com o crossfade configurado, há
+/// soma para corrigir enquanto o volume não é 1.0 OU enquanto a faixa que
+/// sai continua misturando — mesmo com o volume de volta em 1.0, a antiga
+/// carrega o fator do início do fade e a soma ainda pode passar do fundo
+/// de escala (M3).
+fn limiter_needed(crossfade_ms: u32, volume: f32, fading: bool) -> bool {
+    crossfade_ms > 0 && ((volume - 1.0).abs() > f32::EPSILON || fading)
+}
+
 /// Comando para o motor. A fila vem no `Load` (contexto + começo); o
 /// resto dos comandos muda o modelo [`Queue`] de dentro.
 #[derive(Debug, Clone)]
@@ -175,6 +184,15 @@ pub enum Command {
         tracks: Vec<Track>,
         /// A linha clicada (load cedo); `None` na restauração.
         at: Option<usize>,
+    },
+    /// (§21-44) As páginas SEGUINTES de uma lista chegaram depois do
+    /// contexto: juntam ao fim da ordem ([`Queue::extend_context`]) —
+    /// sem trazer de volta o que já passou nem duplicar. Antes do `Place`
+    /// (um load cedo), a página espera na janela e entra junto com o
+    /// contexto completo.
+    ExtendContext {
+        /// As faixas novas, na ordem da lista.
+        tracks: Vec<Track>,
     },
 }
 
@@ -626,6 +644,9 @@ struct LoadingWindow {
     /// faixa de novo, quando se cancelam) começa quando o contexto
     /// chega — a faixa que tocava antes NUNCA volta enquanto isso.
     waiting: bool,
+    /// As páginas que chegaram ANTES do `Place` (o contexto ainda é só a
+    /// faixa clicada): entram junto com o contexto completo, na ordem.
+    pages: Vec<Track>,
 }
 
 /// O motor: mora na thread de comandos.
@@ -923,6 +944,15 @@ impl Engine {
             }
             Command::Restore(snapshot) => self.restore_session(snapshot),
             Command::Place { tracks, at } => self.context_arrived(tracks, at),
+            Command::ExtendContext { tracks } => {
+                if let Some(window) = self.loading.as_mut() {
+                    // O contexto completo ainda não veio: a página entra
+                    // junto com ele no `Place` (nada se perde).
+                    window.pages.extend(tracks);
+                } else if self.restoring.is_none() && self.queue.extend_context(tracks) {
+                    self.queue_changed();
+                }
+            }
         }
     }
 
@@ -989,11 +1019,15 @@ impl Engine {
             self.restored_context(snapshot, tracks);
             return;
         }
-        let Some(window) = self.loading.take() else {
+        let Some(mut window) = self.loading.take() else {
             // sem janela nem sessão: um contexto que não faltava não
             // muda nada (um resto atrasado de um load que já veio)
             return;
         };
+        // as páginas que chegaram enquanto o contexto completo vinha
+        // entram depois dele, na ordem em que a lista as deu
+        let mut tracks = tracks;
+        tracks.append(&mut window.pages);
         if let Some(current) = self.queue.current() {
             let id = current.id;
             self.queue.place(tracks, id, at);
@@ -1093,6 +1127,7 @@ impl Engine {
             self.loading = Some(LoadingWindow {
                 steps: 0,
                 waiting: false,
+                pages: Vec::new(),
             });
         }
         self.begin_track(&track);
@@ -2313,7 +2348,7 @@ impl Engine {
         // caminho que pode passar do fundo de escala; sem ele, nada muda e
         // o custo por sample não existe). O estado do look-ahead atravessa
         // os blocos: um limitador por bloco cortaria 8 ms em cada um.
-        if self.crossfade_ms > 0 && (self.volume - 1.0).abs() > f32::EPSILON {
+        if limiter_needed(self.crossfade_ms, self.volume, self.outgoing.is_some()) {
             let limiter = match self.limiter.as_mut() {
                 Some(limiter) if self.limiter_params == Some(params) => limiter,
                 _ => {
