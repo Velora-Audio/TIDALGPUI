@@ -60,3 +60,4 @@
 | 2026-11-27 | F3/épico FECHADO | — | — | BOM | 12/12 tarefas; 316 testes; check.sh/build/smoke verdes; fumaça ao vivo do autor pendente (roteiro no plano F3: navegar e tocar de cada página, Home offline, cache entre contas); bug real T1 (merge_into) pego no caminho |
 | 2026-11-27 | F4/T1 fila: modelo, ordem, avanço | N4 zai-glm-5-3 | 1 | BOM | 24 pinos de regra; Resolver sob demanda; duplicata na ocorrência clicada |
 | 2026-11-27 | F4/T2 shuffle + recentes + autoplay | N4 zai-glm-5-3 | 1 | BOM | uniformidade testada; estação vira contexto; recent_plays.json ids+ISRCs |
+| 2026-11-27 | F4/T4 rádio, letras, créditos, isrc | N2 zai-glm-5-3-flash | 1 | BOM | LRC multi-carimbo; instrumental por ausência; isrc ligado pelo orquestrador |
