@@ -7,6 +7,7 @@
 //! TidalFast), e a busca dos segmentos é serial pelo [`Fetch`], no ritmo
 //! em que a decodificação os puxa.
 
+use std::fmt;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 
@@ -39,7 +40,7 @@ pub struct Segment {
 }
 
 /// O MPD escolhido: init, template de mídia e linha do tempo.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DashManifest {
     pub init_url: String,
     pub media_url: String,
@@ -47,6 +48,25 @@ pub struct DashManifest {
     pub timescale: u64,
     pub timeline: Vec<Segment>,
     pub explicit_urls: Vec<String>,
+}
+
+impl fmt::Debug for DashManifest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // As URLs de init e mídia vêm do MPD assinado (token na query):
+        // não saem no Debug — só quantas são.
+        formatter
+            .debug_struct("DashManifest")
+            .field("init_url", &"<stream url>")
+            .field("media_url", &"<stream url>")
+            .field("start_number", &self.start_number)
+            .field("timescale", &self.timescale)
+            .field("timeline", &self.timeline)
+            .field(
+                "explicit_urls",
+                &format!("[{} urls]", self.explicit_urls.len()),
+            )
+            .finish()
+    }
 }
 
 impl DashManifest {
@@ -242,7 +262,7 @@ impl DashManifest {
 }
 
 /// Uma `Representation` do MPD em construção.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Representation {
     id: Option<String>,
     codecs: Option<String>,
@@ -257,6 +277,29 @@ struct Representation {
     timeline: Vec<Segment>,
     list_urls: Vec<String>,
     overflow: bool,
+}
+
+impl fmt::Debug for Representation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // BaseURL, templates e SegmentURL carregam o token do MPD
+        // assinado: saem como placeholders, só com a contagem.
+        formatter
+            .debug_struct("Representation")
+            .field("id", &self.id)
+            .field("codecs", &self.codecs)
+            .field("bandwidth", &self.bandwidth)
+            .field("base_url", &"<base url>")
+            .field("media", &"<media template>")
+            .field("initialization", &"<init template>")
+            .field("start_number", &self.start_number)
+            .field("timescale", &self.timescale)
+            .field("duration", &self.duration)
+            .field("presentation_duration", &self.presentation_duration)
+            .field("timeline", &self.timeline)
+            .field("list_urls", &format!("[{} urls]", self.list_urls.len()))
+            .field("overflow", &self.overflow)
+            .finish()
+    }
 }
 
 impl Representation {

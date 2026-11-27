@@ -9,6 +9,7 @@
 //!
 //! Erros nunca carregam URLs nem bytes de áudio: só a razão curta.
 
+use std::fmt;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -28,7 +29,7 @@ const PARK_WATCHDOG: Duration = Duration::from_millis(250);
 
 /// Manifesto de uma faixa: arquivo HTTP único ou DASH (o XML do MPD em si —
 /// não uma URL; o app já o buscou).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ManifestSpec {
     /// Arquivo único por URL no container dado.
     HttpFile {
@@ -44,8 +45,23 @@ pub enum ManifestSpec {
     },
 }
 
+impl fmt::Debug for ManifestSpec {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A URL assinada e as URLs dentro do MPD carregam token na query:
+        // nenhuma delas sai no Debug (como o `ManifestSource` do model).
+        match self {
+            ManifestSpec::HttpFile { container, .. } => formatter
+                .debug_struct("HttpFile")
+                .field("url", &"<stream url>")
+                .field("container", container)
+                .finish(),
+            ManifestSpec::Dash { .. } => formatter.debug_tuple("Dash").field(&"<mpd xml>").finish(),
+        }
+    }
+}
+
 /// Pedido de reprodução de uma faixa.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PlayRequest {
     /// Id da faixa (o app decide o que é).
     pub id: u64,
@@ -57,6 +73,20 @@ pub struct PlayRequest {
     pub duration_secs: u32,
     /// Manifesto da faixa.
     pub manifest: ManifestSpec,
+}
+
+impl fmt::Debug for PlayRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // O manifesto imprime pelo Debug dele — sem URLs (veja acima).
+        formatter
+            .debug_struct("PlayRequest")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .field("artist", &self.artist)
+            .field("duration_secs", &self.duration_secs)
+            .field("manifest", &self.manifest)
+            .finish()
+    }
 }
 
 /// Busca de bytes por URL. O app implementa sobre o pipeline autenticado;

@@ -16,9 +16,12 @@ use audio_out::fake::{FakeOutput, FakeStats};
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
 use super::{
-    Clock, Command, EngineHandle, Event, apply_volume, hold_backoff, start_engine_with_clock,
+    Clock, Command, EngineHandle, Event, POSITION_MAX_FRAMES, POSITION_RATE_MASK, PositionShared,
+    apply_volume, hold_backoff, start_engine_with_clock,
 };
+use crate::dash::DashManifest;
 use crate::decode::{Container, decode};
+use crate::queue::Queue;
 use crate::source::{Fetch, FetchError, ManifestSpec, PlayRequest};
 
 /// Prazo padrão de espera por eventos do motor.
@@ -161,7 +164,6 @@ impl FakeFetch {
     }
 
     /// As próximas `times` buscas de `url` falham com `error`.
-    #[allow(dead_code)] // entra em cena nos testes de política de falha
     fn with_error(mut self, url: &str, error: FetchError, times: usize) -> Self {
         for _ in 0..times {
             self.errors
@@ -172,7 +174,6 @@ impl FakeFetch {
         self
     }
 
-    #[allow(dead_code)] // entra em cena nos testes de política de falha
     fn calls(&self) -> Vec<String> {
         self.calls.lock().expect("mutex").clone()
     }
@@ -1015,4 +1016,93 @@ fn volume_zero_silences() {
     bytes.extend((-30_000i16).to_le_bytes());
     apply_volume(&mut bytes, audio_out::PcmFormat::S16Le, 0.0);
     assert_eq!(i16::from_le_bytes([bytes[0], bytes[1]]), 0);
+}
+
+/// Debug de nenhum tipo do motor vazam a URL assinada (nem o token):
+/// manifesto, pedido, comando, fila e MPD já parseado.
+#[test]
+fn debug_never_leaks_the_stream_url() {
+    const URL: &str = "https://x.example/stream?token=deadbeef";
+    let mpd = format!(
+        r#"<MPD><Period><AdaptationSet><Representation id="a" codecs="mp4a.40.2"><SegmentTemplate initialization="{URL}" media="{URL}/$Number$" timescale="44100"><SegmentTimeline><S t="0" d="44100"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+    );
+    let manifest = ManifestSpec::HttpFile {
+        url: URL.to_string(),
+        container: Container::Flac,
+    };
+    let request = PlayRequest {
+        id: 7,
+        title: "faixa".to_string(),
+        artist: "artista".to_string(),
+        duration_secs: 1,
+        manifest: manifest.clone(),
+    };
+    let dash_request = dash_request(8, &mpd, 6);
+    let command = Command::Play {
+        queue: vec![request.clone(), dash_request.clone()],
+        index: 0,
+    };
+    let mut queue = Queue::new();
+    queue.replace(vec![request.clone(), dash_request.clone()], 0);
+    let parsed = DashManifest::parse(&mpd).expect("MPD");
+
+    let debugs = [
+        format!("{manifest:?}"),
+        format!("{request:?}"),
+        format!("{dash_request:?}"),
+        format!("{command:?}"),
+        format!("{queue:?}"),
+        format!("{parsed:?}"),
+    ];
+    for debug in &debugs {
+        assert!(!debug.contains("deadbeef"), "token no Debug: {debug}");
+        assert!(!debug.contains("x.example"), "URL no Debug: {debug}");
+        assert!(!debug.contains("https://"), "URL no Debug: {debug}");
+    }
+    // os placeholders aparecem e o resto não some
+    assert!(debugs[0].contains("<stream url>"), "{:?}'", debugs[0]);
+    assert!(
+        debugs[2].contains("<mpd xml>"),
+        "o MPD inline deve virar placeholder: {:?}",
+        debugs[2]
+    );
+}
+
+/// A palavra da posição: ida e volta, saturação e taxa 0 = nada tocando.
+#[test]
+fn position_word_roundtrips_and_saturates() {
+    for (frames, rate_hz) in [
+        (0, 44_100),
+        (132_300, 44_100),
+        (18_432_000, 96_000),
+        (1, 192_000),
+    ] {
+        let word = PositionShared::pack(frames, rate_hz);
+        assert_eq!(PositionShared::unpack(word), (frames, rate_hz));
+    }
+    // frames satura no teto dos 44 bits; taxa satura na máscara dos 20
+    assert_eq!(
+        PositionShared::unpack(PositionShared::pack(u64::MAX, 44_100)),
+        (POSITION_MAX_FRAMES, 44_100)
+    );
+    assert_eq!(
+        PositionShared::unpack(PositionShared::pack(1_000, u32::MAX)),
+        (1_000, POSITION_RATE_MASK as u32)
+    );
+    // taxa 0: palavra 0, nada tocando
+    assert_eq!(PositionShared::pack(1_000, 0), 0);
+    assert_eq!(PositionShared::unpack(0), (0, 0));
+}
+
+/// A posição sai da palavra única: set, divisão e clear.
+#[test]
+fn position_shared_sets_divides_and_clears() {
+    let shared = PositionShared::default();
+    assert_eq!(shared.position_secs(), None);
+    shared.set(44_100, 44_100);
+    assert_eq!(shared.position_secs(), Some(1.0));
+    shared.set(22_050, 44_100);
+    assert_eq!(shared.position_secs(), Some(0.5));
+    shared.clear();
+    assert_eq!(shared.position_secs(), None);
 }

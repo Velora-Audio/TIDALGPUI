@@ -113,26 +113,55 @@ pub enum Event {
 }
 
 /// Posição partilhada com o app: frames da faixa corrente + taxa.
+/// Posição partilhada com o app: frames e taxa da faixa corrente em
+/// UMA palavra atômica — trocar de faixa nunca emparelha taxa nova com
+/// frames velhos.
+///
+/// Layout da palavra: bits 0..20 = taxa em Hz (todo rate real cabe;
+/// satura), bits 20..64 = frames (satura em ~1,7 × 10¹³). Palavra 0 =
+/// nada tocando.
 #[derive(Default)]
 struct PositionShared {
-    frames: AtomicU64,
-    /// Taxa da faixa corrente; 0 = nada tocando.
-    rate_hz: AtomicU64,
+    word: AtomicU64,
 }
 
+/// Bits da taxa no fim baixo da palavra.
+const POSITION_RATE_BITS: u32 = 20;
+/// Máscara da taxa.
+const POSITION_RATE_MASK: u64 = (1 << POSITION_RATE_BITS) - 1;
+/// Teto de frames (44 bits — mais de 3 anos de áudio a 192 kHz).
+const POSITION_MAX_FRAMES: u64 = u64::MAX >> POSITION_RATE_BITS;
+
 impl PositionShared {
+    /// Empacota (frames, taxa) numa palavra; taxa 0 vira "nada tocando".
+    fn pack(frames: u64, rate_hz: u32) -> u64 {
+        if rate_hz == 0 {
+            return 0;
+        }
+        (frames.min(POSITION_MAX_FRAMES) << POSITION_RATE_BITS)
+            | u64::from(rate_hz.min(POSITION_RATE_MASK as u32))
+    }
+
+    /// Desempacota (frames, taxa).
+    fn unpack(word: u64) -> (u64, u32) {
+        (
+            word >> POSITION_RATE_BITS,
+            (word & POSITION_RATE_MASK) as u32,
+        )
+    }
+
     fn set(&self, frames: u64, rate_hz: u32) {
-        self.rate_hz.store(u64::from(rate_hz), Ordering::SeqCst);
-        self.frames.store(frames, Ordering::SeqCst);
+        self.word
+            .store(Self::pack(frames, rate_hz), Ordering::SeqCst);
     }
 
     fn clear(&self) {
-        self.rate_hz.store(0, Ordering::SeqCst);
+        self.word.store(0, Ordering::SeqCst);
     }
 
     fn position_secs(&self) -> Option<f64> {
-        let rate = self.rate_hz.load(Ordering::SeqCst);
-        (rate > 0).then(|| self.frames.load(Ordering::SeqCst) as f64 / rate as f64)
+        let (frames, rate_hz) = Self::unpack(self.word.load(Ordering::SeqCst));
+        (rate_hz > 0).then(|| frames as f64 / f64::from(rate_hz))
     }
 }
 
