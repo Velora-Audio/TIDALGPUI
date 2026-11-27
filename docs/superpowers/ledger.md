@@ -55,3 +55,4 @@
 | 2026-11-27 | F3/T9 sidebar viva + topbar de busca | N3 mistral-large-4 | 1 | BOM | cache-first; debounce; teclas verificadas com foco |
 | 2026-11-27 | F3/T10 Home com shelves e offline | N3 mistral-large-4 | 1 | BOM | cache-first pinado; offline blank; seções finais → T11 |
 | 2026-11-27 | F3/T11 álbum + playlist + track_table | N3 mistral-large-4 | 1 | BOM | tocar da posição; janelas sem gap E2E; bug T1 (merge_into) corrigido com regressão |
+| 2026-11-27 | F3/T12 artista, mix, coleção, busca | N4 zai-glm-5-3 | 1 | BOM | dispatch completo com teste; percent-decode; 3 filtros reais |
