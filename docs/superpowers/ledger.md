@@ -39,3 +39,4 @@
 | 2026-11-27 | F2/T4 playbackinfo + manifestos | N3 mistral-large-4 | 1 | BOM | DRM recusado antes de URL; downgrade visível; Debug sem URLs |
 | 2026-11-27 | F2/T3 decode + anel de PCM | N4 zai-glm-5-3 | 1 | BOM | symphonia+rusty_aac; 24-bit→S32; trim elst/iTunSMPB/mehd; teto 256 MiB |
 | 2026-11-27 | F2/T2 ALSA Linux | N3 mistral-large-4 | 1 | BOM | EPIPE→prepare; pausa libera o dispositivo; live no PipeWire |
+| 2026-11-27 | F2/T5 engine do player | N4 zai-glm-5-3 | 1 | BOM | gapless sem restart da saída; pausa estaciona; segurar 2s→15s vs pular; DASH recusa ContentProtection |
