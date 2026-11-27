@@ -51,12 +51,34 @@ pub fn register(handler: &SchemeHandler<'_>) {
 }
 
 /// `$APPIMAGE` (o executável de dentro do AppImage some ao sair) ou o
-/// executável atual.
+/// executável atual — trocando o binário embrulhado do Nix pelo wrapper.
 fn program() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|exe| unwrap_nix_wrapper(&exe))
+        })
+}
+
+/// O `wrapProgram` do nixpkgs move o binário para `.<nome>-wrapped` e põe no
+/// lugar um script que monta o ambiente (bibliotecas, Vulkan, ALSA). O
+/// `current_exe` aponta para o embrulhado; o `.desktop` precisa do wrapper
+/// irmão, senão o app abre sem esse ambiente.
+fn unwrap_nix_wrapper(exe: &Path) -> PathBuf {
+    let wrapper = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix('.'))
+        .and_then(|name| name.strip_suffix("-wrapped"))
+        .filter(|name| !name.is_empty())
+        .map(|name| exe.with_file_name(name));
+    match wrapper {
+        Some(path) if path.is_file() => path,
+        _ => exe.to_path_buf(),
+    }
 }
 
 /// Escreve `<applications>/<stem>.desktop` se o texto mudou; `true` quando
@@ -153,6 +175,24 @@ mod tests {
         name: "TidalGPUI",
         scheme: "tidal",
     };
+
+    /// O binário embrulhado do Nix cede ao wrapper irmão; sem wrapper (ou
+    /// nome comum), o próprio executável fica.
+    #[test]
+    fn nix_wrapped_exe_points_at_wrapper() {
+        // #given
+        let temp = tempfile::tempdir().expect("diretório temporário");
+        let wrapped = temp.path().join(".tidalgpui-wrapped");
+        let wrapper = temp.path().join("tidalgpui");
+        std::fs::write(&wrapped, b"").expect("binário");
+
+        // #when / #then: sem o wrapper ao lado, nada muda
+        assert_eq!(unwrap_nix_wrapper(&wrapped), wrapped);
+
+        std::fs::write(&wrapper, b"").expect("wrapper");
+        assert_eq!(unwrap_nix_wrapper(&wrapped), wrapper);
+        assert_eq!(unwrap_nix_wrapper(&wrapper), wrapper);
+    }
 
     /// O `.desktop` declara o esquema e recebe a URL em `%u`; refeito só
     /// quando o conteúdo muda.
