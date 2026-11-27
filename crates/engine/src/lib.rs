@@ -9,15 +9,18 @@
 //! pela costura [`Resolver`] (ruling da F4) — a fila guarda só a faixa
 //! leve [`Track`].
 
+pub mod crossfade;
 pub mod dash;
 pub mod decode;
 pub mod dedupe;
+pub mod limiter;
 pub mod player;
 pub mod queue;
 pub mod recent;
 pub mod ring;
 pub mod source;
 
+pub use crossfade::{MAX_CROSSFADE_MS, MIN_CROSSFADE_MS, gains};
 pub use player::{Command, EngineHandle, Event, start_engine};
 pub use queue::{Advance, BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
 pub use source::{Fetch, FetchError, ManifestSpec, Resolver};

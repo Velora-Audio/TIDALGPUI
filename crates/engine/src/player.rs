@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
+use crate::crossfade::{MAX_CROSSFADE_MS, MIN_CROSSFADE_MS};
 use crate::queue::{Advance, BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
 use crate::source::{
     Fetch, FetchError, LoadError, LoadPhase, LoadShared, ManifestSpec, Resolver, spawn_load,
@@ -119,6 +120,9 @@ pub enum Command {
     Seek(f64),
     /// Volume de 0.0 a 1.0 (software, no caminho anel→saída).
     SetVolume(f32),
+    /// Duração do crossfade em segundos (0 = desligado); o motor segura o
+    /// valor em `[0, MAX_CROSSFADE_MS/1000]`.
+    SetCrossfade(u32),
     /// (regra 9) Traz a sessão de volta: a barra espera PAUSADA na
     /// posição salva, com a fila manual (duplicatas mantidas) e os modos
     /// shuffle/repeat; o nome do contexto desde já ("Playing from"
@@ -616,6 +620,12 @@ struct Engine {
     /// [`Command::Restore`] pôs a barra; o `Place` completa a ordem
     /// exata em volta.
     restoring: Option<EngineSnapshot>,
+    /// Duração do crossfade em milissegundos (0 = desligado; teto
+    /// [`MAX_CROSSFADE_MS`]).
+    crossfade_ms: u32,
+    /// A faixa que sai, ainda esvaziando o anel por baixo da que entra
+    /// (crossfade de potência igual).
+    outgoing: Option<crate::crossfade::Crossfade>,
 }
 
 impl Engine {
@@ -660,6 +670,8 @@ impl Engine {
             need_autoplay_asked: false,
             loading: None,
             restoring: None,
+            crossfade_ms: 0,
+            outgoing: None,
         }
     }
 
@@ -820,6 +832,13 @@ impl Engine {
             Command::Stop => self.stop(),
             Command::Seek(secs) => self.seek(secs),
             Command::SetVolume(volume) => self.volume = volume.clamp(0.0, 1.0),
+            Command::SetCrossfade(secs) => {
+                self.crossfade_ms = secs.saturating_mul(1000).min(MAX_CROSSFADE_MS);
+                // desligado no meio de uma sobreposição: a antiga cai
+                if self.crossfade_ms == 0 {
+                    self.outgoing = None;
+                }
+            }
             Command::Restore(snapshot) => self.restore_session(snapshot),
             Command::Place { tracks, at } => self.context_arrived(tracks, at),
         }
@@ -1088,6 +1107,9 @@ impl Engine {
         }
         self.pending_finished = None;
         self.hold = None;
+        // skip manual (Next/Prev), load novo, seek, fim da fila: a faixa
+        // que saía cai NA HORA — sem crossfade sobre um salto
+        self.outgoing = None;
     }
 
     /// Cancela a pré-carga.
@@ -1681,6 +1703,7 @@ impl Engine {
             return;
         };
         let (cur_id, cur_params) = (current.track.id, current.params);
+        let cur_track = current.track.clone();
         let at_heard = current.origin + current.written;
         let pending = PendingFinish {
             id: cur_id,
@@ -1701,13 +1724,23 @@ impl Engine {
                     params,
                 }) => {
                     if cur_params == Some(params) {
-                        // gapless: a mesma saída segue noutro anel;
-                        // Finished e Started disparam na fronteira ouvida
+                        // gapless de MESMOS params: a mesma saída segue
+                        // noutro anel; Finished e Started disparam na
+                        // fronteira ouvida — e, pedido o crossfade, a
+                        // antiga continua por baixo (potência igual)
                         self.pending_finished = Some(PendingFinish {
                             start_next: Some((track.id, params)),
                             ..pending
                         });
+                        let mixed = self.mix_outgoing(&cur_track, params, &shared, &track);
                         self.install_ready(track, manifest, shared, params, at_heard);
+                        if mixed {
+                            // a primeira escrita que mistura é o Started
+                            self.pending_finished
+                                .as_mut()
+                                .expect("a fronteira pendente")
+                                .start_next = None;
+                        }
                     } else {
                         // params diferentes: drena (a atual é ouvida até
                         // o fim), reabre no formato novo e recomeça a contagem
@@ -1763,6 +1796,58 @@ impl Engine {
                 self.current = None;
             }
         }
+    }
+
+    /// O fim NATURAL de uma faixa com a próxima pronta: o crossfade
+    /// engata? Só com crossfade pedido, fora do bit-perfect (volume
+    /// `1.0`/bit-perfect → 0), com a próxima PRONTA e fresta suficiente
+    /// (≥ 50 ms); a faixa que sai fica em `outgoing`, misturada por baixo
+    /// até a sobreposição acabar. Taxa diferente (ou a MESMA faixa de
+    /// novo — Repeat track, contexto que a repete —, cujo anel ainda
+    /// guarda o começo dela) vai para o gapless seco. Devolve `true`
+    /// quando a primeira escrita já mistura (segura o `Started` da nova
+    /// até o som sair).
+    fn mix_outgoing(
+        &mut self,
+        from: &Track,
+        params: StreamParams,
+        next: &Arc<LoadShared>,
+        to: &Track,
+    ) -> bool {
+        if self.crossfade_ms == 0 || (self.volume - 1.0).abs() <= f32::EPSILON {
+            // desligado — ou bit-perfect (volume 1.0): nunca mistura
+            return false;
+        }
+        if from.id == to.id {
+            // a mesma faixa de novo: o anel ainda guarda o começo dela
+            // sob a faixa que sai — misturar repetiria o início
+            return false;
+        }
+        let Some(current) = self.current.as_ref() else {
+            return false;
+        };
+        let Some(cur_params) = current.params else {
+            return false;
+        };
+        if cur_params.sample_rate != params.sample_rate {
+            // outra taxa não se mistura: o fim natural vira gapless seco
+            return false;
+        }
+        let rate = f64::from(params.sample_rate);
+        let window = f64::from(self.crossfade_ms);
+        // o que a próxima já tem no anel, em ms (o anel guarda 3 s)
+        let remaining_ms = next.buffered_frames() as f64 * 1000.0 / rate;
+        if remaining_ms < MIN_CROSSFADE_MS {
+            return false;
+        }
+        let frames = (window / 1000.0 * rate).round() as usize;
+        self.outgoing = Some(crate::crossfade::Crossfade::new(
+            Arc::clone(&current.shared),
+            params,
+            self.volume,
+            frames,
+        ));
+        true
     }
 
     /// Instala um anel já pronto como faixa corrente (troca gapless).
@@ -1968,6 +2053,19 @@ impl Engine {
         // volume no caminho anel→saída (1.0 é passthrough bit-perfect)
         if (self.volume - 1.0).abs() > f32::EPSILON {
             apply_volume(&mut self.scratch, params.format, self.volume);
+        }
+        // crossfade: a faixa que saía por baixo, em potência igual (o
+        // `outgoing` só existe no fim natural com a próxima pronta)
+        if let Some(fade) = self.outgoing.as_mut()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.params.is_some())
+        {
+            fade.mix(&mut self.scratch);
+            if fade.finished() {
+                self.outgoing = None;
+            }
         }
         let buffer = PcmBuffer {
             params,

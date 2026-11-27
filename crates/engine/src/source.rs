@@ -173,6 +173,18 @@ impl LoadShared {
         }
     }
 
+    /// Frames guardados no anel agora (0 antes do primeiro PCM): a fresta
+    /// que a próxima pré-carga já tem em mãos.
+    pub(crate) fn buffered_frames(&self) -> usize {
+        self.inner
+            .lock()
+            .expect("anel envenenado")
+            .ring
+            .as_ref()
+            .map(PcmRing::buffered_frames)
+            .unwrap_or(0)
+    }
+
     /// Estaciona o carregador: pausa sem CPU.
     pub(crate) fn park(&self) {
         let mut gate = self.gate.lock().expect("portão envenenado");

@@ -158,6 +158,7 @@ impl Player {
             session,
             settings.tidal_quality,
             settings.report_plays,
+            settings.crossfade_secs,
             state_dir,
             cx,
         )
@@ -181,6 +182,7 @@ impl Player {
             session,
             quality,
             true,
+            0,
             None,
             cx,
         )
@@ -213,6 +215,11 @@ impl Player {
 
     /// Monta o motor, a bomba de eventos, o relógio da posição e o play
     /// report (fila em disco no `state_dir`, flush a cada 30 s e no quit).
+    ///
+    /// O `crossfade_secs` vem das configurações (`Settings::crossfade_secs`,
+    /// 0 = desligado — o default do TidalFast): o motor o recebe UMA vez,
+    /// no começo, com `Command::SetCrossfade` (ele mesmo segura o valor no
+    /// teto de 12 s). Sem UI de ajuste nesta fase: o valor vem do arquivo.
     #[allow(clippy::too_many_arguments)]
     fn start(
         factory: Box<dyn OutputFactory>,
@@ -221,6 +228,7 @@ impl Player {
         session: Entity<Session>,
         quality: AudioQuality,
         report_plays: bool,
+        crossfade_secs: u32,
         state_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -246,6 +254,11 @@ impl Player {
             }),
             state_dir,
         );
+        // O crossfade das configurações vai para o motor AGORA (antes de
+        // qualquer faixa: o motor nasce com ele desligado).
+        if crossfade_secs > 0 {
+            handle.send(Command::SetCrossfade(crossfade_secs));
+        }
         // A bomba de eventos: cada evento do motor vira estado da entidade,
         // aplicado na thread da UI pelo `WeakEntity::update` + `notify`.
         let drain = cx.spawn(async move |this, cx| {

@@ -67,7 +67,19 @@ pub struct Settings {
     /// antigos, sem o campo, carregam com `true`.
     #[serde(default = "default_true")]
     pub report_plays: bool,
+    /// Crossfade entre faixas, em segundos (porta do TidalFast; o motor
+    /// segura em [`MAX_CROSSFADE_SECS`]). Padrão DESLIGADO (`0`, o padrão
+    /// do TidalFast — escolha documentada nesta fase), e o modo bit-perfect
+    /// (volume `1.0`) o desliga de qualquer jeito.
+    #[serde(default)]
+    pub crossfade_secs: u32,
 }
+
+/// Teto do crossfade em segundos (`MAX_CROSSFADE_MS`/1000 do motor): o
+/// valor gravado acima dele é segurado no motor (a UI de ajuste, se vier,
+/// usa este teto).
+#[cfg_attr(not(test), expect(dead_code))]
+pub const MAX_CROSSFADE_SECS: u32 = tidalgpui_engine::MAX_CROSSFADE_MS / 1000;
 
 /// Padrão de `true` para os campos `bool` que nascem ligados.
 fn default_true() -> bool {
@@ -88,6 +100,7 @@ impl Default for Settings {
             proxy_username: None,
             sidebar_collapsed: false,
             report_plays: true,
+            crossfade_secs: 0,
         }
     }
 }
@@ -118,6 +131,7 @@ impl fmt::Debug for Settings {
             .field("proxy_username", &self.proxy_username)
             .field("sidebar_collapsed", &self.sidebar_collapsed)
             .field("report_plays", &self.report_plays)
+            .field("crossfade_secs", &self.crossfade_secs)
             .finish()
     }
 }
@@ -411,6 +425,30 @@ mod tests {
         let mut sem_dirs = Settings::default();
         sem_dirs.toggle_sidebar_collapsed(None).unwrap();
         assert!(sem_dirs.sidebar_collapsed);
+    }
+
+    /// O crossfade nasce DESLIGADO (0, o padrão do TidalFast), sobrevive a
+    /// um arquivo antigo (sem o campo) e grava o valor pedido — o motor
+    /// segura no teto de 12 s ([`MAX_CROSSFADE_SECS`]).
+    #[test]
+    fn crossfade_defaults_off_and_persists() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert_eq!(Settings::default().crossfade_secs, 0, "padrão desligado");
+        assert_eq!(MAX_CROSSFADE_SECS, 12);
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert_eq!(
+            Settings::load(&dirs).crossfade_secs,
+            0,
+            "arquivo antigo (sem o campo) usa o padrão desligado"
+        );
+        let mut settings = Settings::load(&dirs);
+        settings.crossfade_secs = MAX_CROSSFADE_SECS;
+        settings.save(&dirs).unwrap();
+        assert_eq!(Settings::load(&dirs).crossfade_secs, 12, "gravar mantém");
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"crossfade_secs\": 12"), "{json}");
     }
 
     #[test]

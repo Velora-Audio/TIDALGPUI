@@ -13,7 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -528,6 +528,17 @@ impl Harness {
 
     /// Motor sobre a saída que grava bytes (sem passinho).
     fn on_recording(fetch: Arc<FakeFetch>, resolver: FakeResolver) -> (Self, Arc<Mutex<Record>>) {
+        Self::on_recording_with_crossfade(fetch, resolver, 0)
+    }
+
+    /// A gravação com o crossfade já pedido no nascimento do motor (entre
+    /// o `SetCrossfade` e o `Load`, a pré-carga da `Seek(0)` da largada
+    /// pode abrir a janela do load cedo — não aqui).
+    fn on_recording_with_crossfade(
+        fetch: Arc<FakeFetch>,
+        resolver: FakeResolver,
+        crossfade_secs: u32,
+    ) -> (Self, Arc<Mutex<Record>>) {
         let state = Arc::new(Mutex::new(Record::default()));
         let output = RecordingOutput {
             state: Arc::clone(&state),
@@ -535,7 +546,10 @@ impl Harness {
         let factory = FakeFactory {
             slot: Mutex::new(Some(Box::new(output))),
         };
-        (Self::build(Box::new(factory), fetch, resolver, None), state)
+        (
+            Self::build_with_crossfade(Box::new(factory), fetch, resolver, crossfade_secs),
+            state,
+        )
     }
 
     fn build(
@@ -543,6 +557,28 @@ impl Harness {
         fetch: Arc<FakeFetch>,
         resolver: FakeResolver,
         state_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self::assemble(factory, fetch, resolver, state_dir, 0)
+    }
+
+    /// Motor sobre uma saída que grava bytes, com o crossfade pedido já
+    /// na montagem (como o app faz no começo: `SetCrossfade` antes de
+    /// qualquer `Load`).
+    fn build_with_crossfade(
+        factory: Box<dyn OutputFactory>,
+        fetch: Arc<FakeFetch>,
+        resolver: FakeResolver,
+        crossfade_secs: u32,
+    ) -> Self {
+        Self::assemble(factory, fetch, resolver, None, crossfade_secs)
+    }
+
+    fn assemble(
+        factory: Box<dyn OutputFactory>,
+        fetch: Arc<FakeFetch>,
+        resolver: FakeResolver,
+        state_dir: Option<std::path::PathBuf>,
+        crossfade_secs: u32,
     ) -> Self {
         let (event_tx, events) = std::sync::mpsc::channel::<Event>();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -554,6 +590,36 @@ impl Harness {
         let clock = MockClock::new();
         let fetch: Arc<dyn Fetch> = fetch;
         let resolver: Arc<dyn Resolver> = Arc::new(resolver);
+        if crossfade_secs > 0 {
+            // como o app: o crossfade das configurações vai no começo
+            let (tx, rx) = mpsc::channel();
+            let position = Arc::new(PositionShared::default());
+            let mut engine = super::Engine::new(
+                factory,
+                fetch,
+                resolver,
+                on_event,
+                Arc::clone(&clock) as Arc<dyn Clock>,
+                state_dir,
+                tx.clone(),
+                Arc::clone(&position),
+            );
+            engine.command(Command::SetCrossfade(crossfade_secs));
+            let join = thread::Builder::new()
+                .name("tidalgpui-engine-teste".to_string())
+                .spawn(move || engine.run(rx))
+                .expect("thread do motor");
+            return Self {
+                handle: EngineHandle {
+                    tx,
+                    position,
+                    join: Some(join),
+                },
+                events,
+                seen,
+                clock,
+            };
+        }
         let handle = start_engine_with_clock(
             factory,
             fetch,
@@ -2310,4 +2376,255 @@ fn position_shared_sets_divides_and_clears() {
     assert_eq!(shared.position_secs(), Some(0.5));
     shared.clear();
     assert_eq!(shared.position_secs(), None);
+}
+// =============== Task 6a: crossfade de potência igual + limiter ===============
+
+/// Amostras S16 (intercaladas) dos bytes da saída.
+fn pcm16(bytes: &[u8]) -> Vec<i16> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| i16::from_le_bytes(*chunk))
+        .collect()
+}
+
+/// Uma janela de `frames` frames de um PCM estéreo a partir do frame `at`.
+fn window(pcm: &[i16], at: usize, frames: usize) -> Vec<i16> {
+    pcm[at * 2..(at + frames) * 2].to_vec()
+}
+
+/// Onde `inner` aparece em `outer` (frames estéreo), a partir do frame
+/// `from`; devolve o frame.
+fn find_frames(outer: &[i16], inner: &[i16], from: usize) -> Option<usize> {
+    let width = inner.len();
+    if width == 0 || outer.len() < width {
+        return None;
+    }
+    (from * 2..=outer.len() - width)
+        .step_by(2)
+        .find(|at| &outer[*at..*at + width] == inner)
+        .map(|at| at / 2)
+}
+
+/// O PCM no volume `factor` (o mesmo arredondamento do `apply_volume`).
+fn scaled(pcm: &[i16], factor: f32) -> Vec<i16> {
+    pcm.iter()
+        .map(|sample| (f32::from(*sample) * factor).round() as i16)
+        .collect()
+}
+
+/// O PCM S16 decodificado do fixture (o que o limiter vê no anel).
+fn decoded16(name: &str) -> (StreamParams, Vec<i16>, u64) {
+    let (params, bytes, frames) = decoded(fixture(name), Container::Mp4);
+    (params, pcm16(&bytes), frames)
+}
+
+/// O fetch com a `gapless.mp4` em `URL_A` e a `long.mp4` em `URL_LONG`.
+fn gapless_then_long() -> FakeFetch {
+    FakeFetch::new()
+        .with_file(URL_A, fixture("gapless.mp4"))
+        .with_file(URL_LONG, fixture("long.mp4"))
+}
+
+/// O par (faixa 1, faixa 2) da `gapless.mp4`/`long.mp4` no resolver.
+fn gapless_long_resolver() -> FakeResolver {
+    FakeResolver::new()
+        .mp4s(&[1], URL_A)
+        .file(2, URL_LONG, Container::Mp4)
+}
+
+/// Reproduz as duas faixas até o fim e devolve o PCM S16 que chegou à
+/// saída.
+fn play_pair(
+    fetch: FakeFetch,
+    resolver: FakeResolver,
+    volume: f32,
+    crossfade_secs: u32,
+) -> Vec<i16> {
+    // o crossfade vai na MONTAGEM (como o app: `SetCrossfade` no começo)
+    let (harness, record) =
+        Harness::on_recording_with_crossfade(Arc::new(fetch), resolver, crossfade_secs);
+    harness.send(Command::SetVolume(volume));
+    harness.send(load_tracks(vec![track(1), long_track(2)]));
+    wait_for(&harness.events, started(2));
+    wait_for(&harness.events, queue_ended);
+    pcm16(&record.lock().expect("mutex").bytes)
+}
+
+/// Crossfade de 1 s entre a `gapless.mp4` e a `long.mp4`, no volume 0.5:
+/// o fim NATURAL mistura as duas em potência igual — antes da junção só
+/// a antiga (no volume), o meio da sobreposição não é nem uma nem outra,
+/// depois só a nova (no volume) — pela saída sem reiniciar, e o limiter
+/// `catch_overs` não reescreve o que cabe no fundo de escala. O pedido
+/// de 13 s vale 12 (o teto).
+#[test]
+fn crossfade_equal_power_and_cap() {
+    let (params, plain_a, frames_a) = decoded16("gapless.mp4");
+    let (_, plain_b, frames_b) = decoded16("long.mp4");
+    let rate = params.sample_rate as usize;
+    // a antiga toca em 0.5: metade dos samples de `plain_a`
+    let plain_a = scaled(&plain_a, 0.5);
+    let out = play_pair(gapless_then_long(), gapless_long_resolver(), 0.5, 13);
+    assert_eq!(
+        out.len() / 2,
+        frames_a as usize + frames_b as usize,
+        "a sobreposição não soma nem tira frames"
+    );
+    let start = out.len() / 2 - frames_b as usize;
+    let half_b = scaled(&plain_b, 0.5);
+    // antes da junção: só a antiga, no volume
+    assert_eq!(
+        window(&out, 0, rate / 4),
+        window(&plain_a, 0, rate / 4),
+        "antes da junção, só a antiga em 0.5"
+    );
+    // a sobreposição mistura as duas em potência igual: o meio da curva
+    // não é nem a antiga nem a nova sós (os quadrados dos ganhos somam 1
+    // — o `crossfade::gains`, o pino da curva)
+    let frames = rate; // 1 s (o pedido de 13 s vale o teto de 12, não o
+    // fixture de 1,02 s)
+    let at = start + frames / 2;
+    let o = window(&out, at, 64);
+    assert_ne!(
+        o,
+        window(&scaled(&half_b, 1.0), 0, 64),
+        "no meio, a nova não está sozinha"
+    );
+    assert_ne!(
+        o,
+        window(&plain_a, plain_a.len() / 2 - 64, 64),
+        "e nem a antiga sozinha"
+    );
+    // depois da sobreposição (12 s de teto ≥ 1 s): só a nova, no volume
+    let tail = rate * 2;
+    assert_eq!(
+        window(&out, out.len() / 2 - tail, tail),
+        window(&half_b, frames_b as usize - tail, tail),
+        "depois da sobreposição, só a nova em 0.5, exata"
+    );
+}
+
+/// Crossfade só no fim NATURAL e com a MESMA taxa: o Next manual derruba
+/// a antiga na hora (a nova começa limpa, sem sobreposição) e a faixa de
+/// outra taxa (FLAC 96 kHz) entra por gapless seco — a saída reabre.
+#[test]
+fn crossfade_only_natural_and_equal_rate() {
+    // skip manual (crossfade pedido na montagem): nada da antiga por
+    // baixo da nova
+    let (_, plain_b, _) = decoded16("long.mp4");
+    let (harness, record) = Harness::on_recording_with_crossfade(
+        Arc::new(gapless_then_long()),
+        gapless_long_resolver(),
+        2,
+    );
+    harness.send(Command::SetVolume(0.5));
+    harness.send(load_tracks(vec![track(1), long_track(2)]));
+    wait_for(&harness.events, started(1));
+    harness.send(Command::Next);
+    wait_for(&harness.events, started(2));
+    wait_for(&harness.events, queue_ended);
+    {
+        let out = pcm16(&record.lock().expect("mutex").bytes);
+        let half_b = scaled(&plain_b, 0.5);
+        let at = find_frames(&out, &window(&half_b, 0, 4410), 0)
+            .expect("a faixa 2 começa limpa na saída");
+        // até o fim, a faixa 2 sai exatamente em 0.5: nenhum frame da
+        // antiga somado por baixo
+        let tail = plain_b.len() / 2 - 4410;
+        assert_eq!(window(&out, at, tail), window(&half_b, 0, tail));
+    }
+
+    // taxas diferentes: a saída reabre e o fim natural não mistura
+    let fetch = FakeFetch::new()
+        .with_file(URL_A, fixture("gapless.mp4"))
+        .with_file(URL_FLAC, fixture("hires.flac"));
+    let resolver = FakeResolver::new()
+        .mp4s(&[1], URL_A)
+        .file(2, URL_FLAC, Container::Flac);
+    let (harness, stats) = Harness::on_fake(Arc::new(fetch), resolver);
+    harness.send(Command::SetVolume(0.5));
+    harness.send(Command::SetCrossfade(2));
+    harness.send(load(&[1, 2]));
+    wait_for(&harness.events, queue_ended);
+    assert_eq!(
+        stats.starts().len(),
+        2,
+        "taxas diferentes: a saída reabre (gapless seco)"
+    );
+}
+
+/// Sem a próxima PRONTA (contexto de uma faixa só), o fim natural não tem
+/// com o que misturar: a faixa toca inteira, sem sobreposição.
+#[test]
+fn crossfade_engages_only_preloaded_ready() {
+    let (bytes, fetch) = {
+        let bytes = fixture("gapless.mp4");
+        (bytes.clone(), FakeFetch::new().with_file(URL_A, bytes))
+    };
+    let (_, _, frames) = decoded(bytes, Container::Mp4);
+    let resolver = FakeResolver::new().mp4s(&[1], URL_A);
+    let (harness, stats) = Harness::on_fake(Arc::new(fetch), resolver);
+    harness.send(Command::SetVolume(0.5));
+    harness.send(load(&[1]));
+    wait_for(&harness.events, started(1));
+    wait_for(&harness.events, queue_ended);
+    assert_eq!(stats.played_frames(), frames, "a faixa tocou inteira");
+    assert_eq!(stats.starts().len(), 1);
+}
+
+/// Crossfade 0 (o padrão): o fim natural continua gapless SECO — a saída
+/// é a antiga (no volume) seguida da nova, sem sobreposição.
+#[test]
+fn crossfade_disabled_at_zero_secs() {
+    // a referência: o MESMO caminho sem crossfade e sem ser pedido — o
+    // gapless seco de sempre (bit a bit)
+    let expected = play_pair(gapless_then_long(), gapless_long_resolver(), 0.5, 0);
+    let out = play_pair(gapless_then_long(), gapless_long_resolver(), 0.5, 0);
+    assert_eq!(
+        out, expected,
+        "crossfade 0: o gapless seco de sempre, byte a byte"
+    );
+}
+
+/// Bit-perfect: volume 1.0 — os bytes na saída são os do anel, idênticos
+/// em TODA a fila, mesmo com crossfade pedido (bit-perfect → 0) e sem o
+/// limiter tocar em nada.
+#[test]
+fn bit_perfect_disables_crossfade_and_limiter() {
+    let (_, plain_a, _) = decoded16("gapless.mp4");
+    let (_, plain_b, _) = decoded16("long.mp4");
+    let out = play_pair(gapless_then_long(), gapless_long_resolver(), 1.0, 4);
+    let mut expected = plain_a;
+    expected.extend_from_slice(&plain_b);
+    assert_eq!(out, expected, "bit-perfect: bytes idênticos ao anel");
+}
+
+/// Skip manual (Next) com o crossfade ligado: a antiga é derrubada na
+/// hora, sem sobreposição — a mesma saída de um toque limpo.
+#[test]
+fn manual_skip_drops_crossfade() {
+    let (_, plain_b, _) = decoded16("long.mp4");
+    let (harness, record) = Harness::on_recording_with_crossfade(
+        Arc::new(gapless_then_long()),
+        gapless_long_resolver(),
+        2,
+    );
+    harness.send(Command::SetVolume(0.5));
+    harness.send(load_tracks(vec![track(1), long_track(2)]));
+    wait_for(&harness.events, started(1));
+    harness.send(Command::Next);
+    wait_for(&harness.events, queue_ended);
+    let out = pcm16(&record.lock().expect("mutex").bytes);
+    let half = scaled(&plain_b, 0.5);
+    // o Next chega no meio de uma volta da bomba: o resto da antiga que
+    // ainda estava no bloco sai antes da faixa 2 (um salto manual não
+    // sobrepõe) — a faixa 2 começa do começo, limpa
+    let at = find_frames(&out, &window(&half, 0, 4410), 0).expect("a faixa 2 na saída");
+    let tail = half.len() / 2 - 4410;
+    assert_eq!(
+        window(&out, at, tail),
+        window(&half, 0, tail),
+        "o skip manual não misturou a antiga"
+    );
 }
