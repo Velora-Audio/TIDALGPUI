@@ -3,6 +3,10 @@
 //! trazem sinal editorial; uploads é F8 e não entra), os atalhos do
 //! `SHORTCUT_LIST` (senão as 6 primeiras playlists do snapshot da
 //! biblioteca) e cada shelf como uma fileira de cards com "View all".
+//! Ao fim do feed, as seções finais (T11, adiadas do T10): **Recently
+//! played** e **Top tracks** (T6), na tabela compartilhada em forma
+//! compacta. "Top artists" fica para o T12 (é uma grade de cards de
+//! artista — o mesmo código da grade da coleção).
 //!
 //! Offline-first (T8): o snapshot da conta pinta a página na hora e a
 //! resposta viva entra por cima, atrás da geração. Estados: `Loading` →
@@ -23,8 +27,9 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, px,
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task,
+    Window, div, img, px,
 };
 use tidalgpui_model as model;
 
@@ -38,8 +43,12 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
+use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
+
 /// Teto da coluna do feed (recon §2: 1500px, centrado na página).
 const FEED_CAP: f32 = 1500.0;
+/// Quantas entradas do "Recently played" a seção final mostra (T6).
+const RECENTS_LIMIT: u32 = 20;
 /// Largura do card de uma shelf (TidalFast `CARD_WIDTH`).
 const CARD_WIDTH: f32 = 204.0;
 /// Gap entre os cards de uma fileira.
@@ -94,10 +103,26 @@ pub struct HomeView {
     /// atalhos de fallback); `None` quando o sistema não deu.
     dirs: Option<AppDirs>,
     tab: HomeTab,
+    /// As seções finais (T11): "Recently played" e "Top tracks" (T6), na
+    /// tabela compartilhada em forma compacta. `None` enquanto carregam.
+    recent_table: Entity<TrackTable>,
+    top_table: Entity<TrackTable>,
+    recent_count: usize,
+    top_count: usize,
+    /// A geração das seções finais em voo.
+    sections_era: u64,
+    /// Se as seções finais já foram pedidas nesta sessão.
+    sections_started: bool,
+    _tasks: Vec<Task<()>>,
     /// Re-renderiza quando os dados da página mudam (cache → vivo → …).
     _pages: Subscription,
     /// Re-renderiza quando a rota muda.
     _router: Subscription,
+    /// Re-renderiza quando a sessão muda (login chega depois da janela).
+    _session: Subscription,
+    /// Re-renderiza quando as tabelas das seções finais mudam.
+    _recent_table: Subscription,
+    _top_table: Subscription,
 }
 
 impl HomeView {
@@ -111,16 +136,120 @@ impl HomeView {
     ) -> Self {
         let pages_sub = cx.observe(&pages, |_, _, cx| cx.notify());
         let router_sub = cx.observe(&router, |_, _, cx| cx.notify());
-        Self {
+        let recent_table = cx.new(|cx| {
+            TrackTable::new(
+                pages.clone(),
+                player.clone(),
+                router.clone(),
+                TableSource::Owned,
+                TableConfig {
+                    prefix: "home-recently",
+                    layout: TableLayout::Compact,
+                    covers: true,
+                    album_links: true,
+                },
+                cx,
+            )
+        });
+        let top_table = cx.new(|cx| {
+            TrackTable::new(
+                pages.clone(),
+                player.clone(),
+                router.clone(),
+                TableSource::Owned,
+                TableConfig {
+                    prefix: "home-top",
+                    layout: TableLayout::Compact,
+                    covers: true,
+                    album_links: true,
+                },
+                cx,
+            )
+        });
+        let recent_sub = cx.observe(&recent_table, |_, _, cx| cx.notify());
+        let top_sub = cx.observe(&top_table, |_, _, cx| cx.notify());
+        let session_sub = cx.observe(&session, |this, _, cx| this.session_changed(cx));
+        let mut this = Self {
             session,
             router,
             pages,
             player,
             dirs,
             tab: HomeTab::ForYou,
+            recent_table,
+            top_table,
+            recent_count: 0,
+            top_count: 0,
+            sections_era: 0,
+            sections_started: false,
+            _tasks: Vec::new(),
             _pages: pages_sub,
             _router: router_sub,
+            _session: session_sub,
+            _recent_table: recent_sub,
+            _top_table: top_sub,
+        };
+        this.session_changed(cx);
+        this
+    }
+
+    /// A sessão mudou: no `SignedIn`, as seções finais (T6) são pedidas
+    /// uma vez — `recently_played` e `user_top_tracks`, atrás de geração.
+    fn session_changed(&mut self, cx: &mut Context<Self>) {
+        if self.sections_started {
+            return;
         }
+        if !matches!(self.session.read(cx).state(), AuthState::SignedIn { .. }) {
+            return;
+        }
+        self.sections_started = true;
+        self.fetch_sections(cx);
+    }
+
+    /// Pede as seções finais no runtime e aplica pela geração.
+    fn fetch_sections(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        self.sections_era = self.sections_era.wrapping_add(1);
+        let era = self.sections_era;
+        let load = crate::runtime::spawn(async move {
+            let recents = api
+                .recently_played(RECENTS_LIMIT)
+                .await
+                .map(|items| {
+                    items
+                        .into_iter()
+                        .filter_map(|item| match item {
+                            model::RecentItem::Track(track, _) => Some(track),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let top = api.user_top_tracks().await.unwrap_or_default();
+            (recents, top)
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let Ok((recents, top)) = load.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.sections_era != era {
+                    return;
+                }
+                let recent_count = recents.len();
+                let top_count = top.len();
+                this.recent_table
+                    .update(cx, |table, cx| table.set_owned(recents, cx));
+                this.top_table
+                    .update(cx, |table, cx| table.set_owned(top, cx));
+                this.recent_count = recent_count;
+                this.top_count = top_count;
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
     }
 
     /// O "tentar de novo" do aviso de falha: re-emite a Home (geração
@@ -160,6 +289,29 @@ impl HomeView {
                 column = column.child(row);
             }
         }
+        // As seções finais (T11, adiadas do T10): Recently played e Top
+        // tracks (T6) na tabela compartilhada, forma compacta. "Top artists"
+        // fica para o T12 (grade de cards de artista, como na coleção).
+        let recent_table = self.recent_table.clone();
+        let top_table = self.top_table.clone();
+        let recent_count = self.recent_count;
+        let top_count = self.top_count;
+        if recent_count > 0 {
+            column = column.child(self.track_section(
+                "home-recently-section",
+                "Recently played",
+                &recent_table,
+                tidal,
+            ));
+        }
+        if top_count > 0 {
+            column = column.child(self.track_section(
+                "home-top-section",
+                "Top tracks",
+                &top_table,
+                tidal,
+            ));
+        }
         if shelves
             .iter()
             .all(|shelf| shelf.layout == model::ShelfLayout::Shortcuts || shelf.items.is_empty())
@@ -172,6 +324,27 @@ impl HomeView {
             );
         }
         column.into_any_element()
+    }
+
+    /// Uma seção final da Home: título + a tabela de faixas compacta.
+    fn track_section(
+        &mut self,
+        id: &'static str,
+        title: &'static str,
+        table: &Entity<TrackTable>,
+        tidal: &Palette,
+    ) -> AnyElement {
+        v_flex()
+            .id(id)
+            .test_support()
+            .w_full()
+            .gap(px(space::SCALE[3]))
+            .child(
+                with_text_style(div().child(title), typography::HEADING_20)
+                    .text_color(tidal.text_10),
+            )
+            .child(table.clone())
+            .into_any_element()
     }
 
     /// A barra de abas For you / Staff Picks (só com sinal editorial).
@@ -1154,6 +1327,62 @@ mod tests {
             2,
             "a carga original e a re-emissão, nada mais"
         );
+    }
+
+    /// `home_final_sections_render` (T11, adiado do T10): "Recently
+    /// played" e "Top tracks" (T6) aparecem ao fim do feed, na tabela
+    /// compacta — com as linhas tocáveis da tabela.
+    #[gpui_kit::test]
+    async fn home_final_sections_render(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("Live shelf")),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        // As seções finais (T6): um item de faixa no recently-played e
+        // uma faixa no top tracks.
+        server.on(
+            "GET",
+            "/v1/me/player/recently-played",
+            ScriptedResponse::json(
+                200,
+                r#"{"items":[{"type":"track","item":{"id":31,"title":"Recent Song","duration":200,"artists":[{"id":8847,"name":"Daft Punk"}],"album":{"id":1,"title":"Album Um"}},"playedAt":"2026-11-27T10:00:00Z"}]}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            "/v1/me/toptracks",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{"id":32,"title":"Top Song","duration":210,"artists":[{"id":8847,"name":"Daft Punk"}],"album":{"id":1,"title":"Album Um"}}]}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, _shell) = open_shell(cx, session, player, dirs);
+
+        // O feed renderiza e as seções finais aparecem com as linhas.
+        until_visible(cx, window, "home-shelf-0-live-shelf").await;
+        until_visible(cx, window, "home-recently-section").await;
+        until_visible(cx, window, "home-recently-row-0").await;
+        until_visible(cx, window, "home-top-section").await;
+        until_visible(cx, window, "home-top-row-0").await;
     }
 
     /// `home_offline_blank_without_cache`: sem cache e sem rede, a Home

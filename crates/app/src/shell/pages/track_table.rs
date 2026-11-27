@@ -60,11 +60,7 @@ const ROW_COVER: f32 = 32.0;
 const ARTIST_COL: f32 = 240.0;
 
 /// Como a tabela se apresenta.
-///
-/// O `Compact` ainda não tem chamador neste commit (entra com a página de
-/// playlist e as seções da Home, no commit seguinte da T11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum TableLayout {
     /// A tabela rola sozinha, virtualizada (páginas de álbum/playlist):
     /// só a visão visível renderiza e o scroll fundo pede as janelas.
@@ -75,11 +71,7 @@ pub enum TableLayout {
 }
 
 /// De onde vêm as faixas da tabela.
-///
-/// O `Owned` ainda não tem chamador neste commit (entra com as seções da
-/// Home e as recomendações da playlist, no commit seguinte da T11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum TableSource {
     /// A lista da rota corrente no roteador (álbum/playlist/mix): janelada
     /// no [`Pages`], com scroll fundo.
@@ -146,9 +138,7 @@ impl TrackTable {
     }
 
     /// Entrega a lista própria (seções da Home, recomendações): a tabela
-    /// re-renderiza com as faixas dadas. Ainda sem chamador neste commit
-    /// (seções da Home, no commit seguinte da T11).
-    #[allow(dead_code)]
+    /// re-renderiza com as faixas dadas.
     pub fn set_owned(&mut self, tracks: Vec<model::Track>, cx: &mut Context<Self>) {
         self.owned = Some(tracks);
         cx.notify();
@@ -182,6 +172,11 @@ impl TrackTable {
             PageData::Home(_) | PageData::Shelf(_) => return None,
         };
         Some(f(list))
+    }
+
+    /// O total de linhas da tabela (0 enquanto não há lista).
+    pub fn len(&self, cx: &App) -> usize {
+        self.total(cx)
     }
 
     /// O total de linhas da tabela.

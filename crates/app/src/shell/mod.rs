@@ -19,6 +19,7 @@ mod top_bar;
 pub use login::LoginView;
 pub use pages::album::AlbumView;
 pub use pages::home::HomeView;
+pub use pages::playlist::PlaylistView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
 pub use top_bar::{SearchBar, TopBar};
@@ -93,6 +94,8 @@ pub struct Shell {
     home: Entity<HomeView>,
     /// A página de álbum (T11), despachada em `Route::Album`.
     album: Entity<AlbumView>,
+    /// A página de playlist (T11), despachada em `Route::Playlist`.
+    playlist: Entity<PlaylistView>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -158,6 +161,15 @@ impl Shell {
                 cx,
             )
         });
+        let playlist = cx.new(|cx| {
+            PlaylistView::new(
+                session.clone(),
+                router.clone(),
+                pages.clone(),
+                player.clone(),
+                cx,
+            )
+        });
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
         let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
@@ -174,6 +186,7 @@ impl Shell {
             pages,
             home,
             album,
+            playlist,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _router_subscription: router_subscription,
@@ -202,9 +215,16 @@ impl Shell {
         &self.album
     }
 
+    /// A página de playlist da shell (os testes tocam a tabela por ela).
+    #[cfg(test)]
+    pub fn playlist_view(&self) -> &Entity<PlaylistView> {
+        &self.playlist
+    }
+
     /// A cada navegação, garante a página da rota corrente carregada no
-    /// armazenamento (T8) — o seam que as telas observam: a Home (T10) e o
-    /// álbum (T11) são despachados aqui, as demais páginas chegam em T12.
+    /// armazenamento (T8) — o seam que as telas observam: a Home (T10), o
+    /// álbum e a playlist (T11) são despachados aqui; as demais chegam em
+    /// T12.
     fn route_changed(&mut self, cx: &mut Context<Self>) {
         let current = self.router.read(cx).current().clone();
         self.pages
@@ -239,7 +259,7 @@ impl Render for Shell {
         let signed_in = matches!(self.session.read(cx).state(), AuthState::SignedIn { .. });
         let content: AnyElement = if signed_in {
             let route = self.router.read(cx).current().clone();
-            content_area(&route, &self.home, &self.album).into_any_element()
+            content_area(&route, &self.home, &self.album, &self.playlist).into_any_element()
         } else {
             login_area(&self.login).into_any_element()
         };
@@ -297,17 +317,19 @@ fn login_area(login: &Entity<LoginView>) -> impl IntoElement {
 /// Área de conteúdo rolável da coluna principal: inset lateral de
 /// `PAGE_SIDE_INSET` e padding inferior de `CONTENT_BOTTOM_PADDING` (para o
 /// conteúdo rolar acima do player bar). Despacha a rota corrente para a
-/// sua página — a Home (T10) e o álbum (T11); as demais rotas chegam em
-/// T12 (a playlist é T11, junto da Home).
+/// sua página — a Home (T10), o álbum e a playlist (T11); as demais rotas
+/// chegam em T12.
 fn content_area(
     route: &Route,
     home: &Entity<HomeView>,
     album: &Entity<AlbumView>,
+    playlist: &Entity<PlaylistView>,
 ) -> impl IntoElement {
     let page: AnyElement = match route {
         Route::Home => home.clone().into_any_element(),
         Route::Album(_) => album.clone().into_any_element(),
-        // T11/T12: playlist, artista, mix, shelf, coleção e busca.
+        Route::Playlist(_) => playlist.clone().into_any_element(),
+        // T12: artista, mix, shelf, coleção e busca.
         _ => v_flex().id("page-placeholder").w_full().into_any_element(),
     };
     v_flex()

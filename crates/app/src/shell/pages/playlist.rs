@@ -1,0 +1,627 @@
+//! A página de playlist (T11): o herói (capa quadrada 320, título, criador,
+//! contagem + duração), o pill Play, a tabela de faixas virtualizada com
+//! capa na 1ª coluna (itens de playlist) e, ao fim, a seção **Recommended**
+//! (T4: `playlists/{id}/recommendations/items`) na mesma tabela, em forma
+//! compacta.
+//!
+//! Como na página de álbum, tocar da página chama `Player::play_ids` com os
+//! ids carregados (da linha clicada ao fim do carregado); shuffle não
+//! entra (o motor não tem). O menu `…` das linhas traz "Go to album" neste
+//! contexto (além de Go to artist e Copy link).
+//!
+//! Layout: a tabela é quem rola a página (virtualizada), então a seção de
+//! recomendações fica entre as ações e a tabela.
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Task, Window, div, px,
+};
+use tidalgpui_model as model;
+
+use super::home::cover_image;
+use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
+use crate::pages::store::{Loadable, PageData, Pages, PlaylistData};
+use crate::player::Player;
+use crate::router::{Route, Router};
+use crate::session::Session;
+use crate::shell::{icon, with_text_style};
+use crate::theme::ActiveTidalTheme;
+use crate::theme::palette::Palette;
+use crate::theme::tokens::{radius, space, typography};
+
+/// Teto da coluna da página (como a Home e o álbum).
+const PAGE_CAP: f32 = 1500.0;
+/// A capa do herói (quadrada, tamanho válido do TIDAL).
+const HERO_COVER: f32 = 320.0;
+/// A janela das recomendações (o endpoint pagina em 100).
+const RECOMMENDATIONS_WINDOW: u32 = 100;
+
+/// A página de playlist, despachada em `Route::Playlist`.
+pub struct PlaylistView {
+    session: Entity<Session>,
+    router: Entity<Router>,
+    pages: Entity<Pages>,
+    /// A tabela dos itens da playlist (segue a rota corrente; 1ª coluna
+    /// com capa; menu com "Go to album").
+    table: Entity<TrackTable>,
+    /// A tabela das recomendações (lista própria, forma compacta).
+    recs: Entity<TrackTable>,
+    /// A playlist cujas recomendações já foram pedidas.
+    recs_for: Option<model::PlaylistId>,
+    /// A geração das recomendações em voo.
+    era: u64,
+    _tasks: Vec<Task<()>>,
+    _router: Subscription,
+    _pages: Subscription,
+    _session: Subscription,
+    /// Re-renderiza quando as recomendações chegam (a seção aparece).
+    _recs: Subscription,
+}
+
+impl PlaylistView {
+    pub fn new(
+        session: Entity<Session>,
+        router: Entity<Router>,
+        pages: Entity<Pages>,
+        player: Entity<Player>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let table = cx.new(|cx| {
+            TrackTable::new(
+                pages.clone(),
+                player.clone(),
+                router.clone(),
+                TableSource::CurrentRoute,
+                TableConfig {
+                    prefix: "playlist",
+                    layout: TableLayout::Virtual,
+                    covers: true,
+                    album_links: true,
+                },
+                cx,
+            )
+        });
+        let recs = cx.new(|cx| {
+            TrackTable::new(
+                pages.clone(),
+                player.clone(),
+                router.clone(),
+                TableSource::Owned,
+                TableConfig {
+                    prefix: "playlist-recs",
+                    layout: TableLayout::Compact,
+                    covers: true,
+                    album_links: true,
+                },
+                cx,
+            )
+        });
+        let _router = cx.observe(&router, |this, _, cx| this.route_changed(cx));
+        let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
+        let _session = cx.observe(&session, |this, _, cx| this.route_changed(cx));
+        let _recs = cx.observe(&recs, |_, _, cx| cx.notify());
+        let mut this = Self {
+            session,
+            router,
+            pages,
+            table,
+            recs,
+            recs_for: None,
+            era: 0,
+            _tasks: Vec::new(),
+            _router,
+            _pages,
+            _session,
+            _recs,
+        };
+        this.route_changed(cx);
+        this
+    }
+
+    /// A tabela da página (os testes tocam por ela).
+    #[cfg(test)]
+    pub fn table(&self) -> &Entity<TrackTable> {
+        &self.table
+    }
+
+    /// A rota mudou (ou a sessão chegou): busca as recomendações da playlist.
+    fn route_changed(&mut self, cx: &mut Context<Self>) {
+        if let Route::Playlist(id) = self.router.read(cx).current().clone() {
+            self.fetch_recommendations(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// O "tentar de novo" do aviso de falha: re-emite a página da rota.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        let route = self.router.read(cx).current().clone();
+        self.pages
+            .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    }
+
+    /// Busca as recomendações (T4) no runtime, aplicando pela geração.
+    fn fetch_recommendations(&mut self, id: model::PlaylistId, cx: &mut Context<Self>) {
+        if self.recs_for.as_ref() == Some(&id) {
+            return;
+        }
+        self.recs_for = Some(id.clone());
+        self.era = self.era.wrapping_add(1);
+        let era = self.era;
+        let recs = self.recs.clone();
+        recs.update(cx, |recs, cx| recs.set_owned(Vec::new(), cx));
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        let load = crate::runtime::spawn(async move {
+            api.playlist_recommendations(&id, 0, RECOMMENDATIONS_WINDOW)
+                .await
+                .map(|page| page.items)
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let Ok(Ok(tracks)) = load.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.era != era {
+                    return;
+                }
+                this.recs.update(cx, |recs, cx| recs.set_owned(tracks, cx));
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// A página pronta: herói + ações + recomendações (se houver) + tabela.
+    fn page(&mut self, data: &PlaylistData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let playlist = &data.playlist;
+        let cover = playlist
+            .square_image
+            .as_ref()
+            .or(playlist.image.as_ref())
+            .map(|image| image.url(320, 320));
+        let creator = playlist
+            .creator_name
+            .clone()
+            .unwrap_or_else(|| "Playlist".into());
+        let meta = format!(
+            "{} tracks · {}",
+            playlist.number_of_tracks,
+            format_duration(playlist.duration_secs)
+        );
+        let mut hero_text = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(space::SCALE[2]))
+            .child(
+                with_text_style(div().child(creator), typography::PARAGRAPH_20)
+                    .text_color(tidal.text_20),
+            )
+            .child(
+                with_text_style(div().child(playlist.title.clone()), typography::PAGE_TITLE)
+                    .text_color(tidal.text_10),
+            );
+        if let Some(description) = &playlist.description {
+            hero_text = hero_text.child(
+                with_text_style(div().child(description.clone()), typography::PARAGRAPH_20)
+                    .text_color(tidal.text_30)
+                    .overflow_hidden()
+                    .text_ellipsis(),
+            );
+        }
+        let hero = h_flex()
+            .id("playlist-hero")
+            .test_support()
+            .w_full()
+            .gap(px(space::SCALE[6]))
+            .child(cover_image(&cover, HERO_COVER, false, tidal))
+            .child(
+                hero_text.child(
+                    with_text_style(div().child(meta), typography::PARAGRAPH_20)
+                        .text_color(tidal.text_30),
+                ),
+            );
+        // Ações: o pill Play toca os itens carregados (do 1º ao fim do
+        // carregado). Shuffle não entra (o motor não tem; não falsificar).
+        let table = self.table.clone();
+        let actions = h_flex()
+            .id("playlist-actions")
+            .test_support()
+            .w_full()
+            .pt(px(space::SCALE[4]))
+            .child(
+                Button::new("playlist-play")
+                    .primary()
+                    .label("Play")
+                    .icon(icon("play-filled", 14.0))
+                    .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_from(0, cx))),
+            );
+        let mut column = v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(hero)
+            .child(actions);
+        // Recomendações (T4) ao fim da página — acima da tabela, que é quem
+        // rola (virtualizada); só aparece quando há faixas recomendadas.
+        let recs_len = self.recs.read(cx).len(cx);
+        if recs_len > 0 {
+            column = column.child(
+                v_flex()
+                    .id("playlist-recs-section")
+                    .test_support()
+                    .w_full()
+                    .gap(px(space::SCALE[2]))
+                    .child(
+                        with_text_style(div().child("Recommended"), typography::HEADING_20)
+                            .text_color(tidal.text_10),
+                    )
+                    .child(self.recs.clone()),
+            );
+        }
+        column = column.child(
+            div()
+                .id("playlist-table-area")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.table.clone()),
+        );
+        column.into_any_element()
+    }
+}
+
+impl Render for PlaylistView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        let route = self.router.read(cx).current().clone();
+        let state = self.pages.read(cx).page(&route).cloned();
+        let body: AnyElement = match &state {
+            None | Some(Loadable::Loading) => skeleton(&tidal),
+            Some(Loadable::Failed {
+                notice, offline, ..
+            }) => {
+                if *offline {
+                    offline_blank(&tidal)
+                } else {
+                    v_flex()
+                        .id("playlist-failed")
+                        .test_support()
+                        .w_full()
+                        .items_center()
+                        .gap(px(space::SCALE[3]))
+                        .py(px(space::SCALE[10]))
+                        .child(
+                            with_text_style(div().child(notice.clone()), typography::PARAGRAPH_20)
+                                .text_color(tidal.text_20),
+                        )
+                        .child(
+                            Button::new("playlist-retry")
+                                .ghost()
+                                .label("Try again")
+                                .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                        )
+                        .into_any_element()
+                }
+            }
+            Some(Loadable::Ready { data, .. }) => match data {
+                PageData::Playlist(playlist) => self.page(playlist, &tidal, cx),
+                // A rota Playlist só traz `PageData::Playlist`.
+                _ => skeleton(&tidal),
+            },
+        };
+        v_flex()
+            .id("playlist-page")
+            .test_support()
+            .w_full()
+            .max_w(px(PAGE_CAP))
+            .mx_auto()
+            .h_full()
+            .pt(px(space::SCALE[6]))
+            .child(body)
+    }
+}
+
+/// O esqueleto enquanto a página carrega.
+fn skeleton(tidal: &Palette) -> AnyElement {
+    v_flex()
+        .id("playlist-skeleton")
+        .test_support()
+        .w_full()
+        .gap(px(space::SCALE[4]))
+        .child(
+            h_flex().w_full().gap(px(space::SCALE[6])).child(
+                div()
+                    .w(px(HERO_COVER))
+                    .h(px(HERO_COVER))
+                    .rounded(px(radius::EXTRA_SMALL))
+                    .bg(tidal.surface_10),
+            ),
+        )
+        .children((0..5).map(|_| {
+            div()
+                .w_full()
+                .h(px(48.0))
+                .rounded(px(radius::EXTRA_SMALL))
+                .bg(tidal.surface_10)
+        }))
+        .into_any_element()
+}
+
+/// O estado vazio offline: texto curto, sem spinner.
+fn offline_blank(tidal: &Palette) -> AnyElement {
+    v_flex()
+        .id("playlist-offline")
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[4]))
+        .py(px(space::SCALE[11]))
+        .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
+        .child(
+            with_text_style(div().child("You're offline"), typography::HEADING_20)
+                .text_color(tidal.text_10),
+        )
+        .child(
+            with_text_style(
+                div().child("This playlist will be here when you're back online."),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_30),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    //! `playlist_page_renders_items_and_recommendations`: a página de
+    //! playlist renderiza o herói, as linhas da tabela (com capa) e a seção
+    //! "Recommended" (T4) ao fim. Janela real, rede só no servidor local.
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use desktop_platform::paths::AppDirs;
+    use desktop_platform::secrets::{MemoryStore, SecretStore};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+        point, px, size,
+    };
+    use tidalgpui_engine::{Fetch, FetchError};
+    use tidalgpui_model::AudioQuality;
+    use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+    use audio_out::{Output, OutputError, OutputFactory};
+
+    use super::*;
+    use crate::session::tests::{USER_JSON, endpoints, local_server};
+    use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+    use crate::settings::{ProxyMode, Settings};
+    use crate::shell::Shell;
+
+    /// O uuid da playlist dos testes.
+    const UUID: &str = "aaaaaaaa-1111-4222-8333-444444444444";
+
+    /// Itens embrulhados (`{type, item}`) com os ids dados.
+    fn wrapped(ids: &[u64]) -> String {
+        let items: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    r#"{{"type":"track","item":{{"id":{id},"title":"Track {id}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}],"album":{{"id":1,"title":"Album Um","cover":"cccc1111-2222-3333-4444-555566667780"}}}}}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"limit":100,"offset":0,"totalNumberOfItems":{},"items":[{}]}}"#,
+            ids.len(),
+            items.join(",")
+        )
+    }
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("relógio do sistema")
+            .as_secs()
+    }
+
+    /// O grant no cofre, válido por uma hora: o restore não refresca.
+    fn grant_json() -> String {
+        format!(
+            r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#,
+            now_secs() + 3600
+        )
+    }
+
+    /// A sessão logada no servidor local — a conta 12345678 do `USER_JSON`.
+    async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(VAULT_KEY, &grant_json())
+            .expect("grant no cofre de teste");
+        let session = cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        });
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+        .await;
+        session
+    }
+
+    /// Diretórios de teste isolados por teste.
+    fn test_dirs() -> (tempfile::TempDir, AppDirs) {
+        let dir = tempfile::tempdir().expect("diretório temporário");
+        let dirs = AppDirs::under(dir.path());
+        (dir, dirs)
+    }
+
+    /// A fábrica de saída falsa do teste.
+    struct FakeFactory;
+
+    impl OutputFactory for FakeFactory {
+        fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+            let (output, _stats) = audio_out::fake::FakeOutput::shared();
+            Ok(output)
+        }
+
+        fn name(&self) -> &'static str {
+            "teste"
+        }
+    }
+
+    /// Um fetch que não serve nada (nada é tocado neste teste).
+    struct NoFetch;
+
+    impl Fetch for NoFetch {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            Err(FetchError::Permanent("sem stream nos testes".into()))
+        }
+    }
+
+    /// O player sobre a sessão, com saída e fetch falsos.
+    fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) -> Entity<Player> {
+        cx.update(|cx| {
+            cx.new(|cx| {
+                Player::with_parts(
+                    Box::new(FakeFactory),
+                    Arc::new(NoFetch),
+                    session.clone(),
+                    AudioQuality::Lossless,
+                    cx,
+                )
+            })
+        })
+    }
+
+    /// Liga o kit uma vez, abre a janela real com o `Shell`.
+    fn open_shell(
+        cx: &mut TestAppContext,
+        session: Entity<Session>,
+        player: Entity<Player>,
+        dirs: AppDirs,
+    ) -> (AnyWindowHandle, Entity<Shell>) {
+        let settings = cx.update(|cx| cx.new(|_| Settings::default()));
+        cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(1200.), px(800.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| Shell::new(session, player, settings, Some(dirs), window, cx))
+                },
+            )
+        })
+        .expect("janela de teste")
+    }
+
+    /// Espera o elemento com o id dado aparecer na janela.
+    async fn until_visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        for _ in 0..500 {
+            let found = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find(id.clone()).is_some()
+                })
+                .unwrap();
+            if found {
+                return;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("o elemento {id} não apareceu na janela");
+    }
+
+    #[gpui_kit::test]
+    async fn playlist_page_renders_items_and_recommendations(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        // A Home (rota inicial) e as seções finais não têm dados aqui.
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(404, "{}"),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        server.on(
+            "GET",
+            "/v1/me/player/recently-played",
+            ScriptedResponse::json(404, "{}"),
+        );
+        server.on("GET", "/v1/me/toptracks", ScriptedResponse::json(404, "{}"));
+        // A playlist com 2 itens e 2 recomendações (T4).
+        server.on(
+            "GET",
+            &format!("/v1/playlists/{UUID}"),
+            ScriptedResponse::json(
+                200,
+                r#"{"uuid":"aaaaaaaa-1111-4222-8333-444444444444","title":"My Friday","numberOfTracks":2,"duration":400,"creator":{"id":12345678,"name":"Ada Lovelace"}}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/playlists/{UUID}/items"),
+            ScriptedResponse::json(200, &wrapped(&[11, 12])),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/playlists/{UUID}/recommendations/items"),
+            ScriptedResponse::json(200, &wrapped(&[21, 22])),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        // Navega para a playlist: herói, itens e recomendações renderizam.
+        router.update(cx, |router, cx| {
+            router.open(Route::Playlist(model::PlaylistId(UUID.into())), cx)
+        });
+        until_visible(cx, window, "playlist-hero").await;
+        until_visible(cx, window, "playlist-row-0").await;
+        until_visible(cx, window, "playlist-row-1").await;
+        until_visible(cx, window, "playlist-recs-section").await;
+        until_visible(cx, window, "playlist-recs-row-0").await;
+        until_visible(cx, window, "playlist-recs-row-1").await;
+
+        // A tabela da página tem os 2 itens carregados.
+        let playlist_view = shell.read_with(cx, |shell, _| shell.playlist_view().clone());
+        let len = playlist_view.read_with(cx, |view, cx| view.table().read(cx).len(cx));
+        assert_eq!(len, 2, "os itens da playlist estão na tabela");
+    }
+}
