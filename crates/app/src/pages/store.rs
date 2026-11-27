@@ -57,15 +57,20 @@ const MAX_ARTISTS: usize = 10;
 const MAX_MIXES: usize = 8;
 const MAX_SHELVES: usize = 8;
 
-/// O estado de uma página: a caminho, ou pronta com a geração que a
-/// buscou. A geração é o guardião: uma resposta de geração velha é
-/// descartada, nunca desfaz a navegação do usuário.
+/// O estado de uma página: a caminho, pronta com a geração que a
+/// buscou, ou falhou com o aviso legível da geração que falhou. A
+/// geração é o guardião: uma resposta (dado ou falha) de geração velha
+/// é descartada, nunca desfaz a navegação do usuário.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Loadable<T> {
-    /// Buscando: a tela mostra o esqueleto (e o "tentar de novo" é
-    /// navegar de novo — a rota re-emite).
+    /// Buscando: a tela mostra o esqueleto (a revisita re-emite).
     Loading,
-    /// Pronta, com os dados e a geração que os buscou.
+    /// A busca falhou com este aviso legível (sem segredos nem URLs — o
+    /// crate `tidal` garante no `Display`); a revisita da rota tenta de
+    /// novo. A geração é a da busca que falhou — uma falha atrasada de
+    /// geração velha nunca sobrescreve um estado mais novo.
+    Failed { notice: String, generation: u64 },
+    /// Pronta, com os dados e a geração que a buscou.
     Ready { data: T, generation: u64 },
 }
 
@@ -196,13 +201,15 @@ impl Pages {
     }
 
     /// Garante que a página de `route` esteja carregada. Só dispara
-    /// requisição quando a rota está `Loading` ou ausente — página `Ready`
-    /// NUNCA é buscada de novo (voltar/avançar reusa a página viva).
+    /// requisição quando a rota está `Loading`, `Failed` ou ausente —
+    /// página `Ready` NUNCA é buscada de novo (voltar/avançar reusa a
+    /// página viva).
     ///
     /// Chame na navegação (o `open`/`back`/`forward` do roteador), não a
-    /// cada quadro: `Loading` re-emite com uma geração nova — a resposta
-    /// velha é descartada pela geração, e a nova vence (é também o
-    /// "tentar de novo" de uma carga que falhou).
+    /// cada quadro: `Loading` e `Failed` re-emitem com uma geração nova
+    /// — a resposta velha é descartada pela geração, e a nova vence. É
+    /// também o "tentar de novo" de uma carga que falhou: a revisita da
+    /// rota (voltar, reabrir) refaz o pedido.
     pub fn ensure_loaded(&mut self, route: &Route, cx: &mut Context<Self>) {
         self.touch(route);
         // Pronta é pronta: voltar/avançar reusa a página viva, sem re-fetch.
@@ -289,6 +296,7 @@ impl Pages {
     }
 
     /// O estado da página da rota (a tela observa: `Loading` esqueleto,
+    /// `Failed` o aviso legível com o tentar-de-novo da revisita,
     /// `Ready` os dados).
     pub fn page(&self, route: &Route) -> Option<&Loadable<PageData>> {
         self.pages.get(route)
@@ -348,8 +356,8 @@ impl Pages {
 
     /// A resposta da página chegou: SE a geração ainda é a corrente da
     /// rota, os dados entram (com o despejo LRU); geração velha é
-    /// descartada. Falha deixa a página `Loading` — a próxima navegação
-    /// tenta de novo.
+    /// descartada — dado ou falha. Falha em `Loading` vira `Failed` com
+    /// o aviso; no cache da Home pintado, o cache fica.
     fn apply_page(
         &mut self,
         route: Route,
@@ -385,10 +393,23 @@ impl Pages {
                     self.windows_in_flight.remove(&evicted);
                 }
             }
-            // Falha: a página fica `Loading` (ou o que já está na tela) —
-            // navegar de novo tenta de novo.
+            // Falhou: com a página em `Loading`, o estado vira `Failed`
+            // com o aviso legível — a tela mostra e a revisita tenta de
+            // novo. Com o cache da Home pintado (mesma geração), o cache
+            // fica: offline segue mostrando o que a conta viu por
+            // último. Falha de geração velha nem chega aqui — o guarda
+            // acima já a descartou.
             Err(notice) => {
                 log::warn!("a página {} não carregou: {}", route.encode(), notice);
+                if matches!(self.pages.get(&route), Some(Loadable::Loading)) {
+                    self.pages.insert(
+                        route.clone(),
+                        Loadable::Failed {
+                            notice,
+                            generation: era,
+                        },
+                    );
+                }
             }
         }
         cx.notify();

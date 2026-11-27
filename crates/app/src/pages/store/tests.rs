@@ -374,6 +374,145 @@ async fn stale_generation_discarded(cx: &mut TestAppContext) {
     );
 }
 
+/// A página que falha fica `Failed` com o aviso legível — sem URL e sem
+/// segredo — e a revisita da rota tenta de novo: novo pedido, e o
+/// sucesso substitui o aviso (a tela pode mostrar o erro e o "tentar de
+/// novo" é voltar/revistar).
+#[gpui_kit::test]
+async fn failed_page_shows_notice_and_refetches(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A primeira resposta do álbum falha (404 — sem tentativa automática
+    // da API, que o 429/5xx tem); a re-emissão (a última do script)
+    // funciona.
+    server.on("GET", "/v1/albums/9", ScriptedResponse::json(404, "{}"));
+    server.on(
+        "GET",
+        "/v1/albums/9",
+        ScriptedResponse::json(200, &album_json(9, "Album Nine")),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/9/tracks",
+        ScriptedResponse::json(200, &tracks_json(0, 300)),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+
+    let route = Route::Album(model::AlbumId(9));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+
+    // Falhou: `Failed` com aviso legível, sem URL vazar.
+    until(cx, Duration::from_secs(3), || {
+        pages.read_with(cx, |pages, _| {
+            matches!(pages.page(&route), Some(Loadable::Failed { .. }))
+        })
+    })
+    .await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Failed { notice, .. }) => {
+            assert!(!notice.is_empty(), "o aviso é legível");
+            assert!(!notice.contains("http"), "o aviso não vaza URL: {notice}");
+        }
+        other => panic!("a página não falhou com aviso: {other:?}"),
+    });
+
+    // A revisita tenta de novo: novo pedido ao álbum…
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    // …e o sucesso substitui o aviso.
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Album(album),
+            ..
+        }) => assert_eq!(
+            album.album.title, "Album Nine",
+            "o sucesso da tentativa substituiu o aviso"
+        ),
+        other => panic!("a revisita não recarregou: {other:?}"),
+    });
+    assert_eq!(
+        gets_to(&server, "/v1/albums/9").len(),
+        2,
+        "uma carga que falhou e uma tentativa de novo"
+    );
+}
+
+/// A falha atrasada de uma geração velha nunca sobrescreve a página
+/// pronta mais nova — o guarda de geração vale para o aviso também.
+#[gpui_kit::test]
+async fn stale_failure_does_not_overwrite_ready(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A primeira resposta do álbum falha LENTA (404 com atraso — sem a
+    // tentativa automática que o 429/5xx tem); a re-emissão (a última do
+    // script) funciona na hora.
+    server.on(
+        "GET",
+        "/v1/albums/8",
+        ScriptedResponse::json(404, "{}").with_delay(Duration::from_millis(400)),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/8",
+        ScriptedResponse::json(200, &album_json(8, "Album Eight")),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/8/tracks",
+        ScriptedResponse::json(200, &tracks_json(0, 300)),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+
+    let route = Route::Album(model::AlbumId(8));
+    // Primeira carga (geração 1, falha lenta)…
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    until(cx, Duration::from_secs(2), || {
+        !gets_to(&server, "/v1/albums/8").is_empty()
+    })
+    .await;
+    // …e a re-emissão enquanto carrega: geração 2 vence com o sucesso.
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Album(album),
+            ..
+        }) => assert_eq!(album.album.title, "Album Eight"),
+        other => panic!("a geração viva venceu: {other:?}"),
+    });
+
+    // A falha atrasada da geração 1 chega agora — e é descartada: a
+    // página pronta segue pronta, sem aviso por cima.
+    cx.executor().timer(Duration::from_millis(700)).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Album(album),
+            ..
+        }) => assert_eq!(
+            album.album.title, "Album Eight",
+            "a falha atrasada não sobrescreveu a página pronta"
+        ),
+        other => panic!("a falha atrasada sobrescreveu a página: {other:?}"),
+    });
+    assert_eq!(
+        gets_to(&server, "/v1/albums/8").len(),
+        2,
+        "uma carga lenta e uma re-emissão"
+    );
+}
+
 /// Cada tipo de rota carrega a sua página: artista (herói + top tracks),
 /// top tracks completas, mix (cabeçalho + faixas) e shelf (a página de
 /// dados do "View all").
