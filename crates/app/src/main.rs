@@ -69,10 +69,12 @@ fn main() {
             gpui_kit::init(cx);
             // Registra a Hanken Grotesk e aplica o tema escuro do TIDAL.
             theme::init(cx);
-            // As teclas da navegação (Alt+←/→ → roteador): ligadas uma vez,
-            // depois do `gpui_kit::init`; os handlers globais moram na
-            // `Shell`, que é o dono do roteador.
+            // As teclas da navegação (Alt+←/→ → roteador) e o Ctrl+B
+            // (recolher a sidebar): ligados uma vez, depois do
+            // `gpui_kit::init`; os handlers globais moram na `Shell`, que é
+            // a dona do roteador.
             router::init(cx);
+            shell::init(cx);
 
             // Diretórios, configurações e a sessão TIDAL — antes de abrir a
             // janela, para o app abrir já sabendo se há login guardado.
@@ -84,6 +86,9 @@ fn main() {
                     settings::Settings::default()
                 }
             };
+            // A entidade de configurações: a shell lê (e o toggle da
+            // sidebar grava) por ela.
+            let settings_entity = cx.new(|_| settings.clone());
             let deps = SessionDeps {
                 store: Arc::new(KeyringStore::new("tidalgpui")),
                 settings: settings.clone(),
@@ -134,7 +139,7 @@ fn main() {
             // para o `Shell`, que a observa e mostra a tela de login fora de
             // `SignedIn`.
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Shell::new(session, player, window, cx))
+                cx.new(|cx| Shell::new(session, player, settings_entity, dirs, window, cx))
             })
             .expect("falha ao abrir a janela do TidalGPUI");
         });

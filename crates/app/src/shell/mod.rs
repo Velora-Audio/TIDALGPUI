@@ -1,14 +1,17 @@
-//! Esqueleto da janela do TIDAL: sidebar em altura total, coluna principal com
-//! a top bar dentro da barra de título desenhada pelo app, área de conteúdo e
-//! player bar sobreposto na base.
+//! Esqueleto da janela do TIDAL: sidebar viva (navegação + playlists do
+//! usuário, T9) em altura total, coluna principal com a top bar dentro da
+//! barra de título desenhada pelo app, área de conteúdo e player bar
+//! sobreposto na base.
 //!
-//! Nesta fase tudo é placeholder estático; as fases seguintes preenchem as
-//! regiões sem mudar essa composição.
+//! A shell é a dona do roteador (T7) e das entidades da chrome: a sidebar
+//! recolhe/expande com Ctrl+B (persistido no arquivo de configurações).
 
 mod login;
 mod player_bar;
 pub mod quality_pill;
 mod sidebar;
+#[cfg(test)]
+mod tests;
 mod top_bar;
 
 pub use login::LoginView;
@@ -16,18 +19,30 @@ pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
 pub use top_bar::TopBar;
 
+use desktop_platform::paths::AppDirs;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Render, Styled, Subscription, Window, actions, px,
 };
 
 use crate::player::Player;
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
+use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::tokens::{layout, typography};
+
+// Recolher/expandir a sidebar (Ctrl+B, ligado em `init`).
+actions!(shell, [ToggleSidebar]);
+
+/// Liga o Ctrl+B da shell (recolher a sidebar). Chame uma vez ao abrir o
+/// app, depois de `gpui_kit::init` e antes de abrir janelas — como
+/// `router::init`.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("ctrl-b", ToggleSidebar, None)]);
+}
 
 /// Aplica um `TextStyle` de `theme::tokens::typography` a qualquer elemento
 /// `Styled` (tamanho, altura de linha e peso; o tracking não existe no gpui).
@@ -54,20 +69,34 @@ pub struct Shell {
     login: Entity<LoginView>,
     /// O roteador da navegação: dono do histórico voltar/avançar (nascido
     /// na Home; as ações globais Alt+←/→ caem nele). A top bar (T9) lê
-    /// `can_back/can_forward` e o conteúdo (T12) despacha por `current()`
-    /// — até lá nada o lê.
-    #[allow(dead_code)] // consumido nas tarefas T9 (setas) e T12 (despacho)
+    /// `can_back/can_forward` e despacha as ações; o conteúdo despacha por
+    /// `current()` (T12).
+    #[allow(dead_code)] // lido pela top bar no commit da busca e pelos testes
     router: Entity<Router>,
+    /// As configurações persistidas (a sidebar recolhe/expande aqui).
+    settings: Entity<Settings>,
+    /// Os diretórios do app (`None` quando o sistema não deu): o cache de
+    /// conta e a gravação das configurações usam.
+    dirs: Option<AppDirs>,
+    /// A sidebar viva (T9): navegação + playlists do usuário.
+    sidebar: Entity<Sidebar>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
     _player_subscription: Subscription,
+    /// Re-renderiza o shell (top bar e sidebar) quando a rota muda.
+    _router_subscription: Subscription,
+    /// Re-renderiza o shell quando as configurações mudam (sidebar
+    /// recolhida).
+    _settings_subscription: Subscription,
 }
 
 impl Shell {
     pub fn new(
         session: Entity<Session>,
         player: Entity<Player>,
+        settings: Entity<Settings>,
+        dirs: Option<AppDirs>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -78,15 +107,50 @@ impl Shell {
         // ele e correm quando nenhum elemento com foco as consumir.
         let router = cx.new(|cx| Router::new(Route::Home, cx));
         router::wire_global_actions(&router, cx);
+        // A chrome viva (T9): sidebar (playlists do usuário, cache-first)
+        // e a busca do topo (sugestões com debounce).
+        let sidebar = cx.new(|cx| {
+            Sidebar::new(
+                session.clone(),
+                router.clone(),
+                settings.clone(),
+                dirs.clone(),
+                cx,
+            )
+        });
         let session_subscription = cx.observe(&session, |_, _, cx| cx.notify());
         let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
+        let router_subscription = cx.observe(&router, |_, _, cx| cx.notify());
+        let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
         Self {
             session,
             player_bar,
             login,
             router,
+            settings,
+            dirs,
+            sidebar,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
+            _router_subscription: router_subscription,
+            _settings_subscription: settings_subscription,
+        }
+    }
+
+    /// O roteador da shell (os testes navegam por ele).
+    #[cfg(test)]
+    pub fn router(&self) -> &Entity<Router> {
+        &self.router
+    }
+
+    /// O toggle da sidebar (Ctrl+B): inverte `sidebar_collapsed` nas
+    /// configurações e grava o arquivo (quando há diretórios).
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        if let Err(error) = self.settings.update(cx, |settings, _| {
+            settings.toggle_sidebar_collapsed(dirs.as_ref())
+        }) {
+            log::warn!("não foi possível gravar o estado da sidebar: {error}");
         }
     }
 }
@@ -106,13 +170,17 @@ impl Render for Shell {
         // Uma única linha superior, desenhada pelo app: a barra de título
         // dentro da coluna principal contém a top bar e os controles de janela
         // do GPUI-KIT no fim à direita; a linha inteira arrasta a janela.
+        // O Ctrl+B (recolher a sidebar) chega aqui porque nenhum elemento
+        // com foco o consome.
         h_flex()
+            .id("shell-root")
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .relative()
             .items_stretch()
             .size_full()
             .bg(tidal.window_bg)
             .text_color(tidal.text_10)
-            .child(Sidebar)
+            .child(self.sidebar.clone())
             .child(
                 v_flex()
                     .flex_1()

@@ -59,6 +59,9 @@ pub struct Settings {
     pub proxy_port: Option<u16>,
     /// Usuário do proxy manual.
     pub proxy_username: Option<String>,
+    /// A sidebar começa recolhida (o Ctrl+B da shell alterna e persiste
+    /// aqui). Arquivos antigos, sem o campo, carregam com `false`.
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for Settings {
@@ -73,6 +76,7 @@ impl Default for Settings {
             proxy_host: None,
             proxy_port: None,
             proxy_username: None,
+            sidebar_collapsed: false,
         }
     }
 }
@@ -101,6 +105,7 @@ impl fmt::Debug for Settings {
             .field("proxy_host", &self.proxy_host)
             .field("proxy_port", &self.proxy_port)
             .field("proxy_username", &self.proxy_username)
+            .field("sidebar_collapsed", &self.sidebar_collapsed)
             .finish()
     }
 }
@@ -149,15 +154,21 @@ impl Settings {
     /// Grava as configurações com indentação, atomicamente e só para o
     /// dono (0600 no Unix): o arquivo pode carregar o secret do cliente
     /// TIDAL.
-    ///
-    /// Ainda sem chamador no app: a tela de configurações chega em fase
-    /// futura.
-    #[allow(dead_code)]
     pub fn save(&self, dirs: &AppDirs) -> io::Result<()> {
         let mut json = serde_json::to_string_pretty(self)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
         json.push('\n');
         write_private(&Self::path(dirs), json.as_bytes())
+    }
+
+    /// Inverte `sidebar_collapsed` e grava o arquivo (o toggle da sidebar
+    /// chama). Sem diretórios do app (`None`), só o estado em memória muda.
+    pub fn toggle_sidebar_collapsed(&mut self, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
     }
 
     /// Os ids de cliente TIDAL das configurações; vazio vira `None`, e aí
@@ -341,6 +352,31 @@ mod tests {
 
         let unset = format!("{:?}", Settings::default());
         assert!(!unset.contains("<set>"), "{unset}");
+    }
+
+    /// O recolher da sidebar é `false` por padrão, sobrevive a um arquivo
+    /// antigo (sem o campo) e grava de volta com o toggle.
+    #[test]
+    fn sidebar_collapsed_defaults_and_persists() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        // Arquivo de uma versão anterior, sem o campo.
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        let mut settings = Settings::load(&dirs);
+        assert!(!settings.sidebar_collapsed, "arquivo antigo usa o padrão");
+
+        settings.toggle_sidebar_collapsed(Some(&dirs)).unwrap();
+        assert!(settings.sidebar_collapsed);
+        assert!(Settings::load(&dirs).sidebar_collapsed, "o toggle gravou");
+
+        settings.toggle_sidebar_collapsed(Some(&dirs)).unwrap();
+        assert!(!Settings::load(&dirs).sidebar_collapsed, "desfez e gravou");
+
+        // Sem diretórios, só o estado em memória muda (sem pânico).
+        let mut sem_dirs = Settings::default();
+        sem_dirs.toggle_sidebar_collapsed(None).unwrap();
+        assert!(sem_dirs.sidebar_collapsed);
     }
 
     #[test]

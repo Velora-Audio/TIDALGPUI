@@ -190,7 +190,13 @@ fn open_shell(
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
+        crate::router::init(cx);
+        crate::shell::init(cx);
     });
+    // Diretórios e configurações de teste (a shell guarda os dois).
+    let root = tempfile::tempdir().expect("diretório temporário").keep();
+    let dirs = desktop_platform::paths::AppDirs::under(&root);
+    let settings = cx.update(|cx| cx.new(|_| Settings::default()));
     cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
@@ -201,7 +207,7 @@ fn open_shell(
                 ..Default::default()
             },
             cx,
-            |window, cx| cx.new(|cx| Shell::new(session, player, window, cx)),
+            |window, cx| cx.new(|cx| Shell::new(session, player, settings, Some(dirs), window, cx)),
         )
         .expect("janela de teste")
         .0
