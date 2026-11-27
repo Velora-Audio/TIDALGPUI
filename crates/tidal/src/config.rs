@@ -64,6 +64,9 @@ pub struct Endpoints {
     pub v1: String,
     pub v2: String,
     pub openapi: String,
+    /// O coletor de eventos (`ec.tidal.com`), fora dos hosts da API: é
+    /// para onde vão os relatórios de reprodução.
+    pub ec: String,
 }
 
 // Ids de cliente públicos dos clientes abertos do TIDAL, na forma em base64
@@ -145,6 +148,7 @@ impl Default for Endpoints {
             v1: "https://api.tidal.com/v1".to_string(),
             v2: "https://api.tidal.com/v2".to_string(),
             openapi: "https://openapi.tidal.com/v2".to_string(),
+            ec: "https://ec.tidal.com".to_string(),
         }
     }
 }
@@ -221,6 +225,7 @@ mod tests {
         assert_eq!(ep.v1, "https://api.tidal.com/v1");
         assert_eq!(ep.v2, "https://api.tidal.com/v2");
         assert_eq!(ep.openapi, "https://openapi.tidal.com/v2");
+        assert_eq!(ep.ec, "https://ec.tidal.com");
     }
 
     #[test]

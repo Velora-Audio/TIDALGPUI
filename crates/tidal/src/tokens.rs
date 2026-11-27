@@ -103,6 +103,24 @@ impl Tokens {
     fn grant(&self) -> Arc<TidalGrant> {
         self.state.lock().expect("tokens state").clone()
     }
+
+    /// Os endpoints da sessão: o coletor de eventos (`ec`) mora num host
+    /// próprio, fora das bases da API.
+    pub fn endpoints(&self) -> &Endpoints {
+        &self.ep
+    }
+
+    /// O cliente HTTP da sessão (proxy e User-Agent do app): o coletor de
+    /// eventos posta por ele.
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    /// O client id OAuth do grant, para o cabeçalho `client-id` dos
+    /// eventos. Nunca logar.
+    pub fn client_id(&self) -> String {
+        self.grant().client_id.clone()
+    }
 }
 
 /// Só o fora-de-rede mantém a sessão viva (o endpoint ocupado não diz nada
