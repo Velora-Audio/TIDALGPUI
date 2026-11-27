@@ -1,0 +1,31 @@
+{
+ "items": [
+  {
+   "itemType": "FOLDER",
+   "data": {
+    "id": "f-1",
+    "name": "Road trip",
+    "trn": "trn:folder:f-1"
+   },
+   "addedAt": "2026-10-01T12:00:00.000+0000"
+  },
+  {
+   "itemType": "FOLDER",
+   "data": {
+    "id": "f-2",
+    "name": "Home"
+   },
+   "addedAt": "2026-09-15T12:00:00.000+0000"
+  },
+  {
+   "itemType": "PLAYLIST",
+   "data": {
+    "uuid": "33333333-cccc-4ddd-8eee-000000000005",
+    "title": "Loose"
+   },
+   "addedAt": "2026-09-01T10:00:00.000+0000"
+  }
+ ],
+ "cursor": null,
+ "totalNumberOfItems": 3
+}

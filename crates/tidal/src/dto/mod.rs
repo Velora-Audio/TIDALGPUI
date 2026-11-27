@@ -3,6 +3,7 @@
 
 pub(crate) mod account;
 pub(crate) mod catalog;
+pub(crate) mod collection;
 pub(crate) mod pages;
 pub(crate) mod playback;
 pub(crate) mod search;

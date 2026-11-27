@@ -2,6 +2,7 @@
 
 mod account;
 mod catalog;
+mod collection;
 mod ids;
 mod image;
 mod page;
@@ -12,6 +13,7 @@ mod windowed;
 
 pub use account::*;
 pub use catalog::*;
+pub use collection::*;
 pub use ids::*;
 pub use image::*;
 pub use page::*;
