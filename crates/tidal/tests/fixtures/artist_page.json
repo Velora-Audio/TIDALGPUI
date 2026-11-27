@@ -1,0 +1,218 @@
+{
+ "id": "artist",
+ "title": "Artist",
+ "rows": [
+  {
+   "modules": [
+    {
+     "id": "header",
+     "type": "ARTIST_HEADER",
+     "artistId": 8847,
+     "name": "Daft Punk",
+     "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1",
+     "popularity": 82
+    }
+   ]
+  },
+  {
+   "modules": [
+    {
+     "id": "top",
+     "type": "TRACK_LIST",
+     "title": "Top tracks",
+     "pagedList": {
+      "limit": 10,
+      "offset": 0,
+      "totalNumberOfItems": 2,
+      "items": [
+       {
+        "id": 77646168,
+        "title": "Get Lucky",
+        "duration": 369,
+        "trackNumber": 8,
+        "volumeNumber": 1,
+        "version": "feat. Pharrell Williams & Nile Rodgers",
+        "explicit": false,
+        "audioQuality": "LOSSLESS",
+        "allowStreaming": true,
+        "streamReady": true,
+        "artist": {
+         "id": 8847,
+         "name": "Daft Punk",
+         "type": "MAIN",
+         "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+        },
+        "artists": [
+         {
+          "id": 8847,
+          "name": "Daft Punk",
+          "type": "MAIN",
+          "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+         },
+         {
+          "id": 3532225,
+          "name": "Pharrell Williams",
+          "type": "FEATURED",
+          "picture": null
+         }
+        ],
+        "album": {
+         "id": 77646164,
+         "title": "Random Access Memories",
+         "cover": "7e58f111-5b1a-492a-aaf1-88fb55ce8a44",
+         "releaseDate": "2013-05-17"
+        }
+       },
+       {
+        "id": 77646169,
+        "title": "Instant Crush",
+        "duration": 337,
+        "trackNumber": 3,
+        "volumeNumber": 1,
+        "explicit": false,
+        "audioQuality": "LOSSLESS",
+        "allowStreaming": true,
+        "streamReady": true,
+        "artist": {
+         "id": 8847,
+         "name": "Daft Punk",
+         "type": "MAIN",
+         "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+        },
+        "artists": [
+         {
+          "id": 8847,
+          "name": "Daft Punk",
+          "type": "MAIN",
+          "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+         }
+        ],
+        "album": {
+         "id": 77646164,
+         "title": "Random Access Memories",
+         "cover": "7e58f111-5b1a-492a-aaf1-88fb55ce8a44",
+         "releaseDate": "2013-05-17"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "modules": [
+    {
+     "id": "albums",
+     "type": "ALBUM_LIST",
+     "title": "Albums",
+     "showMore": {
+      "title": "View all",
+      "apiPath": "v2/artist/ARTIST_ALBUMS/view-all?artistId=8847&limit=50&offset=0"
+     },
+     "pagedList": {
+      "limit": 10,
+      "offset": 0,
+      "totalNumberOfItems": 1,
+      "items": [
+       {
+        "id": 77646164,
+        "title": "Random Access Memories",
+        "duration": 4473,
+        "streamReady": true,
+        "allowStreaming": true,
+        "numberOfTracks": 13,
+        "numberOfVolumes": 1,
+        "releaseDate": "2013-05-17",
+        "type": "ALBUM",
+        "cover": "7e58f111-5b1a-492a-aaf1-88fb55ce8a44",
+        "explicit": false,
+        "audioQuality": "LOSSLESS",
+        "artist": {
+         "id": 8847,
+         "name": "Daft Punk",
+         "type": "MAIN",
+         "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+        },
+        "artists": [
+         {
+          "id": 8847,
+          "name": "Daft Punk",
+          "type": "MAIN",
+          "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "modules": [
+    {
+     "id": "videos",
+     "type": "VIDEO_LIST",
+     "title": "Videos",
+     "pagedList": {
+      "items": [
+       {
+        "id": 9000001,
+        "title": "Around the World (Video)",
+        "duration": 245,
+        "imageId": "dddd0001-0000-4000-8000-000000000001",
+        "releaseDate": "1997-02-17",
+        "artists": [
+         {
+          "id": 8847,
+          "name": "Daft Punk",
+          "type": "MAIN",
+          "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "modules": [
+    {
+     "id": "similar",
+     "type": "ARTIST_LIST",
+     "title": "Fans also like",
+     "pagedList": {
+      "items": [
+       {
+        "id": 101,
+        "name": "Justice",
+        "picture": "cccc1010-0000-4000-8000-000000000010",
+        "popularity": 71,
+        "url": "http://www.tidal.com/artist/101"
+       },
+       {
+        "id": 102,
+        "name": "Kavinsky",
+        "picture": null,
+        "popularity": 65,
+        "url": "http://www.tidal.com/artist/102"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "modules": [
+    {
+     "id": "articles",
+     "type": "ARTICLE_LIST",
+     "title": "Articles",
+     "pagedList": {
+      "items": []
+     }
+    }
+   ]
+  }
+ ]
+}

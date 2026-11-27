@@ -4,11 +4,22 @@
 //! itens dela) e o mix (`v1/mixes/{id}/items`), cada um convertendo o
 //! JSON do TIDAL para os tipos do `model` num só lugar (`dto`).
 
+use serde_json::Value;
 use tidalgpui_model as model;
 
 use crate::api::{Base, TidalApi};
 use crate::dto;
 use crate::error::ApiError;
+
+/// O teto de itens por página dos endpoints de lista do artista (o que o
+/// v1 responde, como o TidalFast pede).
+const ARTIST_ITEMS_LIMIT: u32 = 100;
+/// Quantos similares no máximo (o que a página do TIDAL lista antes de
+/// "ver mais" não existir lá).
+const SIMILAR_ARTISTS_CAP: usize = 50;
+/// Páginas do cursor dos similares no máximo (rede contida; a lista do
+/// TIDAL cabe numa ou duas).
+const SIMILAR_PAGES_CAP: u32 = 5;
 
 impl TidalApi {
     /// A faixa pelo id.
@@ -67,6 +78,133 @@ impl TidalApi {
             )
             .await?;
         Ok(dto.into_page(limit, dto::catalog::TrackDto::into_track))
+    }
+
+    /// Um grupo da discografia do artista (álbuns, EPs e singles,
+    /// compilações ou participações), com uma versão de cada título — o
+    /// endpoint lista todas as versões de cada lançamento (limpa e
+    /// explícita) sem ordem estável, e a página do TIDAL mostra uma de
+    /// cada, a explícita quando há uma.
+    ///
+    /// O dedupe vale dentro da página: o `total` segue o do envelope
+    /// (todas as versões) e, paginado em janelas, um título pode
+    /// reaparecer numa janela seguinte — o cliente da página é quem não
+    /// repete título entre janelas.
+    pub async fn artist_albums(
+        &self,
+        id: model::ArtistId,
+        filter: model::ReleaseFilter,
+        offset: u32,
+        limit: u32,
+    ) -> Result<model::Page<model::Album>, ApiError> {
+        let asked_limit = limit.min(ARTIST_ITEMS_LIMIT);
+        let dto: dto::catalog::PageDto<dto::catalog::AlbumDto> = self
+            .get_json(
+                Base::V1,
+                &format!("artists/{}/albums", id.0),
+                &[
+                    ("filter", filter.as_query().to_string()),
+                    ("offset", offset.to_string()),
+                    ("limit", asked_limit.to_string()),
+                ],
+            )
+            .await?;
+        let mut page = dto.into_page(asked_limit, dto::catalog::AlbumDto::into_album);
+        page.items = dto::catalog::one_version_per_title(page.items);
+        Ok(page)
+    }
+
+    /// A biografia do artista em texto corrido (a marcação `[wimpLink]` e
+    /// `<br/>` do TIDAL vira texto e quebra de linha); `None` quando o
+    /// TIDAL não tem uma — ele responde 404.
+    pub async fn artist_bio(&self, id: model::ArtistId) -> Result<Option<String>, ApiError> {
+        match self
+            .get_json::<dto::catalog::BioDto>(Base::V1, &format!("artists/{}/bio", id.0), &[])
+            .await
+        {
+            Ok(bio) => Ok(bio.into_bio()),
+            Err(ApiError::Status { status: 404, .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Os vídeos do artista, uma página.
+    pub async fn artist_videos(
+        &self,
+        id: model::ArtistId,
+        offset: u32,
+        limit: u32,
+    ) -> Result<model::Page<model::Video>, ApiError> {
+        let asked_limit = limit.min(ARTIST_ITEMS_LIMIT);
+        let dto: dto::catalog::PageDto<dto::pages::VideoDto> = self
+            .get_json(
+                Base::V1,
+                &format!("artists/{}/videos", id.0),
+                &[
+                    ("offset", offset.to_string()),
+                    ("limit", asked_limit.to_string()),
+                ],
+            )
+            .await?;
+        Ok(dto.into_page(asked_limit, dto::pages::VideoDto::into_video))
+    }
+
+    /// Os artistas que a página do TIDAL lista em "Fans also like", na
+    /// ordem do TIDAL (`openapi.tidal.com`:
+    /// `artists/{id}/relationships/similarArtists`), seguindo o cursor
+    /// até 50 artistas; artista que o TIDAL não lista (404) sai lista
+    /// vazia, para a seção sumir.
+    pub async fn similar_artists(
+        &self,
+        id: model::ArtistId,
+    ) -> Result<Vec<model::Artist>, ApiError> {
+        let mut artists = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..SIMILAR_PAGES_CAP {
+            let mut query = vec![(
+                "include",
+                "similarArtists,similarArtists.profileArt".to_string(),
+            )];
+            if let Some(cursor) = &cursor {
+                query.push(("page[cursor]", cursor.clone()));
+            }
+            let document: Value = self
+                .get_json(
+                    Base::OpenApi,
+                    &format!("artists/{}/relationships/similarArtists", id.0),
+                    &query,
+                )
+                .await?;
+            artists.extend(dto::catalog::jsonapi_artists(&document));
+            cursor = dto::catalog::jsonapi_cursor(&document);
+            if cursor.is_none() || artists.len() >= SIMILAR_ARTISTS_CAP {
+                break;
+            }
+        }
+        artists.truncate(SIMILAR_ARTISTS_CAP);
+        Ok(artists)
+    }
+
+    /// Quantas pessoas seguem o artista (openapi `artists/{id}`);
+    /// `None` quando o TIDAL não dá contagem (ou não conhece o artista) —
+    /// é o que faz a linha sumir na página.
+    pub async fn artist_followers(&self, id: model::ArtistId) -> Result<Option<u64>, ApiError> {
+        match self
+            .get_json::<Value>(Base::OpenApi, &format!("artists/{}", id.0), &[])
+            .await
+        {
+            Ok(document) => Ok(dto::catalog::jsonapi_followers(&document)),
+            Err(ApiError::Status { status: 404, .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// As shelves da página do artista (`pages/artist?artistId=`), os
+    /// módulos achatados como os da Home; o "view all" de cada módulo o
+    /// app busca com `page_shelves` (o caminho vem no `more`).
+    pub async fn artist_page(&self, id: model::ArtistId) -> Result<Vec<model::Shelf>, ApiError> {
+        self.page_shelves(&format!("pages/artist?artistId={}", id.0))
+            .await
     }
 
     /// A playlist pelo uuid.
@@ -132,6 +270,26 @@ mod tests {
     const PLAYLIST: &str = include_str!("../tests/fixtures/playlist.json");
     const PLAYLIST_ITEMS: &str = include_str!("../tests/fixtures/playlist_items.json");
     const MIX_ITEMS: &str = include_str!("../tests/fixtures/mix_items.json");
+    /// Sintética (o TidalFast não tem fixture de discografia): a página
+    /// v1 de `artists/{id}/albums` com as versões repetidas de título que
+    /// o endpoint lista de verdade (limpa e explícita, sem ordem estável).
+    const ARTIST_ALBUMS: &str = include_str!("../tests/fixtures/artist_albums.json");
+    /// Sintética (a biografia real não está no repositório): `{source,
+    /// text}` com a marcação `[wimpLink]`/`<br/>` que o TIDAL manda.
+    const ARTIST_BIO: &str = include_str!("../tests/fixtures/artist_bio.json");
+    /// Sintética (o TidalFast não tem fixture de vídeos): a página v1 de
+    /// `artists/{id}/videos`.
+    const ARTIST_VIDEOS: &str = include_str!("../tests/fixtures/artist_videos.json");
+    /// Sintética (o TidalFast só tem `openapi_artist.json`): o documento
+    /// JSON:API de `relationships/similarArtists`, com um identificador
+    /// sem recurso incluído e uma capa de `profileArt`.
+    const SIMILAR_ARTISTS: &str = include_str!("../tests/fixtures/similar_artists.json");
+    /// Sintética: a página v1 do artista (`pages/artist?artistId=`), com
+    /// os módulos na ordem da real (`tidal-api.md:211`).
+    const ARTIST_PAGE: &str = include_str!("../tests/fixtures/artist_page.json");
+    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/openapi_artist.json`
+    /// (dados).
+    const OPENAPI_ARTIST: &str = include_str!("../tests/fixtures/openapi_artist.json");
 
     /// O artista, com os mesmos campos dos objetos de artista que vêm
     /// dentro das fixtures de faixa e álbum (não há fixture de artista).
@@ -412,5 +570,369 @@ mod tests {
             testing::gets_to(&server, "/v1/mixes/000ec0b01da1ddd752ec5dee553d48/items").len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn artist_albums_filter_and_dedupe() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/artists/8847/albums",
+            ScriptedResponse::json(200, ARTIST_ALBUMS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let page = api
+            .artist_albums(model::ArtistId(8847), model::ReleaseFilter::Albums, 0, 100)
+            .await
+            .expect("discografia");
+
+        // O endpoint lista todas as versões (o total é o do envelope); os
+        // itens saem com uma versão de cada título, na ordem em que a
+        // primeira veio.
+        assert_eq!(page.total, 6, "o total é o do envelope, com as versões");
+        let titles: Vec<&str> = page.items.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Discovery", "Random Access Memories", "TRON: Legacy"]
+        );
+        // A explícita fica no lugar da primeira versão do título.
+        assert_eq!(page.items[0].id, model::AlbumId(77_646_002));
+        assert!(page.items[0].explicit);
+        assert_eq!(page.items[1].id, model::AlbumId(77_646_004));
+        assert!(page.items[1].explicit);
+        // Título sem versão repetida: o de sempre.
+        assert_eq!(page.items[2].id, model::AlbumId(77_646_005));
+        assert!(!page.items[2].explicit);
+        assert_eq!(
+            page.items[0].release_date.as_deref(),
+            Some("2001-03-12"),
+            "a versão guardada carrega os próprios dados"
+        );
+
+        let gets = testing::gets_to(&server, "/v1/artists/8847/albums");
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("filter=ALBUMS"), "{path}");
+        assert!(path.contains("offset=0"), "{path}");
+        assert!(path.contains("limit=100"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn artist_albums_filter_value_follows_the_variant() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/artists/8847/albums",
+            ScriptedResponse::json(200, ARTIST_ALBUMS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        api.artist_albums(
+            model::ArtistId(8847),
+            model::ReleaseFilter::EpSingles,
+            50,
+            25,
+        )
+        .await
+        .expect("EPs e singles");
+        // O AppearsOn divide o filtro do Compilations (é o que o v1 tem).
+        api.artist_albums(
+            model::ArtistId(8847),
+            model::ReleaseFilter::AppearsOn,
+            0,
+            25,
+        )
+        .await
+        .expect("appears on");
+
+        let gets = testing::gets_to(&server, "/v1/artists/8847/albums");
+        assert_eq!(gets.len(), 2);
+        assert!(
+            gets[0].path.contains("filter=EPSANDSINGLES"),
+            "{}",
+            gets[0].path
+        );
+        assert!(gets[0].path.contains("offset=50"), "{}", gets[0].path);
+        assert!(gets[0].path.contains("limit=25"), "{}", gets[0].path);
+        assert!(
+            gets[1].path.contains("filter=COMPILATIONS"),
+            "{}",
+            gets[1].path
+        );
+    }
+
+    #[tokio::test]
+    async fn bio_404_is_none() {
+        let server = TestServer::start().await;
+        // Artista pequeno: o TIDAL responde 404 quando não tem biografia.
+        server.on(
+            "GET",
+            "/v1/artists/1/bio",
+            ScriptedResponse::json(404, r#"{"status":404,"subStatus":null}"#),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let bio = api
+            .artist_bio(model::ArtistId(1))
+            .await
+            .expect("sem biografia não é erro");
+        assert_eq!(bio, None);
+        assert_eq!(testing::gets_to(&server, "/v1/artists/1/bio").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn bio_markup_becomes_plain_text() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/artists/8847/bio",
+            ScriptedResponse::json(200, ARTIST_BIO),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let bio = api
+            .artist_bio(model::ArtistId(8847))
+            .await
+            .expect("biografia")
+            .expect("o TIDAL tem uma");
+        // `<br/><br/>` separa os parágrafos; os links ficam só com o
+        // rótulo e as outras marcações (`<i>`) somem.
+        assert_eq!(
+            bio,
+            "Daft Punk is a French electronic duo formed in 1993 by Thomas Bangalter \
+             and Guy-Manuel de Homem-Christo.\n\nThey rose to fame with Discovery (2001) \
+             and won five awards for Random Access Memories (2013)."
+        );
+    }
+
+    #[tokio::test]
+    async fn artist_videos_page() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/artists/8847/videos",
+            ScriptedResponse::json(200, ARTIST_VIDEOS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let page = api
+            .artist_videos(model::ArtistId(8847), 20, 10)
+            .await
+            .expect("vídeos");
+
+        assert_eq!(page.offset, 20);
+        assert_eq!(page.limit, 10);
+        assert_eq!(page.total, 22);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id, model::VideoId(9_000_001));
+        assert_eq!(page.items[0].title, "Around the World (Video)");
+        assert_eq!(page.items[0].duration_secs, 245);
+        assert_eq!(
+            page.items[0].cover,
+            Some(model::Image("dddd0001-0000-4000-8000-000000000001".into()))
+        );
+        assert_eq!(page.items[0].artists[0].name, "Daft Punk");
+        assert_eq!(
+            page.items[1].artists[1].name, "Julian Casablancas",
+            "o artista único vira lista quando a lista não veio"
+        );
+        assert_eq!(page.items[1].release_date.as_deref(), Some("2013-12-02"));
+
+        let gets = testing::gets_to(&server, "/v1/artists/8847/videos");
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("offset=20"), "{path}");
+        assert!(path.contains("limit=10"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn similar_artists_map() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v2/artists/8847/relationships/similarArtists",
+            ScriptedResponse::json(200, SIMILAR_ARTISTS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let artists = api
+            .similar_artists(model::ArtistId(8847))
+            .await
+            .expect("similares");
+
+        // A ordem é a do `data` do documento; o identificador 88 não tem
+        // recurso em `included` e é pulado, sem erro.
+        let names: Vec<&str> = artists.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Air", "Cassius", "Justice"]);
+        assert_eq!(artists[0].id, model::ArtistId(77));
+        assert_eq!(artists[1].id, model::ArtistId(99));
+        assert_eq!(artists[2].id, model::ArtistId(101));
+        // A capa vem do `profileArt` incluído (o uuid atrás do endereço
+        // do arquivo); artista sem capa fica `None`.
+        assert_eq!(
+            artists[0].picture,
+            Some(model::Image("aa11bb22-cc33-dd44-ee55-ff6677889900".into()))
+        );
+        assert_eq!(artists[1].picture, None);
+        assert_eq!(artists[2].picture, None);
+
+        let gets = testing::gets_to(&server, "/v2/artists/8847/relationships/similarArtists");
+        assert_eq!(gets.len(), 1, "sem cursor, uma página só");
+        let path = &gets[0].path;
+        assert!(
+            path.contains("include=similarArtists%2CsimilarArtists.profileArt"),
+            "{path}"
+        );
+    }
+
+    #[tokio::test]
+    async fn similar_artists_follow_cursor() {
+        let server = TestServer::start().await;
+        let page1 = r#"{"data":[{"id":"201","type":"artists"},{"id":"202","type":"artists"}],
+            "included":[
+                {"id":"201","type":"artists","attributes":{"name":"Justice"}},
+                {"id":"202","type":"artists","attributes":{"name":"Polo & Pan"}}
+            ],
+            "links":{"meta":{"nextCursor":"c1%3Dnext"}}}"#;
+        let page2 = r#"{"data":[{"id":"203","type":"artists"}],
+            "included":[{"id":"203","type":"artists","attributes":{"name":"Kavinsky"}}],
+            "links":{"self":"/x"}}"#;
+        server.on(
+            "GET",
+            "/v2/artists/8847/relationships/similarArtists",
+            ScriptedResponse::json(200, page1),
+        );
+        server.on(
+            "GET",
+            "/v2/artists/8847/relationships/similarArtists",
+            ScriptedResponse::json(200, page2),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let artists = api
+            .similar_artists(model::ArtistId(8847))
+            .await
+            .expect("similares em duas páginas");
+        let names: Vec<&str> = artists.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Justice", "Polo & Pan", "Kavinsky"]);
+
+        let gets = testing::gets_to(&server, "/v2/artists/8847/relationships/similarArtists");
+        assert_eq!(gets.len(), 2);
+        // O cursor vem decodificado (`c1%3Dnext` → `c1=next`) e volta
+        // escapado só uma vez, na query.
+        assert!(
+            gets[1].path.contains("page%5Bcursor%5D=c1%3Dnext"),
+            "{}",
+            gets[1].path
+        );
+        assert!(
+            !gets[1].path.contains("%25"),
+            "cursor não é escapado duas vezes"
+        );
+    }
+
+    #[tokio::test]
+    async fn artist_followers_map_and_404_is_none() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v2/artists/9249",
+            ScriptedResponse::json(200, OPENAPI_ARTIST),
+        );
+        server.on(
+            "GET",
+            "/v2/artists/1",
+            ScriptedResponse::json(404, r#"{"status":404}"#),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let followers = api
+            .artist_followers(model::ArtistId(9249))
+            .await
+            .expect("seguidores");
+        assert_eq!(followers, Some(1_951_000), "numberOfFollowers da fixture");
+        assert_eq!(
+            api.artist_followers(model::ArtistId(1))
+                .await
+                .expect("artista sem ficha no openapi"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn artist_page_modules() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/pages/artist",
+            ScriptedResponse::json(200, ARTIST_PAGE),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let shelves = api
+            .artist_page(model::ArtistId(8847))
+            .await
+            .expect("página do artista");
+
+        // ARTIST_HEADER e ARTICLE_LIST não viram shelf; os módulos de
+        // lista, sim, na ordem da página.
+        let titles: Vec<&str> = shelves
+            .iter()
+            .filter_map(|shelf| shelf.title.as_deref())
+            .collect();
+        assert_eq!(titles, ["Top tracks", "Albums", "Videos", "Fans also like"]);
+
+        assert!(
+            matches!(
+                &shelves[0].items[0].item,
+                model::ShelfItem::Track(track)
+                    if track.id == model::TrackId(77_646_168) && track.title == "Get Lucky"
+            ),
+            "{:?}",
+            shelves[0].items[0]
+        );
+        assert!(
+            matches!(
+                &shelves[0].items[1].item,
+                model::ShelfItem::Track(track) if track.title == "Instant Crush"
+            ),
+            "{:?}",
+            shelves[0].items[1]
+        );
+
+        // O "View all" do módulo de álbuns segue marcado para o host v2.
+        assert_eq!(
+            shelves[1].more.as_deref(),
+            Some("v2/artist/ARTIST_ALBUMS/view-all?artistId=8847&limit=50&offset=0")
+        );
+        assert!(
+            matches!(
+                &shelves[1].items[0].item,
+                model::ShelfItem::Album(album)
+                    if album.id == model::AlbumId(77_646_164)
+                        && album.title == "Random Access Memories"
+            ),
+            "{:?}",
+            shelves[1].items[0]
+        );
+
+        assert!(
+            matches!(
+                &shelves[2].items[0].item,
+                model::ShelfItem::Video(video)
+                    if video.id == model::VideoId(9_000_001)
+                        && video.title == "Around the World (Video)"
+            ),
+            "{:?}",
+            shelves[2].items[0]
+        );
+
+        assert!(
+            matches!(
+                &shelves[3].items[0].item,
+                model::ShelfItem::Artist(artist)
+                    if artist.id == model::ArtistId(101) && artist.name == "Justice"
+            ),
+            "{:?}",
+            shelves[3].items[0]
+        );
+
+        let gets = testing::gets_to(&server, "/v1/pages/artist");
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("artistId=8847"), "{path}");
+        assert!(path.contains("deviceType=BROWSER"), "{path}");
     }
 }

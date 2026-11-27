@@ -80,6 +80,33 @@ pub struct SearchResults {
     pub playlists: Page<Playlist>,
 }
 
+/// O grupo da discografia de um artista, como os chips da página do
+/// TIDAL o separam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReleaseFilter {
+    Albums,
+    EpSingles,
+    Compilations,
+    AppearsOn,
+}
+
+impl ReleaseFilter {
+    /// O valor do parâmetro `filter` de `artists/{id}/albums`. O v1 só tem
+    /// três valores — `ALBUMS`, `EPSANDSINGLES` e `COMPILATIONS` — e o
+    /// `COMPILATIONS` é a lista "Appears On" do TIDAL (o endpoint não tem
+    /// um filtro próprio para ela: `EPSINGLES`, um palpite parecido, dá
+    /// 404; TidalFast manda `COMPILATIONS` no seu grupo AppearsOn). A
+    /// separação fina entre "Compilations" e "Appears On" fica nos
+    /// módulos da página do artista, não neste filtro.
+    pub fn as_query(self) -> &'static str {
+        match self {
+            Self::Albums => "ALBUMS",
+            Self::EpSingles => "EPSANDSINGLES",
+            Self::Compilations | Self::AppearsOn => "COMPILATIONS",
+        }
+    }
+}
+
 /// O manifesto de reprodução que o TIDAL devolveu para uma faixa: a
 /// qualidade REAL (`actual_quality` — pode ser menor que a pedida, e o
 /// downgrade fica visível), o codec e a fonte do stream.
@@ -114,6 +141,17 @@ impl fmt::Debug for ManifestSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_filter_query_values_are_the_ones_the_v1_serves() {
+        use ReleaseFilter::*;
+        assert_eq!(Albums.as_query(), "ALBUMS");
+        assert_eq!(EpSingles.as_query(), "EPSANDSINGLES");
+        assert_eq!(Compilations.as_query(), "COMPILATIONS");
+        // O AppearsOn divide o filtro do Compilations: é o que o v1 tem
+        // (o COMPILATIONS do v1 é a lista "Appears On").
+        assert_eq!(AppearsOn.as_query(), "COMPILATIONS");
+    }
 
     #[test]
     fn manifest_debug_hides_stream_urls_and_tokens() {

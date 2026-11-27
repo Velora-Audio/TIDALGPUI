@@ -1,0 +1,55 @@
+{
+ "limit": 10,
+ "offset": 20,
+ "totalNumberOfItems": 22,
+ "items": [
+  {
+   "id": 9000001,
+   "title": "Around the World (Video)",
+   "duration": 245,
+   "imageId": "dddd0001-0000-4000-8000-000000000001",
+   "releaseDate": "1997-02-17",
+   "explicit": false,
+   "streamReady": true,
+   "allowStreaming": true,
+   "artists": [
+    {
+     "id": 8847,
+     "name": "Daft Punk",
+     "type": "MAIN",
+     "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+    }
+   ]
+  },
+  {
+   "id": 9000002,
+   "title": "Instant Crush (Video)",
+   "duration": 367,
+   "imageId": "dddd0002-0000-4000-8000-000000000002",
+   "releaseDate": "2013-12-02",
+   "explicit": false,
+   "streamReady": true,
+   "allowStreaming": true,
+   "artist": {
+    "id": 8847,
+    "name": "Daft Punk",
+    "type": "MAIN",
+    "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+   },
+   "artists": [
+    {
+     "id": 8847,
+     "name": "Daft Punk",
+     "type": "MAIN",
+     "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+    },
+    {
+     "id": 1000002,
+     "name": "Julian Casablancas",
+     "type": "FEATURED",
+     "picture": null
+    }
+   ]
+  }
+ ]
+}

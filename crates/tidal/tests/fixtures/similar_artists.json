@@ -1,0 +1,24 @@
+{
+ "data": [
+  {"id": "77", "type": "artists"},
+  {"id": "88", "type": "artists"},
+  {"id": "99", "type": "artists"},
+  {"id": "101", "type": "artists"}
+ ],
+ "included": [
+  {"id": "101", "type": "artists", "attributes": {"name": "Justice", "popularity": 0.71}},
+  {"id": "77", "type": "artists", "attributes": {"name": "Air", "popularity": 0.64},
+   "relationships": {
+    "profileArt": {"data": {"id": "aa11bb22-cc33-dd44-ee55-ff6677889900", "type": "artworks"}}
+   }},
+  {"id": "99", "type": "artists", "attributes": {"name": "Cassius", "popularity": 0.40}},
+  {"id": "aa11bb22-cc33-dd44-ee55-ff6677889900", "type": "artworks", "attributes": {"files": [
+   {"href": "https://resources.tidal.com/images/aa11bb22/cc33/dd44/ee55/ff6677889900/320x320.jpg", "meta": {"width": 320, "height": 320}},
+   {"href": "https://resources.tidal.com/images/aa11bb22/cc33/dd44/ee55/ff6677889900/750x750.jpg", "meta": {"width": 750, "height": 750}}
+  ]}}
+ ],
+ "links": {
+  "self": "https://openapi.tidal.com/v2/artists/8847/relationships/similarArtists?include=similarArtists%2CsimilarArtists.profileArt",
+  "meta": {"total": 3}
+ }
+}
