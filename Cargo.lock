@@ -7457,6 +7457,7 @@ dependencies = [
 name = "tidalgpui"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "audio-out",
  "desktop-platform",
  "env_logger",

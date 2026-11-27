@@ -1,0 +1,464 @@
+//! Testes do player: a ponte GPUI ↔ motor, sem dispositivo de áudio e
+//! sem rede externa. A sessão fala com o servidor HTTP local do `tidal`
+//! (como os testes de sessão da F1) e o stream sai do `FakeFetch` com o
+//! fixture do engine, numa saída falsa com passinho — o motor toca em
+//! tempo observável e o teste vê os frames escritos e a posição avançar.
+
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use desktop_platform::secrets::{MemoryStore, SecretStore};
+use gpui_kit::{AppContext, Entity, TestAppContext};
+use tidalgpui_engine::{Fetch, FetchError};
+use tidalgpui_model::{AudioQuality, TrackId};
+use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+use audio_out::fake::FakeStats;
+use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
+
+use super::{Player, PlayerState};
+use crate::session::tests::{USER_JSON, endpoints, local_server, until};
+use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+use crate::settings::{ProxyMode, Settings};
+
+/// O id da faixa que os testes pedem.
+const TRACK: u64 = 77_646_168;
+/// O caminho da faixa no servidor de teste.
+const TRACK_PATH: &str = "/v1/tracks/77646168";
+/// O caminho do playbackinfo dela.
+const PLAYBACK_PATH: &str = "/v1/tracks/77646168/playbackinfopostpaywall";
+/// Quanto custa cada write na saída com passinho: o fixture de 6 s fica
+/// ~1,3 s tocando, tempo de sobra para o tique de 250 ms avançar a
+/// posição e para a resposta atrasada de uma geração velha chegar.
+const WRITE_PACE: Duration = Duration::from_millis(20);
+
+/// A faixa do catálogo que o teste pede (o `v1/tracks/{id}`).
+fn track_json(id: u64) -> String {
+    format!(
+        r#"{{"id":{id},"title":"Faixa {id}","duration":369,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+    )
+}
+
+/// A resposta `playbackinfopostpaywall` com um manifesto BTS apontando a
+/// URL de stream dada. O `manifest` vai como JSON puro — o dto aceita
+/// (base64 ou o texto como está) — com as aspas escapadas no envelope.
+fn bts_playbackinfo(track_id: u64, stream_url: &str) -> String {
+    let manifest = format!(
+        r#"{{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["{stream_url}"]}}"#
+    );
+    let escaped = manifest.replace('"', "\\\"");
+    format!(
+        r#"{{"trackId":{track_id},"assetPresentation":"FULL","audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{escaped}"}}"#
+    )
+}
+
+/// O grant no cofre, com `expires_at` no futuro: o restore não refresca.
+fn grant_json(expires_at: u64) -> String {
+    format!(
+        r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{expires_at},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#
+    )
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("relógio do sistema")
+        .as_secs()
+}
+
+/// O fake de `audio-out` com passinho: cada write custa `pace`,
+/// simulando o consumo do dispositivo — sem ele o fake aceita a faixa
+/// inteira em microssegundos e a fila acaba antes do teste olhar.
+struct PacingOutput {
+    inner: Box<dyn Output>,
+    pace: Duration,
+}
+
+impl Output for PacingOutput {
+    fn start(&mut self, params: &StreamParams) -> Result<(), OutputError> {
+        self.inner.start(params)
+    }
+    fn write(&mut self, buf: &PcmBuffer) -> Result<(), OutputError> {
+        thread::sleep(self.pace);
+        self.inner.write(buf)
+    }
+    fn pause(&mut self) -> Result<(), OutputError> {
+        self.inner.pause()
+    }
+    fn resume(&mut self) -> Result<(), OutputError> {
+        self.inner.resume()
+    }
+    fn stop(&mut self) -> Result<(), OutputError> {
+        self.inner.stop()
+    }
+    fn played_frames(&self) -> u64 {
+        self.inner.played_frames()
+    }
+}
+
+/// A fábrica do teste: entrega a ÚNICA saída com passinho que o motor
+/// abre; o teste observa os frames pelo [`FakeStats`].
+struct TestFactory {
+    slot: Mutex<Option<Box<dyn Output>>>,
+}
+
+impl OutputFactory for TestFactory {
+    fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+        self.slot
+            .lock()
+            .expect("slot da saída de teste")
+            .take()
+            .ok_or_else(|| OutputError::Unavailable("a saída de teste já foi aberta".into()))
+    }
+
+    fn name(&self) -> &'static str {
+        "teste"
+    }
+}
+
+/// O par (fábrica, estatísticas) para o teste observar a reprodução.
+fn pacing_factory() -> (TestFactory, FakeStats) {
+    let (output, stats) = audio_out::fake::FakeOutput::shared();
+    let paced = PacingOutput {
+        inner: output,
+        pace: WRITE_PACE,
+    };
+    (
+        TestFactory {
+            slot: Mutex::new(Some(Box::new(paced))),
+        },
+        stats,
+    )
+}
+
+/// O fetch do teste: serve o fixture dado para qualquer URL pedida.
+struct FakeFetch {
+    bytes: Vec<u8>,
+}
+
+impl Fetch for FakeFetch {
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        Ok(self.bytes.clone())
+    }
+}
+
+/// O fetch que recusa tudo (4xx): o motor pula a faixa.
+struct RejectingFetch;
+
+impl Fetch for RejectingFetch {
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        Err(FetchError::Permanent("HTTP 404".into()))
+    }
+}
+
+/// A sessão SignedIn no servidor local e o player sobre ela.
+async fn signed_in_player(
+    cx: &mut TestAppContext,
+    server: &TestServer,
+    factory: Box<dyn OutputFactory>,
+    fetch: Arc<dyn Fetch>,
+) -> Entity<Player> {
+    let store = Arc::new(MemoryStore::default());
+    store
+        .save(VAULT_KEY, &grant_json(now_secs() + 3600))
+        .expect("grant no cofre de teste");
+    let session = cx.new(|cx| {
+        Session::new(
+            SessionDeps {
+                store,
+                settings: Settings {
+                    proxy_mode: ProxyMode::Off,
+                    ..Settings::default()
+                },
+                endpoints: endpoints(server),
+                user_agent: "TidalGPUI-teste/0.1".into(),
+            },
+            cx,
+        )
+    });
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+    cx.new(|cx| Player::with_parts(factory, fetch, session, AudioQuality::Lossless, cx))
+}
+
+#[gpui_kit::test]
+async fn play_ids_starts_and_sets_playing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+        ),
+    );
+    let (factory, stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch { bytes }),
+    )
+    .await;
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Playing {
+            id,
+            paused: false,
+            duration_secs,
+            actual_quality,
+            ..
+        } => {
+            assert_eq!(*id, TrackId(TRACK));
+            assert_eq!(*duration_secs, 369, "a duração vem do catálogo");
+            assert_eq!(
+                *actual_quality,
+                AudioQuality::High,
+                "a qualidade REAL que o TIDAL devolveu"
+            );
+        }
+        other => panic!("estado: {other:?}"),
+    });
+    // O motor de fato tocou: a posição ouvida avança pelo tique de
+    // 250 ms e os frames chegam à saída falsa.
+    until(cx, Duration::from_secs(3), || {
+        player.read_with(cx, |player, _| match player.state() {
+            PlayerState::Playing { position_secs, .. } => *position_secs > 0.0,
+            _ => false,
+        })
+    })
+    .await;
+    assert!(stats.played_frames() > 0, "o motor escreveu na saída");
+}
+
+#[gpui_kit::test]
+async fn event_skip_sets_notice(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    // O manifesto resolve (a faixa existe), mas o stream recusa na hora
+    // (4xx do fetch): o motor pula e o aviso fica visível.
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/recusa.mp4?token=t1~x"),
+        ),
+    );
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory().0),
+        Arc::new(RejectingFetch),
+    )
+    .await;
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Notice(_))
+    })
+    .await;
+    player.read_with(cx, |player, _| {
+        match player.state() {
+            PlayerState::Notice(notice) => {
+                assert!(!notice.is_empty());
+                // O aviso nunca carrega a URL do stream (token na query).
+                assert!(!notice.contains("http"), "URL vazou: {notice}");
+                assert!(!notice.contains("t1~x"), "token vazou: {notice}");
+            }
+            other => panic!("estado: {other:?}"),
+        }
+    });
+}
+
+#[gpui_kit::test]
+async fn generation_drops_stale_play(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A faixa 1 resolve LENTO (a resposta do playbackinfo demora): o play
+    // 2 chega antes dela e vence.
+    server.on(
+        "GET",
+        "/v1/tracks/1",
+        ScriptedResponse::json(200, &track_json(1)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/1/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(1, "https://cdn-teste/a.mp4?token=t1~a"),
+        )
+        .with_delay(Duration::from_millis(500)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/2",
+        ScriptedResponse::json(200, &track_json(2)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/2/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(2, "https://cdn-teste/b.mp4?token=t1~b"),
+        ),
+    );
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch { bytes }),
+    )
+    .await;
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(1)], cx));
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(2)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // A resposta atrasada do play 1 chega e é descartada: a fila do play
+    // 2 continua no comando e no estado.
+    cx.executor().timer(Duration::from_millis(700)).await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Playing { id, .. } => {
+            assert_eq!(*id, TrackId(2), "a fila do play mais novo vence");
+        }
+        other => panic!("estado: {other:?}"),
+    });
+}
+
+/// O fixture do engine, pelos mesmos caminhos que os testes dele usam.
+fn fixture_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../engine/tests/fixtures")
+        .join(name)
+}
+
+/// Os controles mandam os comandos no motor: a pausa chega como evento
+/// (`Paused`/`Resumed`), o `Next`/`Prev` trocam a faixa e volume/seek
+/// não abandonam a faixa em curso.
+#[gpui_kit::test]
+async fn controls_drive_the_engine(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    for id in [1, 2] {
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}"),
+            ScriptedResponse::json(200, &track_json(id)),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+            ScriptedResponse::json(
+                200,
+                &bts_playbackinfo(id, &format!("https://cdn-teste/{id}.mp4?token=t1~{id}")),
+            ),
+        );
+    }
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch { bytes }),
+    )
+    .await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(1)),
+    )
+    .await;
+
+    // Pausa: o evento `Paused` chega (o dispositivo foi liberado).
+    player.update(cx, |player, cx| player.pause(cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { paused: true, .. })
+    })
+    .await;
+    // Retoma.
+    player.update(cx, |player, cx| player.resume(cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { paused: false, .. })
+    })
+    .await;
+    // Próxima: a faixa 2 entra em curso.
+    player.update(cx, |player, cx| player.next(cx));
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
+    )
+    .await;
+    // Volta: a faixa 2 está no começo (poucos writes de 93 ms), então o
+    // `Prev` recua para a 1 em vez de só recomeçar.
+    player.update(cx, |player, cx| player.prev(cx));
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(1)),
+    )
+    .await;
+    // O toggle pausa; volume e seek mandam os comandos e a faixa segue.
+    player.update(cx, |player, cx| player.toggle(cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { paused: true, .. })
+    })
+    .await;
+    player.update(cx, |player, cx| player.volume(0.5, cx));
+    player.update(cx, |player, cx| player.seek(1.0, cx));
+    player.read_with(cx, |player, _| {
+        assert!(
+            matches!(player.state(), PlayerState::Playing { .. }),
+            "volume e seek não abandonam a faixa em curso"
+        );
+    });
+}

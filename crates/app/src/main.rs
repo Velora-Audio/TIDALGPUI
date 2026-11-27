@@ -1,3 +1,4 @@
+mod player;
 mod runtime;
 mod session;
 mod settings;
@@ -14,20 +15,47 @@ use gpui_kit::{
 
 use desktop_platform::paths::AppDirs;
 use desktop_platform::secrets::KeyringStore;
+use player::Player;
 use session::{Session, SessionDeps};
 use shell::Shell;
 use theme::AppAssets;
 use theme::tokens::layout;
+use tidalgpui_model::TrackId;
 use tidalgpui_tidal::config::Endpoints;
 
 /// Como o app se apresenta ao TIDAL nos cabeçalhos.
 const USER_AGENT: &str = "TidalGPUI/0.1";
+
+/// `--play <id[,id...]>`: os ids de faixa para tocar ao abrir — argumento
+/// de desenvolvimento, lido direto de `std::env::args` (sem clap), sem
+/// validação além do parse; o que não parseia é ignorado.
+fn play_ids_from_args() -> Option<Vec<TrackId>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut ids = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let value = if arg == "--play" {
+            rest.next().map(String::as_str)
+        } else {
+            arg.strip_prefix("--play=")
+        };
+        if let Some(value) = value {
+            for part in value.split(',') {
+                if let Ok(id) = part.trim().parse::<u64>() {
+                    ids.push(TrackId(id));
+                }
+            }
+        }
+    }
+    (!ids.is_empty()).then_some(ids)
+}
 
 fn main() {
     // O crate `tidal` loga pela fachada `log` (o GPUI-KIT só carrega
     // `tracing`, sem logger para ela). Filtro padrão `warn`; `RUST_LOG`
     // detalha. Tokens nunca aparecem: o `tidal` garante nos próprios logs.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let play_ids = play_ids_from_args();
 
     // `AppAssets` serve os ícones próprios de `assets/icons` além dos ícones
     // dos componentes; sem um `AssetSource` os ícones renderizam em branco.
@@ -51,12 +79,20 @@ fn main() {
             };
             let deps = SessionDeps {
                 store: Arc::new(KeyringStore::new("tidalgpui")),
-                settings,
+                settings: settings.clone(),
                 endpoints: Endpoints::default(),
                 user_agent: USER_AGENT.to_string(),
             };
             let session = cx.new(|cx| Session::new(deps, cx));
             session.update(cx, |session, cx| session.restore(cx));
+
+            // O player: dono do motor de reprodução. Vai para o `Shell`
+            // (que o renderiza na Task 7) e, com `--play`, já pede as
+            // faixas — a resolução espera o `SignedIn` da restauração.
+            let player = cx.new(|cx| Player::new(session.clone(), &settings, cx));
+            if let Some(ids) = play_ids {
+                player.update(cx, |player, cx| player.play_ids(&ids, cx));
+            }
 
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -91,7 +127,7 @@ fn main() {
             // para o `Shell`, que a observa e mostra a tela de login fora de
             // `SignedIn`.
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Shell::new(session, window, cx))
+                cx.new(|cx| Shell::new(session, player, window, cx))
             })
             .expect("falha ao abrir a janela do TidalGPUI");
         });

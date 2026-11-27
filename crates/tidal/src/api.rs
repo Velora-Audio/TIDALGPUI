@@ -202,6 +202,33 @@ impl TidalApi {
         }
     }
 
+    /// Baixa os bytes de uma URL assinada do pipeline de stream (BTS),
+    /// pelo mesmo cliente HTTP da sessão (proxy e User-Agent do app).
+    ///
+    /// A URL carrega token na query: nunca logada. Sem retentativa — quem
+    /// classifica transitório/definitivo e retenta é o motor.
+    pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        let response = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|error| ApiError::Network(error.without_url().to_string()))?;
+        let status = response.status();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| ApiError::Network(error.without_url().to_string()))?;
+        if !status.is_success() {
+            return Err(ApiError::Status {
+                status: status.as_u16(),
+                sub_status: None,
+                message: format!("o stream respondeu HTTP {}", status.as_u16()),
+            });
+        }
+        Ok(bytes.to_vec())
+    }
+
     /// A URL completa de uma chamada.
     fn url(&self, base: Base, path: &str) -> String {
         let base_url = match base {

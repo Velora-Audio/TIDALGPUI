@@ -1,0 +1,519 @@
+//! A ponte GPUI ↔ motor de reprodução: a entidade [`Player`].
+//!
+//! O player é o dono do motor: cria-o sobre a saída padrão da plataforma,
+//! resolve os manifestos das faixas no runtime tokio da F1 e traduz os
+//! eventos do motor para o estado que a UI observa. A rede nunca corre na
+//! thread da UI: a resolução larga o trabalho no runtime tokio e a resposta
+//! volta pela tarefa que a espera, aplicada via `WeakEntity::update`.
+//!
+//! A interface é otimista (padrão do GPUI-KIT): o play marca `Loading` na
+//! hora e cada resolução carrega a geração do pedido — uma resposta de
+//! geração velha é descartada, nunca desfazendo um play mais novo.
+//! Segredos: as URLs de stream carregam token na query e nunca saem em
+//! log nem em `Debug` (o `TidalApi` garante nos próprios erros e logs).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui_kit::{Context, Entity, Subscription, Task};
+use tidalgpui_engine::decode::Container;
+use tidalgpui_engine::{
+    Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, PlayRequest, start_engine,
+};
+use tidalgpui_model as model;
+use tidalgpui_model::{AudioQuality, TrackId};
+use tidalgpui_tidal::api::TidalApi;
+use tidalgpui_tidal::error::ApiError;
+
+#[cfg(target_os = "linux")]
+use audio_out::AlsaFactory;
+use audio_out::OutputFactory;
+#[cfg(not(target_os = "linux"))]
+use audio_out::{Output, OutputError};
+
+use crate::session::Session;
+use crate::settings::Settings;
+
+/// Intervalo do tique que atualiza a posição ouvida da faixa em curso.
+const POSITION_TICK: Duration = Duration::from_millis(250);
+
+/// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem
+/// ecoar a mensagem do pânico.
+const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
+
+/// O que o player está fazendo — o estado que a UI observa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayerState {
+    /// Nada tocando.
+    Idle,
+    /// O manifesto da faixa `id` está a caminho.
+    Loading { id: TrackId },
+    /// Tocando (ou pausada), com a posição ouvida e a qualidade REAL que
+    /// o TIDAL entregou — não a pedida.
+    Playing {
+        id: TrackId,
+        paused: bool,
+        position_secs: f64,
+        duration_secs: u32,
+        actual_quality: AudioQuality,
+    },
+    /// A última ação falhou com este aviso legível (sem segredos).
+    Notice(String),
+}
+
+/// Metadados de uma faixa da fila corrente: o que o estado `Playing`
+/// precisa quando o motor anuncia a faixa.
+struct TrackMeta {
+    duration_secs: u32,
+    actual_quality: AudioQuality,
+}
+
+/// O que uma fila resolvida leva para o motor: os pedidos na ordem
+/// pedida e os metadados de cada faixa.
+struct Resolved {
+    queue: Vec<PlayRequest>,
+    meta: HashMap<u64, TrackMeta>,
+}
+
+/// O player do app: dono do motor e da fila corrente.
+///
+/// Sem `Debug` de propósito: o slot guarda a API com os tokens.
+pub struct Player {
+    session: Entity<Session>,
+    /// O slot da API corrente da sessão; o fetch lê na thread do motor,
+    /// que nunca toca GPUI.
+    api: Arc<Mutex<Option<Arc<TidalApi>>>>,
+    /// O motor de reprodução.
+    handle: EngineHandle,
+    /// Metadados da fila corrente, por id de faixa.
+    meta: HashMap<u64, TrackMeta>,
+    /// O estado que a UI observa.
+    state: PlayerState,
+    /// A qualidade pedida ao TIDAL (das configurações).
+    quality: AudioQuality,
+    /// A geração do último `play_ids`: uma resolução de geração velha é
+    /// descartada — o play mais novo vence.
+    generation: u64,
+    /// Faixas pedidas antes de a sessão ficar de pé (`--play` na largada).
+    pending: Option<Vec<TrackId>>,
+    /// A bomba de eventos do motor e o relógio da posição.
+    _tasks: Vec<Task<()>>,
+    /// Observa a sessão: api nova e o logout que para a reprodução.
+    _observe: Subscription,
+}
+
+impl Player {
+    /// Cria o player sobre a saída padrão da plataforma (ALSA `default`
+    /// no Linux) e a API da sessão.
+    pub fn new(session: Entity<Session>, settings: &Settings, cx: &mut Context<Self>) -> Self {
+        #[cfg(target_os = "linux")]
+        let factory: Box<dyn OutputFactory> = Box::new(AlsaFactory::default());
+        #[cfg(not(target_os = "linux"))]
+        let factory: Box<dyn OutputFactory> = Box::new(NoAudio);
+        let api = Arc::new(Mutex::new(None));
+        let fetch: Arc<dyn Fetch> = Arc::new(TidalFetcher {
+            slot: Arc::clone(&api),
+        });
+        Self::start(factory, fetch, api, session, settings.tidal_quality, cx)
+    }
+
+    /// Monta o player com a saída e o fetch injetados — o seam dos
+    /// testes, que precisam de saída falsa e de stream sem rede. Fora
+    /// dos testes, use [`Self::new`].
+    #[cfg(test)]
+    pub(crate) fn with_parts(
+        factory: Box<dyn OutputFactory>,
+        fetch: Arc<dyn Fetch>,
+        session: Entity<Session>,
+        quality: AudioQuality,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::start(
+            factory,
+            fetch,
+            Arc::new(Mutex::new(None)),
+            session,
+            quality,
+            cx,
+        )
+    }
+
+    /// Toca as faixas `ids`, resolvendo o manifesto de cada uma no
+    /// runtime tokio. A geração guarda o play otimista: uma resolução
+    /// atrasada de um play mais velho nunca sobrescreve o mais novo.
+    pub fn play_ids(&mut self, ids: &[TrackId], cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.generation += 1;
+        let era = self.generation;
+        self.state = PlayerState::Loading { id: ids[0] };
+        let Some(api) = self.api() else {
+            // Sessão ainda fora do ar: toca quando SignedIn chegar.
+            self.pending = Some(ids.to_vec());
+            return;
+        };
+        self.resolve_and_play(api, era, ids.to_vec(), cx);
+    }
+
+    /// Monta o motor, a bomba de eventos e o relógio da posição.
+    fn start(
+        factory: Box<dyn OutputFactory>,
+        fetch: Arc<dyn Fetch>,
+        api: Arc<Mutex<Option<Arc<TidalApi>>>>,
+        session: Entity<Session>,
+        quality: AudioQuality,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // A API da sessão, se já houver; o observe mantém o slot a par.
+        *api.lock().expect("slot da api") = session.read(cx).api();
+        let (events_tx, events) = async_channel::unbounded();
+        let handle = start_engine(
+            factory,
+            fetch,
+            Box::new(move |event| {
+                // O canal é sem limites: o motor nunca bloqueia.
+                let _ = events_tx.send_blocking(event);
+            }),
+        );
+        // A bomba de eventos: cada evento do motor vira estado da entidade,
+        // aplicado na thread da UI pelo `WeakEntity::update` + `notify`.
+        let drain = cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                if this
+                    .update(cx, |player, cx| player.apply(event, cx))
+                    .is_err()
+                {
+                    return; // a entidade sumiu
+                }
+            }
+        });
+        // O relógio da posição: um tique de 250 ms enquanto houver faixa
+        // tocando; fora de `Playing` o tique não muda nada.
+        let position = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POSITION_TICK).await;
+                if this
+                    .update(cx, |player, cx| player.tick_position(cx))
+                    .is_err()
+                {
+                    return; // a entidade sumiu
+                }
+            }
+        });
+        // A sessão manda a API corrente e avisa o logout (que para a
+        // reprodução, decisão registrada no ledger da fase).
+        let observe = cx.observe(&session, |player, _session, cx| {
+            player.session_changed(cx);
+        });
+        Self {
+            session,
+            api,
+            handle,
+            meta: HashMap::new(),
+            state: PlayerState::Idle,
+            quality,
+            generation: 0,
+            pending: None,
+            _tasks: vec![drain, position],
+            _observe: observe,
+        }
+    }
+
+    /// A API corrente da sessão, lida do slot.
+    fn api(&self) -> Option<Arc<TidalApi>> {
+        self.api.lock().expect("slot da api").clone()
+    }
+
+    /// A resolução do play corre no runtime tokio e volta pela tarefa
+    /// que a espera; [`Self::apply_resolved`] confere a geração.
+    fn resolve_and_play(
+        &mut self,
+        api: Arc<TidalApi>,
+        era: u64,
+        ids: Vec<TrackId>,
+        cx: &mut Context<Self>,
+    ) {
+        let quality = self.quality;
+        let task = cx.spawn(async move |this, cx| {
+            let resolved = crate::runtime::spawn(async move { resolve(&api, quality, &ids).await })
+                .await
+                .unwrap_or_else(|_| Err(CRASH_NOTICE.to_string()));
+            // A entidade pode ter sumido; a resolução morre com ela.
+            let _ = this.update(cx, |player, cx| player.apply_resolved(era, resolved, cx));
+        });
+        self._tasks.push(task);
+    }
+
+    /// A resolução chegou: SE a geração ainda é a atual, guarda os
+    /// metadados e manda o motor tocar. Uma geração velha é descartada —
+    /// o play mais novo já tomou o estado.
+    fn apply_resolved(
+        &mut self,
+        era: u64,
+        resolved: Result<Resolved, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.generation != era {
+            return;
+        }
+        match resolved {
+            Ok(Resolved { queue, meta }) => {
+                self.meta = meta;
+                self.state = PlayerState::Loading {
+                    id: TrackId(queue[0].id),
+                };
+                self.handle.send(Command::Play { queue, index: 0 });
+            }
+            Err(notice) => self.state = PlayerState::Notice(notice),
+        }
+        cx.notify();
+    }
+
+    /// Um evento do motor virou estado da entidade.
+    ///
+    /// Eventos de uma fila que já não existe (o id saiu dos metadados)
+    /// são ignorados — nunca desfazem o estado atual.
+    fn apply(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Started { id, .. } => {
+                let Some(meta) = self.meta.get(&id) else {
+                    return;
+                };
+                self.state = PlayerState::Playing {
+                    id: TrackId(id),
+                    paused: false,
+                    position_secs: 0.0,
+                    duration_secs: meta.duration_secs,
+                    actual_quality: meta.actual_quality,
+                };
+            }
+            Event::Paused => {
+                if let PlayerState::Playing { paused, .. } = &mut self.state {
+                    *paused = true;
+                }
+            }
+            Event::Resumed => {
+                if let PlayerState::Playing { paused, .. } = &mut self.state {
+                    *paused = false;
+                }
+            }
+            // A faixa foi recusada (4xx/DRM): o aviso fica visível até a
+            // próxima faixa começar (ou o usuário pedir outra).
+            Event::Skipped { reason, .. } => self.state = PlayerState::Notice(reason),
+            // Fim da fila: nada tocando — mas um aviso pendente (a razão
+            // da última recusa) permanece visível.
+            Event::QueueEnded => {
+                if !matches!(self.state, PlayerState::Notice(_)) {
+                    self.state = PlayerState::Idle;
+                }
+            }
+            // O natural de cada faixa o motor resolve sozinho (o próximo
+            // `Started` já atualiza o estado) e o hold é dele também.
+            Event::Finished { .. } | Event::Held { .. } => {}
+            Event::Stopped => self.state = PlayerState::Idle,
+        }
+        cx.notify();
+    }
+
+    /// O tique do relógio: lê a posição ouvida do motor e, se mudou,
+    /// marca a entidade para re-renderizar.
+    fn tick_position(&mut self, cx: &mut Context<Self>) {
+        let PlayerState::Playing { position_secs, .. } = &mut self.state else {
+            return;
+        };
+        if let Some(secs) = self.handle.position_secs()
+            && (*position_secs - secs).abs() > f64::EPSILON
+        {
+            *position_secs = secs;
+            cx.notify();
+        }
+    }
+
+    /// A sessão mudou: sincroniza a API do slot, desata o play pendente
+    /// no `SignedIn` e, fora dele, para a reprodução — a faixa em curso
+    /// não sobrevive ao logout (decisão no ledger da fase).
+    fn session_changed(&mut self, cx: &mut Context<Self>) {
+        *self.api.lock().expect("slot da api") = self.session.read(cx).api();
+        let signed_in = matches!(
+            self.session.read(cx).state(),
+            crate::session::AuthState::SignedIn { .. }
+        );
+        if signed_in && let Some(ids) = self.pending.take() {
+            self.play_ids(&ids, cx);
+        }
+        if !signed_in && matches!(self.state, PlayerState::Playing { .. }) {
+            self.handle.send(Command::Stop);
+        }
+    }
+}
+
+/// Os controles que a barra do player chama — a UI viva deles chega na
+/// Task 7; até lá o binário não os usa (e os testes exercitam todos).
+#[allow(dead_code)]
+impl Player {
+    /// O estado corrente, para a UI observar.
+    pub fn state(&self) -> &PlayerState {
+        &self.state
+    }
+
+    /// Pausa: drena e libera o dispositivo, sem gastar CPU.
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        self.handle.send(Command::Pause);
+        cx.notify();
+    }
+
+    /// Retoma de onde pausou.
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        self.handle.send(Command::Resume);
+        cx.notify();
+    }
+
+    /// Pausa se estiver tocando; retoma se estiver pausada.
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        match &self.state {
+            PlayerState::Playing { paused: false, .. } => self.pause(cx),
+            _ => self.resume(cx),
+        }
+    }
+
+    /// Salta para a posição `secs` da faixa em curso.
+    pub fn seek(&mut self, secs: f64, cx: &mut Context<Self>) {
+        self.handle.send(Command::Seek(secs));
+        cx.notify();
+    }
+
+    /// Volume de software, de 0.0 a 1.0.
+    pub fn volume(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.handle.send(Command::SetVolume(value.clamp(0.0, 1.0)));
+        cx.notify();
+    }
+
+    /// Salta para a próxima faixa da fila.
+    pub fn next(&mut self, cx: &mut Context<Self>) {
+        self.handle.send(Command::Next);
+        cx.notify();
+    }
+
+    /// Volta uma faixa (recomeça a atual, como no TIDAL).
+    pub fn prev(&mut self, cx: &mut Context<Self>) {
+        self.handle.send(Command::Prev);
+        cx.notify();
+    }
+}
+
+/// Resolve os manifestos de cada id: o catálogo dá título, artista e
+/// duração; o `playbackinfo` dá a qualidade REAL e o stream. Um id que
+/// falhou aborta a fila toda com o aviso legível dele.
+async fn resolve(
+    api: &TidalApi,
+    quality: AudioQuality,
+    ids: &[TrackId],
+) -> Result<Resolved, String> {
+    let mut queue = Vec::with_capacity(ids.len());
+    let mut meta = HashMap::with_capacity(ids.len());
+    for &id in ids {
+        let track = api.track(id).await.map_err(|error| error.to_string())?;
+        let info = api
+            .playback_info(track.id, quality)
+            .await
+            .map_err(|error| error.to_string())?;
+        let actual_quality = info.actual_quality;
+        let manifest = match info.source {
+            model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
+                url,
+                container: container_of(&info.codec),
+            },
+            model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
+        };
+        queue.push(PlayRequest {
+            id: id.0,
+            title: track.title.clone(),
+            artist: artist_names(&track),
+            duration_secs: track.duration_secs,
+            manifest,
+        });
+        meta.insert(
+            id.0,
+            TrackMeta {
+                duration_secs: track.duration_secs,
+                actual_quality,
+            },
+        );
+    }
+    Ok(Resolved { queue, meta })
+}
+
+/// O container dos bytes de um stream BTS: FLAC vem cru (`.flac`) e o
+/// AAC (LC e HE) vem em MP4 (`.m4a`) — é assim que o TIDAL serve e como
+/// o TidalFast trata. O `Container::Adts` fica para streams `.aac`
+/// crus, que o BTS não serve nesta fase.
+fn container_of(codec: &str) -> Container {
+    if codec.eq_ignore_ascii_case("flac") {
+        Container::Flac
+    } else {
+        Container::Mp4
+    }
+}
+
+/// Os nomes dos artistas, como a UI mostra.
+fn artist_names(track: &model::Track) -> String {
+    track
+        .artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// O fetch do app: os bytes do stream saem pela API da sessão, no runtime
+/// tokio da F1 — a thread do motor só bloqueia até a resposta. A URL
+/// assinada carrega token: nunca logada (o `TidalApi` garante).
+struct TidalFetcher {
+    /// O slot da API corrente; o login/logout o troca.
+    slot: Arc<Mutex<Option<Arc<TidalApi>>>>,
+}
+
+impl Fetch for TidalFetcher {
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+        // Clone curto dentro do lock; o download corre fora dele.
+        let Some(api) = self.slot.lock().expect("slot da api").clone() else {
+            return Err(FetchError::Permanent(
+                "sem sessão do TIDAL; faça login".into(),
+            ));
+        };
+        match crate::runtime::runtime().block_on(api.get_bytes(url)) {
+            Ok(bytes) => Ok(bytes),
+            // 5xx e rede caída são transitórios: o motor segura a faixa
+            // e retenta com backoff.
+            Err(ApiError::Status { status, .. }) if (500..600).contains(&status) => {
+                Err(FetchError::Transient)
+            }
+            Err(ApiError::Network(_)) => Err(FetchError::Transient),
+            // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
+            Err(error) => Err(FetchError::Permanent(error.to_string())),
+        }
+    }
+}
+
+/// A fábrica das plataformas sem backend nesta fase (a F5 traz os
+/// demais): toda abertura falha e o motor fica parado.
+#[cfg(not(target_os = "linux"))]
+struct NoAudio;
+
+#[cfg(not(target_os = "linux"))]
+impl OutputFactory for NoAudio {
+    fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+        Err(OutputError::Unavailable(
+            "sem saída de áudio nesta plataforma".into(),
+        ))
+    }
+
+    fn name(&self) -> &'static str {
+        "no-audio"
+    }
+}
+
+#[cfg(test)]
+mod tests;

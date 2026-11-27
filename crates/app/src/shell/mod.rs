@@ -22,6 +22,7 @@ use gpui_kit::{
     ParentElement, Render, Styled, Subscription, Window, px,
 };
 
+use crate::player::Player;
 use crate::session::{AuthState, Session};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::tokens::{layout, typography};
@@ -46,17 +47,25 @@ pub(crate) fn icon(name: &str, size: f32) -> Icon {
 /// A janela do TIDAL.
 pub struct Shell {
     session: Entity<Session>,
+    /// O player (o dono do motor); a barra viva dele chega na Task 7.
+    _player: Entity<Player>,
     login: Entity<LoginView>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
 }
 
 impl Shell {
-    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Entity<Session>,
+        player: Entity<Player>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let login = cx.new(|cx| LoginView::new(session.clone(), window, cx));
         let session_subscription = cx.observe(&session, |_, _, cx| cx.notify());
         Self {
             session,
+            _player: player,
             login,
             _session_subscription: session_subscription,
         }

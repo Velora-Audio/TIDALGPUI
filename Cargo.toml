@@ -15,6 +15,7 @@ ttf-parser = "0.25"
 directories = "6" # diretórios do app por plataforma (XDG no Linux)
 keyring = "3" # cofre de segredos do SO (Keychain, Credential Manager, Secret Service)
 thiserror = "2" # derive de std::error::Error
+async-channel = "2" # canal assíncrono entre threads (os eventos do motor chegam nele)
 serde = { version = "1", features = ["derive"] }
 serde_json = "1" # JSON dos DTOs e das respostas da API
 log = "0.4" # fachada de log (só método, caminho sem query, status e ms)
