@@ -655,7 +655,11 @@ impl Player {
                     // A clicada já está tocando: o contexto assume em
                     // volta dela (a janela `partial` do motor fecha).
                     player.handle.send(Command::Place { tracks, at });
-                    if !skipped.is_empty() {
+                    // Um morto mais adiante na lista não pode apagar a
+                    // faixa que já está tocando: o aviso só aparece
+                    // enquanto a clicada ainda carrega (o `Started` o
+                    // substitui), como no play_ids antigo.
+                    if !skipped.is_empty() && matches!(player.state, PlayerState::Loading { .. }) {
                         player.state = PlayerState::Notice(skip_notice(&skipped));
                     }
                 } else {
