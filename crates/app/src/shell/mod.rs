@@ -237,6 +237,18 @@ impl Shell {
         self.tray = Some(tray);
     }
 
+    /// Uma bandeja de teste no lugar da real, ligada à janela aberta.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn set_tray_for_test(
+        &mut self,
+        tray: crate::tray::Handle,
+        window: &Window,
+        cx: &App,
+    ) {
+        tray.guard_close(window, cx);
+        self.tray = Some(tray);
+    }
+
     /// Passa a shell para a janela recém-aberta de uma troca: os campos de
     /// texto são presos à janela (foco, cursor) e renascem nela.
     fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -657,6 +669,11 @@ impl Render for Shell {
                     .min_h_0()
                     .child(
                         TitleBar::new()
+                            // Sem isto o X do kit remove a janela por conta
+                            // própria, sem passar pela regra da bandeja.
+                            .on_close_window(cx.listener(|this, _, window, cx| {
+                                this.request_close(window, cx);
+                            }))
                             .h(px(layout::HEADER_HEIGHT))
                             // Em todas as plataformas a pílula começa 16px
                             // depois da borda da coluna; no macOS os

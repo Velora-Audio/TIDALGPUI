@@ -32,6 +32,7 @@
 //! minimizar: o app segue no painel de tarefas, e a bandeja o traz de volta.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -572,11 +573,24 @@ fn spawn_service(
 
 // --- a ponte com o app ------------------------------------------------------
 
+type Effect = Rc<dyn Fn(Close, &mut Window, &mut App)>;
+
+/// Esconde (minimiza) ou sai.
+fn apply(decision: Close, window: &mut Window, cx: &mut App) {
+    match decision {
+        Close::Hide => window.minimize_window(),
+        Close::Quit => cx.quit(),
+    }
+}
+
 /// Mantém vivos o observador do player, a tarefa que drena os pedidos e o
 /// canal de acorde (soltar o `Handle` encerra a thread do servidor).
 pub(crate) struct Handle {
     /// A bandeja está de fato à vista (decide o que fechar faz).
     shown: Arc<AtomicBool>,
+    /// O que a decisão faz na janela (os testes a registram: a janela de
+    /// teste não minimiza e o sair dela não faz nada).
+    effect: Effect,
     _observe: Subscription,
     _drain: Task<()>,
 }
@@ -586,27 +600,36 @@ impl Handle {
     /// Vale por janela: cada uma que abre precisa ser ligada.
     pub(crate) fn guard_close(&self, window: &Window, cx: &App) {
         let shown = Arc::clone(&self.shown);
-        window.on_window_should_close(cx, move |window, cx| close(&shown, window, cx));
+        let effect = Rc::clone(&self.effect);
+        window.on_window_should_close(cx, move |window, cx| close(&shown, &effect, window, cx));
     }
 
     /// O fechar pedido de dentro do app: o mesmo do gerenciador de janelas.
     pub(crate) fn close(&self, window: &mut Window, cx: &mut App) {
-        close(&self.shown, window, cx);
+        close(&self.shown, &self.effect, window, cx);
+    }
+
+    /// Uma bandeja sem barramento: `shown` diz se está à vista e `effect`
+    /// recebe a decisão no lugar da janela.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        shown: Arc<AtomicBool>,
+        effect: impl Fn(Close, &mut Window, &mut App) + 'static,
+    ) -> Handle {
+        Handle {
+            shown,
+            effect: Rc::new(effect),
+            _observe: Subscription::new(|| {}),
+            _drain: Task::ready(()),
+        }
     }
 }
 
 /// Esconde a janela ou sai ([`on_close`]); `true` deixa o fechar seguir.
-fn close(shown: &AtomicBool, window: &mut Window, cx: &mut App) -> bool {
-    match on_close(shown.load(Ordering::Relaxed)) {
-        Close::Hide => {
-            window.minimize_window();
-            false
-        }
-        Close::Quit => {
-            cx.quit();
-            true
-        }
-    }
+fn close(shown: &AtomicBool, effect: &Effect, window: &mut Window, cx: &mut App) -> bool {
+    let decision = on_close(shown.load(Ordering::Relaxed));
+    effect(decision, window, cx);
+    decision == Close::Quit
 }
 
 fn is_playing(player: &Player) -> bool {
@@ -658,6 +681,7 @@ pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: WindowSlot) 
     });
     Handle {
         shown,
+        effect: Rc::new(apply),
         _observe: observe,
         _drain: drain,
     }

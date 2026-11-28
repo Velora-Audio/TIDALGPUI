@@ -3,6 +3,9 @@
 //! de sugestões (debounce de ~200 ms + teclado numa janela real). A rede é
 //! só contra o servidor HTTP local do `tidal`, no runtime real do app.
 
+#[cfg(target_os = "linux")]
+use std::{cell::RefCell, rc::Rc, sync::atomic::AtomicBool, sync::atomic::Ordering};
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +31,10 @@ use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
 use crate::shell::{Shell, Sidebar};
+#[cfg(target_os = "linux")]
+use crate::tray::{Close, Handle};
+#[cfg(target_os = "linux")]
+use gpui_kit::{Decorations, VisualTestContext};
 
 use super::window::{compact_window_options, main_window_options};
 
@@ -353,6 +360,94 @@ async fn compact_replaces_window_single_taskbar_entry(cx: &mut TestAppContext) {
     assert_eq!(windows.len(), 1);
     assert_ne!(windows[0], compact, "o atalho saiu do compacto");
     cx.update(|cx| assert!(!settings_of(&shell, cx).compact));
+}
+
+/// O X da barra de título desenhada pelo app segue a mesma regra do fechar
+/// do gerenciador de janelas — esconde com a bandeja à vista, senão sai —, na
+/// principal e depois de ida e volta ao compacto (cujo X é dele).
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+async fn titlebar_close_follows_tray_rule(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (main, shell) = open_shell(cx, session, player);
+
+    let shown = Arc::new(AtomicBool::new(true));
+    let decisions = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&decisions);
+    let tray = Handle::for_test(Arc::clone(&shown), move |decision, _, _| {
+        record.borrow_mut().push(decision);
+    });
+    cx.update_window(main, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.set_tray_for_test(tray, window, cx));
+    })
+    .unwrap();
+
+    // #when: o X da principal com a bandeja à vista, e sem ela
+    click_titlebar_close(cx, main);
+    shown.store(false, Ordering::Relaxed);
+    click_titlebar_close(cx, main);
+
+    // #then: a regra da bandeja decidiu, e quem fecha é ela (não o kit)
+    assert_eq!(*decisions.borrow(), vec![Close::Hide, Close::Quit]);
+    assert_eq!(cx.update(|cx| cx.windows()), vec![main]);
+
+    // #when: o X do mini-player e o fechar do gerenciador nele
+    decisions.borrow_mut().clear();
+    shown.store(true, Ordering::Relaxed);
+    cx.update_window(main, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.set_compact(true, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let compact = cx.update(|cx| cx.windows())[0];
+    cx.update_window(compact, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compact-close", cx);
+    })
+    .unwrap();
+    let closed = VisualTestContext::from_window(compact, cx).simulate_close();
+
+    // #then: o mesmo, e a janela fica
+    assert!(!closed, "com a bandeja à vista o fechar é recusado");
+    assert_eq!(*decisions.borrow(), vec![Close::Hide, Close::Hide]);
+
+    // #when: de volta à principal, o X dela
+    decisions.borrow_mut().clear();
+    cx.update_window(compact, |_, window, cx| window.click("compact-expand", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let restored = cx.update(|cx| cx.windows())[0];
+    click_titlebar_close(cx, restored);
+
+    // #then
+    assert_eq!(*decisions.borrow(), vec![Close::Hide]);
+    assert_eq!(cx.update(|cx| cx.windows()), vec![restored]);
+}
+
+/// Clica no X da barra de título (só desenhado com a decoração no cliente, que
+/// a janela de teste não assume sozinha).
+#[cfg(target_os = "linux")]
+fn click_titlebar_close(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.simulate_window_decorations_change(
+        window,
+        Decorations::Client {
+            tiling: Default::default(),
+        },
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("close", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
 }
 
 fn settings_of(shell: &Entity<Shell>, cx: &gpui_kit::App) -> Settings {

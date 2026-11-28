@@ -137,10 +137,10 @@ impl Shell {
         }
     }
 
-    /// O botão de fechar do mini-player (sem barra de título, ele não tem
-    /// outro): a mesma regra da bandeja que o fechar do gerenciador de
+    /// O fechar desenhado pelo app (o X da barra de título e o do
+    /// mini-player): a mesma regra da bandeja que o fechar do gerenciador de
     /// janelas — esconde com ela à vista, senão sai.
-    fn close_compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
             tray.close(window, cx);
@@ -234,7 +234,7 @@ impl Shell {
                     .occlude()
                     .child(
                         circle_button("compact-close", Icon::new(IconName::Close), false).on_click(
-                            cx.listener(|this, _, window, cx| this.close_compact(window, cx)),
+                            cx.listener(|this, _, window, cx| this.request_close(window, cx)),
                         ),
                     ),
             )
