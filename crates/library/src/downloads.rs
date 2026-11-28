@@ -116,6 +116,10 @@ impl CollectionSlot {
 pub struct DownloadMeta {
     pub title: String,
     pub artists: Vec<String>,
+    /// Os ids dos artistas na mesma ordem dos nomes (vazio nas linhas de
+    /// antes da migração 9): o bloqueio de artista do motor é por id, e a
+    /// listen e o menu da barra precisam deles.
+    pub artist_ids: Vec<String>,
     pub album_id: String,
     pub album_title: String,
     pub cover: Option<String>,
@@ -209,7 +213,7 @@ const ORPHAN_BIN_GRACE: Duration = Duration::from_secs(60);
 /// é o voo de um download no ar; órfãos de quedas saem na abertura seguinte.
 const STAGING_GRACE: Duration = Duration::from_secs(24 * 3600);
 const COLUMNS: &str = "track_id, container, codec, quality, size, file, title, artists, \
-                       album_id, album_title, cover, duration_ms, created_ms, explicit, ai";
+                       album_id, album_title, cover, duration_ms, created_ms, explicit, ai, artist_ids";
 
 fn io_error(e: io::Error) -> LibraryError {
     LibraryError::Io {
@@ -275,6 +279,7 @@ fn entry_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadEntry> {
     let container: String = row.get(1)?;
     let quality: String = row.get(3)?;
     let artists: String = row.get(7)?;
+    let artist_ids: String = row.get(15)?;
     Ok(DownloadEntry {
         track_id: row.get(0)?,
         container: Container::from_tag(&container).ok_or_else(|| conversion(1, "container"))?,
@@ -285,6 +290,7 @@ fn entry_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadEntry> {
         meta: DownloadMeta {
             title: row.get(6)?,
             artists: serde_json::from_str(&artists).unwrap_or_default(),
+            artist_ids: serde_json::from_str(&artist_ids).unwrap_or_default(),
             album_id: row.get(8)?,
             album_title: row.get(9)?,
             cover: row.get(10)?,
@@ -519,14 +525,14 @@ impl DownloadStore {
                 let tx = c.transaction()?;
                 tx.execute(
                     &format!(
-                        "INSERT INTO downloads ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+                        "INSERT INTO downloads ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
                          ON CONFLICT(track_id) DO UPDATE SET container = excluded.container, \
                          codec = excluded.codec, quality = excluded.quality, size = excluded.size, \
                          file = excluded.file, title = excluded.title, artists = excluded.artists, \
                          album_id = excluded.album_id, album_title = excluded.album_title, \
                          cover = excluded.cover, duration_ms = excluded.duration_ms, \
                          created_ms = excluded.created_ms, explicit = excluded.explicit, \
-                         ai = excluded.ai"
+                         ai = excluded.ai, artist_ids = excluded.artist_ids"
                     ),
                     params![
                         row.track_id,
@@ -544,6 +550,8 @@ impl DownloadStore {
                         row.created_ms,
                         i64::from(row.meta.explicit),
                         i64::from(row.meta.ai),
+                        serde_json::to_string(&row.meta.artist_ids)
+                            .unwrap_or_else(|_| "[]".into()),
                     ],
                 )?;
                 for slot in &contexts {
@@ -792,6 +800,7 @@ mod tests {
             meta: DownloadMeta {
                 title: format!("faixa {track}"),
                 artists: vec!["Artista".into()],
+                artist_ids: vec!["8847".into()],
                 album_id: "9".into(),
                 album_title: "Álbum".into(),
                 cover: Some("capa".into()),
@@ -1197,5 +1206,30 @@ mod tests {
         assert!(finished.exists(), "o finalizado em voo foi varrido");
         assert!(fresh.exists(), "o .bin recém-renomeado foi varrido");
         drop((lib, store, store2));
+    }
+
+    /// (I3) Os ids de artista da cópia guardada sobrevivem à reabertura: é
+    /// com eles que o motor bloqueia sem rede e a listen leva os ids.
+    #[test]
+    fn artist_ids_survive_a_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let (lib, store) = open(root.path(), "42");
+        let mut added = new("1", AudioQuality::High, &[at(album("a"), 0)]);
+        added.meta.artist_ids = vec!["8847".into(), "555".into()];
+        let mut part = store.begin("1").unwrap();
+        part.write_all(b"audio").unwrap();
+        block_on(store.commit(part, added)).unwrap();
+        drop((lib, store));
+
+        let (_lib, store) = open(root.path(), "42");
+        let back = block_on(store.best_for("1", AudioQuality::Low))
+            .unwrap()
+            .expect("cópia guardada");
+        assert_eq!(
+            back.meta.artist_ids,
+            vec!["8847".to_string(), "555".to_string()]
+        );
+        assert_eq!(back.meta.artists, vec!["Artista".to_string()]);
+        assert_eq!(back.meta.album_id, "9");
     }
 }

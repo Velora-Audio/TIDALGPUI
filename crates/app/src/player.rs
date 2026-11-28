@@ -3250,22 +3250,17 @@ fn signed_in_user(session: &Session) -> Option<u64> {
 }
 
 /// A faixa leve do motor e os metadados da UI a partir de uma cópia
-/// guardada: sem catálogo nem `playbackinfo` (ZERO rede). A qualidade é
-/// a guardada (a pílula mostra ela) e o play report a usa.
+/// guardada: com os ids de artista e álbum da linha (ZERO rede, a
+/// qualidade é a guardada). O bloqueio de artista do motor é por id —
+/// sem os ids, a cópia de um bloqueado tocava — e a listen sai deles.
 fn engine_track_of_entry(id: TrackId, entry: &DownloadEntry) -> EngineTrack {
-    EngineTrack {
-        id: id.0,
-        title: entry.meta.title.clone(),
-        artist: entry.meta.artists.join(", "),
-        duration_secs: u32::try_from(entry.meta.duration_ms / 1000).unwrap_or(u32::MAX),
-        isrc: None,
-        artist_ids: Vec::new(),
-    }
+    engine_track(&catalog_of_entry(id, entry))
 }
 
 /// Os metadados da barra/MPRIS a partir da cópia guardada (título,
-/// artistas, álbum, capa, duração e a qualidade guardada).
-fn meta_of_entry(entry: &DownloadEntry) -> TrackMeta {
+/// artistas, álbum, capa, duração e a qualidade guardada). O catálogo é a
+/// cópia em forma de faixa: o menu da barra e a listen têm os ids.
+fn meta_of_entry(id: TrackId, entry: &DownloadEntry) -> TrackMeta {
     TrackMeta {
         title: entry.meta.title.clone(),
         artist: entry.meta.artists.join(", "),
@@ -3274,8 +3269,58 @@ fn meta_of_entry(entry: &DownloadEntry) -> TrackMeta {
         cover: entry.meta.cover.clone().map(model::Image),
         duration_secs: u32::try_from(entry.meta.duration_ms / 1000).unwrap_or(u32::MAX),
         actual_quality: entry.quality,
-        catalog: None,
+        catalog: Some(catalog_of_entry(id, entry)),
     }
+}
+
+/// A cópia guardada em forma de faixa do catálogo: nomes com os ids de
+/// artista e álbum da linha (a migração 9 em diante). Linhas antigas, sem
+/// ids, viram nomes sem id — como antes.
+fn catalog_of_entry(id: TrackId, entry: &DownloadEntry) -> model::Track {
+    model::Track {
+        id,
+        title: entry.meta.title.clone(),
+        version: None,
+        duration_secs: u32::try_from(entry.meta.duration_ms / 1000).unwrap_or(u32::MAX),
+        track_number: 0,
+        volume_number: 0,
+        explicit: entry.meta.explicit,
+        ai: entry.meta.ai,
+        artists: paired_artists(&entry.meta.artists, &entry.meta.artist_ids),
+        album: entry
+            .meta
+            .album_id
+            .parse::<u64>()
+            .ok()
+            .map(|album| model::AlbumRef {
+                id: model::AlbumId(album),
+                title: entry.meta.album_title.clone(),
+                cover: entry.meta.cover.clone().map(model::Image),
+            }),
+        quality: Some(entry.quality),
+        streamable: true,
+        isrc: None,
+    }
+}
+
+/// Os nomes com os ids na ordem, quando cada nome tem o seu (é assim que
+/// a loja grava desde a migração 9). Sem o par completo, nada — como o
+/// `light_track` sem id para cada nome.
+fn paired_artists(names: &[String], ids: &[String]) -> Vec<model::ArtistRef> {
+    if names.len() != ids.len() {
+        return Vec::new();
+    }
+    names
+        .iter()
+        .zip(ids.iter())
+        .map(|(name, raw)| {
+            raw.parse::<u64>().ok().map(|id| model::ArtistRef {
+                id: ArtistId(id),
+                name: name.clone(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
 /// A cópia guardada que atende `wanted` (com perdas nunca vale sem
@@ -3303,7 +3348,7 @@ async fn resolve_local(
     }
     Ok(Some((
         engine_track_of_entry(id, &entry),
-        meta_of_entry(&entry),
+        meta_of_entry(id, &entry),
     )))
 }
 
@@ -3348,7 +3393,9 @@ async fn downloaded_all(store: &DownloadStore, content: ContentFilter) -> Vec<mo
 }
 
 /// Uma faixa leve a partir da cópia guardada: título, duração, álbum e os
-/// rótulos de conteúdo da linha — o filtro e o restore valem sem rede.
+/// rótulos de conteúdo da linha — o filtro e o restore valem sem rede. Os
+/// artistas levam os ids da linha (o bloqueio e a fila do motor são por
+/// id); sem o par completo, ficam sem — como antes.
 fn light_track_of_entry(id: u64, entry: &DownloadEntry) -> model::Track {
     model::Track {
         id: TrackId(id),
@@ -3359,7 +3406,7 @@ fn light_track_of_entry(id: u64, entry: &DownloadEntry) -> model::Track {
         volume_number: 0,
         explicit: entry.meta.explicit,
         ai: entry.meta.ai,
-        artists: Vec::new(),
+        artists: paired_artists(&entry.meta.artists, &entry.meta.artist_ids),
         album: entry
             .meta
             .album_id

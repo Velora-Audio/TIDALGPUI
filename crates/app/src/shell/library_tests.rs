@@ -220,6 +220,7 @@ fn meta(id: u64) -> DownloadMeta {
     DownloadMeta {
         title: format!("Guardada {id}"),
         artists: vec!["Artista".into()],
+        artist_ids: vec!["8847".into()],
         album_id: "9".into(),
         album_title: "Álbum Nove".into(),
         cover: Some(COVER.into()),

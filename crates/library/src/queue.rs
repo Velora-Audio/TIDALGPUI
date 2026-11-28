@@ -181,6 +181,7 @@ fn job_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DownloadJob>> {
     let state: String = row.get(3)?;
     let error: Option<String> = row.get(5)?;
     let artists: String = row.get(8)?;
+    let artist_ids: String = row.get(15)?;
     let (Some(quality), Some(state)) =
         (AudioQuality::from_api(&quality), JobState::from_tag(&state))
     else {
@@ -197,6 +198,7 @@ fn job_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DownloadJob>> {
         meta: DownloadMeta {
             title: row.get(7)?,
             artists: serde_json::from_str(&artists).unwrap_or_default(),
+            artist_ids: serde_json::from_str(&artist_ids).unwrap_or_default(),
             album_id: row.get(9)?,
             album_title: row.get(10)?,
             cover: row.get(11)?,
@@ -210,14 +212,15 @@ fn job_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DownloadJob>> {
 fn upsert_job(conn: &Connection, job: &DownloadJob) -> rusqlite::Result<usize> {
     conn.execute(
         "INSERT INTO download_jobs (track_id, quality, contexts, state, attempts, error, \
-         next_attempt_ms, title, artists, album_id, album_title, cover, duration_ms, explicit, ai) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+         next_attempt_ms, title, artists, album_id, album_title, cover, duration_ms, explicit, ai, artist_ids) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
          ON CONFLICT(track_id) DO UPDATE SET quality = excluded.quality, \
          contexts = excluded.contexts, state = excluded.state, attempts = excluded.attempts, \
          error = excluded.error, next_attempt_ms = excluded.next_attempt_ms, \
          title = excluded.title, artists = excluded.artists, album_id = excluded.album_id, \
          album_title = excluded.album_title, cover = excluded.cover, \
-         duration_ms = excluded.duration_ms, explicit = excluded.explicit, ai = excluded.ai",
+         duration_ms = excluded.duration_ms, explicit = excluded.explicit, ai = excluded.ai, \
+         artist_ids = excluded.artist_ids",
         params![
             job.track_id,
             job.quality.as_api(),
@@ -234,6 +237,7 @@ fn upsert_job(conn: &Connection, job: &DownloadJob) -> rusqlite::Result<usize> {
             job.meta.duration_ms as i64,
             i64::from(job.meta.explicit),
             i64::from(job.meta.ai),
+            serde_json::to_string(&job.meta.artist_ids).unwrap_or_else(|_| "[]".into()),
         ],
     )
 }
@@ -246,7 +250,7 @@ impl DownloadStore {
                 let mut stmt = c.prepare(
                     "SELECT track_id, quality, contexts, state, attempts, error, \
                      next_attempt_ms, title, artists, album_id, album_title, cover, \
-                     duration_ms, explicit, ai FROM download_jobs ORDER BY seq",
+                     duration_ms, explicit, ai, artist_ids FROM download_jobs ORDER BY seq",
                 )?;
                 let rows = stmt.query_map([], job_of)?;
                 rows.filter_map(Result::transpose).collect()
@@ -391,6 +395,7 @@ mod tests {
             meta: DownloadMeta {
                 title: format!("faixa {track}"),
                 artists: vec!["Artista".into()],
+                artist_ids: vec!["8847".into()],
                 album_id: "9".into(),
                 album_title: "Álbum".into(),
                 cover: None,

@@ -113,6 +113,14 @@ fn migrations() -> Migrations<'static> {
         M::up(
             "ALTER TABLE download_contexts ADD COLUMN position INTEGER NOT NULL DEFAULT 0;",
         ),
+        // (I3) Os ids dos artistas da cópia guardada: sem eles, a faixa
+        // baixada perdia o bloqueio de artista (o motor bloqueia por id),
+        // o menu da barra perdia o catálogo e a listen saía sem os ids.
+        // Linhas antigas leem `'[]'` (o comportamento de antes).
+        M::up(
+            "ALTER TABLE downloads ADD COLUMN artist_ids TEXT NOT NULL DEFAULT '[]';
+             ALTER TABLE download_jobs ADD COLUMN artist_ids TEXT NOT NULL DEFAULT '[]';",
+        ),
     ])
 }
 
@@ -120,7 +128,7 @@ fn supported_version() -> u32 {
     // `Migrations` não expõe a contagem; o teste de idempotência confere que bate.
     MIGRATION_COUNT
 }
-const MIGRATION_COUNT: u32 = 8;
+const MIGRATION_COUNT: u32 = 9;
 
 /// Ponto de entrada: abre (e migra) o banco de uma conta.
 pub struct Library;

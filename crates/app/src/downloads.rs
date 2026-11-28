@@ -281,6 +281,11 @@ fn meta_of(track: &model::Track) -> DownloadMeta {
             .iter()
             .map(|artist| artist.name.clone())
             .collect(),
+        artist_ids: track
+            .artists
+            .iter()
+            .map(|artist| artist.id.to_string())
+            .collect(),
         album_id: album.map(|album| album.id.to_string()).unwrap_or_default(),
         album_title: album.map(|album| album.title.clone()).unwrap_or_default(),
         cover: album.and_then(|album| album.cover.as_ref().map(|cover| cover.0.clone())),

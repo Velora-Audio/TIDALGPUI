@@ -569,6 +569,7 @@ async fn cached_favorites_have_names_offline(cx: &mut TestAppContext) {
         meta: DownloadMeta {
             title: "Oito".into(),
             artists: vec!["Artista".into()],
+            artist_ids: vec!["8847".into()],
             album_id: "1".into(),
             album_title: "Deep Cuts".into(),
             cover: Some("capa-8".into()),

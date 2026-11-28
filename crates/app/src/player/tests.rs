@@ -2258,10 +2258,13 @@ async fn local_store_with(
     explicit: bool,
     ai: bool,
     collection: CollectionSlot,
+    artist_id: u64,
+    album_id: &str,
 ) -> tidalgpui_library::DownloadStore {
     use tidalgpui_library::{DownloadMeta, DownloadStore, Library};
     use tidalgpui_library::{LibraryHandle, NewDownload};
     let title = title.to_owned();
+    let album_id = album_id.to_owned();
     let library: LibraryHandle =
         Library::open(&state.join("library"), "12345678").expect("banco da conta");
     let root = state.join("offline");
@@ -2284,7 +2287,8 @@ async fn local_store_with(
                     meta: DownloadMeta {
                         title,
                         artists: vec!["Local Artist".into()],
-                        album_id: String::new(),
+                        artist_ids: vec![artist_id.to_string()],
+                        album_id,
                         album_title: "Local Album".into(),
                         cover: None,
                         duration_ms: 369_000,
@@ -2334,6 +2338,8 @@ async fn a_downloaded_track_resolves_without_any_request(cx: &mut TestAppContext
         false,
         false,
         CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "1"), 0),
+        8847,
+        "",
     )
     .await;
     let fetch = Arc::new(FakeFetch {
@@ -2427,6 +2433,8 @@ async fn a_missing_local_file_skips_instead_of_holding(cx: &mut TestAppContext) 
         false,
         false,
         CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "1"), 0),
+        8847,
+        "",
     )
     .await;
     let entry = crate::runtime::spawn({
@@ -2519,6 +2527,8 @@ async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
         true,
         false,
         CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "1"), 0),
+        8847,
+        "",
     )
     .await;
     let (factory, _stats) = pacing_factory();
@@ -2573,6 +2583,162 @@ async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
     );
 }
 
+/// (I3) A cópia guardada carrega os ids de artista e álbum: o artista
+/// bloqueado pula a faixa baixada sem nenhuma requisição (o resolve é
+/// local-first, online ou não), e a faixa que toca leva os ids (a listen
+/// os carrega — sem eles, o histórico perde os links e as estatísticas
+/// se partem).
+#[gpui_kit::test]
+async fn blocked_artist_skips_downloaded_track_and_listen_keeps_ids(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    // O artista 8847 bloqueado; sem rota de catálogo nem de playbackinfo:
+    // qualquer rede para as faixas vira 404 e o play falharia — o verde
+    // prova ZERO requisição para elas.
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_block_lists(&server, &blocked_tracks_json(&[8847]), EMPTY_BLOCKS);
+    let state = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    local_store_with(
+        state.path(),
+        1,
+        &bytes,
+        AudioQuality::Lossless,
+        "Bloqueada",
+        false,
+        false,
+        CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "1"), 0),
+        8847,
+        "9",
+    )
+    .await;
+    let store = local_store_with(
+        state.path(),
+        2,
+        &bytes,
+        AudioQuality::Lossless,
+        "Livre",
+        false,
+        false,
+        CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "2"), 0),
+        555,
+        "7",
+    )
+    .await;
+    let fetch = Arc::new(FakeFetch {
+        bytes,
+        calls: AtomicUsize::new(0),
+    });
+    let (factory, _stats) = pacing_factory();
+    let player = signed_in_player(cx, &server, Box::new(factory), fetch as Arc<dyn Fetch>).await;
+    player.update(cx, |player, _| {
+        player.set_local_store(Some(store));
+    });
+
+    // A leitura da sessão chega e sincroniza o motor.
+    until(cx, Duration::from_secs(3), || {
+        player.read_with(cx, |player, _| player.blocked().artists.contains(&8847))
+    })
+    .await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    // A fila do motor decide no load: sem os ids, a bloqueada é a
+    // corrente (e toca); com eles, a 2 assume direto.
+    until(cx, Duration::from_secs(3), || {
+        player.read_with(cx, |player, _| player.queue_view().current.is_some())
+    })
+    .await;
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.queue_view().current.as_ref().map(|track| track.id),
+            Some(2),
+            "a faixa do artista bloqueado tocou"
+        );
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
+    )
+    .await;
+
+    // A bloqueada nem pediu o catálogo: o pulo saiu só da loja.
+    let catalog: Vec<String> = server
+        .requests()
+        .iter()
+        .filter(|request| {
+            request.path == "/v1/tracks/1" || request.path.starts_with("/v1/tracks/2")
+        })
+        .map(|request| format!("{} {}", request.method, request.path))
+        .collect();
+    assert!(
+        catalog.is_empty(),
+        "as baixadas nem chegam ao catálogo: {catalog:?}"
+    );
+
+    // A faixa que toca leva os ids da cópia guardada: é deles que a
+    // listen sai (nomes sozinhos deixam artista e álbum vazios).
+    player.read_with(cx, |player, _| {
+        let track = player.current_catalog_track().expect("faixa corrente");
+        assert_eq!(
+            track.artists,
+            vec![ArtistRef {
+                id: ArtistId(555),
+                name: "Local Artist".into(),
+            }],
+            "o artista da cópia guardada"
+        );
+        assert_eq!(
+            track.album.as_ref().map(|album| album.id),
+            Some(AlbumId(7)),
+            "o álbum da cópia guardada"
+        );
+    });
+}
+
+/// (I3) A cópia guardada vira faixa do motor com os ids de artista (o
+/// bloqueio acerta sem rede) e metadados com catálogo (a listen leva os
+/// ids de artista e álbum).
+#[test]
+fn downloaded_entries_keep_artist_and_album_ids() {
+    use tidalgpui_library::{Container, DownloadEntry, DownloadMeta};
+    let entry = DownloadEntry {
+        track_id: "1".into(),
+        container: Container::Mp4,
+        codec: "mp4a.40.2".into(),
+        quality: AudioQuality::Lossless,
+        size: 10,
+        file: "abc.bin".into(),
+        meta: DownloadMeta {
+            title: "Local".into(),
+            artists: vec!["Artista".into()],
+            artist_ids: vec!["8847".into()],
+            album_id: "9".into(),
+            album_title: "Álbum".into(),
+            cover: None,
+            duration_ms: 369_000,
+            explicit: false,
+            ai: false,
+        },
+        created_ms: 1,
+    };
+    let engine = super::engine_track_of_entry(TrackId(1), &entry);
+    assert_eq!(engine.artist_ids, vec![8847], "o motor bloqueia sem rede");
+    let listen = super::meta_of_entry(TrackId(1), &entry).listen_meta();
+    assert_eq!(
+        listen.artists,
+        vec![("8847".to_string(), "Artista".to_string())],
+        "a listen leva o id do artista"
+    );
+    assert_eq!(listen.album_id, "9", "a listen leva o id do álbum");
+    assert_eq!(listen.album_title, "Álbum");
+}
+
 /// Sem rede, o contexto toca o que está guardado dele, na ordem da lista:
 /// o álbum 9 tem 1..=4 no catálogo, mas só 4 e 2 estão baixados (o 4
 /// terminou primeiro) — a fila do motor recebe [2, 4], sem nenhum socket.
@@ -2602,6 +2768,8 @@ async fn an_unreachable_context_plays_what_is_downloaded_in_its_order(cx: &mut T
             false,
             false,
             CollectionSlot::new(album.clone(), position),
+            8847,
+            "9",
         )
         .await;
     }
@@ -2614,6 +2782,8 @@ async fn an_unreachable_context_plays_what_is_downloaded_in_its_order(cx: &mut T
         false,
         false,
         CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "7"), 0),
+        8847,
+        "",
     )
     .await;
     let (factory, _stats) = pacing_factory();
@@ -2711,6 +2881,8 @@ async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
             false,
             false,
             collection,
+            8847,
+            "",
         )
         .await;
     }
