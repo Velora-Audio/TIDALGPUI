@@ -465,3 +465,23 @@ fn selection_rules_are_pure() {
     selection.clear();
     assert!(selection.is_empty());
 }
+
+/// A tabela é a mesma entre playlists: trocar de rota zera a seleção (os
+/// índices da outra lista seriam outras faixas).
+#[gpui_kit::test]
+async fn selection_clears_when_route_changes(cx: &mut TestAppContext) {
+    let app = on_playlist(cx, OWN).await;
+    let table = table(cx, &app);
+    click(cx, &app, 1);
+    ctrl_click(cx, &app, 3);
+    assert_eq!(picked(cx, &table), [1, 3]);
+    let router = app.shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| {
+        router.open(Route::Playlist(model::PlaylistId(FOREIGN.into())), cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        picked(cx, &table).is_empty(),
+        "a seleção ficou da outra lista"
+    );
+}

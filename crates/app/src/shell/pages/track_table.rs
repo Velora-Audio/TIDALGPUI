@@ -416,6 +416,7 @@ impl TrackTable {
     /// re-renderiza com as faixas dadas.
     pub fn set_owned(&mut self, tracks: Vec<model::Track>, cx: &mut Context<Self>) {
         self.owned = Some(tracks);
+        self.selection.clear();
         self.refresh_view(cx);
         cx.notify();
     }
@@ -520,6 +521,8 @@ impl TrackTable {
         if matches!(self.source, TableSource::CurrentRoute) {
             let route = self.route(cx);
             if self.view_route != route {
+                // Outra lista: as posições escolhidas seriam outras faixas.
+                self.selection.clear();
                 if self.view_route.is_some() {
                     self.view.filter.clear();
                     self.view.sort = None;
