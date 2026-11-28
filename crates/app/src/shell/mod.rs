@@ -694,7 +694,7 @@ impl Render for Shell {
                 // O painel da fila abre a própria coluna: a página termina
                 // 8 px antes dele, como o `page_reserve` do TIDAL desktop
                 // (nada é coberto).
-                div()
+                v_flex()
                     .flex_1()
                     .min_h_0()
                     .mr(px(PAGE_RESERVE))

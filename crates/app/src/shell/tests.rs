@@ -1051,3 +1051,49 @@ async fn back_forward_restores_scroll(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// `page_scrolls_with_queue_open`: com o painel da fila aberto a página
+/// segue rolando (a coluna que reserva o painel não solta a altura da área).
+#[gpui_kit::test]
+async fn page_scrolls_with_queue_open(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/2",
+        ScriptedResponse::json(200, &album_json(2, "Album Two")),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/2/tracks",
+        ScriptedResponse::json(200, &tracks_json(0, 100)),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    let route = Route::Album(model::AlbumId(2));
+    router.update(cx, |router, cx| router.open(route.clone(), cx));
+    until_visible(cx, window, "album-row-0").await;
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("queue", cx);
+    })
+    .unwrap();
+    until_visible(cx, window, "queue-panel").await;
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    let handle = shell.update(cx, |shell, _| shell.scroll_handle_for_test(&route));
+    assert!(
+        handle.max_offset().y >= px(100. * 48. - 800.),
+        "a página rola com a fila aberta: {:?}",
+        handle.max_offset()
+    );
+}
