@@ -347,6 +347,8 @@ pub struct TrackTable {
     filter_input: Option<Entity<InputState>>,
     /// A rota para a qual `view` vale: outra rota zera filtro e ordem.
     view_route: Option<Route>,
+    /// A conta dona da seleção, do filtro e da ordem.
+    account: Option<String>,
     /// O texto do campo precisa voltar a vazio no próximo quadro.
     clear_input: bool,
     /// As linhas escolhidas (posições da lista da fonte).
@@ -371,6 +373,7 @@ impl TrackTable {
         cx: &mut Context<Self>,
     ) -> Self {
         let _pages = cx.observe(&pages, |table, _, cx| {
+            table.follow_account(cx);
             table.refresh_view(cx);
             cx.notify();
         });
@@ -386,6 +389,7 @@ impl TrackTable {
             shown: None,
             filter_input: None,
             view_route: None,
+            account: pages.read(cx).account_id().map(str::to_owned),
             clear_input: false,
             selection: Selection::default(),
             list_focus: cx.focus_handle(),
@@ -506,6 +510,21 @@ impl TrackTable {
         self.config
             .row_cap
             .map_or(total, |cap| total.min(cap as usize))
+    }
+
+    /// Outra conta (ou a saída): o que esta escolheu, filtrou e ordenou não
+    /// passa para a seguinte, nem na mesma rota.
+    fn follow_account(&mut self, cx: &App) {
+        let account = self.pages.read(cx).account_id();
+        if self.account.as_deref() == account {
+            return;
+        }
+        self.account = account.map(str::to_owned);
+        self.selection.clear();
+        self.menu_open = None;
+        self.view.filter.clear();
+        self.view.sort = None;
+        self.clear_input = self.filter_input.is_some();
     }
 
     /// Refaz [`Self::shown`] dos dados, do filtro e da ordem; outra rota

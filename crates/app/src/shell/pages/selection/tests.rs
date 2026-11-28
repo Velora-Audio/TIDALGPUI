@@ -12,6 +12,7 @@ use tidalgpui_tidal::test_server::{RecordedRequest, ScriptedResponse, TestServer
 
 use super::{Selection, picked_label};
 use crate::router::Route;
+use crate::session::Session;
 use crate::session::tests::{USER_JSON, local_server};
 use crate::shell::Shell;
 use crate::shell::pages::track_table::{SortColumn, SortDir, TrackTable};
@@ -93,6 +94,7 @@ struct App {
     server: TestServer,
     window: AnyWindowHandle,
     shell: Entity<Shell>,
+    session: Entity<Session>,
 }
 
 /// A shell logada na página da playlist `uuid`, com as cinco linhas.
@@ -102,7 +104,7 @@ async fn on_playlist(cx: &mut TestAppContext, uuid: &str) -> App {
     account(&server);
     let session = signed_in_session(cx, &server).await;
     let player = test_player(cx, &session);
-    let (window, shell) = open_shell(cx, session, player);
+    let (window, shell) = open_shell(cx, session.clone(), player);
     cx.update(|cx| cx.set_reduce_motion(true));
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| {
@@ -112,6 +114,7 @@ async fn on_playlist(cx: &mut TestAppContext, uuid: &str) -> App {
         server,
         window,
         shell,
+        session,
     };
     until_visible(cx, app.window, "playlist-row-4").await;
     app
@@ -483,5 +486,32 @@ async fn selection_clears_when_route_changes(cx: &mut TestAppContext) {
     assert!(
         picked(cx, &table).is_empty(),
         "a seleção ficou da outra lista"
+    );
+}
+
+/// Sair da conta leva a seleção e o filtro junto: a conta seguinte, na mesma
+/// rota, não herda as posições escolhidas por esta.
+#[gpui_kit::test]
+async fn signout_clears_selection(cx: &mut TestAppContext) {
+    let app = on_playlist(cx, OWN).await;
+    let table = table(cx, &app);
+    table.update(cx, |table, cx| table.set_filter("l", cx));
+    click(cx, &app, 0);
+    ctrl_click(cx, &app, 2);
+    assert_eq!(
+        table.read_with(cx, |table, _| table.picked_sources()),
+        [0, 3]
+    );
+    app.session.update(cx, |session, cx| session.sign_out(cx));
+    cx.run_until_parked();
+    assert!(
+        table
+            .read_with(cx, |table, _| table.picked_sources())
+            .is_empty(),
+        "a seleção sobreviveu à saída"
+    );
+    assert!(
+        !table.read_with(cx, |table, _| table.view_active()),
+        "o filtro sobreviveu à saída"
     );
 }

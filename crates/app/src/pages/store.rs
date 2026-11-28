@@ -572,6 +572,11 @@ impl Pages {
         );
     }
 
+    /// A conta dona das páginas, no `SignedIn`.
+    pub fn account_id(&self) -> Option<&str> {
+        self.account.as_ref().map(AccountCache::account_id)
+    }
+
     /// O estado da página da rota (a tela observa: `Loading` esqueleto,
     /// `Failed` o aviso legível com o tentar-de-novo da revisita,
     /// `Ready` os dados).
@@ -597,6 +602,7 @@ impl Pages {
                 // na thread da UI) e fica na memória.
                 self.home_snapshot = None;
                 self.read_home_snapshot(&id, cx);
+                cx.notify();
             }
             None => {
                 // Saiu (ou nunca entrou): o cache da conta que saiu é
@@ -611,6 +617,9 @@ impl Pages {
                 self.era_of.clear();
                 self.windows_in_flight.clear();
                 self.kept_headers.clear();
+                // Quem guarda estado sobre as páginas (a seleção das
+                // tabelas) fica sabendo na hora.
+                cx.notify();
             }
         }
     }
