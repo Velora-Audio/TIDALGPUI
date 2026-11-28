@@ -3,7 +3,8 @@
 //! seções finais da Home (forma compacta).
 //!
 //! Colunas: # (ou capa, nos itens de playlist/seções da Home), título com
-//! a tag explícita, artista (cada nome abre a rota do artista), duração
+//! a tag explícita, artista (cada nome abre a rota do artista), álbum (fora
+//! da página de álbum), duração
 //! m:ss e o menu `…` (o menu de contexto da faixa, também no clique
 //! direito: [`crate::shell::track_menu`]). O ícone
 //! de tocando marca a faixa em curso (`Player`).
@@ -59,7 +60,7 @@ use super::cards::cover_image;
 use super::page_list::page_list;
 use super::selection::Selection;
 use crate::favorites;
-use crate::pages::store::{Loadable, PageData, Pages};
+use crate::pages::store::{Loadable, PageData, Pages, all_windows_arrived};
 use crate::player::{PlayContext, Player, PlayerState, StartAt};
 use crate::playlists;
 use crate::router::{Route, Router};
@@ -163,13 +164,12 @@ pub struct TableConfig {
     pub row_cap: Option<u32>,
 }
 
-/// A coluna pela qual a tabela ordena (`Album` só vale para dados: a
-/// tabela não desenha coluna de álbum, então não tem cabeçalho clicável).
+/// A coluna pela qual a tabela ordena (`Index` é o `#`: a ordem da lista).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
+    Index,
     Title,
     Artist,
-    #[allow(dead_code)]
     Album,
     Duration,
 }
@@ -185,11 +185,15 @@ pub enum SortDir {
 pub type Sort = (SortColumn, SortDir);
 
 /// O clique no cabeçalho de `column`: ascendente → descendente → a ordem
-/// da lista (collection.rs:2574-2603); outra coluna começa ascendente.
+/// da lista (collection.rs:2574-2603); outra coluna começa ascendente. O
+/// `#` ascendente já é a ordem da lista: o primeiro clique nele inverte, e
+/// vindo de outra ordem ele volta à lista.
 pub fn next_sort(current: Option<Sort>, column: SortColumn) -> Option<Sort> {
     match current {
         Some((active, SortDir::Asc)) if active == column => Some((column, SortDir::Desc)),
         Some((active, SortDir::Desc)) if active == column => None,
+        Some(_) if column == SortColumn::Index => None,
+        _ if column == SortColumn::Index => Some((column, SortDir::Desc)),
         _ => Some((column, SortDir::Asc)),
     }
 }
@@ -211,7 +215,15 @@ pub fn matches_filter(track: &model::Track, needle: &str) -> bool {
             .is_some_and(|album| album.title.to_lowercase().contains(needle))
 }
 
-fn compare(column: SortColumn, a: &model::Track, b: &model::Track) -> Ordering {
+/// A ordem de duas linhas (posição da lista, faixa) pela coluna. No álbum a
+/// ordem descendente inverte os álbuns, não as faixas dentro de cada um.
+fn compare(
+    column: SortColumn,
+    dir: SortDir,
+    a: &(usize, model::Track),
+    b: &(usize, model::Track),
+) -> Ordering {
+    let ((at_a, a), (at_b, b)) = (a, b);
     let first_artist = |track: &model::Track| {
         track
             .artists
@@ -223,14 +235,21 @@ fn compare(column: SortColumn, a: &model::Track, b: &model::Track) -> Ordering {
         track
             .album
             .as_ref()
-            .map(|album| album.title.to_lowercase())
+            .map(|album| (album.title.to_lowercase(), album.id.0))
             .unwrap_or_default()
     };
+    let directed = |order: Ordering| match dir {
+        SortDir::Asc => order,
+        SortDir::Desc => order.reverse(),
+    };
     match column {
-        SortColumn::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-        SortColumn::Artist => first_artist(a).cmp(&first_artist(b)),
-        SortColumn::Album => album(a).cmp(&album(b)),
-        SortColumn::Duration => a.duration_secs.cmp(&b.duration_secs),
+        SortColumn::Index => directed(at_a.cmp(at_b)),
+        SortColumn::Title => directed(a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+        SortColumn::Artist => directed(first_artist(a).cmp(&first_artist(b))),
+        SortColumn::Album => directed(album(a).cmp(&album(b))).then_with(|| {
+            (a.volume_number, a.track_number).cmp(&(b.volume_number, b.track_number))
+        }),
+        SortColumn::Duration => directed(a.duration_secs.cmp(&b.duration_secs)),
     }
 }
 
@@ -256,14 +275,7 @@ pub fn build_items(
     if !needle.is_empty() || sort.is_some() {
         rows.retain(|(_, track)| matches_filter(track, &needle));
         if let Some((column, dir)) = sort {
-            rows.sort_by(|a, b| {
-                let order = compare(column, &a.1, &b.1);
-                if dir == SortDir::Desc {
-                    order.reverse()
-                } else {
-                    order
-                }
-            });
+            rows.sort_by(|a, b| compare(column, dir, a, b));
         }
         return Some(
             rows.into_iter()
@@ -307,18 +319,12 @@ pub fn build_items(
 struct ViewState {
     /// Desenha o cabeçalho de colunas clicável.
     header: bool,
+    /// A tabela não tem a coluna "Album" (a página do próprio álbum).
+    no_album: bool,
     /// O texto do placeholder do campo de filtro, quando a tabela tem um.
     filter_placeholder: Option<&'static str>,
     filter: String,
     sort: Option<Sort>,
-}
-
-/// Cada janela da lista já chegou? (Um vídeo pulado deixa um buraco no fim
-/// da janela dele, que não conta como falta.)
-fn all_windows_arrived(list: &WindowedList<model::Track>) -> bool {
-    (0..list.total())
-        .step_by(WINDOW as usize)
-        .all(|offset| list.item_at(offset as usize).is_some())
 }
 
 /// A tabela de faixas compartilhada.
@@ -420,8 +426,13 @@ impl TrackTable {
         cx.notify();
     }
 
-    /// Liga o cabeçalho de colunas clicável (ordem por título, artista e
-    /// duração; `#` volta à ordem da lista).
+    /// Tira a coluna "Album" (a página do próprio álbum).
+    pub fn hide_album_column(&mut self) {
+        self.view.no_album = true;
+    }
+
+    /// Liga o cabeçalho de colunas clicável (ordem por título, artista,
+    /// álbum e duração; `#` inverte a lista ou volta a ela).
     pub fn enable_sorting(&mut self) {
         self.view.header = true;
     }
@@ -460,12 +471,6 @@ impl TrackTable {
         self.view_changed(cx);
     }
 
-    /// `#`: volta à ordem da lista.
-    pub fn reset_sort(&mut self, cx: &mut Context<Self>) {
-        self.view.sort = None;
-        self.view_changed(cx);
-    }
-
     /// O texto novo do filtro.
     pub fn set_filter(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.view.filter = text.into();
@@ -479,8 +484,7 @@ impl TrackTable {
     fn view_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_view(cx);
         if self.view_active() {
-            let total = self.source_total(cx);
-            self.request_windows_for_range(0..total, cx);
+            self.request_all_windows(cx);
         }
         cx.notify();
     }
@@ -978,6 +982,24 @@ impl TrackTable {
             self.selection.only(source);
             cx.notify();
         }
+        // O menu de várias linhas só tira com a playlist inteira: começa a
+        // buscá-la já.
+        if self.selection.len() > 1 && self.waits_for_playlist(cx) {
+            self.request_all_windows(cx);
+        }
+    }
+
+    /// A playlist da conta na página ainda não chegou inteira: tirar várias
+    /// linhas dela agora leria o servidor faixa a faixa.
+    fn waits_for_playlist(&self, cx: &App) -> bool {
+        self.editable_playlist(cx)
+            .is_some_and(|id| !self.pages.read(cx).playlist_loaded(&id))
+    }
+
+    /// Pede ao [`Pages`] a lista toda.
+    fn request_all_windows(&mut self, cx: &mut Context<Self>) {
+        let total = self.source_total(cx);
+        self.request_windows_for_range(0..total, cx);
     }
 
     /// Ctrl+A.
@@ -1029,6 +1051,12 @@ impl TrackTable {
         if rows.is_empty() {
             return;
         }
+        // Uma linha só sai direto; várias esperam a lista inteira.
+        if rows.len() > 1 && self.waits_for_playlist(cx) {
+            self.request_all_windows(cx);
+            toast::info(track_menu::REMOVE_LOADING, cx);
+            return;
+        }
         let Some(playlists) = playlists::shared(cx) else {
             return;
         };
@@ -1063,6 +1091,7 @@ impl TrackTable {
             tracks,
             player: self.player.clone(),
             playlist,
+            loading: self.waits_for_playlist(cx),
         })
     }
 
@@ -1236,6 +1265,35 @@ impl TrackTable {
             );
         }
         row = row.child(artist_cell);
+        if !self.view.no_album {
+            let mut album_cell = h_flex()
+                .id(format!("{id}-album"))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden();
+            if let Some(album) = &track.album {
+                let router = self.router.clone();
+                let route = Route::Album(album.id);
+                album_cell = album_cell.child(
+                    with_text_style(
+                        div()
+                            .id(format!("{id}-album-link"))
+                            .child(album.title.clone()),
+                        typography::PARAGRAPH_10,
+                    )
+                    .text_color(tidal.text_20)
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(tidal.text_10))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .on_click(move |_, _, cx| {
+                        router.update(cx, |router, cx| router.open(route.clone(), cx))
+                    }),
+                );
+            }
+            row = row.child(album_cell);
+        }
         row = row.child(self.row_heart(&id, index, &track, group.clone(), tidal, window, cx));
         // Duração, à direita.
         row = row.child(
@@ -1418,20 +1476,21 @@ impl TrackTable {
         )
     }
 
-    /// O cabeçalho de colunas: `#`, Title, Artist e Duration, com a seta
-    /// da ordem ativa.
+    /// O cabeçalho de colunas: `#`, Title, Artist, Album (fora da página de
+    /// álbum) e Duration, com a seta da ordem ativa.
     fn column_header(&self, tidal: &Palette) -> AnyElement {
         let prefix = self.config.prefix;
         let sort = self.view.sort;
         let cell = |slug: &'static str,
                     label: &'static str,
-                    column: Option<SortColumn>,
+                    column: SortColumn,
                     handle: WeakEntity<Self>| {
-            let arrow = match (sort, column) {
-                (Some((active, dir)), Some(column)) if active == column => Some(dir),
+            let arrow = match sort {
+                Some((active, dir)) if active == column => Some(dir),
                 _ => None,
             };
-            let lit = arrow.is_some() || (column.is_none() && sort.is_none());
+            // Sem ordem, a da lista é a do `#`.
+            let lit = arrow.is_some() || (column == SortColumn::Index && sort.is_none());
             let mut cell = h_flex()
                 .id(format!("{prefix}-sort-{slug}"))
                 .test_support()
@@ -1457,10 +1516,7 @@ impl TrackTable {
             }
             cell.on_click(move |_, _, cx| {
                 handle
-                    .update(cx, |table, cx| match column {
-                        Some(column) => table.sort_by(column, cx),
-                        None => table.reset_sort(cx),
-                    })
+                    .update(cx, |table, cx| table.sort_by(column, cx))
                     .ok();
             })
         };
@@ -1476,28 +1532,36 @@ impl TrackTable {
             .child(div().w(px(32.0)).flex_shrink_0().child(cell(
                 "index",
                 "#",
-                None,
+                SortColumn::Index,
                 handle.clone(),
             )))
             .child(div().flex_1().min_w_0().child(cell(
                 "title",
                 "Title",
-                Some(SortColumn::Title),
+                SortColumn::Title,
                 handle.clone(),
             )))
             .child(div().w(px(ARTIST_COL)).flex_shrink_0().child(cell(
                 "artist",
                 "Artist",
-                Some(SortColumn::Artist),
+                SortColumn::Artist,
                 handle.clone(),
             )))
+            .when(!self.view.no_album, |header| {
+                header.child(div().flex_1().min_w_0().child(cell(
+                    "album",
+                    "Album",
+                    SortColumn::Album,
+                    handle.clone(),
+                )))
+            })
             .child(div().w(px(28.0)).flex_shrink_0())
             .child(
                 h_flex()
                     .w(px(56.0))
                     .flex_shrink_0()
                     .justify_end()
-                    .child(cell("duration", "Time", Some(SortColumn::Duration), handle)),
+                    .child(cell("duration", "Time", SortColumn::Duration, handle)),
             )
             .child(div().w(px(28.0)).flex_shrink_0())
             .into_any_element()

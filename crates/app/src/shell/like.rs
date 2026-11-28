@@ -76,7 +76,7 @@ pub(super) fn header_heart(id: &'static str, item: FavoriteItem, cx: &App) -> An
 }
 
 /// O Follow do artista: "Follow" / "Following" (o único controle em ciano).
-pub(super) fn follow_button(id: ArtistId, cx: &App) -> AnyElement {
+pub(super) fn follow_button(element: &'static str, id: ArtistId, cx: &App) -> AnyElement {
     let item = FavoriteItem::Artist(id);
     let following = is_liked(&item, cx);
     let (name, caption) = if following {
@@ -88,10 +88,10 @@ pub(super) fn follow_button(id: ArtistId, cx: &App) -> AnyElement {
     if following {
         icon = icon.text_color(cx.tidal().accent);
     }
-    let button = Button::new("artist-follow")
+    let button = Button::new(element)
         .ghost()
         .icon(icon)
         .label(caption)
         .on_click(move |_, _, cx| toggle(item.clone(), cx));
-    labelled("artist-follow", caption, button).into_any_element()
+    labelled(element, caption, button).into_any_element()
 }

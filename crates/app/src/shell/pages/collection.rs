@@ -435,6 +435,8 @@ impl CollectionView {
     }
 
     /// O "tentar de novo" do aviso de falha das curtidas.
+    /// O "tentar de novo" do aviso de falha: re-emite a página das
+    /// curtidas.
     fn retry(&mut self, cx: &mut Context<Self>) {
         self.pages
             .update(cx, |pages, cx| pages.ensure_loaded(&Route::LikedSongs, cx));
@@ -890,6 +892,8 @@ impl Render for CollectionView {
 pub struct LikedSongsView {
     pages: Entity<Pages>,
     table: Entity<TrackTable>,
+    /// Onde a linha de ações termina (a barra fixa depende dela).
+    header_end: header::HeaderEnd,
     _pages: Subscription,
     _table: Subscription,
 }
@@ -925,13 +929,17 @@ impl LikedSongsView {
         Self {
             pages,
             table,
+            header_end: header::HeaderEnd::default(),
             _pages,
             _table,
         }
     }
 
-    /// O "tentar de novo" do aviso de falha: re-emite a página das
-    /// curtidas.
+    /// O fim medido da linha de ações.
+    pub fn header_end(&self) -> &header::HeaderEnd {
+        &self.header_end
+    }
+
     /// A barra fixa da página: o título e os dois pills (como o cabeçalho
     /// só tem Play e Shuffle).
     pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
@@ -1012,8 +1020,8 @@ impl Render for LikedSongsView {
                             .text_color(tidal.text_30),
                         ),
                 )
-                .child(
-                    // Só os pills, como o TidalFast (b-paginas §8).
+                // Só os pills, como o TidalFast (b-paginas §8).
+                .child(header::measured(
                     h_flex()
                         .id("liked-actions")
                         .test_support()
@@ -1022,7 +1030,8 @@ impl Render for LikedSongsView {
                         .gap(px(space::SCALE[3]))
                         .child(header::play_button("liked-play", &self.table, cx))
                         .child(header::shuffle_button("liked-shuffle", &self.table, cx)),
-                )
+                    &self.header_end,
+                ))
                 .child(self.table.clone())
                 .into_any_element(),
             // A rota só traz as curtidas.

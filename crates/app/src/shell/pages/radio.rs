@@ -19,12 +19,13 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use tidalgpui_model as model;
 
 use super::cards::cover_image;
+use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::player::Player;
 use crate::router::{RadioSeed, Route, Router};
@@ -133,9 +134,84 @@ pub struct RadioView {
     _router: Subscription,
     _session: Subscription,
     _table: Subscription,
+    /// Onde a linha de ações termina (a barra fixa depende dela).
+    header_end: header::HeaderEnd,
+}
+
+/// Os ids dos botões da linha de ações: a do cabeçalho e a da barra fixa.
+#[derive(Clone, Copy)]
+struct RadioIds {
+    play: &'static str,
+    reload: &'static str,
+    save: &'static str,
+}
+
+const HEADER_IDS: RadioIds = RadioIds {
+    play: "radio-play",
+    reload: "radio-reload",
+    save: "radio-save",
+};
+const STICKY_IDS: RadioIds = RadioIds {
+    play: "radio-sticky-play",
+    reload: "radio-sticky-reload",
+    save: "radio-sticky-save",
+};
+
+/// Os botões da página; sem faixas o Play fica desligado e não há o que
+/// salvar.
+fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
+    let (play, reload, save) = (view.clone(), view.clone(), view);
+    h_flex()
+        .items_center()
+        .gap(px(space::SCALE[3]))
+        .child(
+            Button::new(ids.play)
+                .primary()
+                .label("Play")
+                .icon(icon("play-filled", 14.0))
+                .disabled(!loaded)
+                .on_click(move |_, _, cx| play.update(cx, |view, cx| view.play(cx))),
+        )
+        .child(
+            Button::new(ids.reload)
+                .ghost()
+                .label("Reload")
+                .icon(icon("refresh", 14.0))
+                .on_click(move |_, _, cx| reload.update(cx, |view, cx| view.reload(cx))),
+        )
+        .when(loaded, |actions| {
+            actions.child(
+                Button::new(ids.save)
+                    .ghost()
+                    .label("Save as playlist")
+                    .icon(icon("circle-plus", 14.0))
+                    .on_click(move |_, window, cx| {
+                        save.update(cx, |view, cx| view.save(window, cx))
+                    }),
+            )
+        })
 }
 
 impl RadioView {
+    /// O fim medido da linha de ações.
+    pub fn header_end(&self) -> &header::HeaderEnd {
+        &self.header_end
+    }
+
+    /// A barra fixa da estação (o nome e as ações), com ela carregada.
+    pub fn sticky(&self, view: Entity<Self>) -> Option<header::Sticky> {
+        let RadioData::Ready {
+            seed_name, page, ..
+        } = &self.state
+        else {
+            return None;
+        };
+        Some(header::Sticky {
+            title: station_title(seed_name),
+            actions: action_row(view, !page.tracks.is_empty(), STICKY_IDS).into_any_element(),
+        })
+    }
+
     pub fn new(
         session: Entity<Session>,
         router: Entity<Router>,
@@ -173,6 +249,7 @@ impl RadioView {
             _router,
             _session,
             _table,
+            header_end: header::HeaderEnd::default(),
         };
         this.route_changed(cx);
         this
@@ -474,38 +551,12 @@ impl RadioView {
     }
 
     fn actions(&self, loaded: bool, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
+        let row = action_row(cx.entity(), loaded, HEADER_IDS)
             .id("radio-actions")
             .test_support()
             .w_full()
-            .items_center()
-            .gap(px(space::SCALE[3]))
-            .pt(px(space::SCALE[4]))
-            .child(
-                Button::new("radio-play")
-                    .primary()
-                    .label("Play")
-                    .icon(icon("play-filled", 14.0))
-                    .disabled(!loaded)
-                    .on_click(cx.listener(|this, _, _, cx| this.play(cx))),
-            )
-            .child(
-                Button::new("radio-reload")
-                    .ghost()
-                    .label("Reload")
-                    .icon(icon("refresh", 14.0))
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-            )
-            .when(loaded, |actions| {
-                actions.child(
-                    Button::new("radio-save")
-                        .ghost()
-                        .label("Save as playlist")
-                        .icon(icon("circle-plus", 14.0))
-                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                )
-            })
-            .into_any_element()
+            .pt(px(space::SCALE[4]));
+        header::measured(row, &self.header_end).into_any_element()
     }
 }
 

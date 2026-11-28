@@ -27,7 +27,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{
     ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem,
 };
-use gpui_kit::component::{Icon, IconName, Sizable};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
 use gpui_kit::{
     App, ClipboardItem, Context, Entity, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -390,7 +391,14 @@ pub(super) struct PickedMenu {
     /// A playlist da página e as linhas escolhidas nela (as posições da
     /// lista da fonte).
     pub playlist: Option<(PlaylistId, Vec<usize>)>,
+    /// A playlist ainda não chegou inteira: o *Remove from playlist* fica
+    /// desligado.
+    pub loading: bool,
 }
+
+/// Por que tirar várias linhas espera.
+pub(super) const REMOVE_LOADING: &str =
+    "Still loading the playlist: several songs can be removed once it's all here";
 
 impl PickedMenu {
     fn fill(&self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
@@ -479,6 +487,26 @@ impl PickedMenu {
                         move |sub, _, cx| playlist_picker::submenu(sub, &tracks, cx),
                     )
                 }
+                PickedEntry::RemoveFromPlaylist if self.loading => menu.item(
+                    PopupMenuItem::element(|_, cx| {
+                        let tidal = cx.tidal().clone();
+                        h_flex()
+                            .id("picked-remove-loading")
+                            .aria_label(REMOVE_LOADING)
+                            .tooltip(|window, cx| Tooltip::new(REMOVE_LOADING).build(window, cx))
+                            .test_support()
+                            .w_full()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(icon("list-x", 16.0).text_color(tidal.text_30))
+                            .child(
+                                div()
+                                    .text_color(tidal.text_30)
+                                    .child("Remove from playlist"),
+                            )
+                    })
+                    .disabled(true),
+                ),
                 PickedEntry::RemoveFromPlaylist => {
                     let target = self.playlist.clone();
                     menu.item(

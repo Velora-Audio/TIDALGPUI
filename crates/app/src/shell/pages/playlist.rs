@@ -62,6 +62,8 @@ const RECOMMENDATIONS_WINDOW: u32 = 100;
 
 /// A página de playlist, despachada em `Route::Playlist`.
 pub struct PlaylistView {
+    /// Onde a linha de ações termina (a barra fixa depende dela).
+    header_end: header::HeaderEnd,
     session: Entity<Session>,
     router: Entity<Router>,
     pages: Entity<Pages>,
@@ -148,6 +150,7 @@ impl PlaylistView {
             _session,
             _recs,
             _favorites: favorites::observe(cx),
+            header_end: header::HeaderEnd::default(),
             _playlists: playlists::observe(cx),
         };
         this.route_changed(cx);
@@ -250,6 +253,11 @@ impl PlaylistView {
             ))
     }
 
+    /// O fim medido da linha de ações.
+    pub fn header_end(&self) -> &header::HeaderEnd {
+        &self.header_end
+    }
+
     /// A barra fixa da página (o título e as ações), quando a playlist
     /// está pronta.
     pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
@@ -337,7 +345,7 @@ impl PlaylistView {
             .w_full()
             .gap(px(space::SCALE[4]))
             .child(hero)
-            .child(actions);
+            .child(header::measured(actions, &self.header_end));
         // Recomendações (T4), acima da tabela; só aparecem quando há faixas
         // recomendadas.
         let recs_len = self.recs.read(cx).len(cx);

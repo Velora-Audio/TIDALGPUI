@@ -56,6 +56,8 @@ const STICKY_IDS: header::ActionIds = header::ActionIds {
 
 /// A página de mix, despachada em `Route::Mix`.
 pub struct MixView {
+    /// Onde a linha de ações termina (a barra fixa depende dela).
+    header_end: header::HeaderEnd,
     router: Entity<Router>,
     pages: Entity<Pages>,
     /// A tabela de faixas do mix (janelada; ela guarda o player para o
@@ -104,6 +106,7 @@ impl MixView {
             _router,
             _pages,
             _favorites: favorites::observe(cx),
+            header_end: header::HeaderEnd::default(),
         }
     }
 
@@ -153,6 +156,11 @@ impl MixView {
                     header::more_button(ids.more, route.clone(), self.pages.clone(), menu)
                 }),
             )
+    }
+
+    /// O fim medido da linha de ações.
+    pub fn header_end(&self) -> &header::HeaderEnd {
+        &self.header_end
     }
 
     /// A barra fixa da página (o título e as ações), quando o mix está
@@ -231,7 +239,7 @@ impl MixView {
             .w_full()
             .gap(px(space::SCALE[4]))
             .child(hero)
-            .child(actions)
+            .child(header::measured(actions, &self.header_end))
             .child(self.table.clone())
             .into_any_element()
     }

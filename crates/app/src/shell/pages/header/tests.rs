@@ -681,3 +681,218 @@ async fn page_play_feeds_unscrolled_pages(cx: &mut TestAppContext) {
     }
     assert_eq!(queued(cx), 250);
 }
+
+/// O primeiro clique em `#` inverte a lista, o segundo volta à ordem dela, e
+/// de outra ordem `#` também volta.
+#[gpui_kit::test]
+async fn hash_header_first_click_reverses(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    let table = table(cx, &app);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let list = ["Alpha", "Bravo", "Charlie", "Delta"];
+    click(cx, "album-sort-index");
+    assert_eq!(titles(cx, &table), ["Delta", "Charlie", "Bravo", "Alpha"]);
+    click(cx, "album-sort-index");
+    assert_eq!(titles(cx, &table), list);
+    click(cx, "album-sort-duration");
+    assert_ne!(titles(cx, &table), list);
+    click(cx, "album-sort-index");
+    assert_eq!(titles(cx, &table), list);
+    // A página de álbum não tem coluna de álbum.
+    assert!(!visible(cx, app.window, "album-sort-album"));
+}
+
+/// Rola a página da rota até `offset` e redesenha.
+fn scroll_page(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    shell: &Entity<Shell>,
+    route: &Route,
+    offset: f32,
+) {
+    render(cx, window);
+    shell.update(cx, |shell, cx| {
+        shell
+            .scroll_handle_for_test(route)
+            .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-offset)));
+        cx.notify();
+    });
+    render(cx, window);
+}
+
+/// A borda de cima e a de baixo do elemento.
+fn edges(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> (f32, f32) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find(id).bounds();
+        (f32::from(bounds.top()), f32::from(bounds.bottom()))
+    })
+    .unwrap()
+}
+
+/// A barra fixa entra quando o fim MEDIDO do cabeçalho sai da vista.
+#[gpui_kit::test]
+async fn sticky_bar_follows_measured_header(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    cx.simulate_window_resize(
+        app.window,
+        gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(300.)),
+    );
+    render(cx, app.window);
+    let (top, _) = edges(cx, app.window, "page-column");
+    let (_, bottom) = edges(cx, app.window, "album-actions");
+    let header = bottom - top;
+    let route = Route::Album(AlbumId(7));
+    scroll_page(cx, app.window, &app.shell, &route, header - 3.0);
+    assert!(
+        !visible(cx, app.window, "sticky-bar"),
+        "as ações ainda aparecem ({header})"
+    );
+    scroll_page(cx, app.window, &app.shell, &route, header + 3.0);
+    assert!(
+        visible(cx, app.window, "sticky-bar"),
+        "o cabeçalho saiu ({header})"
+    );
+}
+
+/// A shell logada numa página do artista 8847 (a dele ou a rádio), numa
+/// janela baixa, com `ready` já visível.
+async fn on_artist_route(cx: &mut TestAppContext, route: Route, ready: &str) -> Harness {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        IDS,
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/8847",
+        ScriptedResponse::json(200, r#"{"id":8847,"name":"Ana"}"#),
+    );
+    let bio = "Uma história comprida. ".repeat(60);
+    server.on(
+        "GET",
+        "/v1/artists/8847/bio",
+        ScriptedResponse::json(200, &format!(r#"{{"text":"{bio}"}}"#)),
+    );
+    let tracks = (1..=6).map(long_track).collect::<Vec<_>>().join(",");
+    let page = format!(r#"{{"limit":100,"offset":0,"totalNumberOfItems":6,"items":[{tracks}]}}"#);
+    server.on(
+        "GET",
+        "/v1/artists/8847/toptracks",
+        ScriptedResponse::json(200, &page),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/8847/radio",
+        ScriptedResponse::json(200, &page),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (player, gate) = gated_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player.clone());
+    cx.simulate_window_resize(
+        window,
+        gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(300.)),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(route, cx));
+    for _ in 0..300 {
+        cx.run_until_parked();
+        if visible(cx, window, ready) {
+            return Harness {
+                server,
+                window,
+                shell,
+                player,
+                _gate: gate,
+            };
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("{ready} não apareceu");
+}
+
+/// As páginas de artista e de rádio têm a barra fixa, com as ações delas.
+#[gpui_kit::test]
+async fn sticky_bar_on_artist_page(cx: &mut TestAppContext) {
+    let route = Route::Artist(ArtistId(8847));
+    let app = on_artist_route(cx, route.clone(), "artist-actions").await;
+    scroll_page(cx, app.window, &app.shell, &route, 0.0);
+    assert!(!visible(cx, app.window, "sticky-bar"));
+    scroll_page(cx, app.window, &app.shell, &route, 600.0);
+    assert!(visible(cx, app.window, "sticky-bar"));
+    for id in [
+        "artist-sticky-play",
+        "artist-sticky-shuffle",
+        "artist-sticky-radio",
+        "artist-sticky-more",
+    ] {
+        assert!(visible(cx, app.window, id), "falta {id}");
+    }
+}
+
+#[gpui_kit::test]
+async fn sticky_bar_on_radio_page(cx: &mut TestAppContext) {
+    let route = Route::Radio(crate::router::RadioSeed::Artist(ArtistId(8847)));
+    let app = on_artist_route(cx, route.clone(), "radio-actions").await;
+    scroll_page(cx, app.window, &app.shell, &route, 0.0);
+    assert!(!visible(cx, app.window, "sticky-bar"));
+    scroll_page(cx, app.window, &app.shell, &route, 600.0);
+    assert!(visible(cx, app.window, "sticky-bar"));
+    for id in ["radio-sticky-play", "radio-sticky-save"] {
+        assert!(visible(cx, app.window, id), "falta {id}");
+    }
+}
+
+/// *Bio* do menu do artista abre o "About" inteiro e o traz para a vista.
+#[gpui_kit::test]
+async fn artist_bio_item_shows_about(cx: &mut TestAppContext) {
+    let route = Route::Artist(ArtistId(8847));
+    let app = on_artist_route(cx, route, "artist-actions").await;
+    // Alta o bastante para o More aparecer, baixa o bastante para rolar.
+    cx.simulate_window_resize(
+        app.window,
+        gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(700.)),
+    );
+    let (before, bottom) = edges(cx, app.window, "artist-bio");
+    let collapsed = bottom - before;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("artist-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let index = (0..40)
+            .find(|index| {
+                window
+                    .within("popup-menu")
+                    .try_find(*index)
+                    .is_some_and(|item| item.label() == Some("Bio"))
+            })
+            .expect("o item Bio");
+        window.within("popup-menu").click(index, cx);
+    })
+    .unwrap();
+    for _ in 0..5 {
+        cx.run_until_parked();
+        render(cx, app.window);
+    }
+    let (top, bottom) = edges(cx, app.window, "artist-bio");
+    assert!(bottom - top > collapsed, "o texto inteiro aparece");
+    assert!(top < 200.0, "o About vem à vista: {top} (era {before})");
+}

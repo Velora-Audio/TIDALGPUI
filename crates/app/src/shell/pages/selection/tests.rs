@@ -24,6 +24,7 @@ const OWN: &str = "aaaaaaaa-1111-4222-8333-444444444444";
 const FOREIGN: &str = "cccccccc-1111-4222-8333-444444444444";
 
 const TITLES: [&str; 5] = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"];
+const ALBUMS: [&str; 5] = ["Quinto", "Quarto", "Terceiro", "Segundo", "Primeiro"];
 
 fn items_path(uuid: &str) -> String {
     format!("/v1/playlists/{uuid}/items")
@@ -35,9 +36,11 @@ fn items_json(keep: &[usize]) -> String {
         .iter()
         .map(|index| {
             format!(
-                r#"{{"type":"track","item":{{"id":{},"title":"{}","duration":200,"artists":[{{"id":8847,"name":"Zed"}}]}}}}"#,
+                r#"{{"type":"track","item":{{"id":{},"title":"{}","duration":200,"artists":[{{"id":8847,"name":"Zed"}}],"album":{{"id":{},"title":"{}"}}}}}}"#,
                 11 + index,
-                TITLES[*index]
+                TITLES[*index],
+                70 + index,
+                ALBUMS[*index]
             )
         })
         .collect();
@@ -55,6 +58,16 @@ fn playlist_json(uuid: &str, title: &str) -> String {
 }
 
 fn account(server: &TestServer) {
+    server.on(
+        "GET",
+        &items_path(OWN),
+        ScriptedResponse::json(200, &items_json(&[0, 1, 2, 3, 4])).with_header("ETag", "v-1"),
+    );
+    account_without_own_items(server);
+}
+
+/// A conta sem a lista de faixas da própria playlist.
+fn account_without_own_items(server: &TestServer) {
     server.on(
         "GET",
         "/v1/users/12345678",
@@ -82,12 +95,12 @@ fn account(server: &TestServer) {
             &format!("/v1/playlists/{uuid}"),
             ScriptedResponse::json(200, &playlist_json(uuid, title)).with_header("ETag", "meta"),
         );
-        server.on(
-            "GET",
-            &items_path(uuid),
-            ScriptedResponse::json(200, &items_json(&[0, 1, 2, 3, 4])).with_header("ETag", "v-1"),
-        );
     }
+    server.on(
+        "GET",
+        &items_path(FOREIGN),
+        ScriptedResponse::json(200, &items_json(&[0, 1, 2, 3, 4])).with_header("ETag", "v-1"),
+    );
 }
 
 struct App {
@@ -514,4 +527,129 @@ async fn signout_clears_selection(cx: &mut TestAppContext) {
         !table.read_with(cx, |table, _| table.view_active()),
         "o filtro sobreviveu à saída"
     );
+}
+
+/// A tabela da playlist tem a coluna "Album", que ordena por ela.
+#[gpui_kit::test]
+async fn playlist_table_has_a_sortable_album_column(cx: &mut TestAppContext) {
+    let app = on_playlist(cx, OWN).await;
+    assert!(visible(cx, app.window, "playlist-row-0-album"));
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("playlist-sort-album", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let table = table(cx, &app);
+    let titles: Vec<String> = table.read_with(cx, |table, cx| {
+        table
+            .displayed_tracks(cx)
+            .into_iter()
+            .map(|track| track.title)
+            .collect()
+    });
+    assert_eq!(
+        titles,
+        [4, 1, 0, 3, 2].map(|index: usize| TITLES[index].to_string())
+    );
+}
+
+/// A playlist com 250 faixas das quais a última janela demora.
+async fn on_partial_playlist(cx: &mut TestAppContext, late: Duration) -> App {
+    cx.executor().allow_parking();
+    let server = local_server();
+    let page = |offset: usize, count: usize| {
+        let items: Vec<String> = (offset..offset + count)
+            .map(|id| {
+                format!(
+                    r#"{{"type":"track","item":{{"id":{},"title":"Faixa {id}","duration":200,"artists":[{{"id":8847,"name":"Zed"}}]}}}}"#,
+                    1000 + id
+                )
+            })
+            .collect();
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"limit":100,"offset":{offset},"totalNumberOfItems":250,"items":[{}]}}"#,
+                items.join(",")
+            ),
+        )
+        .with_header("ETag", "v-1")
+    };
+    let items = items_path(OWN);
+    // Sem a lista de 5 faixas da conta, que entraria na frente destas.
+    server.on("GET", &items, page(0, 100));
+    server.on("GET", &items, page(100, 100));
+    server.on("GET", &items, page(200, 50).with_delay(late));
+    // A varredura das posições, antes do DELETE.
+    server.on("GET", &items, page(0, 100));
+    server.on("GET", &items, page(100, 100));
+    server.on("GET", &items, page(200, 50));
+    account_without_own_items(&server);
+    // A resposta não chega: a releitura depois dela não é o assunto, e o
+    // servidor de teste não responde por janela.
+    server.on(
+        "DELETE",
+        &format!("{items}/2,0"),
+        ScriptedResponse::json(200, "{}").with_delay(Duration::from_secs(60)),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session.clone(), player);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| {
+        router.open(Route::Playlist(model::PlaylistId(OWN.into())), cx)
+    });
+    let app = App {
+        server,
+        window,
+        shell,
+        session,
+    };
+    until_visible(cx, app.window, "playlist-row-4").await;
+    app
+}
+
+/// Delete de várias linhas espera a playlist inteira: com janela faltando
+/// nada sai, o aviso (e a dica do item do menu) explica; carregada, sai.
+#[gpui_kit::test]
+async fn multi_delete_waits_for_the_full_playlist(cx: &mut TestAppContext) {
+    let app = on_partial_playlist(cx, Duration::from_millis(700)).await;
+    let table = table(cx, &app);
+    click(cx, &app, 0);
+    ctrl_click(cx, &app, 2);
+    right_click(cx, &app, 2);
+    wait(cx, "o item desligado", |cx| {
+        visible(cx, app.window, "picked-remove-loading")
+    })
+    .await;
+    press(cx, &app, "escape");
+    wait(cx, "o menu fechar", |cx| {
+        !visible(cx, app.window, "popup-menu")
+    })
+    .await;
+    press(cx, &app, "delete");
+    wait(cx, "o aviso", |cx| {
+        toasts(cx, &app)
+            .iter()
+            .any(|toast| toast.starts_with("Still loading the playlist"))
+    })
+    .await;
+    assert!(sent(&app.server, "DELETE", &items_path(OWN)).is_empty());
+    assert_eq!(picked(cx, &table), [0, 2], "a seleção fica para depois");
+    // A última janela chega: o mesmo Delete agora sai, direto.
+    cx.executor().timer(Duration::from_millis(100)).await;
+    for step in 0..200 {
+        cx.run_until_parked();
+        if !sent(&app.server, "DELETE", &items_path(OWN)).is_empty() {
+            break;
+        }
+        if step % 10 == 0 {
+            press(cx, &app, "delete");
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    let delete = sent(&app.server, "DELETE", &items_path(OWN));
+    assert!(delete[0].path.contains("/items/2,0"), "{}", delete[0].path);
 }

@@ -459,6 +459,12 @@ impl Pages {
         Some((track, before))
     }
 
+    /// A playlist da página já chegou por inteiro (todas as janelas)?
+    pub fn playlist_loaded(&self, id: &model::PlaylistId) -> bool {
+        self.ready_playlist(id)
+            .is_some_and(|page| all_windows_arrived(&page.tracks))
+    }
+
     /// Os ids de TODAS as linhas da playlist, na ordem da página, quando
     /// estão todas carregadas (`None` com janela faltando).
     pub fn playlist_track_ids(&self, id: &model::PlaylistId) -> Option<Vec<model::TrackId>> {
@@ -876,6 +882,14 @@ impl Pages {
             windows.retain(|&(start, len)| start != offset || len != limit);
         }
     }
+}
+
+/// Cada janela da lista já chegou? (Um vídeo pulado deixa um buraco no fim
+/// da janela dele, que não conta como falta.)
+pub fn all_windows_arrived(list: &WindowedList<model::Track>) -> bool {
+    (0..list.total())
+        .step_by(WINDOW as usize)
+        .all(|offset| list.item_at(offset as usize).is_some())
 }
 
 /// A página inteira da rota: os dados de cabeçalho e a primeira janela

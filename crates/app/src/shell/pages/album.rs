@@ -62,6 +62,8 @@ const STICKY_IDS: header::ActionIds = header::ActionIds {
 
 /// A página de álbum, despachada em `Route::Album`.
 pub struct AlbumView {
+    /// Onde a linha de ações termina (a barra fixa depende dela).
+    header_end: header::HeaderEnd,
     session: Entity<Session>,
     router: Entity<Router>,
     pages: Entity<Pages>,
@@ -112,6 +114,7 @@ impl AlbumView {
             )
         });
         table.update(cx, |table, _| {
+            table.hide_album_column();
             table.enable_sorting();
             table.enable_filter("Filter tracks");
         });
@@ -134,6 +137,7 @@ impl AlbumView {
             _pages,
             _session,
             _favorites: favorites::observe(cx),
+            header_end: header::HeaderEnd::default(),
         };
         this.route_changed(cx);
         this
@@ -222,6 +226,11 @@ impl AlbumView {
             ))
     }
 
+    /// O fim medido da linha de ações.
+    pub fn header_end(&self) -> &header::HeaderEnd {
+        &self.header_end
+    }
+
     /// A barra fixa da página (o título e as ações), quando o álbum está
     /// pronto.
     pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
@@ -305,7 +314,7 @@ impl AlbumView {
             .w_full()
             .gap(px(space::SCALE[4]))
             .child(hero)
-            .child(actions);
+            .child(header::measured(actions, &self.header_end));
         // Review e créditos (T4), quando há — acima da tabela.
         if let Some(extras) = &self.extras {
             if let Some(review) = &extras.review {

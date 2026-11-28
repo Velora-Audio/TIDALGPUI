@@ -47,7 +47,9 @@ pub use top_bar::{SearchBar, TopBar};
 pub(crate) use window::WindowSlot;
 pub use window::{open_compact_window, open_main_window};
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 
 use desktop_platform::instance::Guard;
 use desktop_platform::paths::AppDirs;
@@ -60,7 +62,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, WindowBounds, actions, div, px,
+    Styled, Subscription, Task, Window, WindowBounds, actions, div, point, px,
 };
 
 use crate::favorites::{self, Favorites};
@@ -73,7 +75,7 @@ use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
-use crate::theme::tokens::{layout, typography};
+use crate::theme::tokens::{layout, space, typography};
 use queue_panel::{PAGE_RESERVE, QueuePanel};
 
 // Recolher/expandir a sidebar (Ctrl+B, ligado em `init`) e o modo compacto
@@ -117,6 +119,9 @@ pub(crate) fn icon(name: &str, size: f32) -> Icon {
 /// A shell do TIDAL: o conteúdo da janela aberta, principal ou compacta.
 pub struct Shell {
     session: Entity<Session>,
+    /// O topo da página rolada no último quadro (o `y` na janela): com o
+    /// fim medido do cabeçalho, diz quando a barra fixa entra.
+    page_top: Rc<Cell<Option<f32>>>,
     /// O player (o now playing observa e o botão da capa da barra alterna).
     player: Entity<Player>,
     /// A player bar viva, que renderiza do estado do `Player`.
@@ -497,6 +502,7 @@ impl Shell {
             window_compact: false,
             main_bounds: None,
             focus: cx.focus_handle(),
+            page_top: Rc::default(),
             _focus_lost: None,
             title: String::new(),
             shortcuts_open: false,
@@ -659,7 +665,14 @@ impl Shell {
     /// conteúdo de altura mínima cheia, scrollbar sobreposto).
     fn content_area(&mut self, route: &Route, cx: &mut Context<Self>) -> AnyElement {
         let handle = self.scroll_handle_for(route);
+        // (Bio) A página do artista pede para trazer o "About" à vista.
+        if let Route::Artist(id) = route
+            && let Some(offset) = self.about_offset(*id, cx)
+        {
+            handle.set_offset(point(px(0.), px(-offset)));
+        }
         let sticky = self.sticky_bar(route, &handle, cx);
+        let page_top = self.page_top.clone();
         let page: AnyElement = match route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Album(_) => self.album.clone().into_any_element(),
@@ -682,6 +695,9 @@ impl Shell {
             .track_scroll(&handle)
             .child(
                 v_flex()
+                    .on_children_prepainted(move |children, _, _| {
+                        page_top.set(children.first().map(|bounds| f32::from(bounds.top())));
+                    })
                     .id("page-column")
                     .test_support()
                     // `flex_none`: sem isso o item flex encolhe de volta à
@@ -711,17 +727,47 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Onde o cabeçalho da página termina, a contar do topo dela, pela
+    /// medida do último quadro.
+    fn header_height(&self, end: &pages::header::HeaderEnd) -> Option<f32> {
+        Some(end.get()? - self.page_top.get()?)
+    }
+
+    /// A rolagem que põe o "About" do artista logo abaixo da barra fixa,
+    /// uma vez por pedido.
+    fn about_offset(
+        &mut self,
+        id: tidalgpui_model::ArtistId,
+        cx: &mut Context<Self>,
+    ) -> Option<f32> {
+        let header = self.header_height(self.artist.read(cx).header_end())?;
+        self.artist
+            .update(cx, |artist, cx| artist.take_about(id, cx))
+            .then(|| (header + space::SCALE[6] - pages::header::STICKY_HEIGHT).max(0.))
+    }
+
     /// A barra fixa das páginas de coleção (álbum, playlist, mix, Liked
-    /// Songs): entra quando o cabeçalho rolou para fora da vista e repete o
-    /// título e as ações dele. A rolagem avisa a shell (o elemento que
-    /// rola pertence a ela), então a barra aparece no quadro seguinte.
+    /// Songs, artista e rádio): entra quando o cabeçalho rolou para fora da
+    /// vista e repete o título e as ações dele. A rolagem avisa a shell (o
+    /// elemento que rola pertence a ela), então a barra aparece no quadro
+    /// seguinte.
     fn sticky_bar(
         &self,
         route: &Route,
         handle: &ScrollHandle,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !pages::header::sticky_visible(-f32::from(handle.offset().y)) {
+        let end = match route {
+            Route::Album(_) => self.album.read(cx).header_end(),
+            Route::Playlist(_) => self.playlist.read(cx).header_end(),
+            Route::Mix(_) => self.mix.read(cx).header_end(),
+            Route::LikedSongs => self.liked_songs.read(cx).header_end(),
+            Route::Artist(_) => self.artist.read(cx).header_end(),
+            Route::Radio(_) => self.radio.read(cx).header_end(),
+            _ => return None,
+        };
+        let header = self.header_height(end)?;
+        if !pages::header::sticky_visible(-f32::from(handle.offset().y), header) {
             return None;
         }
         let sticky = match route {
@@ -729,6 +775,8 @@ impl Shell {
             Route::Playlist(_) => self.playlist.read(cx).sticky(cx),
             Route::Mix(_) => self.mix.read(cx).sticky(cx),
             Route::LikedSongs => self.liked_songs.read(cx).sticky(cx),
+            Route::Artist(_) => self.artist.read(cx).sticky(cx),
+            Route::Radio(_) => self.radio.read(cx).sticky(self.radio.clone()),
             _ => None,
         }?;
         Some(pages::header::sticky_bar(sticky, cx.tidal()))

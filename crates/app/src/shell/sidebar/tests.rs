@@ -816,9 +816,10 @@ async fn liked_songs_menu_pins_and_plays(cx: &mut TestAppContext) {
     until_gone(cx, app.window, "playlist-row-liked").await;
 }
 
-/// Fora de "Recently played" o menu da playlist volta a ela.
+/// Sem uma ordem própria da sidebar (ainda não há), o menu da playlist não
+/// oferece "Sort by recently played".
 #[gpui_kit::test]
-async fn playlist_menu_returns_to_recently_played(cx: &mut TestAppContext) {
+async fn playlist_menu_hides_recently_played_without_custom_order(cx: &mut TestAppContext) {
     let server = local_server();
     accounts(&server);
     let app = start(cx, server).await;
@@ -827,9 +828,11 @@ async fn playlist_menu_returns_to_recently_played(cx: &mut TestAppContext) {
     sidebar_order(cx, app.window, &[ALPHA, BRAVO, CHARLIE]).await;
 
     right_click(cx, app.window, &row(ALPHA));
-    pick(cx, app.window, "Sort by recently played").await;
-    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
-    assert_eq!(saved(&app, ADA)["sidebar_sort"], "recently_played");
+    wait(cx, "o menu da playlist", |cx| {
+        menu_index(cx, app.window, "Pin to top").is_some()
+    })
+    .await;
+    assert_eq!(menu_index(cx, app.window, "Sort by recently played"), None);
 }
 
 /// Recolhida, a sidebar mostra as capas das playlists, que abrem a página.
@@ -1291,7 +1294,14 @@ async fn artist_menu_block_toggles(cx: &mut TestAppContext) {
     .await;
     assert_eq!(
         menu_labels(cx, app.window),
-        ["Go to artist radio", "Block", "Follow", "Copy link"]
+        [
+            "Bio",
+            "Go to artist radio",
+            "Block",
+            "Credits",
+            "Follow",
+            "Copy link"
+        ]
     );
     pick(cx, app.window, "Block").await;
     until_sent(cx, &app, "POST", &format!("/v1/users/{ADA}/blocks/artists")).await;
@@ -1442,4 +1452,20 @@ async fn mix_menu_adds_to_collection(cx: &mut TestAppContext) {
     );
     pick(cx, app.window, "Add to My Collection").await;
     until_sent(cx, &app, "PUT", "/v2/favorites/mixes/add").await;
+}
+
+/// *Bio* e *Credits* do menu do artista abrem a página dele.
+#[gpui_kit::test]
+async fn artist_menu_bio_and_credits_open_the_artist(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    albums(&server);
+    let app = start(cx, server).await;
+    for item in ["Credits", "Bio"] {
+        open_section(cx, &app, "artists").await;
+        until_visible(cx, app.window, "collection-artists-card-0").await;
+        right_click(cx, app.window, "collection-artists-card-0");
+        pick(cx, app.window, item).await;
+        wait(cx, item, |cx| matches!(route(cx, &app), Route::Artist(_))).await;
+    }
 }

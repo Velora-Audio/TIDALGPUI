@@ -8,11 +8,14 @@
 //! Follow, não os 80×48 com a legenda sob o ícone; os pills Play/Shuffle
 //! seguem os botões do kit, não os 160×48 do egui.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Entity, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, ClipboardItem, Div, Entity, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 
@@ -35,14 +38,34 @@ pub struct ActionIds {
     pub more: &'static str,
 }
 
-/// O quanto a página rola até o cabeçalho (capa de 320, título e a linha
-/// de ações) sair da vista: dali em diante a barra fixa entra. É uma
-/// constante, não a medida da linha de ações (b-paginas §22 mede os
-/// controles; o herói das páginas de coleção tem altura fixa).
-pub const STICKY_AFTER: f32 = 416.0;
-
 /// A altura da barra fixa.
-const STICKY_HEIGHT: f32 = 64.0;
+pub const STICKY_HEIGHT: f32 = 64.0;
+
+/// Onde a linha de ações do cabeçalho de uma página termina (o `y` na
+/// janela, medido no último quadro): dali depende a barra fixa.
+#[derive(Clone, Default)]
+pub struct HeaderEnd(Rc<Cell<Option<f32>>>);
+
+impl HeaderEnd {
+    pub fn get(&self) -> Option<f32> {
+        self.0.get()
+    }
+}
+
+/// A linha de ações `actions`, com o fim dela medido em `end`.
+pub fn measured(actions: impl IntoElement, end: &HeaderEnd) -> Div {
+    let end = end.clone();
+    div()
+        .w_full()
+        .on_children_prepainted(move |children, window, _| {
+            let bottom = children.first().map(|bounds| f32::from(bounds.bottom()));
+            if end.0.replace(bottom) != bottom {
+                // A shell decide a barra com a medida nova.
+                window.request_animation_frame();
+            }
+        })
+        .child(actions)
+}
 
 /// A barra fixa de uma página de coleção: o título e a linha de ações
 /// (os MESMOS botões do cabeçalho, com outros ids).
@@ -51,9 +74,10 @@ pub struct Sticky {
     pub actions: AnyElement,
 }
 
-/// O cabeçalho já saiu da vista com `scrolled` pixels de rolagem?
-pub fn sticky_visible(scrolled: f32) -> bool {
-    scrolled > STICKY_AFTER
+/// O cabeçalho, que termina `header` pixels abaixo do topo da página, já
+/// saiu da vista com `scrolled` pixels de rolagem?
+pub fn sticky_visible(scrolled: f32, header: f32) -> bool {
+    scrolled > header
 }
 
 /// A barra fixa, no topo da área de conteúdo, sobre a página: o título à

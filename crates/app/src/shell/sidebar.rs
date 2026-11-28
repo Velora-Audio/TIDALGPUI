@@ -677,7 +677,8 @@ impl Sidebar {
         .into_any_element()
     }
 
-    /// O menu da playlist: o dela, mais fixar e voltar às tocadas há pouco.
+    /// O menu da playlist: o dela, mais fixar. "Sort by recently played"
+    /// pertence à ordem própria da sidebar, que ainda não existe.
     fn playlist_menu(
         &self,
         id: &PlaylistId,
@@ -691,22 +692,7 @@ impl Sidebar {
             let key = id.0.clone();
             let extra = Rc::new(move |menu: PopupMenu, cx: &mut gpui_kit::App| {
                 let prefs = sidebar.read(cx).prefs(cx);
-                let menu = menu.item(pin_item(&sidebar, &key, prefs.is_pinned(&key)));
-                if prefs.sort() == SidebarSort::RecentlyPlayed {
-                    return menu;
-                }
-                let sidebar = sidebar.clone();
-                menu.item(
-                    PopupMenuItem::new("Sort by recently played")
-                        .icon(lucide("clock"))
-                        .on_click(move |_, _, cx| {
-                            sidebar.update(cx, |sidebar, cx| {
-                                sidebar.edit_prefs(cx, |prefs| {
-                                    prefs.sidebar_sort = Some(SidebarSort::RecentlyPlayed)
-                                });
-                            });
-                        }),
-                )
+                menu.item(pin_item(&sidebar, &key, prefs.is_pinned(&key)))
             });
             playlist_menu::fill_with(menu, &id, extra, window, cx)
         }

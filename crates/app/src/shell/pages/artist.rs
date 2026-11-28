@@ -20,8 +20,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use tidalgpui_model as model;
 
@@ -60,9 +60,50 @@ const CHIP_LABEL: typography::TextStyle = typography::TextStyle {
     letter_spacing: 0.0,
 };
 
+/// O último *Bio* pedido: de qual artista.
+struct AboutRequest(model::ArtistId);
+
+impl Global for AboutRequest {}
+
+/// O item *Bio* do menu do artista: o "About" da página dele, inteiro e à
+/// vista.
+pub(crate) fn show_about(id: model::ArtistId, cx: &mut App) {
+    cx.set_global(AboutRequest(id));
+}
+
+/// Os ids dos botões do cabeçalho e os da barra fixa.
+const HEADER_IDS: ArtistIds = ArtistIds {
+    actions: header::ActionIds {
+        play: "artist-play",
+        shuffle: "artist-shuffle",
+        like: "artist-follow",
+        share: "artist-share",
+        more: "artist-more",
+    },
+    radio: "artist-radio",
+};
+const STICKY_IDS: ArtistIds = ArtistIds {
+    actions: header::ActionIds {
+        play: "artist-sticky-play",
+        shuffle: "artist-sticky-shuffle",
+        like: "artist-sticky-follow",
+        share: "artist-sticky-share",
+        more: "artist-sticky-more",
+    },
+    radio: "artist-sticky-radio",
+};
+
+#[derive(Clone, Copy)]
+struct ArtistIds {
+    actions: header::ActionIds,
+    radio: &'static str,
+}
+
 /// A página de artista, despachada em `Route::Artist` e
 /// `Route::ArtistTopTracks`.
 pub struct ArtistView {
+    /// Onde a linha de ações termina (a barra fixa depende dela).
+    header_end: header::HeaderEnd,
     router: Entity<Router>,
     pages: Entity<Pages>,
     player: Entity<Player>,
@@ -77,6 +118,10 @@ pub struct ArtistView {
     chip: model::ReleaseFilter,
     /// A bio está expandida?
     bio_expanded: bool,
+    /// O artista cujo "About" um *Bio* pediu e ainda não veio à vista.
+    about: Option<model::ArtistId>,
+    /// Ouve os pedidos de *Bio*.
+    _about: Subscription,
     /// Re-renderiza quando a rota muda.
     _router: Subscription,
     /// Re-renderiza quando os dados da página mudam.
@@ -128,6 +173,11 @@ impl ArtistView {
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _top10 = cx.observe(&top10, |_, _, cx| cx.notify());
         let _all_tracks = cx.observe(&all_tracks, |_, _, cx| cx.notify());
+        let _about = cx.observe_global::<AboutRequest>(|this, cx| {
+            this.about = Some(cx.global::<AboutRequest>().0);
+            this.bio_expanded = true;
+            cx.notify();
+        });
         Self {
             router,
             pages,
@@ -141,7 +191,76 @@ impl ArtistView {
             _top10,
             _all_tracks,
             _favorites: favorites::observe(cx),
+            header_end: header::HeaderEnd::default(),
+            about: None,
+            _about,
         }
+    }
+
+    /// O fim medido da linha de ações.
+    pub fn header_end(&self) -> &header::HeaderEnd {
+        &self.header_end
+    }
+
+    /// O *Bio* pedido para `id` vale agora (a página dele está pronta):
+    /// devolve `true` uma vez.
+    pub fn take_about(&mut self, id: model::ArtistId, cx: &App) -> bool {
+        let ready = matches!(
+            self.pages.read(cx).page(&Route::Artist(id)),
+            Some(Loadable::Ready { .. })
+        );
+        ready && self.about.take_if(|about| *about == id).is_some()
+    }
+
+    /// Os botões do cabeçalho (b-paginas §12: Play e Shuffle tocam as top
+    /// tracks carregadas; Radio abre o rádio do artista; Follow; Share;
+    /// More) — e da barra fixa, com outros ids.
+    fn actions(&self, artist: &model::Artist, ids: ArtistIds, cx: &App) -> gpui_kit::Div {
+        let id = artist.id;
+        let route = Route::Artist(id);
+        let radio_router = self.router.clone();
+        h_flex()
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .child(header::play_button(ids.actions.play, &self.top10, cx))
+            .child(header::shuffle_button(ids.actions.shuffle, &self.top10, cx))
+            .child(
+                Button::new(ids.radio)
+                    .ghost()
+                    .icon(icon("radio", 16.0))
+                    .label("Artist radio")
+                    .on_click(move |_, _, cx| {
+                        radio_router.update(cx, |router, cx| {
+                            router.open(Route::Radio(crate::router::RadioSeed::Artist(id)), cx)
+                        })
+                    }),
+            )
+            .child(like::follow_button(ids.actions.like, id, cx))
+            .children(header::share_button(ids.actions.share, &route))
+            .child(header::more_button(
+                ids.actions.more,
+                route,
+                self.pages.clone(),
+                ItemMenu::new(Subject::artist(artist), &self.player, &self.router),
+            ))
+    }
+
+    /// A barra fixa da página do artista (o nome e as ações).
+    pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
+        let route = self.router.read(cx).current().clone();
+        let Some(Loadable::Ready {
+            data: PageData::Artist(data),
+            ..
+        }) = self.pages.read(cx).page(&route)
+        else {
+            return None;
+        };
+        Some(header::Sticky {
+            title: data.artist.name.clone(),
+            actions: self
+                .actions(&data.artist, STICKY_IDS, cx)
+                .into_any_element(),
+        })
     }
 
     /// O chip clicado.
@@ -199,43 +318,17 @@ impl ArtistView {
                         )
                     }),
             );
-        // Ações (b-paginas §12): Play e Shuffle tocam as top tracks
-        // carregadas; Radio abre o rádio do artista; Follow; Share; More.
-        let route = Route::Artist(id);
-        let radio_router = self.router.clone();
-        let actions = h_flex()
+        let actions = self
+            .actions(artist, HEADER_IDS, cx)
             .id("artist-actions")
             .test_support()
             .w_full()
-            .items_center()
-            .gap(px(space::SCALE[3]))
-            .pt(px(space::SCALE[4]))
-            .child(header::play_button("artist-play", &self.top10, cx))
-            .child(header::shuffle_button("artist-shuffle", &self.top10, cx))
-            .child(
-                Button::new("artist-radio")
-                    .ghost()
-                    .icon(icon("radio", 16.0))
-                    .label("Artist radio")
-                    .on_click(move |_, _, cx| {
-                        radio_router.update(cx, |router, cx| {
-                            router.open(Route::Radio(crate::router::RadioSeed::Artist(id)), cx)
-                        })
-                    }),
-            )
-            .child(like::follow_button(id, cx))
-            .children(header::share_button("artist-share", &route))
-            .child(header::more_button(
-                "artist-more",
-                route,
-                self.pages.clone(),
-                ItemMenu::new(Subject::artist(artist), &self.player, &self.router),
-            ));
+            .pt(px(space::SCALE[4]));
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[6]))
             .child(hero)
-            .child(actions);
+            .child(header::measured(actions, &self.header_end));
         // A bio: recolhida mostra o começo com "Read more" (clamp de
         // texto); expandida o texto inteiro.
         if let Some(bio) = &data.bio {

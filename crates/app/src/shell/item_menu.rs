@@ -12,14 +12,15 @@
 //!   da conta, o bloco de [`super::playlist_menu`] (*Move to folder*, *Edit
 //!   playlist*, *Make private*/*Make public*, *Delete playlist*); de outra
 //!   conta, *Follow*/*Unfollow*; e *Copy link*.
-//! - **Artista**: *Go to artist radio*, *Block*/*Unblock*,
+//! - **Artista**: *Bio*, *Go to artist radio*, *Block*/*Unblock*, *Credits*,
 //!   *Follow*/*Unfollow*, *Copy link*.
 //! - **Mix**: *Play next*, *Add to playlist*, o coração da coleção,
 //!   *Copy link*.
 //!
-//! Fora (ainda): Save for Later e Download (F6), o diálogo da bio, os
-//! colaboradores, o embed e os plugins. *Credits* de um álbum abre a página
-//! dele, que já lista os créditos.
+//! Fora (ainda): Save for Later e Download (F6), os colaboradores, o embed e
+//! os plugins. *Credits* de um álbum abre a página dele, que já lista os
+//! créditos; o de um artista abre a página dele. *Bio* abre a página do
+//! artista com o "About" inteiro à vista.
 //!
 //! Um contexto inteiro entra na fila de uma vez ([`Player::queue_context`])
 //! e o submenu *Add to playlist* lê o contexto inteiro quando é mostrado:
@@ -44,6 +45,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, MixId, PlaylistId};
 
+use super::pages::artist;
 use super::pages::header::share_link;
 use super::pages::track_table::format_duration;
 use super::{icon, like, playlist_menu, playlist_picker, toast, with_text_style};
@@ -219,6 +221,8 @@ pub(super) enum Entry {
     },
     CopyLink,
     Credits,
+    /// A biografia, no "About" da página do artista.
+    Bio,
 }
 
 /// O que o menu precisa saber do mundo para decidir as entradas.
@@ -268,10 +272,12 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
             list
         }
         Subject::Artist { .. } => vec![
+            Entry::Bio,
             Entry::ArtistRadio,
             Entry::Block {
                 blocked: facts.blocked,
             },
+            Entry::Credits,
             Entry::Follow {
                 following: facts.liked,
             },
@@ -295,7 +301,7 @@ fn group_of(entry: &Entry) -> u8 {
         | Entry::Follow { .. }
         | Entry::Block { .. }
         | Entry::OwnPlaylist => 1,
-        Entry::GoToArtist(_) | Entry::ArtistRadio => 2,
+        Entry::GoToArtist(_) | Entry::ArtistRadio | Entry::Bio => 2,
         Entry::CopyLink | Entry::Credits => 3,
     }
 }
@@ -461,7 +467,11 @@ impl ItemMenu {
         }
         let mut previous = None;
         for entry in list {
-            let group = group_of(entry);
+            // O menu do artista é um bloco só até o link.
+            let group = match &self.subject {
+                Subject::Artist { .. } if *entry != Entry::CopyLink => 2,
+                _ => group_of(entry),
+            };
             if previous.is_some_and(|previous| previous != group) {
                 menu = menu.separator();
             }
@@ -651,6 +661,16 @@ impl ItemMenu {
             Entry::Credits => PopupMenuItem::new("Credits")
                 .icon(icon("music", 16.0))
                 .on_click(move |_, _, cx| open(&router, subject.route(), cx)),
+            Entry::Bio => {
+                PopupMenuItem::new("Bio")
+                    .icon(icon("mic", 16.0))
+                    .on_click(move |_, _, cx| {
+                        if let Subject::Artist { id, .. } = &subject {
+                            open(&router, subject.route(), cx);
+                            artist::show_about(*id, cx);
+                        }
+                    })
+            }
         }
     }
 }
