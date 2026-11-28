@@ -249,7 +249,8 @@ async fn on_album_page(cx: &mut TestAppContext) -> Harness {
     let (window, shell) = open_shell(cx, session, player.clone());
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| router.open(Route::Album(AlbumId(7)), cx));
-    for _ in 0..300 {
+    for _ in 0..500 {
+        cx.run_until_parked();
         let found = cx
             .update_window(window, |_, window, cx| {
                 window.render_frame(cx);
@@ -298,6 +299,22 @@ fn visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
         window.try_find(id.to_string()).is_some()
     })
     .unwrap()
+}
+
+/// Espera o elemento aparecer (sinal de conclusão, não relógio): a página
+/// pode ainda estar em `Loading` quando a fileira de ações já existe (a
+/// rádio mostra `radio-actions` antes de `Ready`), e a barra fixa só
+/// existe em `Ready` — o `assert!(visible(...))` imediato após a rolagem
+/// perdia 1/20 sob carga (`sticky_bar_on_radio_page`).
+async fn wait_visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if visible(cx, window, id) {
+            return;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("o elemento {id} não apareceu na janela");
 }
 
 /// O player carrega ou toca a faixa `id`.
@@ -654,7 +671,8 @@ async fn page_play_feeds_unscrolled_pages(cx: &mut TestAppContext) {
     let (window, shell) = open_shell(cx, session, player.clone());
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| router.open(Route::Album(AlbumId(8)), cx));
-    for _ in 0..300 {
+    for _ in 0..500 {
+        cx.run_until_parked();
         if visible(cx, window, "album-row-1") {
             break;
         }
@@ -809,9 +827,16 @@ async fn on_artist_route(cx: &mut TestAppContext, route: Route, ready: &str) -> 
     );
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| router.open(route, cx));
-    for _ in 0..300 {
+    for _ in 0..500 {
         cx.run_until_parked();
         if visible(cx, window, ready) {
+            // A rádio mostra `radio-actions` ainda em `Loading` (sem a
+            // barra fixa, que só existe em `Ready`): só volta com as
+            // fileiras na tela, o sinal de página pronta.
+            if ready == "radio-actions" && !visible(cx, window, "radio-row-0") {
+                cx.executor().timer(Duration::from_millis(10)).await;
+                continue;
+            }
             return Harness {
                 server,
                 window,
@@ -833,7 +858,7 @@ async fn sticky_bar_on_artist_page(cx: &mut TestAppContext) {
     scroll_page(cx, app.window, &app.shell, &route, 0.0);
     assert!(!visible(cx, app.window, "sticky-bar"));
     scroll_page(cx, app.window, &app.shell, &route, 600.0);
-    assert!(visible(cx, app.window, "sticky-bar"));
+    wait_visible(cx, app.window, "sticky-bar").await;
     for id in [
         "artist-sticky-play",
         "artist-sticky-shuffle",
@@ -851,7 +876,7 @@ async fn sticky_bar_on_radio_page(cx: &mut TestAppContext) {
     scroll_page(cx, app.window, &app.shell, &route, 0.0);
     assert!(!visible(cx, app.window, "sticky-bar"));
     scroll_page(cx, app.window, &app.shell, &route, 600.0);
-    assert!(visible(cx, app.window, "sticky-bar"));
+    wait_visible(cx, app.window, "sticky-bar").await;
     for id in ["radio-sticky-play", "radio-sticky-save"] {
         assert!(visible(cx, app.window, id), "falta {id}");
     }
