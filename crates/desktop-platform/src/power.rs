@@ -1,6 +1,6 @@
-//! Orçamento de energia e inibição de suspensão.
+//! Orçamento de energia e inibição de suspensão e de desligamento.
 //!
-//! Duas coisas, Linux-first:
+//! Três coisas, Linux-first:
 //!
 //! (a) A regra do orçamento — quanto o app pode gastar no desenho e nos
 //!     tiques, dado o estado do sistema e da janela ([`budget`], pura:
@@ -16,11 +16,21 @@
 //!     confirma ([`Ack`]); só então o inibidor solta — o `delay` do logind
 //!     deu o tempo da gravação. No resume, o inibidor volta ([`Power`]).
 //!
+//! (c) O desligamento: um inibidor `delay` de `shutdown` seguro enquanto o
+//! app roda ([`spawn_shutdown_listener`]); no `PrepareForShutdown` o app
+//! recebe um [`Ack`], e o inibidor solta quando ele confirma.
+//!
 //! O IOKit (App Nap) do macOS e o Windows ficam como roteiro; a regra do
 //! orçamento é a parte portátil.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+/// Quanto o desligamento espera o app confirmar: o teto padrão do `delay` do
+/// logind (`InhibitDelayMaxSec`), depois do qual o sistema segue de qualquer
+/// jeito.
+#[cfg(target_os = "linux")]
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Quanto o app pode gastar no desenho e nos tiques.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,9 +81,9 @@ pub enum Event {
     Resumed,
 }
 
-/// O bilhete do salvamento: [`Power::suspending`] o entrega e
-/// [`Power::suspend_done`] o recebe de volta, provando que o app confirmou
-/// o trabalho antes de o inibidor soltar. O `delay` do logind (5 s por
+/// O bilhete do salvamento: [`Power::suspending`] (ou o ouvinte do
+/// desligamento) o entrega e o app confirma o trabalho antes de o inibidor
+/// soltar. O `delay` do logind (5 s por
 /// padrão) é a folga; sem a confirmação, o teto dele solta o sistema por
 /// conta própria — o sistema nunca fica preso ao app.
 #[derive(Clone, Debug, Default)]
@@ -86,15 +96,15 @@ struct AckState {
 }
 
 impl Ack {
-    /// O trabalho antes de dormir acabou.
+    /// O trabalho antes de dormir (ou desligar) acabou.
     pub fn done(&self) {
-        *self.0.done.lock().expect("ack do suspend") = true;
+        *self.0.done.lock().expect("ack da energia") = true;
         self.0.signal.notify_all();
     }
 
     /// O app confirmou?
     pub fn is_done(&self) -> bool {
-        *self.0.done.lock().expect("ack do suspend")
+        *self.0.done.lock().expect("ack da energia")
     }
 
     /// Espera (com teto) a confirmação — o fio da energia pode esperar o
@@ -102,7 +112,7 @@ impl Ack {
     /// (5 s por padrão) cobre. `true` quando confirmou.
     pub fn wait(&self, timeout: Duration) -> bool {
         let start = Instant::now();
-        let mut done = self.0.done.lock().expect("ack do suspend");
+        let mut done = self.0.done.lock().expect("ack da energia");
         while !*done {
             let elapsed = start.elapsed();
             if elapsed >= timeout {
@@ -112,7 +122,7 @@ impl Ack {
                 .0
                 .signal
                 .wait_timeout(done, timeout - elapsed)
-                .expect("ack do suspend");
+                .expect("ack da energia");
             done = guard;
         }
         *done
@@ -172,7 +182,7 @@ impl Drop for Activity {
 /// O estado de energia do app: a reprodução pede (ou não) o inibidor, o
 /// inibidor é tomado e solto, e os avisos do logind são honrados.
 pub struct Power {
-    inhibitor: Box<dyn SleepInhibitor>,
+    inhibitor: Box<dyn Inhibitor>,
     reason: String,
     activity: Option<Activity>,
     wanted: bool,
@@ -186,7 +196,7 @@ impl Power {
     }
 
     /// Com uma fonte de inibidor à escolha (os testes usam um dublê).
-    fn with_inhibitor(inhibitor: Box<dyn SleepInhibitor>, reason: impl Into<String>) -> Self {
+    fn with_inhibitor(inhibitor: Box<dyn Inhibitor>, reason: impl Into<String>) -> Self {
         Self {
             inhibitor,
             reason: reason.into(),
@@ -256,34 +266,35 @@ impl Power {
     }
 }
 
-/// De onde vem o inibidor de sono. O logind no Linux; um dublê nos testes
+/// De onde vem um inibidor. O logind no Linux; um dublê nos testes
 /// (`with_inhibitor`) e um no-op fora do Linux (o IOKit do macOS e o
 /// Windows ficam como roteiro).
-trait SleepInhibitor: Send {
+trait Inhibitor: Send {
     /// Toma o inibidor; `None` = não deu (sem logind, recusa).
     fn begin(&self, reason: &str) -> Option<Activity>;
 }
 
 #[cfg(target_os = "linux")]
-fn real_inhibitor() -> Box<dyn SleepInhibitor> {
-    Box::new(Logind)
+fn real_inhibitor() -> Box<dyn Inhibitor> {
+    Box::new(Logind("sleep"))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn real_inhibitor() -> Box<dyn SleepInhibitor> {
+fn real_inhibitor() -> Box<dyn Inhibitor> {
     Box::new(NoInhibitor)
 }
 
+/// O inibidor `delay` do logind sobre o que ele diz (`sleep`, `shutdown`).
 #[cfg(target_os = "linux")]
-struct Logind;
+struct Logind(&'static str);
 
 #[cfg(target_os = "linux")]
-impl SleepInhibitor for Logind {
+impl Inhibitor for Logind {
     fn begin(&self, reason: &str) -> Option<Activity> {
-        match logind::inhibit(reason) {
+        match logind::inhibit(self.0, reason) {
             Ok(fd) => Some(Activity::from_fd(fd)),
             Err(error) => {
-                log::info!("logind recusou o inibidor de sono: {error}");
+                log::info!("logind recusou o inibidor de {}: {error}", self.0);
                 None
             }
         }
@@ -294,7 +305,7 @@ impl SleepInhibitor for Logind {
 struct NoInhibitor;
 
 #[cfg(not(target_os = "linux"))]
-impl SleepInhibitor for NoInhibitor {
+impl Inhibitor for NoInhibitor {
     fn begin(&self, _reason: &str) -> Option<Activity> {
         None
     }
@@ -320,13 +331,13 @@ mod logind {
             .map_err(|error| error.to_string())
     }
 
-    /// Toma um inibidor `delay` de `sleep`: o fd mantém a trava e fechá-lo
+    /// Toma um inibidor `delay` de `what`: o fd mantém a trava e fechá-lo
     /// (drop) solta. Conexão própria por tomada: o app pede pouco (as
     /// transições de tocar/pausar), e uma conexão nova é mais simples do
     /// que uma compartilhada.
-    pub(super) fn inhibit(reason: &str) -> Result<zbus::zvariant::OwnedFd, String> {
+    pub(super) fn inhibit(what: &str, reason: &str) -> Result<zbus::zvariant::OwnedFd, String> {
         manager()?
-            .call("Inhibit", &("sleep", "TidalGPUI", reason, "delay"))
+            .call("Inhibit", &(what, "TidalGPUI", reason, "delay"))
             .map_err(|error| error.to_string())
     }
 }
@@ -362,6 +373,71 @@ pub fn spawn_suspend_listener(
     Ok(())
 }
 
+/// Assina `PrepareForShutdown` no logind, segurando um inibidor `delay` de
+/// `shutdown`: uma thread própria entrega um [`Ack`] a `on_shutdown` quando o
+/// sistema vai desligar e solta o inibidor quando o app confirma (ou no teto
+/// do `delay`). Desligamento cancelado: o inibidor volta. `Err` = sem
+/// barramento de sistema.
+#[cfg(target_os = "linux")]
+pub fn spawn_shutdown_listener(
+    reason: impl Into<String>,
+    on_shutdown: impl FnMut(Ack) + Send + 'static,
+) -> Result<(), String> {
+    let proxy = logind::manager()?;
+    let reason = reason.into();
+    std::thread::Builder::new()
+        .name("desktop-platform-shutdown".to_owned())
+        .spawn(move || {
+            let Ok(signals) = proxy.receive_signal("PrepareForShutdown") else {
+                log::warn!("logind: não consegui assinar PrepareForShutdown");
+                return;
+            };
+            let events = signals.filter_map(|message| {
+                message
+                    .body()
+                    .deserialize::<bool>()
+                    .inspect_err(|error| {
+                        log::warn!("logind: PrepareForShutdown ilegível: {error}");
+                    })
+                    .ok()
+            });
+            watch_shutdown(
+                events,
+                &Logind("shutdown"),
+                &reason,
+                SHUTDOWN_GRACE,
+                on_shutdown,
+            );
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// O laço do desligamento: `true` em `events` é o sistema desligando,
+/// `false` o desligamento cancelado.
+#[cfg(target_os = "linux")]
+fn watch_shutdown(
+    events: impl Iterator<Item = bool>,
+    inhibitor: &dyn Inhibitor,
+    reason: &str,
+    grace: Duration,
+    mut on_shutdown: impl FnMut(Ack),
+) {
+    let mut held = inhibitor.begin(reason);
+    for shutting_down in events {
+        if shutting_down {
+            let ack = Ack::default();
+            on_shutdown(ack.clone());
+            if !ack.wait(grace) {
+                log::warn!("o app não confirmou o salvamento antes de desligar");
+            }
+            drop(held.take());
+        } else if held.is_none() {
+            held = inhibitor.begin(reason);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,7 +450,7 @@ mod tests {
         live: Arc<AtomicUsize>,
     }
 
-    impl SleepInhibitor for Counting {
+    impl Inhibitor for Counting {
         fn begin(&self, _reason: &str) -> Option<Activity> {
             self.live.fetch_add(1, Ordering::SeqCst);
             Some(Activity::for_test(Arc::clone(&self.live)))
@@ -384,7 +460,7 @@ mod tests {
     /// O logind recusou (sem barramento): nenhum inibidor, sem pânico.
     struct Refusing;
 
-    impl SleepInhibitor for Refusing {
+    impl Inhibitor for Refusing {
         fn begin(&self, _reason: &str) -> Option<Activity> {
             None
         }
@@ -509,6 +585,66 @@ mod tests {
         ack.done();
         assert!(thread.join().expect("thread do ack"), "o ack confirmou");
         assert!(ack.is_done());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shutdown_holds_the_inhibitor_until_the_ack() {
+        // #given: o ouvinte do desligamento, com o app confirmando de outra
+        // thread depois de olhar o inibidor
+        let live = Arc::new(AtomicUsize::new(0));
+        let inhibitor = Counting {
+            live: Arc::clone(&live),
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut workers = Vec::new();
+
+        // #when: desliga, o desligamento é cancelado e desliga de novo
+        watch_shutdown(
+            [true, false, true].into_iter(),
+            &inhibitor,
+            "teste",
+            Duration::from_secs(5),
+            |ack| {
+                let (live, seen) = (Arc::clone(&live), Arc::clone(&seen));
+                workers.push(std::thread::spawn(move || {
+                    seen.lock().expect("lock").push(live.load(Ordering::SeqCst));
+                    ack.done();
+                }));
+            },
+        );
+        for worker in workers {
+            worker.join().expect("thread do app");
+        }
+
+        // #then: seguro durante cada gravação (retomado após o cancelamento)
+        // e solto no fim
+        assert_eq!(*seen.lock().expect("lock"), vec![1, 1]);
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shutdown_without_ack_releases_at_the_ceiling() {
+        let live = Arc::new(AtomicUsize::new(0));
+        let inhibitor = Counting {
+            live: Arc::clone(&live),
+        };
+        let mut released = None;
+        let events = [true].into_iter();
+
+        watch_shutdown(
+            events,
+            &inhibitor,
+            "teste",
+            Duration::from_millis(20),
+            |ack| {
+                released = Some(ack);
+            },
+        );
+
+        assert!(!released.expect("o app foi avisado").is_done());
+        assert_eq!(live.load(Ordering::SeqCst), 0, "o sistema não fica preso");
     }
 
     #[test]

@@ -952,20 +952,7 @@ impl Player {
         // fica só em RAM, sem arquivo); o flush do quit manda o que espera.
         let reporter =
             reporter_dir.map(|dir| PlayReporter::spawn(dir, report_plays, session.read(cx).api()));
-        let on_quit = cx.on_app_quit(|player, _cx| {
-            // (regra 9) O que fecha com o app: o retrato da fila como
-            // ficou — o reporter já mandou o dele antes de o motor cair.
-            player.save_queue_session();
-            let reporter = player.reporter.clone();
-            async move {
-                // O executor do GPUI não tem contexto tokio: o timer do
-                // `shutdown` vive no runtime do app e o quit só espera o
-                // `JoinHandle` (que não precisa de contexto).
-                if let Some(reporter) = reporter {
-                    let _ = crate::runtime::spawn(async move { reporter.shutdown().await }).await;
-                }
-            }
-        });
+        let on_quit = cx.on_app_quit(|player, _cx| player.prepare_quit());
         let mut player = Self {
             session,
             api,
@@ -1645,6 +1632,32 @@ impl Player {
         if let Err(error) = queue_session::write(state_dir, &account, saved) {
             log::warn!("a sessão de fila não gravou: {error}");
         }
+    }
+
+    /// (regra 9) O que fecha com o app: o retrato da fila como ficou vai ao
+    /// disco já; o future devolvido encerra a listen em curso e manda o que
+    /// o play report tem na fila. Roda no quit e, antes dele, na saída
+    /// pedida pelo sistema (`power.rs`).
+    pub(crate) fn prepare_quit(&mut self) -> impl Future<Output = ()> + use<> {
+        self.save_queue_session();
+        let reporter = self.reporter.clone();
+        async move {
+            // O executor do GPUI não tem contexto tokio: o timer do
+            // `shutdown` vive no runtime do app e quem chama só espera o
+            // `JoinHandle` (que não precisa de contexto).
+            if let Some(reporter) = reporter {
+                let _ = crate::runtime::spawn(async move { reporter.shutdown().await }).await;
+            }
+        }
+    }
+
+    /// Alimenta o play report com um retrato (o que o motor mandaria).
+    #[cfg(test)]
+    pub(crate) fn report_for_test(&self, report: &Report) {
+        self.reporter
+            .as_ref()
+            .expect("player com play report")
+            .observe(report);
     }
 
     /// (regra 9) Agenda a gravação: 3 s depois da ÚLTIMA mudança da fila

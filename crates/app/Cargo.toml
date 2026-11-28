@@ -23,7 +23,7 @@ async-channel = { workspace = true } # os eventos do motor chegam à entidade po
 serde = { workspace = true }
 serde_json = { workspace = true }
 reqwest = { workspace = true } # o tipo do cliente HTTP que o `tidal` monta
-tokio = { workspace = true } # runtime estático da rede (ponte GPUI ↔ tokio)
+tokio = { workspace = true, features = ["signal"] } # runtime estático da rede (ponte GPUI ↔ tokio); `signal` ouve o SIGTERM
 base64 = { workspace = true } # claims (uid/cid/sid) do payload JWT do access token no play report
 quick-xml = { workspace = true } # resposta XML SQS do coletor de eventos (já usado pelo engine no DASH)
 rand = { workspace = true } # uuid v4 do playbackSessionId (já usado pelo `tidal` no PKCE)
