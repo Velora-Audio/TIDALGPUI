@@ -162,7 +162,6 @@ impl Toasts {
     }
 
     /// Conta uma recusa ou falha de uma ação.
-    #[allow(dead_code)] // as ações de curtir, fila e playlists avisam por aqui
     pub fn error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.show(Toast::error(message), cx);
     }

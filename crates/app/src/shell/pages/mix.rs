@@ -22,10 +22,11 @@ use gpui_kit::{
 
 use super::cards::cover_image;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
+use crate::favorites;
 use crate::pages::store::{Loadable, MixData, PageData, Pages};
 use crate::player::Player;
-use crate::router::Router;
-use crate::shell::{icon, with_text_style};
+use crate::router::{Route, Router};
+use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -45,6 +46,7 @@ pub struct MixView {
     table: Entity<TrackTable>,
     _router: Subscription,
     _pages: Subscription,
+    _favorites: Option<Subscription>,
 }
 
 impl MixView {
@@ -65,7 +67,6 @@ impl MixView {
                     layout: TableLayout::Virtual,
                     covers: true,
                     album_links: true,
-                    hearts: false,
                     row_cap: None,
                 },
                 cx,
@@ -79,6 +80,7 @@ impl MixView {
             table,
             _router,
             _pages,
+            _favorites: favorites::observe(cx),
         }
     }
 
@@ -91,7 +93,7 @@ impl MixView {
 
     /// A página pronta: o herói (cabeçalho do mix, quando veio) + Play +
     /// a tabela.
-    fn page(&mut self, data: &MixData, tidal: &Palette) -> AnyElement {
+    fn page(&mut self, data: &MixData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let (title, subtitle, image) = match &data.mix {
             // O cabeçalho é esforço melhor: sem ele, a página segue com
             // as faixas e um título genérico.
@@ -136,6 +138,8 @@ impl MixView {
             .id("mix-actions")
             .test_support()
             .w_full()
+            .items_center()
+            .gap(px(space::SCALE[3]))
             .pt(px(space::SCALE[4]))
             .child(
                 Button::new("mix-play")
@@ -144,6 +148,13 @@ impl MixView {
                     .icon(icon("play-filled", 14.0))
                     .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_all(cx))),
             );
+        let actions = match self.router.read(cx).current() {
+            Route::Mix(id) => {
+                let item = tidalgpui_model::FavoriteItem::Mix(id.clone());
+                actions.child(like::header_heart("mix-like", item, cx))
+            }
+            _ => actions,
+        };
         v_flex()
             .id("mix-page-body")
             .w_full()
@@ -189,7 +200,7 @@ impl Render for MixView {
                 }
             }
             Some(Loadable::Ready { data, .. }) => match data {
-                PageData::Mix(page) => self.page(page, &tidal),
+                PageData::Mix(page) => self.page(page, &tidal, cx),
                 // A rota Mix só traz `PageData::Mix`.
                 _ => skeleton(&tidal),
             },

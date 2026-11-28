@@ -1,13 +1,12 @@
 //! A Coleção (T12): a seção **Favorites** da conta com o trocador de
 //! seções — Tracks (a tabela janelada das faixas favoritadas, a MESMA
-//! página de [`Route::LikedSongs`] do armazenamento, com o coração
-//! cheio: cada linha já é favorita), Albums, Artists e Playlists (grades
-//! de cards). Os grids são da própria tela (uma busca por sessão,
-//! atrás de geração, como as seções finais da Home); as faixas vêm do
-//! armazenamento, que a tela garante carregado.
+//! página de [`Route::LikedSongs`] do armazenamento), Albums, Artists e
+//! Playlists (grades de cards). Os grids são da própria tela (uma busca
+//! por sessão, atrás de geração, como as seções finais da Home); as faixas
+//! vêm do armazenamento, que a tela garante carregado.
 //!
-//! **Favoritar/de-favoritar é F6**: aqui é só o estado — o coração da
-//! linha renderiza, sem toggle.
+//! O coração de cada linha curte e descurte ([`crate::favorites`]); as
+//! playlists lidas aqui informam os favoritos de quais são da conta.
 //!
 //! A rota [`Route::LikedSongs`] (a linha "Liked Songs" da sidebar) é a
 //! [`LikedSongsView`]: a mesma tabela das curtidas com o título da
@@ -26,6 +25,7 @@ use tidalgpui_model as model;
 
 use super::cards::{self, CardView};
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
+use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -135,7 +135,6 @@ impl CollectionView {
                     layout: TableLayout::Virtual,
                     covers: true,
                     album_links: true,
-                    hearts: true,
                     row_cap: None,
                 },
                 cx,
@@ -248,6 +247,11 @@ impl CollectionView {
             let _ = this.update(cx, |this, cx| {
                 if this.era != era {
                     return;
+                }
+                if let Some(favorites) = favorites::shared(cx) {
+                    favorites.update(cx, |favorites, cx| {
+                        favorites.note_own_playlists(&playlists, cx)
+                    });
                 }
                 this.grids = Some(CollectionGrids {
                     albums,
@@ -446,7 +450,6 @@ impl LikedSongsView {
                     layout: TableLayout::Virtual,
                     covers: true,
                     album_links: true,
-                    hearts: true,
                     row_cap: None,
                 },
                 cx,

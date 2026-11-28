@@ -34,10 +34,11 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px, relative,
 };
 
-use tidalgpui_model::AudioQuality;
+use tidalgpui_model::{AudioQuality, FavoriteItem, TrackId};
 
 use desktop_platform::paths::AppDirs;
 
+use crate::favorites;
 use crate::player::{Player, PlayerState};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
@@ -48,7 +49,7 @@ use super::ToggleCompact;
 use super::audio_output::{AudioOutputMenu, output_button};
 use super::quality_pill::quality_pill;
 use super::queue_panel::{QueueDrag, QueuePanel};
-use super::{icon, with_text_style};
+use super::{icon, like, with_text_style};
 
 /// Título da faixa no player: 14/20 w600 (spec §11).
 const TRACK_TITLE: typography::TextStyle = typography::TextStyle {
@@ -101,6 +102,8 @@ pub struct PlayerBar {
     /// O painel abriu/fechou: o ícone Queue (accent quando aberto)
     /// re-renderiza junto.
     _queue_panel: Subscription,
+    /// O coração segue os favoritos.
+    _favorites: Option<Subscription>,
 }
 
 /// Os campos do `PlayerState::Playing` que o transporte usa.
@@ -110,6 +113,14 @@ struct Playing {
     position_secs: f64,
     duration_secs: u32,
     actual_quality: AudioQuality,
+}
+
+/// A faixa corrente como o bloco da esquerda a usa.
+#[derive(Clone, Copy)]
+struct CurrentTrack {
+    id: Option<TrackId>,
+    blocked: bool,
+    liked: bool,
 }
 
 /// Os valores derivados do estado do player que a barra mostra neste frame.
@@ -139,6 +150,7 @@ impl PlayerBar {
             seek_bounds: None,
             volume_bounds: None,
             _queue_panel: queue_panel_subscription,
+            _favorites: favorites::observe(cx),
         }
     }
 
@@ -174,6 +186,7 @@ impl Render for PlayerBar {
         let volume = self.player.read(cx).volume_level();
         let current = self.player.read(cx).current_track();
         let blocked = current.is_some_and(|id| self.player.read(cx).track_blocked(id));
+        let liked = current.is_some_and(|id| like::is_liked(&FavoriteItem::Track(id), cx));
 
         let playing = match &state {
             PlayerState::Playing {
@@ -244,7 +257,17 @@ impl Render for PlayerBar {
             .bg(tidal.floating_surface)
             .border_t_1()
             .border_color(tidal.divider_20)
-            .child(self.track_info(&tidal, &title, &artist, playing.is_some(), current, blocked))
+            .child(self.track_info(
+                &tidal,
+                &title,
+                &artist,
+                playing.is_some(),
+                CurrentTrack {
+                    id: current,
+                    blocked,
+                    liked,
+                },
+            ))
             .child(self.transport(window, cx, &tidal, view))
             .child(self.utilities(window, cx, &tidal, view, volume))
     }
@@ -265,9 +288,13 @@ impl PlayerBar {
         title: &str,
         artist: &str,
         enabled: bool,
-        current: Option<tidalgpui_model::TrackId>,
-        blocked: bool,
+        track: CurrentTrack,
     ) -> AnyElement {
+        let CurrentTrack {
+            id: current,
+            blocked,
+            liked,
+        } = track;
         let player = self.player.clone();
         let menu_id = "track-menu";
         let cover_player = player.clone();
@@ -312,11 +339,24 @@ impl PlayerBar {
                 h_flex()
                     .items_center()
                     .gap(px(space::SCALE[2]))
-                    .child(player_button(
-                        "like",
-                        icon("heart", 20.0).text_color(tidal.text_20),
-                        "Like",
-                        !enabled,
+                    .child(like::labelled(
+                        "player-like",
+                        like::heart_hint(liked),
+                        player_button(
+                            "like",
+                            like::heart_icon(liked, 20.0).text_color(if liked {
+                                tidal.text_10
+                            } else {
+                                tidal.text_20
+                            }),
+                            like::heart_hint(liked),
+                            current.is_none(),
+                        )
+                        .on_click(move |_, _, cx| {
+                            if let Some(id) = current {
+                                like::toggle(FavoriteItem::Track(id), cx);
+                            }
+                        }),
                     ))
                     .child(
                         Popover::new(menu_id)

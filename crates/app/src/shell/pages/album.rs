@@ -28,11 +28,12 @@ use tidalgpui_model as model;
 
 use super::cards::cover_image;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
+use crate::favorites;
 use crate::pages::store::{AlbumData, Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::session::Session;
-use crate::shell::{icon, with_text_style};
+use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -60,6 +61,7 @@ pub struct AlbumView {
     _router: Subscription,
     _pages: Subscription,
     _session: Subscription,
+    _favorites: Option<Subscription>,
 }
 
 /// Os extras do álbum (T4): a resenha em texto corrido e os créditos.
@@ -87,7 +89,6 @@ impl AlbumView {
                     layout: TableLayout::Virtual,
                     covers: false,
                     album_links: false,
-                    hearts: false,
                     row_cap: None,
                 },
                 cx,
@@ -108,6 +109,7 @@ impl AlbumView {
             _router,
             _pages,
             _session,
+            _favorites: favorites::observe(cx),
         };
         this.route_changed(cx);
         this
@@ -169,7 +171,7 @@ impl AlbumView {
     }
 
     /// A página pronta: herói + ações + extras (se houver) + a tabela.
-    fn page(&mut self, data: &AlbumData, tidal: &Palette, _cx: &mut Context<Self>) -> AnyElement {
+    fn page(&mut self, data: &AlbumData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let album = &data.album;
         let cover = album.cover.as_ref().map(|image| image.url(320, 320));
         // Byline: cada artista abre a rota dele.
@@ -231,6 +233,8 @@ impl AlbumView {
             .id("album-actions")
             .test_support()
             .w_full()
+            .items_center()
+            .gap(px(space::SCALE[3]))
             .pt(px(space::SCALE[4]))
             .child(
                 Button::new("album-play")
@@ -238,7 +242,12 @@ impl AlbumView {
                     .label("Play")
                     .icon(icon("play-filled", 14.0))
                     .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_all(cx))),
-            );
+            )
+            .child(like::header_heart(
+                "album-like",
+                model::FavoriteItem::Album(album.id),
+                cx,
+            ));
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))

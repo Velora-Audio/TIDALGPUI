@@ -15,6 +15,7 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Task, Window, div, px,
@@ -23,11 +24,12 @@ use tidalgpui_model as model;
 
 use super::cards::cover_image;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
+use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages, PlaylistData};
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::session::Session;
-use crate::shell::{icon, with_text_style};
+use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -59,6 +61,7 @@ pub struct PlaylistView {
     _session: Subscription,
     /// Re-renderiza quando as recomendações chegam (a seção aparece).
     _recs: Subscription,
+    _favorites: Option<Subscription>,
 }
 
 impl PlaylistView {
@@ -80,7 +83,6 @@ impl PlaylistView {
                     layout: TableLayout::Virtual,
                     covers: true,
                     album_links: true,
-                    hearts: false,
                     row_cap: None,
                 },
                 cx,
@@ -97,7 +99,6 @@ impl PlaylistView {
                     layout: TableLayout::Compact,
                     covers: true,
                     album_links: true,
-                    hearts: false,
                     row_cap: None,
                 },
                 cx,
@@ -120,6 +121,7 @@ impl PlaylistView {
             _pages,
             _session,
             _recs,
+            _favorites: favorites::observe(cx),
         };
         this.route_changed(cx);
         this
@@ -238,6 +240,8 @@ impl PlaylistView {
             .id("playlist-actions")
             .test_support()
             .w_full()
+            .items_center()
+            .gap(px(space::SCALE[3]))
             .pt(px(space::SCALE[4]))
             .child(
                 Button::new("playlist-play")
@@ -246,6 +250,16 @@ impl PlaylistView {
                     .icon(icon("play-filled", 14.0))
                     .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_all(cx))),
             );
+        // A playlist da própria conta já é dela: sem coração.
+        let owned =
+            favorites::shared(cx).is_some_and(|favorites| favorites.read(cx).owns(&playlist.id));
+        let actions = actions.when(!owned, |actions| {
+            actions.child(like::header_heart(
+                "playlist-like",
+                model::FavoriteItem::Playlist(playlist.id.clone()),
+                cx,
+            ))
+        });
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))

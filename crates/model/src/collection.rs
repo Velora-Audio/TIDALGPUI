@@ -21,7 +21,7 @@ pub struct FavoriteIds {
 
 /// Um item que a conta favorita (ou segue: artista e playlist alheia são
 /// favoritos no TIDAL).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FavoriteItem {
     Track(TrackId),
     Album(AlbumId),

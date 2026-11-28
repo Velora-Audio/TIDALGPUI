@@ -25,6 +25,7 @@ use tidalgpui_model as model;
 use tidalgpui_tidal::error::ApiError;
 
 use crate::account_cache::AccountCache;
+use crate::favorites;
 use crate::pages::store::Loadable;
 use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
@@ -83,6 +84,15 @@ const PLAYLISTS_FETCH_CAP: usize = 500;
 /// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem ecoar
 /// a mensagem do pânico.
 const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
+
+/// Conta aos favoritos quais playlists são da conta.
+fn note_own(playlists: &[model::Playlist], cx: &mut Context<Sidebar>) {
+    if let Some(favorites) = favorites::shared(cx) {
+        favorites.update(cx, |favorites, cx| {
+            favorites.note_own_playlists(playlists, cx)
+        });
+    }
+}
 
 /// A sidebar da janela: marca, botão recolher, navegação viva e as
 /// playlists do usuário (cache-first).
@@ -211,6 +221,7 @@ impl Sidebar {
             return;
         }
         if let Some(library) = snapshot {
+            note_own(&library, cx);
             self.playlists = Loadable::Ready {
                 data: library,
                 generation: era,
@@ -287,6 +298,7 @@ impl Sidebar {
                 if let (Some(dirs), Some(id)) = (&dirs, &account_id) {
                     AccountCache::new(dirs, id).save_library(&list);
                 }
+                note_own(&list, cx);
                 self.playlists = Loadable::Ready {
                     data: list,
                     generation: era,

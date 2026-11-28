@@ -120,7 +120,6 @@ impl SearchView {
                     layout: TableLayout::Compact,
                     covers: true,
                     album_links: true,
-                    hearts: false,
                     row_cap: None,
                 },
                 cx,

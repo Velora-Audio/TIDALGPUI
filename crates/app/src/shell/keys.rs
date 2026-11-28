@@ -19,6 +19,7 @@ use gpui_kit::{
     IntoElement, KeyBinding, ParentElement, StatefulInteractiveElement, Styled, Window, actions,
     div, point, px,
 };
+use tidalgpui_model as model;
 
 use crate::router::Route;
 use crate::theme::ActiveTidalTheme;
@@ -49,6 +50,7 @@ actions!(
         SeekBack,
         SeekForward,
         ToggleMute,
+        ToggleLike,
         ToggleShuffle,
         CycleRepeat,
         ToggleQueue,
@@ -91,6 +93,7 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("shift-left", SeekBack, outside),
         KeyBinding::new("shift-right", SeekForward, outside),
         KeyBinding::new("m", ToggleMute, outside),
+        KeyBinding::new("b", ToggleLike, outside),
         KeyBinding::new("s", ToggleShuffle, outside),
         KeyBinding::new("r", CycleRepeat, outside),
         KeyBinding::new("q", ToggleQueue, outside),
@@ -148,6 +151,11 @@ impl Shell {
         }))
         .on_action(cx.listener(|this, _: &ToggleMute, _, cx| {
             this.player.update(cx, |player, cx| player.toggle_mute(cx));
+        }))
+        .on_action(cx.listener(|this, _: &ToggleLike, _, cx| {
+            if let Some(id) = this.player.read(cx).current_track() {
+                super::like::toggle(model::FavoriteItem::Track(id), cx);
+            }
         }))
         .on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| {
             this.player.update(cx, |player, cx| {
@@ -222,7 +230,7 @@ const KEYCAP_MIN_WIDTH: f32 = 24.0;
 const FADE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// As linhas do cartão: as teclas e o que elas fazem.
-fn rows() -> [(&'static str, &'static str); 17] {
+fn rows() -> [(&'static str, &'static str); 18] {
     let mac = cfg!(target_os = "macos");
     let on = |ctrl: &'static str, cmd: &'static str| if mac { cmd } else { ctrl };
     [
@@ -237,6 +245,7 @@ fn rows() -> [(&'static str, &'static str); 17] {
             "Volume up or down",
         ),
         ("M", "Mute or unmute"),
+        ("B", "Add or remove the playing track from My Collection"),
         ("S", "Toggle shuffle"),
         ("R", "Cycle repeat"),
         ("Q", "Show the queue"),

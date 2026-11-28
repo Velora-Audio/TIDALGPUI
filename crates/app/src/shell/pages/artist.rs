@@ -27,10 +27,11 @@ use tidalgpui_model as model;
 
 use super::cards::{self, CardView};
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
+use crate::favorites;
 use crate::pages::store::{ArtistData, ArtistTopTracksData, Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
-use crate::shell::{icon, with_text_style};
+use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -81,6 +82,7 @@ pub struct ArtistView {
     /// Re-renderiza quando as tabelas mudam.
     _top10: Subscription,
     _all_tracks: Subscription,
+    _favorites: Option<Subscription>,
 }
 
 impl ArtistView {
@@ -101,7 +103,6 @@ impl ArtistView {
                     layout: TableLayout::Compact,
                     covers: false,
                     album_links: true,
-                    hearts: false,
                     row_cap: Some(TOP_TRACKS_SHOWN),
                 },
                 cx,
@@ -118,7 +119,6 @@ impl ArtistView {
                     layout: TableLayout::Virtual,
                     covers: false,
                     album_links: true,
-                    hearts: false,
                     row_cap: None,
                 },
                 cx,
@@ -140,6 +140,7 @@ impl ArtistView {
             _pages,
             _top10,
             _all_tracks,
+            _favorites: favorites::observe(cx),
         }
     }
 
@@ -205,6 +206,8 @@ impl ArtistView {
             .id("artist-actions")
             .test_support()
             .w_full()
+            .items_center()
+            .gap(px(space::SCALE[3]))
             .pt(px(space::SCALE[4]))
             .child(
                 Button::new("artist-play")
@@ -212,7 +215,8 @@ impl ArtistView {
                     .label("Play")
                     .icon(icon("play-filled", 14.0))
                     .on_click(move |_, _, cx| top10.update(cx, |table, cx| table.play_all(cx))),
-            );
+            )
+            .child(like::follow_button(id, cx));
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[6]))

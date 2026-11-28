@@ -24,6 +24,7 @@
 //! vez e a resposta só entra na geração que a pediu. Linhas de janelas
 //! ainda desconhecidas renderizam como placeholder da mesma altura.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -32,18 +33,19 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
-    div, px, size,
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div, px, size,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::WindowedList;
 
 use super::cards::cover_image;
+use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages};
 use crate::player::{PlayContext, Player, PlayerState, StartAt};
 use crate::router::{Route, Router};
-use crate::shell::{icon, with_text_style};
+use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
@@ -100,10 +102,6 @@ pub struct TableConfig {
     /// O menu `…` traz "Go to album" (contexto de playlist/Home — na
     /// página de álbum as linhas já são o álbum).
     pub album_links: bool,
-    /// A linha mostra o coração de curtida cheio (as faixas das curtidas
-    /// da conta: cada linha JÁ é favorita — o coração é o estado local
-    /// de renderizar; favoritar/de-favoritar é F6, sem toggle agora).
-    pub hearts: bool,
     /// Quantas linhas a tabela mostra no máximo (as 10 primeiras das top
     /// tracks do artista); `None` = a lista inteira.
     pub row_cap: Option<u32>,
@@ -129,10 +127,16 @@ pub struct TrackTable {
     owned: Option<Vec<model::Track>>,
     /// O contexto desta tabela que está tocando (o feed das páginas).
     feed: Option<ContextFeed>,
+    /// O foco do coração de cada linha já desenhada: com ele (ou o
+    /// ponteiro, ou o menu aberto) o coração aparece.
+    heart_focus: HashMap<usize, FocusHandle>,
+    /// A linha com o menu `…` aberto.
+    menu_open: Option<usize>,
     handle: WeakEntity<Self>,
     _pages: Subscription,
     _player: Subscription,
     _router: Subscription,
+    _favorites: Option<Subscription>,
 }
 
 impl TrackTable {
@@ -149,7 +153,11 @@ impl TrackTable {
             cx.notify();
         });
         let _player = cx.observe(&player, |_, _, cx| cx.notify());
-        let _router = cx.observe(&router, |_, _, cx| cx.notify());
+        let _router = cx.observe(&router, |table, _, cx| {
+            // O menu que a navegação desmontou não avisa que fechou.
+            table.menu_open = None;
+            cx.notify();
+        });
         Self {
             pages,
             player,
@@ -158,10 +166,13 @@ impl TrackTable {
             config,
             owned: None,
             feed: None,
+            heart_focus: HashMap::new(),
+            menu_open: None,
             handle: cx.weak_entity(),
             _pages,
             _player,
             _router,
+            _favorites: favorites::observe(cx),
         }
     }
 
@@ -429,7 +440,7 @@ impl TrackTable {
         &mut self,
         index: usize,
         tidal: &Palette,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let prefix = self.config.prefix;
@@ -454,8 +465,11 @@ impl TrackTable {
             .handle
             .upgrade()
             .expect("a tabela vive enquanto a página");
+        // O grupo do hover: o coração aparece com o ponteiro na linha.
+        let group = SharedString::from(id.clone());
         let mut row = h_flex()
             .id(id.clone())
+            .group(group.clone())
             // Duplo clique toca DA LINHA: play_ids com os ids carregados
             // dela ao fim do carregado (ver play_from). Antes do
             // `test_support()` (o `Observed` não é stateful).
@@ -548,15 +562,7 @@ impl TrackTable {
             );
         }
         row = row.child(artist_cell);
-        // O coração das curtidas da conta: cada linha já é favorita —
-        // estado de renderizar, sem toggle (favoritar é F6).
-        if self.config.hearts {
-            row = row.child(
-                icon("heart-filled", 14.0)
-                    .text_color(tidal.text_30)
-                    .flex_shrink_0(),
-            );
-        }
+        row = row.child(self.row_heart(&id, index, &track, group, tidal, window, cx));
         // Duração, à direita.
         row = row.child(
             h_flex().w(px(56.0)).flex_shrink_0().justify_end().child(
@@ -570,6 +576,53 @@ impl TrackTable {
         // O menu `…` da linha.
         row = row.child(self.row_menu(&id, index, &track, tidal));
         row.into_any_element()
+    }
+
+    /// O coração da linha: curte e descurte a faixa; aparece com o
+    /// ponteiro na linha, com o menu dela aberto ou com o foco.
+    #[allow(clippy::too_many_arguments)]
+    fn row_heart(
+        &mut self,
+        row_id: &str,
+        index: usize,
+        track: &model::Track,
+        group: SharedString,
+        tidal: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = model::FavoriteItem::Track(track.id);
+        let liked = like::is_liked(&item, cx);
+        let focus = self
+            .heart_focus
+            .entry(index)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        let shown = self.menu_open == Some(index) || focus.contains_focused(window, cx);
+        let id = format!("{row_id}-like");
+        let button = Button::new(SharedString::from(id.clone()))
+            .ghost()
+            .tooltip(like::heart_hint(liked))
+            .icon(like::heart_icon(liked, 16.0).text_color(if liked {
+                tidal.text_10
+            } else {
+                tidal.text_30
+            }))
+            .h(px(28.0))
+            .w(px(28.0))
+            .p_0()
+            .rounded_full()
+            .on_click(move |_, _, cx| {
+                // O duplo clique da linha toca; o do coração, não.
+                cx.stop_propagation();
+                like::toggle(item.clone(), cx);
+            });
+        like::labelled(id, like::heart_hint(liked), button)
+            .track_focus(&focus)
+            .flex_shrink_0()
+            .opacity(if shown { 1.0 } else { 0.0 })
+            .group_hover(group, |style| style.opacity(1.0))
+            .into_any_element()
     }
 
     /// O menu `…` da linha: Play (da linha), Go to album (no contexto de
@@ -595,7 +648,15 @@ impl TrackTable {
         };
         let artist_route = track.artists.first().map(|artist| Route::Artist(artist.id));
         let track_id = track.id;
+        let owner = table.clone();
         Popover::new(menu_id.clone())
+            .on_open_change(move |open, _, cx| {
+                let open = *open;
+                owner.update(cx, |this, cx| {
+                    this.menu_open = open.then_some(index);
+                    cx.notify();
+                });
+            })
             .trigger(
                 Button::new(format!("{menu_id}-button"))
                     .ghost()
@@ -956,7 +1017,6 @@ mod tests {
                     layout: TableLayout::Virtual,
                     covers: false,
                     album_links: false,
-                    hearts: false,
                     row_cap: None,
                 },
                 cx,
@@ -1114,7 +1174,6 @@ mod tests {
                     layout: TableLayout::Virtual,
                     covers: false,
                     album_links: false,
-                    hearts: false,
                     row_cap: None,
                 },
                 cx,

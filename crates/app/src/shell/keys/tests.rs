@@ -39,6 +39,16 @@ async fn harness(cx: &mut TestAppContext) -> Harness {
         "/v1/users/12345678",
         ScriptedResponse::json(200, USER_JSON),
     );
+    server.on(
+        "POST",
+        "/v1/users/12345678/favorites/tracks",
+        ScriptedResponse::json(200, "{}"),
+    );
+    server.on(
+        "DELETE",
+        "/v1/users/12345678/favorites/tracks/42",
+        ScriptedResponse::json(200, "{}"),
+    );
     let session = signed_in_session(cx, &server).await;
     let player = test_player(cx, &session);
     let (window, shell) = open_shell(cx, session, player.clone());
@@ -364,6 +374,48 @@ async fn keys_ignored_while_text_focused(cx: &mut TestAppContext) {
     press(cx, app.window, "m");
     app.player
         .read_with(cx, |player, _| assert_eq!(player.volume_level(), 0.0));
+}
+
+/// `B` curte e descurte a faixa tocando — menos com um campo focado.
+#[gpui_kit::test]
+async fn b_key_toggles_like_of_playing_track(cx: &mut TestAppContext) {
+    let app = harness(cx).await;
+    let favorites = crate::favorites::shared;
+    let liked = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let item = model::FavoriteItem::Track(TrackId(42));
+            favorites(cx).is_some_and(|favorites| favorites.read(cx).is_liked(&item))
+        })
+    };
+
+    // Sem faixa, nada acontece.
+    press(cx, app.window, "b");
+    assert!(!liked(cx));
+
+    seed(cx, &app.player, "Bonobo", true);
+    press(cx, app.window, "b");
+    assert!(liked(cx));
+    settle_writes(cx).await;
+    press(cx, app.window, "b");
+    assert!(!liked(cx));
+    settle_writes(cx).await;
+
+    press(cx, app.window, "/");
+    press(cx, app.window, "b");
+    assert!(!liked(cx));
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("search-input").value(), Some("b"));
+    })
+    .unwrap();
+}
+
+async fn settle_writes(cx: &mut TestAppContext) {
+    let favorites = cx
+        .update(|cx| crate::favorites::shared(cx))
+        .expect("os favoritos da shell");
+    cx.condition(&favorites, |favorites, _| !favorites.writing())
+        .await;
 }
 
 /// Na compacta os atalhos do player valem também.

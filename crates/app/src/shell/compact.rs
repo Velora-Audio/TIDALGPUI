@@ -309,6 +309,8 @@ impl Shell {
                             ),
                     ),
             )
+            // A recusa de um `B` aqui também se vê.
+            .child(self.toasts.clone())
     }
 }
 

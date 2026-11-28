@@ -10,6 +10,7 @@
 mod audio_output;
 mod compact;
 mod keys;
+mod like;
 mod login;
 mod now_playing;
 mod pages;
@@ -56,6 +57,7 @@ use gpui_kit::{
     Styled, Subscription, Task, Window, WindowBounds, actions, div, px,
 };
 
+use crate::favorites::{self, Favorites};
 use crate::handoff::{self, Handoff};
 use crate::pages::store::Pages;
 use crate::player::Player;
@@ -129,8 +131,10 @@ pub struct Shell {
     sidebar: Entity<Sidebar>,
     /// A busca do topo (T9): input + dropdown de sugestões.
     search: Entity<SearchBar>,
-    /// Os avisos das ações, por cima de tudo na janela principal.
+    /// Os avisos das ações, por cima de tudo na janela.
     toasts: Entity<Toasts>,
+    /// O que a conta curte e segue ([`favorites::shared`]).
+    favorites: Entity<Favorites>,
     /// O armazenamento de páginas por rota (T8): a shell garante a página
     /// da rota corrente carregada a cada navegação; as telas a observam.
     pages: Entity<Pages>,
@@ -198,6 +202,8 @@ pub struct Shell {
     tray: Option<crate::tray::Handle>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
+    /// Avisa as escritas de favoritos que o TIDAL recusou.
+    _favorites_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
     _player_subscription: Subscription,
     /// Re-renderiza a coluna principal quando o painel da fila abre/fecha
@@ -332,6 +338,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let login = cx.new(|cx| LoginView::new(session.clone(), window, cx));
+        // Antes das telas: elas o pegam ao nascer.
+        let favorites = favorites::install(session.clone(), cx);
         // O roteador nasce na Home e mora na shell: os handlers globais
         // das ações de navegação (ligadas em `router::init`) apontam a
         // ele e correm quando nenhum elemento com foco as consumir.
@@ -434,6 +442,10 @@ impl Shell {
             )
         });
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
+        let favorites_subscription = cx.subscribe(&favorites, |this, _, refused, cx| {
+            this.toasts
+                .update(cx, |toasts, cx| toasts.error(refused.0, cx));
+        });
         let player_subscription = cx.observe(&player, |this, _, cx| {
             this.sync_title(cx);
             cx.notify();
@@ -471,6 +483,7 @@ impl Shell {
             sidebar,
             search,
             toasts,
+            favorites,
             pages,
             home,
             album,
@@ -489,6 +502,7 @@ impl Shell {
             mpris: None,
             #[cfg(target_os = "linux")]
             tray: None,
+            _favorites_subscription: favorites_subscription,
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _queue_panel_subscription: queue_panel_subscription,
@@ -545,6 +559,9 @@ impl Shell {
         let current = self.router.read(cx).current().clone();
         self.pages
             .update(cx, |pages, cx| pages.ensure_loaded(&current, cx));
+        // Ids de favoritos que não vieram se pedem de novo.
+        self.favorites
+            .update(cx, |favorites, cx| favorites.refresh(cx));
         cx.notify();
     }
 

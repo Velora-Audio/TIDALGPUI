@@ -1,5 +1,6 @@
 mod account_cache;
 mod blocks;
+mod favorites;
 mod handoff;
 mod http;
 mod lyrics;
