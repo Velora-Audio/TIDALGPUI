@@ -124,3 +124,4 @@
 | 2026-11-28 | F3.5/T5 playlists | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | Add to playlist + duplicatas, criar/editar/apagar, pastas, salvar fila/rádio; store compartilhado de playlists |
 | 2026-11-28 | F3.5/T6 cabeçalhos, filtro, ordem | claude1/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | Shuffle/coração/Share/More/Refresh, filtro, ordem por coluna, discos; desvios de medida anotados |
 | 2026-11-28 | F3.5/T7 sidebar e coleção | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | ordem/pastas/fixar persistidos por conta; Mixes & Radio; regressão do "…" nos cards → T7b |
+| 2026-11-28 | F3.5/T7b menus de item | claude1/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | álbum/artista/playlist/mix em cards e More; fecha a regressão do "…" |
