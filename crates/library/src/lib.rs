@@ -2,6 +2,7 @@
 //! dedicada; quem chama só espera uma resposta assíncrona.
 
 mod db;
+mod downloads;
 mod error;
 mod favorites;
 mod listens;
@@ -11,6 +12,10 @@ mod stats;
 mod testing;
 
 pub use db::{Library, LibraryHandle};
+pub use downloads::{
+    CollectionKind, CollectionRef, Container, DownloadEntry, DownloadMeta, DownloadStore,
+    NewDownload, PartFile,
+};
 pub use error::LibraryError;
 pub use favorites::{FavoriteRow, FavoritesState, FavoritesSync};
 pub use jiff::tz::TimeZone;

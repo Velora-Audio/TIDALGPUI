@@ -55,6 +55,30 @@ fn migrations() -> Migrations<'static> {
                 PRIMARY KEY (kind, id)
             ) STRICT;",
         ),
+        M::up(
+            "CREATE TABLE downloads (
+                track_id TEXT PRIMARY KEY NOT NULL,
+                container TEXT NOT NULL CHECK (container IN ('flac', 'mp4')),
+                codec TEXT NOT NULL,
+                quality TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                file TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                artists TEXT NOT NULL DEFAULT '[]',
+                album_id TEXT NOT NULL DEFAULT '',
+                album_title TEXT NOT NULL DEFAULT '',
+                cover TEXT,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                created_ms INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE download_contexts (
+                kind TEXT NOT NULL CHECK (kind IN ('album', 'playlist', 'mix', 'track')),
+                id TEXT NOT NULL,
+                track_id TEXT NOT NULL REFERENCES downloads (track_id) ON DELETE CASCADE,
+                PRIMARY KEY (kind, id, track_id)
+            ) STRICT;
+            CREATE INDEX download_contexts_track ON download_contexts (track_id);",
+        ),
     ])
 }
 
@@ -62,7 +86,7 @@ fn supported_version() -> u32 {
     // `Migrations` não expõe a contagem; o teste de idempotência confere que bate.
     MIGRATION_COUNT
 }
-const MIGRATION_COUNT: u32 = 4;
+const MIGRATION_COUNT: u32 = 5;
 
 /// Ponto de entrada: abre (e migra) o banco de uma conta.
 pub struct Library;
@@ -77,7 +101,7 @@ pub struct LibraryHandle {
 
 /// Mesmo critério do cache de snapshots do app: id numérico em hex, outro
 /// formato em hex dos bytes (sempre seguro para o sistema de arquivos).
-fn hex_account_id(account_id: &str) -> String {
+pub(crate) fn hex_account_id(account_id: &str) -> String {
     match account_id.parse::<u64>() {
         Ok(id) => format!("{id:x}"),
         Err(_) => account_id.bytes().map(|b| format!("{b:02x}")).collect(),

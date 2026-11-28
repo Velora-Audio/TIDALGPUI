@@ -1,0 +1,741 @@
+//! A loja de downloads: um arquivo por faixa em `<offline>/<hex(conta)>/<sha1>.bin`
+//! (os bytes do stream como chegaram, nada protegido é guardado) e uma linha
+//! em `downloads` que o descreve. A pasta é da conta e só o dono entra (0700).
+//!
+//! Protocolo de gravação: `.part` → fsync → rename → linha. Ao abrir, a loja
+//! reconcilia: linha só fica se o arquivo existe com o tamanho registrado;
+//! `.part` e arquivos sem linha são varridos.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use sha1::{Digest, Sha1};
+use tidalgpui_model::AudioQuality;
+
+use crate::db::hex_account_id;
+use crate::{LibraryError, LibraryHandle};
+
+/// O contêiner dos bytes guardados. Um FLAC baixado por DASH é FLAC dentro
+/// de MP4: o codec sozinho não diz como abrir o arquivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Container {
+    /// FLAC puro (fluxo `.flac`).
+    Flac,
+    /// ISO BMFF (MP4/fMP4), com qualquer codec dentro.
+    Mp4,
+}
+
+impl Container {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Flac => "flac",
+            Self::Mp4 => "mp4",
+        }
+    }
+
+    fn from_tag(tag: &str) -> Option<Self> {
+        Some(match tag {
+            "flac" => Self::Flac,
+            "mp4" => Self::Mp4,
+            _ => return None,
+        })
+    }
+}
+
+/// A coleção que o usuário mantém baixada (ou a faixa avulsa).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionKind {
+    Album,
+    Playlist,
+    Mix,
+    /// A faixa baixada sozinha, sem coleção.
+    Track,
+}
+
+impl CollectionKind {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Album => "album",
+            Self::Playlist => "playlist",
+            Self::Mix => "mix",
+            Self::Track => "track",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionRef {
+    pub kind: CollectionKind,
+    pub id: String,
+}
+
+impl CollectionRef {
+    pub fn new(kind: CollectionKind, id: impl Into<String>) -> Self {
+        Self {
+            kind,
+            id: id.into(),
+        }
+    }
+}
+
+/// O que a tela precisa para mostrar a faixa sem rede.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DownloadMeta {
+    pub title: String,
+    pub artists: Vec<String>,
+    pub album_id: String,
+    pub album_title: String,
+    pub cover: Option<String>,
+    pub duration_ms: u64,
+}
+
+/// Uma faixa que acabou de ser gravada (o tamanho vem do arquivo).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDownload {
+    pub track_id: String,
+    pub container: Container,
+    pub codec: String,
+    pub quality: AudioQuality,
+    pub meta: DownloadMeta,
+    /// As coleções que pedem esta faixa.
+    pub contexts: Vec<CollectionRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadEntry {
+    pub track_id: String,
+    pub container: Container,
+    pub codec: String,
+    pub quality: AudioQuality,
+    pub size: u64,
+    /// Nome do arquivo dentro da pasta da conta.
+    pub file: String,
+    pub meta: DownloadMeta,
+    pub created_ms: i64,
+}
+
+/// Arquivo em gravação (`<sha1>.part`). Largado sem `commit`, some.
+pub struct PartFile {
+    file: Option<File>,
+    part: PathBuf,
+    dest: PathBuf,
+    done: bool,
+}
+
+impl PartFile {
+    pub fn path(&self) -> &Path {
+        &self.part
+    }
+}
+
+impl Write for PartFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match &mut self.file {
+            Some(f) => f.write(buf),
+            None => Err(io::Error::other("arquivo já finalizado")),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match &mut self.file {
+            Some(f) => f.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if !self.done {
+            self.file.take();
+            let _ = fs::remove_file(&self.part);
+        }
+    }
+}
+
+/// A loja de uma conta. Só se abre com o banco da conta aberta (o dono
+/// compartilhado do app a solta ao deslogar).
+#[derive(Clone)]
+pub struct DownloadStore {
+    lib: LibraryHandle,
+    dir: PathBuf,
+}
+
+const BIN: &str = "bin";
+const PART: &str = "part";
+const COLUMNS: &str = "track_id, container, codec, quality, size, file, title, artists, \
+                       album_id, album_title, cover, duration_ms, created_ms";
+
+fn io_error(e: io::Error) -> LibraryError {
+    LibraryError::Io {
+        file: "downloads".into(),
+        reason: e.kind().to_string(),
+    }
+}
+
+/// `sha1("tidal-offline\0" + faixa)` em hex: o nome do arquivo não revela a
+/// faixa, e a mesma faixa cai sempre no mesmo nome (uma cópia por faixa).
+fn file_stem(track_id: &str) -> String {
+    let mut h = Sha1::new();
+    h.update(b"tidal-offline\0");
+    h.update(track_id.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn conversion(idx: usize, what: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        idx,
+        rusqlite::types::Type::Text,
+        what.to_owned().into(),
+    )
+}
+
+fn entry_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadEntry> {
+    let container: String = row.get(1)?;
+    let quality: String = row.get(3)?;
+    let artists: String = row.get(7)?;
+    Ok(DownloadEntry {
+        track_id: row.get(0)?,
+        container: Container::from_tag(&container).ok_or_else(|| conversion(1, "container"))?,
+        codec: row.get(2)?,
+        quality: AudioQuality::from_api(&quality).ok_or_else(|| conversion(3, "quality"))?,
+        size: row.get::<_, i64>(4)?.max(0) as u64,
+        file: row.get(5)?,
+        meta: DownloadMeta {
+            title: row.get(6)?,
+            artists: serde_json::from_str(&artists).unwrap_or_default(),
+            album_id: row.get(8)?,
+            album_title: row.get(9)?,
+            cover: row.get(10)?,
+            duration_ms: row.get::<_, i64>(11)?.max(0) as u64,
+        },
+        created_ms: row.get(12)?,
+    })
+}
+
+fn all_entries(conn: &Connection) -> rusqlite::Result<Vec<DownloadEntry>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM downloads ORDER BY created_ms DESC, track_id"
+    ))?;
+    stmt.query_map([], entry_of)?.collect()
+}
+
+/// Cria a pasta com 0700 (e conserta a permissão de uma pasta já existente).
+fn private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(f) = File::open(dir) {
+        let _ = f.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+impl DownloadStore {
+    /// Abre a loja da conta de `lib` em `<offline_root>/<hex(conta)>`, cria a
+    /// pasta (0700) e reconcilia. Bloqueia em disco: chame de fundo.
+    pub async fn open(lib: &LibraryHandle, offline_root: &Path) -> Result<Self, LibraryError> {
+        let dir = offline_root.join(hex_account_id(lib.account_id()));
+        private_dir(offline_root).map_err(io_error)?;
+        private_dir(&dir).map_err(io_error)?;
+        let store = Self {
+            lib: lib.clone(),
+            dir,
+        };
+        store.reconcile().await?;
+        Ok(store)
+    }
+
+    async fn reconcile(&self) -> Result<(), LibraryError> {
+        let rows = self.lib.call(|c| all_entries(c)).await?;
+        let mut broken = Vec::new();
+        let mut kept = std::collections::HashSet::new();
+        for e in &rows {
+            let ok = fs::metadata(self.dir.join(&e.file))
+                .map(|m| m.is_file() && m.len() == e.size)
+                .unwrap_or(false);
+            if ok {
+                kept.insert(e.file.clone());
+            } else {
+                broken.push(e.track_id.clone());
+            }
+        }
+        if !broken.is_empty() {
+            self.lib
+                .call(move |c| {
+                    let tx = c.transaction()?;
+                    for id in &broken {
+                        tx.execute("DELETE FROM downloads WHERE track_id = ?1", [id])?;
+                    }
+                    tx.commit()
+                })
+                .await?;
+        }
+        let listing = fs::read_dir(&self.dir).map_err(io_error)?;
+        for item in listing.flatten() {
+            let path = item.path();
+            if !item.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let name = item.file_name().to_string_lossy().into_owned();
+            if !kept.contains(&name) {
+                // `.part`, `.bin` sem linha ou arquivo com tamanho errado.
+                let _ = fs::remove_file(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// Onde mora o arquivo da entrada.
+    pub fn path_of(&self, entry: &DownloadEntry) -> PathBuf {
+        self.dir.join(&entry.file)
+    }
+
+    /// Começa a gravar a faixa em `<sha1>.part` (recomeça do zero se sobrou um).
+    pub fn begin(&self, track_id: &str) -> io::Result<PartFile> {
+        let stem = file_stem(track_id);
+        let part = self.dir.join(format!("{stem}.{PART}"));
+        let dest = self.dir.join(format!("{stem}.{BIN}"));
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&part)?;
+        Ok(PartFile {
+            file: Some(file),
+            part,
+            dest,
+            done: false,
+        })
+    }
+
+    /// Fecha o arquivo (fsync), renomeia para `.bin` e só então grava a linha.
+    /// Se a linha falhar, o arquivo é removido.
+    pub async fn commit(
+        &self,
+        mut part: PartFile,
+        new: NewDownload,
+    ) -> Result<DownloadEntry, LibraryError> {
+        let mut file = part
+            .file
+            .take()
+            .ok_or_else(|| io_error(io::Error::other("arquivo já finalizado")))?;
+        file.flush().map_err(io_error)?;
+        file.sync_all().map_err(io_error)?;
+        let size = file.metadata().map_err(io_error)?.len();
+        drop(file);
+        fs::rename(&part.part, &part.dest).map_err(io_error)?;
+        part.done = true;
+        sync_dir(&self.dir);
+
+        let name = format!("{}.{BIN}", file_stem(&new.track_id));
+        let entry = DownloadEntry {
+            track_id: new.track_id,
+            container: new.container,
+            codec: new.codec,
+            quality: new.quality,
+            size,
+            file: name,
+            meta: new.meta,
+            created_ms: jiff::Timestamp::now().as_millisecond(),
+        };
+        let row = entry.clone();
+        let contexts = new.contexts;
+        let written = self
+            .lib
+            .call(move |c| {
+                let tx = c.transaction()?;
+                tx.execute(
+                    &format!(
+                        "INSERT INTO downloads ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+                         ON CONFLICT(track_id) DO UPDATE SET container = excluded.container, \
+                         codec = excluded.codec, quality = excluded.quality, size = excluded.size, \
+                         file = excluded.file, title = excluded.title, artists = excluded.artists, \
+                         album_id = excluded.album_id, album_title = excluded.album_title, \
+                         cover = excluded.cover, duration_ms = excluded.duration_ms, \
+                         created_ms = excluded.created_ms"
+                    ),
+                    params![
+                        row.track_id,
+                        row.container.tag(),
+                        row.codec,
+                        row.quality.as_api(),
+                        row.size as i64,
+                        row.file,
+                        row.meta.title,
+                        serde_json::to_string(&row.meta.artists).unwrap_or_else(|_| "[]".into()),
+                        row.meta.album_id,
+                        row.meta.album_title,
+                        row.meta.cover,
+                        row.meta.duration_ms as i64,
+                        row.created_ms,
+                    ],
+                )?;
+                for ctx in &contexts {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO download_contexts (kind, id, track_id) \
+                         VALUES (?1, ?2, ?3)",
+                        params![ctx.kind.tag(), ctx.id, row.track_id],
+                    )?;
+                }
+                tx.commit()
+            })
+            .await;
+        if let Err(e) = written {
+            let _ = fs::remove_file(&part.dest);
+            return Err(e);
+        }
+        Ok(entry)
+    }
+
+    /// A melhor cópia que atende `wanted`: qualidade igual ou maior. Uma cópia
+    /// com perdas nunca atende um pedido sem perdas.
+    pub async fn best_for(
+        &self,
+        track_id: &str,
+        wanted: AudioQuality,
+    ) -> Result<Option<DownloadEntry>, LibraryError> {
+        let id = track_id.to_owned();
+        let entry = self
+            .lib
+            .call(move |c| {
+                c.query_row(
+                    &format!("SELECT {COLUMNS} FROM downloads WHERE track_id = ?1"),
+                    [id],
+                    entry_of,
+                )
+                .optional()
+            })
+            .await?;
+        Ok(entry.filter(|e| e.quality >= wanted))
+    }
+
+    pub async fn list(&self) -> Result<Vec<DownloadEntry>, LibraryError> {
+        self.lib.call(|c| all_entries(c)).await
+    }
+
+    /// Bytes ocupados por todas as faixas guardadas.
+    pub async fn total_size(&self) -> Result<u64, LibraryError> {
+        let total: i64 = self
+            .lib
+            .call(|c| {
+                c.query_row("SELECT COALESCE(SUM(size), 0) FROM downloads", [], |r| {
+                    r.get(0)
+                })
+            })
+            .await?;
+        Ok(total.max(0) as u64)
+    }
+
+    /// Anota que `collection` também mantém a faixa. `false` se a faixa não
+    /// está baixada.
+    pub async fn keep(
+        &self,
+        track_id: &str,
+        collection: &CollectionRef,
+    ) -> Result<bool, LibraryError> {
+        let (id, kind, cid) = (
+            track_id.to_owned(),
+            collection.kind.tag(),
+            collection.id.clone(),
+        );
+        self.lib
+            .call(move |c| {
+                c.execute(
+                    "INSERT OR IGNORE INTO download_contexts (kind, id, track_id) \
+                     SELECT ?1, ?2, track_id FROM downloads WHERE track_id = ?3",
+                    params![kind, cid, id],
+                )?;
+                c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM download_contexts \
+                     WHERE kind = ?1 AND id = ?2 AND track_id = ?3)",
+                    params![kind, cid, id],
+                    |r| r.get(0),
+                )
+            })
+            .await
+    }
+
+    /// A coleção deixa de manter as suas faixas. As que nenhuma outra coleção
+    /// mantém saem (linha e arquivo); devolve os ids dessas.
+    pub async fn release(&self, collection: &CollectionRef) -> Result<Vec<String>, LibraryError> {
+        let (kind, cid) = (collection.kind.tag(), collection.id.clone());
+        let gone: Vec<(String, String)> = self
+            .lib
+            .call(move |c| {
+                let tx = c.transaction()?;
+                let candidates: Vec<String> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT track_id FROM download_contexts WHERE kind = ?1 AND id = ?2",
+                    )?;
+                    stmt.query_map(params![kind, cid], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?
+                };
+                tx.execute(
+                    "DELETE FROM download_contexts WHERE kind = ?1 AND id = ?2",
+                    params![kind, cid],
+                )?;
+                let mut gone = Vec::new();
+                for id in candidates {
+                    let still: bool = tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM download_contexts WHERE track_id = ?1)",
+                        [&id],
+                        |r| r.get(0),
+                    )?;
+                    if still {
+                        continue;
+                    }
+                    let file: Option<String> = tx
+                        .query_row(
+                            "SELECT file FROM downloads WHERE track_id = ?1",
+                            [&id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    tx.execute("DELETE FROM downloads WHERE track_id = ?1", [&id])?;
+                    if let Some(file) = file {
+                        gone.push((id, file));
+                    }
+                }
+                tx.commit()?;
+                Ok(gone)
+            })
+            .await?;
+        let mut ids = Vec::new();
+        for (id, file) in gone {
+            // Se falhar, a varredura da próxima abertura leva o arquivo.
+            let _ = fs::remove_file(self.dir.join(file));
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Library;
+    use crate::testing::block_on;
+
+    fn open(root: &Path, account: &str) -> (LibraryHandle, DownloadStore) {
+        let lib = Library::open(&root.join("library"), account).unwrap();
+        let store = block_on(DownloadStore::open(&lib, &root.join("offline"))).unwrap();
+        (lib, store)
+    }
+
+    fn new(track: &str, quality: AudioQuality, ctx: &[CollectionRef]) -> NewDownload {
+        NewDownload {
+            track_id: track.into(),
+            container: Container::Mp4,
+            codec: "flac".into(),
+            quality,
+            meta: DownloadMeta {
+                title: format!("faixa {track}"),
+                artists: vec!["Artista".into()],
+                album_id: "9".into(),
+                album_title: "Álbum".into(),
+                cover: Some("capa".into()),
+                duration_ms: 1000,
+            },
+            contexts: ctx.to_vec(),
+        }
+    }
+
+    fn put(
+        store: &DownloadStore,
+        track: &str,
+        bytes: &[u8],
+        quality: AudioQuality,
+        ctx: &[CollectionRef],
+    ) -> DownloadEntry {
+        let mut part = store.begin(track).unwrap();
+        part.write_all(bytes).unwrap();
+        block_on(store.commit(part, new(track, quality, ctx))).unwrap()
+    }
+
+    fn album(id: &str) -> CollectionRef {
+        CollectionRef::new(CollectionKind::Album, id)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn an_entry_is_kept_only_when_the_file_matches_its_size() {
+        let root = tempfile::tempdir().unwrap();
+        let (lib, store) = open(root.path(), "42");
+        let a = put(&store, "1", b"hello", AudioQuality::Lossless, &[album("a")]);
+        let b = put(&store, "2", b"hello", AudioQuality::Lossless, &[album("a")]);
+        let c = put(&store, "3", b"hello", AudioQuality::Lossless, &[album("a")]);
+        assert_eq!(block_on(store.total_size()).unwrap(), 15);
+        let (pa, pb) = (store.path_of(&a), store.path_of(&b));
+        drop((lib, store));
+
+        let f = OpenOptions::new().write(true).open(&pa).unwrap();
+        f.set_len(3).unwrap();
+        fs::remove_file(&pb).unwrap();
+
+        let (_lib, store) = open(root.path(), "42");
+        let left = block_on(store.list()).unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].track_id, c.track_id);
+        assert_eq!(left[0].size, 5);
+        assert_eq!(block_on(store.total_size()).unwrap(), 5);
+        assert!(!pa.exists(), "o arquivo truncado devia ter sido varrido");
+    }
+
+    #[test]
+    fn partial_and_orphan_files_are_swept_on_open() {
+        let root = tempfile::tempdir().unwrap();
+        let (lib, store) = open(root.path(), "42");
+        let kept = put(&store, "1", b"audio", AudioQuality::High, &[album("a")]);
+        let dir = store.path_of(&kept).parent().unwrap().to_path_buf();
+        let mut writing = store.begin("2").unwrap();
+        writing.write_all(b"meio").unwrap();
+        let part = writing.path().to_path_buf();
+        assert!(part.exists());
+        std::mem::forget(writing); // simula o processo morrendo no meio
+        fs::write(dir.join("deadbeef.bin"), b"orfao").unwrap();
+        drop((lib, store));
+
+        let (_lib, store) = open(root.path(), "42");
+        assert_eq!(names(&dir), vec![kept.file.clone()]);
+        assert!(!part.exists());
+        let left = block_on(store.list()).unwrap();
+        assert_eq!(left, vec![kept]);
+    }
+
+    #[test]
+    fn a_released_track_stays_while_another_collection_keeps_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (_lib, store) = open(root.path(), "42");
+        let playlist = CollectionRef::new(CollectionKind::Playlist, "p");
+        let shared = put(&store, "1", b"abc", AudioQuality::High, &[album("a")]);
+        let only = put(&store, "2", b"abcd", AudioQuality::High, &[album("a")]);
+        assert!(block_on(store.keep("1", &playlist)).unwrap());
+        assert!(!block_on(store.keep("404", &playlist)).unwrap());
+
+        let gone = block_on(store.release(&album("a"))).unwrap();
+        assert_eq!(gone, vec!["2".to_string()]);
+        assert!(!store.path_of(&only).exists());
+        assert!(store.path_of(&shared).exists());
+        let left = block_on(store.list()).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].track_id, "1");
+        assert_eq!(block_on(store.total_size()).unwrap(), 3);
+
+        let gone = block_on(store.release(&playlist)).unwrap();
+        assert_eq!(gone, vec!["1".to_string()]);
+        assert!(!store.path_of(&shared).exists());
+        assert!(block_on(store.list()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_lossy_copy_never_satisfies_a_lossless_request() {
+        let root = tempfile::tempdir().unwrap();
+        let (_lib, store) = open(root.path(), "42");
+        put(&store, "1", b"aac", AudioQuality::High, &[album("a")]);
+        let best = |q| block_on(store.best_for("1", q)).unwrap();
+        assert!(best(AudioQuality::Lossless).is_none());
+        assert!(best(AudioQuality::HiResLossless).is_none());
+        assert_eq!(
+            best(AudioQuality::High).unwrap().quality,
+            AudioQuality::High
+        );
+        assert!(best(AudioQuality::Low).is_some());
+
+        let mut flac = store.begin("1").unwrap();
+        flac.write_all(b"flac-in-mp4").unwrap();
+        let mut n = new("1", AudioQuality::Lossless, &[album("a")]);
+        n.container = Container::Mp4;
+        block_on(store.commit(flac, n)).unwrap();
+        let got = best(AudioQuality::Lossless).unwrap();
+        assert_eq!(
+            (got.container, got.codec.as_str()),
+            (Container::Mp4, "flac")
+        );
+        assert!(best(AudioQuality::HiResLossless).is_none());
+        assert!(best(AudioQuality::High).is_some());
+        assert_eq!(block_on(store.list()).unwrap().len(), 1);
+        assert!(
+            block_on(store.best_for("2", AudioQuality::Low))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn signed_out_account_files_are_not_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let (lib_a, store_a) = open(root.path(), "42");
+        let entry = put(
+            &store_a,
+            "1",
+            b"audio",
+            AudioQuality::Lossless,
+            &[album("a")],
+        );
+        let a_dir = store_a.path_of(&entry).parent().unwrap().to_path_buf();
+        drop((lib_a, store_a)); // sair: o dono compartilhado solta a loja
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for dir in [&a_dir, a_dir.parent().unwrap()] {
+                let mode = fs::metadata(dir).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700, "{dir:?}");
+            }
+            let mode = fs::metadata(a_dir.join(&entry.file))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "o arquivo não pode ser legível por outros");
+        }
+
+        // Outra conta entra no mesmo aparelho: não vê nada da primeira.
+        let (_lib_b, store_b) = open(root.path(), "43");
+        assert!(block_on(store_b.list()).unwrap().is_empty());
+        assert!(
+            block_on(store_b.best_for("1", AudioQuality::Low))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!store_b.path_of(&entry).exists());
+        assert_ne!(store_b.path_of(&entry).parent().unwrap(), a_dir);
+        // E abrir a pasta da primeira não mexe nas faixas da segunda nem o contrário.
+        assert!(a_dir.join(&entry.file).exists());
+
+        // De volta ao login, a conta recupera as suas faixas.
+        drop(store_b);
+        let (_lib_a, store_a) = open(root.path(), "42");
+        let back = block_on(store_a.best_for("1", AudioQuality::Lossless)).unwrap();
+        assert_eq!(back.unwrap().meta.title, "faixa 1");
+    }
+}
