@@ -32,7 +32,7 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
-use super::{icon, with_text_style};
+use super::{icon, playlist_menu, with_text_style};
 
 /// Rótulo de item de navegação: 14/22 w600 (spec §3).
 const NAV_LABEL: typography::TextStyle = typography::TextStyle {
@@ -347,7 +347,10 @@ impl Sidebar {
                     ];
                 }
                 data.iter()
-                    .map(|playlist| playlist_row(playlist, &self.router, tidal).into_any_element())
+                    .map(|playlist| {
+                        playlist_row(playlist, &self.playlists, &self.router, tidal)
+                            .into_any_element()
+                    })
                     .collect()
             }
             Loadable::Loading => (0..SKELETON_ROWS)
@@ -490,11 +493,13 @@ fn rail_row(
 }
 
 /// Linha de playlist do usuário: capa quadrada 24 (ou o placeholder), o
-/// título e o clique abre a página da playlist no roteador. A capa pede
+/// título, o clique abre a página da playlist no roteador e o clique
+/// direito o menu dela. A capa pede
 /// 160 — o menor tamanho quadrado de playlist válido no TIDAL (80 dá
 /// 403; recon §6).
 fn playlist_row(
     playlist: &model::Playlist,
+    playlists: &Entity<Playlists>,
     router: &Entity<Router>,
     tidal: &Palette,
 ) -> impl IntoElement {
@@ -503,8 +508,20 @@ fn playlist_row(
     let router = router.clone();
     let title = playlist.title.clone();
     let cover = playlist.square_image.clone().or(playlist.image.clone());
-    h_flex()
+    let title_id = format!("{id}-title");
+    // A visibilidade se pede já no ponteiro, para o menu abrir completo.
+    let hovered = playlists.clone();
+    let hovered_id = playlist.id.clone();
+    let row = h_flex()
         .id(id)
+        .on_hover(move |inside, _, cx| {
+            if *inside {
+                hovered.update(cx, |playlists, cx| {
+                    playlists.ensure_visibility(&hovered_id, cx);
+                    playlists.ensure_folders(cx);
+                });
+            }
+        })
         .test_support()
         .w_full()
         .h(px(PLAYLIST_ROW_HEIGHT))
@@ -533,8 +550,16 @@ fn playlist_row(
                 .into_any_element(),
         })
         .child(
-            with_text_style(div().child(title), PLAYLIST_LABEL)
-                .overflow_hidden()
-                .text_ellipsis(),
-        )
+            with_text_style(
+                div()
+                    .id(title_id)
+                    .aria_label(title.clone())
+                    .test_support()
+                    .child(title),
+                PLAYLIST_LABEL,
+            )
+            .overflow_hidden()
+            .text_ellipsis(),
+        );
+    playlist_menu::on_right_click(row, playlist.id.clone())
 }

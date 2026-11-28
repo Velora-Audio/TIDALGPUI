@@ -1,13 +1,14 @@
-//! As playlists da conta: uma entidade só ([`shared`]), de onde a sidebar,
-//! os menus e os diálogos leem e por onde escrevem.
+//! As playlists e pastas da conta: uma entidade só ([`shared`]), de onde a
+//! sidebar, a Coleção, os menus e os diálogos leem e por onde escrevem.
 //!
 //! **Cache-first**: o snapshot da conta em disco pinta a lista na hora e a
 //! resposta viva entra por cima, atrás de uma geração.
 //!
-//! **Otimismo**: a faixa entra (ou sai) na lista e na página aberta antes
-//! da resposta; a recusa desfaz e avisa. As escritas de uma mesma playlist
-//! vão ao TIDAL em fila, na ordem em que foram pedidas, e a página só é
-//! relida quando a fila dela esvazia.
+//! **Otimismo**: a escrita aparece na lista e na página aberta antes da
+//! resposta; a recusa desfaz só o que nenhuma escrita mais nova tocou e
+//! avisa. As escritas de uma mesma playlist vão ao TIDAL em fila, na ordem
+//! em que foram pedidas, e a página só é relida quando a fila dela esvazia.
+//! Criar é a exceção: sem id não há o que mostrar, então o diálogo espera.
 //!
 //! Uma lista que o TIDAL leu antes de uma escrita não a desfaz: ela é
 //! descartada e pedida de novo.
@@ -30,7 +31,7 @@ use tokio::sync::oneshot;
 use crate::account_cache::AccountCache;
 use crate::favorites;
 use crate::pages::store::{Loadable, Pages};
-use crate::router::Route;
+use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shell::toast;
 
@@ -46,8 +47,65 @@ const ITEMS_PAGE: u32 = 100;
 /// Quantas playlists usadas há pouco ficam lembradas.
 const RECENT_CAP: usize = 16;
 
+/// A fila das escritas de pastas.
+const FOLDERS_QUEUE: &str = "folders";
+
+/// O prefixo do id de uma pasta que o TIDAL ainda não confirmou.
+const PENDING_FOLDER: &str = "pending-";
+
 /// Aviso de uma tarefa do runtime que morreu (pânico).
 const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
+
+/// Uma playlist a criar.
+#[derive(Clone, Default)]
+pub struct Draft {
+    pub title: String,
+    pub description: String,
+    pub public: bool,
+    /// As faixas, na ordem em que entram.
+    pub tracks: Vec<TrackId>,
+    /// Os bytes da capa escolhida.
+    pub cover: Option<Vec<u8>>,
+}
+
+/// O que uma edição muda: `None` fica como está.
+#[derive(Clone, Default)]
+pub struct Changes {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub public: Option<bool>,
+}
+
+impl Changes {
+    fn is_empty(&self) -> bool {
+        self.title.is_none() && self.description.is_none() && self.public.is_none()
+    }
+
+    fn fields(&self) -> impl Iterator<Item = Field> {
+        [
+            self.title.as_ref().map(|_| Field::Title),
+            self.description.as_ref().map(|_| Field::Description),
+            self.public.map(|_| Field::Public),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Field {
+    Title,
+    Description,
+    Public,
+}
+
+/// Os detalhes que o TIDAL tem, para onde uma recusa volta.
+#[derive(Clone)]
+struct Details {
+    title: String,
+    description: Option<String>,
+    public: Option<bool>,
+}
 
 /// O que a entidade conta a quem a assina.
 pub enum Event {
@@ -59,13 +117,23 @@ pub enum Event {
         /// Os títulos das que já estão lá.
         duplicates: Vec<String>,
     },
+    /// A criação ou edição de número `request` terminou.
+    Saved { request: u64, ok: bool },
     /// A conta saiu ou trocou: o que estava aberto era dela.
     Reset,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Folders {
+    Missing,
+    Loading,
+    Loaded,
 }
 
 pub struct Playlists {
     session: Entity<Session>,
     pages: Entity<Pages>,
+    router: Entity<Router>,
     /// Os diretórios do app (o cache de conta mora no de cache).
     dirs: Option<AppDirs>,
     account: Option<String>,
@@ -76,12 +144,22 @@ pub struct Playlists {
     fetch_era: u64,
     /// Sobe a cada escrita: invalida a leitura que saiu antes dela.
     revision: u64,
+    /// As playlists que estão sendo apagadas.
+    deleting: HashSet<PlaylistId>,
     /// As usadas há pouco, a mais recente primeiro.
     recent: Vec<PlaylistId>,
+    visibility: HashMap<PlaylistId, bool>,
+    asked_visibility: HashSet<PlaylistId>,
+    folders: Vec<model::PlaylistFolder>,
+    folders_state: Folders,
+    /// A numeração dos pedidos (diálogos, campos editados, pastas).
+    requests: u64,
     /// O fim de cada fila de escritas.
     tails: HashMap<String, oneshot::Receiver<()>>,
     /// Quantas escritas cada playlist tem no ar.
     pending: HashMap<PlaylistId, u32>,
+    confirmed: HashMap<PlaylistId, Details>,
+    latest: HashMap<(PlaylistId, Field), u64>,
     /// As verificações de duplicata no ar.
     checking: HashSet<(PlaylistId, Vec<TrackId>)>,
     _session: Subscription,
@@ -97,10 +175,11 @@ impl Global for Shared {}
 pub fn install(
     session: Entity<Session>,
     pages: Entity<Pages>,
+    router: Entity<Router>,
     dirs: Option<AppDirs>,
     cx: &mut App,
 ) -> Entity<Playlists> {
-    let playlists = cx.new(|cx| Playlists::new(session, pages, dirs, cx));
+    let playlists = cx.new(|cx| Playlists::new(session, pages, router, dirs, cx));
     cx.set_global(Shared(playlists.clone()));
     playlists
 }
@@ -108,6 +187,11 @@ pub fn install(
 /// As playlists publicadas; `None` fora da shell.
 pub fn shared(cx: &App) -> Option<Entity<Playlists>> {
     cx.try_global::<Shared>().map(|shared| shared.0.clone())
+}
+
+/// Redesenha a view quando as playlists mudam.
+pub fn observe<V: 'static>(cx: &mut Context<V>) -> Option<Subscription> {
+    shared(cx).map(|playlists| cx.observe(&playlists, |_, _, cx| cx.notify()))
 }
 
 /// Quais das faixas pedidas a playlist já tem, varrendo as páginas dela.
@@ -148,6 +232,7 @@ impl Playlists {
     fn new(
         session: Entity<Session>,
         pages: Entity<Pages>,
+        router: Entity<Router>,
         dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -155,15 +240,24 @@ impl Playlists {
         let mut this = Self {
             session,
             pages,
+            router,
             dirs,
             account: None,
             era: 0,
             list: Loadable::Loading,
             fetch_era: 0,
             revision: 0,
+            deleting: HashSet::new(),
             recent: Vec::new(),
+            visibility: HashMap::new(),
+            asked_visibility: HashSet::new(),
+            folders: Vec::new(),
+            folders_state: Folders::Missing,
+            requests: 0,
             tails: HashMap::new(),
             pending: HashMap::new(),
+            confirmed: HashMap::new(),
+            latest: HashMap::new(),
             checking: HashSet::new(),
             _session,
         };
@@ -188,7 +282,7 @@ impl Playlists {
         self.all().iter().find(|playlist| playlist.id == *id)
     }
 
-    /// A playlist é da conta: dá para mexer nas faixas.
+    /// A playlist é da conta: dá para editar, apagar e mexer nas faixas.
     pub fn owns(&self, id: &PlaylistId) -> bool {
         self.get(id).is_some()
     }
@@ -205,6 +299,77 @@ impl Playlists {
             .take(count)
             .map(|playlist| (playlist.id.clone(), playlist.title.clone()))
             .collect()
+    }
+
+    /// Se a playlist é pública; `None` enquanto não se sabe.
+    pub fn visibility(&self, id: &PlaylistId) -> Option<bool> {
+        self.visibility.get(id).copied()
+    }
+
+    /// Pergunta ao TIDAL se a playlist é pública, se ainda não se sabe.
+    pub fn ensure_visibility(&mut self, id: &PlaylistId, cx: &mut Context<Self>) {
+        if self.visibility.contains_key(id) {
+            return;
+        }
+        let Some(api) = self.api(cx) else {
+            return;
+        };
+        if !self.asked_visibility.insert(id.clone()) {
+            return;
+        }
+        let asked = id.clone();
+        let read = crate::runtime::spawn(async move { api.playlist_visibility(&asked).await });
+        let id = id.clone();
+        let era = self.era;
+        cx.spawn(async move |this, cx| {
+            let result = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.era != era {
+                    return;
+                }
+                this.asked_visibility.remove(&id);
+                if let Ok(Ok(Some(public))) = result {
+                    // Uma escrita feita nesse meio tempo vale mais.
+                    this.visibility.entry(id).or_insert(public);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// As pastas da conta (as que o TIDAL já confirmou).
+    pub fn folders(&self) -> impl Iterator<Item = &model::PlaylistFolder> {
+        self.folders
+            .iter()
+            .filter(|folder| !folder.id.starts_with(PENDING_FOLDER))
+    }
+
+    /// Lê as pastas, se ainda faltam.
+    pub fn ensure_folders(&mut self, cx: &mut Context<Self>) {
+        if self.folders_state != Folders::Missing {
+            return;
+        }
+        let Some(api) = self.api(cx) else {
+            return;
+        };
+        self.folders_state = Folders::Loading;
+        let work = async move { api.playlist_folders().await };
+        self.run(
+            FOLDERS_QUEUE.into(),
+            work,
+            |this, result, cx| {
+                match result {
+                    Some(folders) => {
+                        this.folders = folders;
+                        this.folders_state = Folders::Loaded;
+                    }
+                    None => this.folders_state = Folders::Missing,
+                }
+                cx.notify();
+            },
+            cx,
+        );
     }
 
     /// Adiciona as faixas ao fim da playlist; se alguma já está lá, só
@@ -358,6 +523,473 @@ impl Playlists {
         );
     }
 
+    /// Cria a playlist e abre a página dela; as faixas e a capa vão em
+    /// seguida. Devolve o número do pedido ([`Event::Saved`]).
+    pub fn create(&mut self, draft: Draft, cx: &mut Context<Self>) -> Option<u64> {
+        let api = self.api(cx)?;
+        let request = self.next_request();
+        let work = {
+            let api = api.clone();
+            let draft = draft.clone();
+            async move {
+                api.create_playlist(&draft.title, &draft.description, draft.public, None)
+                    .await
+            }
+        };
+        self.run(
+            "create".into(),
+            work,
+            move |this, result, cx| {
+                let ok = result.is_some();
+                match result {
+                    Some((id, _)) => this.created(api, id, draft, cx),
+                    None => {
+                        toast::error("Couldn't create the playlist", cx);
+                        // O TIDAL pode ter criado antes de falhar.
+                        this.fetch(cx);
+                    }
+                }
+                cx.emit(Event::Saved { request, ok });
+            },
+            cx,
+        );
+        Some(request)
+    }
+
+    fn created(
+        &mut self,
+        api: Arc<TidalApi>,
+        id: PlaylistId,
+        draft: Draft,
+        cx: &mut Context<Self>,
+    ) {
+        let creator_name = match self.session.read(cx).state() {
+            AuthState::SignedIn { user } => Some(user.name.clone()),
+            _ => None,
+        };
+        let playlist = model::Playlist {
+            id: id.clone(),
+            title: draft.title.clone(),
+            description: Some(draft.description).filter(|text| !text.is_empty()),
+            creator_name,
+            image: None,
+            square_image: None,
+            number_of_tracks: draft.tracks.len() as u32,
+            duration_secs: 0,
+        };
+        self.visibility.insert(id.clone(), draft.public);
+        self.revision += 1;
+        if let Loadable::Ready { data, .. } = &mut self.list {
+            data.retain(|known| known.id != id);
+            data.insert(0, playlist);
+        } else {
+            self.list = Loadable::Ready {
+                data: vec![playlist],
+                generation: self.fetch_era,
+            };
+            self.fetch(cx);
+        }
+        self.listed(cx);
+        toast::info("Playlist created", cx);
+        self.router.update(cx, |router, cx| {
+            router.open(Route::Playlist(id.clone()), cx)
+        });
+        if !draft.tracks.is_empty() {
+            self.note_recent(&id);
+            self.begin(&id);
+            let name = draft.title;
+            let tracks = draft.tracks;
+            let api = api.clone();
+            let playlist = id.clone();
+            let work = async move { api.add_tracks(&playlist, &tracks, None).await };
+            let id = id.clone();
+            self.run(
+                queue_of(&id),
+                work,
+                move |this, result, cx| {
+                    if result.is_none() {
+                        this.change(&id, cx, |playlist| playlist.number_of_tracks = 0);
+                        toast::error(format!("Couldn't add to {name}"), cx);
+                    }
+                    this.end(&id, result.map(|version| version.length), cx);
+                },
+                cx,
+            );
+        }
+        if let Some(cover) = draft.cover {
+            self.begin(&id);
+            let playlist = id.clone();
+            let work = async move { upload_cover(&api, &playlist, &cover).await };
+            self.run(
+                queue_of(&id),
+                work,
+                move |this, result, cx| {
+                    match result {
+                        Some(read) => this.show_cover(&id, read, cx),
+                        None => toast::error("Couldn't update the playlist", cx),
+                    }
+                    this.end(&id, None, cx);
+                },
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Edita título, descrição, visibilidade e capa. Devolve o número do
+    /// pedido ([`Event::Saved`]); `None` quando não há o que mandar.
+    pub fn update(
+        &mut self,
+        id: PlaylistId,
+        changes: Changes,
+        cover: Option<Vec<u8>>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        if changes.is_empty() && cover.is_none() {
+            return None;
+        }
+        self.write_details(id, changes, cover, "Playlist updated", cx)
+    }
+
+    /// "Make public" / "Make private".
+    pub fn set_public(&mut self, id: PlaylistId, public: bool, cx: &mut Context<Self>) {
+        let changes = Changes {
+            public: Some(public),
+            ..Changes::default()
+        };
+        let notice = if public {
+            "Playlist is now public"
+        } else {
+            "Playlist is now private"
+        };
+        self.write_details(id, changes, None, notice, cx);
+    }
+
+    fn write_details(
+        &mut self,
+        id: PlaylistId,
+        changes: Changes,
+        cover: Option<Vec<u8>>,
+        notice: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let playlist = self.get(&id)?;
+        let current = Details {
+            title: playlist.title.clone(),
+            description: playlist.description.clone(),
+            public: self.visibility(&id),
+        };
+        let api = self.api(cx)?;
+        let request = self.next_request();
+        self.confirmed.entry(id.clone()).or_insert(current);
+        for field in changes.fields() {
+            self.latest.insert((id.clone(), field), request);
+        }
+        self.change(&id, cx, |playlist| {
+            if let Some(title) = &changes.title {
+                playlist.title.clone_from(title);
+            }
+            if let Some(description) = &changes.description {
+                playlist.description = Some(description.clone()).filter(|text| !text.is_empty());
+            }
+        });
+        if let Some(public) = changes.public {
+            self.visibility.insert(id.clone(), public);
+        }
+        let text_changed = !changes.is_empty();
+        if text_changed {
+            toast::info(notice, cx);
+        }
+        self.begin(&id);
+        let playlist = id.clone();
+        let sent = changes.clone();
+        let work = async move {
+            let text = api
+                .update_playlist(
+                    &playlist,
+                    sent.title.as_deref(),
+                    sent.description.as_deref(),
+                    sent.public,
+                )
+                .await;
+            let cover = match &cover {
+                Some(cover) => Some(upload_cover(&api, &playlist, cover).await),
+                None => None,
+            };
+            Ok::<_, ApiError>((text, cover))
+        };
+        self.run(
+            queue_of(&id),
+            work,
+            move |this, result, cx| {
+                let (text, cover) = match result {
+                    Some((text, cover)) => (
+                        text.map_err(|error| log::warn!("a playlist não mudou: {error}"))
+                            .is_ok(),
+                        cover,
+                    ),
+                    None => (false, None),
+                };
+                if text {
+                    this.confirm_details(&id, &changes);
+                } else {
+                    this.revert_details(&id, &changes, request, cx);
+                }
+                let cover = match cover {
+                    Some(Ok(read)) => {
+                        this.show_cover(&id, read, cx);
+                        if !text_changed {
+                            toast::info(notice, cx);
+                        }
+                        true
+                    }
+                    Some(Err(error)) => {
+                        log::warn!("a capa não subiu: {error}");
+                        false
+                    }
+                    None => true,
+                };
+                let ok = text && cover;
+                if !ok {
+                    toast::error("Couldn't update the playlist", cx);
+                }
+                this.end(&id, None, cx);
+                cx.emit(Event::Saved { request, ok });
+            },
+            cx,
+        );
+        Some(request)
+    }
+
+    fn confirm_details(&mut self, id: &PlaylistId, changes: &Changes) {
+        let Some(confirmed) = self.confirmed.get_mut(id) else {
+            return;
+        };
+        if let Some(title) = &changes.title {
+            confirmed.title.clone_from(title);
+        }
+        if let Some(description) = &changes.description {
+            confirmed.description = Some(description.clone()).filter(|text| !text.is_empty());
+        }
+        if changes.public.is_some() {
+            confirmed.public = changes.public;
+        }
+    }
+
+    /// A recusa: volta ao que o TIDAL tem cada campo que nenhum pedido mais
+    /// novo mexeu.
+    fn revert_details(
+        &mut self,
+        id: &PlaylistId,
+        changes: &Changes,
+        request: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(confirmed) = self.confirmed.get(id).cloned() else {
+            return;
+        };
+        let stale: Vec<Field> = changes
+            .fields()
+            .filter(|field| self.latest.get(&(id.clone(), *field)) == Some(&request))
+            .collect();
+        if stale.contains(&Field::Public) {
+            match confirmed.public {
+                Some(public) => self.visibility.insert(id.clone(), public),
+                None => self.visibility.remove(id),
+            };
+        }
+        self.change(id, cx, |playlist| {
+            if stale.contains(&Field::Title) {
+                playlist.title = confirmed.title;
+            }
+            if stale.contains(&Field::Description) {
+                playlist.description = confirmed.description;
+            }
+        });
+    }
+
+    fn show_cover(&mut self, id: &PlaylistId, read: model::Playlist, cx: &mut Context<Self>) {
+        self.change(id, cx, |playlist| {
+            playlist.image = read.image;
+            playlist.square_image = read.square_image;
+        });
+    }
+
+    /// Apaga a playlist (já confirmado): ela sai da lista na hora e a
+    /// página dela fecha.
+    pub fn delete(&mut self, id: PlaylistId, cx: &mut Context<Self>) {
+        let Some(api) = self.api(cx) else {
+            return;
+        };
+        let Loadable::Ready { data, .. } = &mut self.list else {
+            return;
+        };
+        let Some(index) = data.iter().position(|playlist| playlist.id == id) else {
+            return;
+        };
+        let removed = data.remove(index);
+        self.revision += 1;
+        self.deleting.insert(id.clone());
+        let route = Route::Playlist(id.clone());
+        if *self.router.read(cx).current() == route {
+            self.router
+                .update(cx, |router, cx| router.open(Route::Collection, cx));
+        }
+        self.pages.update(cx, |pages, cx| pages.forget(&route, cx));
+        self.listed(cx);
+        toast::info("Playlist deleted", cx);
+        let playlist = id.clone();
+        let work = async move { api.delete_playlist(&playlist).await };
+        self.run(
+            queue_of(&id),
+            work,
+            move |this, result, cx| {
+                this.revision += 1;
+                this.deleting.remove(&id);
+                if result.is_some() {
+                    this.recent.retain(|known| *known != id);
+                    this.visibility.remove(&id);
+                } else {
+                    if let Loadable::Ready { data, .. } = &mut this.list
+                        && !data.iter().any(|playlist| playlist.id == id)
+                    {
+                        data.insert(index.min(data.len()), removed);
+                    }
+                    this.listed(cx);
+                    toast::error("Couldn't delete the playlist", cx);
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Cria uma pasta e, com `playlist`, a põe nela.
+    pub fn create_folder(
+        &mut self,
+        name: String,
+        playlist: Option<PlaylistId>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(api) = self.api(cx) else {
+            return;
+        };
+        let pending = format!("{PENDING_FOLDER}{}", self.next_request());
+        self.folders.push(model::PlaylistFolder {
+            id: pending.clone(),
+            name: name.clone(),
+            parent: None,
+        });
+        toast::info("Folder created", cx);
+        let work = async move {
+            // O TIDAL não devolve o id da pasta nova: é a que não estava.
+            let before: HashSet<String> = api
+                .playlist_folders()
+                .await?
+                .into_iter()
+                .map(|folder| folder.id)
+                .collect();
+            api.create_folder(&name, None).await?;
+            let after = api.playlist_folders().await?;
+            let moved = match &playlist {
+                Some(playlist) => {
+                    let new = after
+                        .iter()
+                        .find(|folder| folder.name == name && !before.contains(&folder.id));
+                    match new {
+                        Some(new) => api
+                            .move_playlists_to_folder(std::slice::from_ref(playlist), Some(&new.id))
+                            .await
+                            .is_ok(),
+                        None => false,
+                    }
+                }
+                None => true,
+            };
+            Ok::<_, ApiError>((after, moved))
+        };
+        self.run(
+            FOLDERS_QUEUE.into(),
+            work,
+            move |this, result, cx| {
+                match result {
+                    Some((folders, moved)) => {
+                        this.folders = folders;
+                        this.folders_state = Folders::Loaded;
+                        if !moved {
+                            toast::error("Couldn't move the playlist", cx);
+                        }
+                    }
+                    None => {
+                        this.folders.retain(|folder| folder.id != pending);
+                        toast::error("Couldn't create the folder", cx);
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn rename_folder(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        let Some(api) = self.api(cx) else {
+            return;
+        };
+        let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) else {
+            return;
+        };
+        let before = std::mem::replace(&mut folder.name, name.clone());
+        toast::info("Folder renamed", cx);
+        let (folder, sent) = (id.clone(), name.clone());
+        let work = async move { api.rename_folder(&folder, &sent).await };
+        self.run(
+            FOLDERS_QUEUE.into(),
+            work,
+            move |this, result, cx| {
+                if result.is_none() {
+                    if let Some(folder) = this.folders.iter_mut().find(|folder| folder.id == id)
+                        && folder.name == name
+                    {
+                        folder.name = before;
+                    }
+                    toast::error("Couldn't rename the folder", cx);
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Move a playlist para a pasta (`None`: a raiz).
+    pub fn move_to_folder(
+        &mut self,
+        playlist: PlaylistId,
+        folder: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(api) = self.api(cx) else {
+            return;
+        };
+        toast::info("Playlist moved", cx);
+        let work = async move {
+            api.move_playlists_to_folder(std::slice::from_ref(&playlist), folder.as_deref())
+                .await
+        };
+        self.run(
+            FOLDERS_QUEUE.into(),
+            work,
+            |_, result, cx| {
+                if result.is_none() {
+                    toast::error("Couldn't move the playlist", cx);
+                }
+            },
+            cx,
+        );
+    }
+
     /// O "tentar de novo" de uma leitura que falhou.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         self.list = Loadable::Loading;
@@ -368,6 +1000,11 @@ impl Playlists {
     fn api(&self, cx: &App) -> Option<Arc<TidalApi>> {
         self.account.as_ref()?;
         self.session.read(cx).api()
+    }
+
+    fn next_request(&mut self) -> u64 {
+        self.requests += 1;
+        self.requests
     }
 
     fn note_recent(&mut self, id: &PlaylistId) {
@@ -442,11 +1079,17 @@ impl Playlists {
             return;
         }
         self.pending.remove(id);
+        self.confirmed.remove(id);
+        self.latest.retain(|(known, _), _| known != id);
         if let Some(length) = length {
             self.change(id, cx, |playlist| playlist.number_of_tracks = length);
         }
         let route = Route::Playlist(id.clone());
-        self.pages.update(cx, |pages, cx| pages.refresh(&route, cx));
+        // A leitura logo depois de uma edição de texto ainda pode trazer o
+        // texto antigo: o cabeçalho mostrado fica.
+        let header = self.pages.read(cx).playlist_header(id).cloned();
+        self.pages
+            .update(cx, |pages, cx| pages.refresh(&route, header, cx));
     }
 
     /// Enfileira `work` atrás das escritas anteriores de `key` e entrega o
@@ -505,9 +1148,16 @@ impl Playlists {
         self.fetch_era = self.fetch_era.wrapping_add(1);
         self.account = account.clone();
         self.list = Loadable::Loading;
+        self.deleting.clear();
         self.recent.clear();
+        self.visibility.clear();
+        self.asked_visibility.clear();
+        self.folders.clear();
+        self.folders_state = Folders::Missing;
         self.tails.clear();
         self.pending.clear();
+        self.confirmed.clear();
+        self.latest.clear();
         self.checking.clear();
         cx.emit(Event::Reset);
         if let Some(id) = account {
@@ -601,7 +1251,8 @@ impl Playlists {
         }
         match result {
             Ok(_) if revision != self.revision => self.fetch(cx),
-            Ok(list) => {
+            Ok(mut list) => {
+                list.retain(|playlist| !self.deleting.contains(&playlist.id));
                 self.list = Loadable::Ready {
                     data: list,
                     generation: era,
@@ -624,6 +1275,16 @@ impl Playlists {
 
 fn queue_of(id: &PlaylistId) -> String {
     format!("playlist:{}", id.0)
+}
+
+/// Sobe a capa e relê a playlist, que traz o endereço da imagem nova.
+async fn upload_cover(
+    api: &TidalApi,
+    id: &PlaylistId,
+    cover: &[u8],
+) -> Result<model::Playlist, ApiError> {
+    api.set_playlist_cover(id, cover).await?;
+    api.playlist(id).await
 }
 
 /// Conta aos favoritos quais playlists são da conta.

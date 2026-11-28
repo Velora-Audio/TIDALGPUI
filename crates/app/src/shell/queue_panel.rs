@@ -12,16 +12,16 @@
 //! [`Player`], que o guarda com a sessão (regra 9); o painel só o mostra e
 //! pede a volta (`replay_history`).
 //!
-//! Sem "Save as a playlist": criar playlist ainda não existe no crate
-//! `tidal` (só a edição de uma playlist existente), e o brief manda não
-//! adicionar endpoint sem teste. O botão fica fora até a fase que criar
-//! playlists.
+//! "Save as a playlist" abre o diálogo de criar com a faixa tocando e o
+//! que vem, na ordem em que o painel mostra (sem repetir).
 
-use std::time::{Duration, Instant};
+use std::collections::HashSet;
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -36,7 +36,7 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
-use super::{icon, with_text_style};
+use super::{dialogs, icon, with_text_style};
 
 /// Largura do painel, como o TIDAL desktop mede.
 pub const PANEL_WIDTH: f32 = 334.0;
@@ -599,6 +599,22 @@ impl QueuePanel {
         row.into_any_element()
     }
 
+    /// Abre "Create playlist" com o que a fila vai tocar.
+    fn save_as_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let player = self.player.read(cx);
+        let view = player.queue_view();
+        let tracks = playlist_tracks(view);
+        if tracks.is_empty() {
+            return;
+        }
+        let station = view.context_uri.starts_with("tidal:station:");
+        let name = player
+            .playing_from_name()
+            .filter(|_| station)
+            .map_or_else(|| queue_name(SystemTime::now()), str::to_string);
+        dialogs::show(dialogs::Request::Create { name, tracks }, window, cx);
+    }
+
     fn heading(label: String, id: &'static str, tidal: &Palette) -> AnyElement {
         h_flex()
             .id(id)
@@ -845,6 +861,20 @@ impl Render for QueuePanel {
                             .text_color(tidal.text_10),
                     )
                     .child(div().flex_1())
+                    .when(!playlist_tracks(&view).is_empty(), |header| {
+                        header.child(
+                            Button::new("queue-save")
+                                .ghost()
+                                .tooltip("Save as a playlist")
+                                .icon(icon("list-plus", 18.0).text_color(tidal.text_20))
+                                .h(px(28.0))
+                                .w(px(28.0))
+                                .p_0()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_as_playlist(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .id("queue-close")
@@ -946,6 +976,42 @@ fn context_info(uri: &str, loaded_name: Option<&str>) -> Option<ContextInfo> {
         }),
         _ => None,
     }
+}
+
+/// As faixas que viram playlist: a tocando, *Playing next* e *Next up*, cada
+/// uma uma vez, na ordem.
+fn playlist_tracks(view: &QueueView) -> Vec<model::TrackId> {
+    let mut seen = HashSet::new();
+    view.current
+        .iter()
+        .chain(&view.queued)
+        .chain(&view.next_up)
+        .filter(|track| seen.insert(track.id))
+        .map(|track| model::TrackId(track.id))
+        .collect()
+}
+
+/// "Queue AAAA-MM-DD", com a data (UTC) de `now`.
+fn queue_name(now: SystemTime) -> String {
+    let days = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() / 86_400);
+    // Do dia desde 1970 à data civil (o algoritmo de Howard Hinnant).
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!("Queue {year:04}-{month:02}-{day:02}")
 }
 
 #[cfg(test)]

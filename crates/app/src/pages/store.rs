@@ -214,6 +214,9 @@ pub struct Pages {
     /// O carimbo de uso de cada rota (o relógio do despejo LRU).
     used: HashMap<Route, u64>,
     used_clock: u64,
+    /// O texto do cabeçalho que a releitura de uma playlist não sobrescreve
+    /// (ver [`Pages::refresh`]).
+    kept_headers: HashMap<Route, model::Playlist>,
     /// As janelas em voo por rota: `(offset, limit)` — o pedido em voo
     /// cobre as visões repetidas do scroll.
     windows_in_flight: HashMap<Route, Vec<(u32, u32)>>,
@@ -250,6 +253,7 @@ impl Pages {
             next_era: 0,
             used: HashMap::new(),
             used_clock: 0,
+            kept_headers: HashMap::new(),
             windows_in_flight: HashMap::new(),
             account: None,
             home_snapshot: None,
@@ -287,6 +291,7 @@ impl Pages {
         self.next_era = self.next_era.wrapping_add(1);
         let era = self.next_era;
         self.era_of.insert(route.clone(), era);
+        self.kept_headers.remove(route);
         // A Home é offline-first: o snapshot da conta — JÁ NA MEMÓRIA (lido
         // no runtime quando a conta entrou) — pinta a página NA HORA; a
         // resposta viva vem por cima, com a MESMA geração: quem chega
@@ -354,8 +359,14 @@ impl Pages {
     }
 
     /// Relê uma página já pedida sem tirá-la da tela: a pronta fica até a
-    /// resposta nova entrar (e fica se ela falhar).
-    pub fn refresh(&mut self, route: &Route, cx: &mut Context<Self>) {
+    /// resposta nova entrar (e fica se ela falhar). Com `header`, o
+    /// cabeçalho da playlist mostrado vale sobre o que a releitura trouxer.
+    pub fn refresh(
+        &mut self,
+        route: &Route,
+        header: Option<model::Playlist>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.pages.contains_key(route) {
             return;
         }
@@ -368,7 +379,25 @@ impl Pages {
         if !matches!(self.pages.get(route), Some(Loadable::Ready { .. })) {
             self.pages.insert(route.clone(), Loadable::Loading);
         }
+        match header {
+            Some(header) => {
+                self.kept_headers.insert(route.clone(), header);
+            }
+            None => {
+                self.kept_headers.remove(route);
+            }
+        }
         self.fetch_page(route.clone(), api, era, cx);
+        cx.notify();
+    }
+
+    /// Derruba a página da rota (e a resposta dela em voo).
+    pub fn forget(&mut self, route: &Route, cx: &mut Context<Self>) {
+        self.pages.remove(route);
+        self.used.remove(route);
+        self.era_of.remove(route);
+        self.windows_in_flight.remove(route);
+        self.kept_headers.remove(route);
         cx.notify();
     }
 
@@ -552,6 +581,7 @@ impl Pages {
                 self.used.clear();
                 self.era_of.clear();
                 self.windows_in_flight.clear();
+                self.kept_headers.clear();
             }
         }
     }
@@ -665,8 +695,15 @@ impl Pages {
         if self.era_of.get(&route) != Some(&era) {
             return;
         }
+        let kept = self.kept_headers.remove(&route);
         match result {
-            Ok(data) => {
+            Ok(mut data) => {
+                if let Some(kept) = kept
+                    && let PageData::Playlist(page) = &mut data
+                {
+                    page.playlist.title = kept.title;
+                    page.playlist.description = kept.description;
+                }
                 // A resposta viva da Home vira o novo snapshot da conta
                 // (o cache é o que o usuário viu por último).
                 if let (PageData::Home(home), Some(cache)) = (&data, &self.account) {

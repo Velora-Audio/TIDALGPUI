@@ -15,11 +15,11 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Task, Window, div, px,
+    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use tidalgpui_model as model;
 
@@ -28,9 +28,10 @@ use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, form
 use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages, PlaylistData};
 use crate::player::Player;
+use crate::playlists;
 use crate::router::{Route, Router};
 use crate::session::Session;
-use crate::shell::{icon, like, with_text_style};
+use crate::shell::{icon, like, playlist_menu, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -63,6 +64,8 @@ pub struct PlaylistView {
     /// Re-renderiza quando as recomendações chegam (a seção aparece).
     _recs: Subscription,
     _favorites: Option<Subscription>,
+    /// Re-renderiza quando as playlists da conta mudam (o `…` aparece).
+    _playlists: Option<Subscription>,
 }
 
 impl PlaylistView {
@@ -121,6 +124,7 @@ impl PlaylistView {
             _session,
             _recs,
             _favorites: favorites::observe(cx),
+            _playlists: playlists::observe(cx),
         };
         this.route_changed(cx);
         this
@@ -209,8 +213,17 @@ impl PlaylistView {
                     .text_color(tidal.text_20),
             )
             .child(
-                with_text_style(div().child(playlist.title.clone()), typography::PAGE_TITLE)
-                    .text_color(tidal.text_10),
+                with_text_style(
+                    div().child(
+                        div()
+                            .id("playlist-title")
+                            .aria_label(playlist.title.clone())
+                            .test_support()
+                            .child(playlist.title.clone()),
+                    ),
+                    typography::PAGE_TITLE,
+                )
+                .text_color(tidal.text_10),
             );
         if let Some(description) = &playlist.description {
             hero_text = hero_text.child(
@@ -258,6 +271,15 @@ impl PlaylistView {
                 model::FavoriteItem::Playlist(playlist.id.clone()),
                 cx,
             ))
+        });
+        // O menu da playlist (editar, apagar, pasta) é das da conta.
+        let editable =
+            playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(&playlist.id));
+        let actions = actions.when(editable, |actions| {
+            let trigger = Button::new("playlist-more")
+                .ghost()
+                .icon(Icon::new(IconName::Ellipsis).with_size(px(20.0)));
+            actions.child(playlist_menu::more_button(trigger, playlist.id.clone()))
         });
         let mut column = v_flex()
             .w_full()

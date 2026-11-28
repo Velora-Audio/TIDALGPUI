@@ -1,5 +1,5 @@
-//! "Add to playlist": o submenu do menu de faixa (Show all playlists,
-//! Recent) e o seletor filtrado que o "Show all playlists"
+//! "Add to playlist": o submenu do menu de faixa (Create new playlist, Show
+//! all playlists, Recent) e o seletor filtrado que o "Show all playlists"
 //! abre num diálogo, com o foco no filtro. Digitar escolhe o primeiro que
 //! casa; as setas movem a escolha e Enter adiciona a ela.
 
@@ -16,7 +16,7 @@ use tidalgpui_model as model;
 use tidalgpui_model::PlaylistId;
 
 use super::dialogs::{self, Request};
-use super::with_text_style;
+use super::{icon, with_text_style};
 use crate::playlists::{self, Playlists};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::tokens::{space, typography};
@@ -31,12 +31,31 @@ const SUBMENU_WIDTH: f32 = 200.0;
 
 /// Os itens do submenu "Add to playlist" para as faixas dadas.
 pub(super) fn submenu(menu: PopupMenu, tracks: &[model::Track], cx: &App) -> PopupMenu {
+    let create = tracks.to_vec();
     let all = tracks.to_vec();
-    let mut menu = menu.min_w(px(SUBMENU_WIDTH)).max_w(px(SUBMENU_WIDTH)).item(
-        PopupMenuItem::new("Show all playlists").on_click(move |_, window, cx| {
-            dialogs::show(Request::Picker(all.clone()), window, cx);
-        }),
-    );
+    let mut menu = menu
+        .min_w(px(SUBMENU_WIDTH))
+        .max_w(px(SUBMENU_WIDTH))
+        .item(
+            PopupMenuItem::new("Create new playlist")
+                .icon(icon("note-plus", 16.0))
+                .on_click(move |_, window, cx| {
+                    let tracks = create.iter().map(|track| track.id).collect();
+                    dialogs::show(
+                        Request::Create {
+                            name: String::new(),
+                            tracks,
+                        },
+                        window,
+                        cx,
+                    );
+                }),
+        )
+        .item(
+            PopupMenuItem::new("Show all playlists").on_click(move |_, window, cx| {
+                dialogs::show(Request::Picker(all.clone()), window, cx);
+            }),
+        );
     let Some(playlists) = playlists::shared(cx) else {
         return menu;
     };

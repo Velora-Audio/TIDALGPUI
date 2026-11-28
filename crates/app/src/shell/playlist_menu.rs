@@ -1,0 +1,204 @@
+//! O menu de uma playlist da conta (clique direito na sidebar e o `…` da
+//! página): *Move to folder*, *Edit playlist*, *Make private*/*Make public*
+//! e *Delete playlist*, na ordem do TidalFast (`menus.rs:1625-1720`).
+//!
+//! *Make private*/*Make public* só aparece quando se sabe o que a playlist é;
+//! sem saber, o menu pergunta ao TIDAL e se refaz com a resposta.
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{
+    ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem,
+};
+use gpui_kit::{
+    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
+    Window, px,
+};
+use tidalgpui_model::PlaylistId;
+
+use super::dialogs::{self, Request};
+use super::icon;
+use crate::playlists::{self, Playlists};
+
+/// A largura do menu e a do submenu.
+const MENU_WIDTH: f32 = 240.0;
+const SUBMENU_WIDTH: f32 = 200.0;
+/// Quantas pastas o "Recent" mostra.
+const RECENT_FOLDERS: usize = 4;
+
+fn fill(
+    menu: PopupMenu,
+    id: &PlaylistId,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(playlists) = playlists::shared(cx) else {
+        return menu;
+    };
+    playlists.update(cx, |playlists, cx| {
+        playlists.ensure_visibility(id, cx);
+        playlists.ensure_folders(cx);
+    });
+    // A visibilidade e as pastas que ainda vêm refazem o menu aberto.
+    let watched = id.clone();
+    let mut shown = known(&playlists, id, cx);
+    cx.observe_in(&playlists, window, move |menu, playlists, window, cx| {
+        let now = known(&playlists, &watched, cx);
+        if now == shown {
+            return;
+        }
+        shown = now;
+        menu.rebuild(window, cx, |menu, window, cx| {
+            entries(menu, &watched, window, cx)
+        });
+    })
+    .detach();
+    entries(menu, id, window, cx)
+}
+
+/// O que as entradas mostram do que pode chegar depois: a visibilidade e as
+/// pastas.
+fn known(playlists: &Entity<Playlists>, id: &PlaylistId, cx: &App) -> (Option<bool>, usize) {
+    let playlists = playlists.read(cx);
+    (playlists.visibility(id), playlists.folders().count())
+}
+
+fn entries(
+    menu: PopupMenu,
+    id: &PlaylistId,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(playlists) = playlists::shared(cx) else {
+        return menu;
+    };
+    let public = playlists.read(cx).visibility(id);
+    let moved = id.clone();
+    let edit = id.clone();
+    let delete = id.clone();
+    let mut menu = menu
+        .min_w(px(MENU_WIDTH))
+        .max_w(px(MENU_WIDTH))
+        .submenu_with_icon(
+            Some(icon("folder-plus", 16.0)),
+            "Move to folder",
+            window,
+            cx,
+            move |sub, window, cx| folders(sub, &moved, window, cx),
+        )
+        .item(
+            PopupMenuItem::new("Edit playlist").on_click(move |_, window, cx| {
+                dialogs::show(Request::Edit(edit.clone()), window, cx);
+            }),
+        );
+    if let Some(public) = public {
+        let id = id.clone();
+        let playlists = playlists.clone();
+        menu = menu.item(
+            PopupMenuItem::new(if public {
+                "Make private"
+            } else {
+                "Make public"
+            })
+            .on_click(move |_, _, cx| {
+                playlists.update(cx, |playlists, cx| {
+                    playlists.set_public(id.clone(), !public, cx)
+                });
+            }),
+        );
+    }
+    menu.item(
+        PopupMenuItem::new("Delete playlist").on_click(move |_, window, cx| {
+            dialogs::show(Request::ConfirmDelete(delete.clone()), window, cx);
+        }),
+    )
+}
+
+/// O submenu *Move to folder*.
+fn folders(
+    menu: PopupMenu,
+    id: &PlaylistId,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(playlists) = playlists::shared(cx) else {
+        return menu;
+    };
+    let all: Vec<(String, String)> = playlists
+        .read(cx)
+        .folders()
+        .map(|folder| (folder.id.clone(), folder.name.clone()))
+        .collect();
+    let create = id.clone();
+    let root = id.clone();
+    let root_store = playlists.clone();
+    let mut menu = menu
+        .min_w(px(SUBMENU_WIDTH))
+        .max_w(px(SUBMENU_WIDTH))
+        .item(
+            PopupMenuItem::new("Create folder")
+                .icon(icon("folder-plus", 16.0))
+                .on_click(move |_, window, cx| {
+                    dialogs::show(
+                        Request::NewFolder {
+                            playlist: Some(create.clone()),
+                        },
+                        window,
+                        cx,
+                    );
+                }),
+        )
+        .item(PopupMenuItem::new("Playlists").on_click(move |_, _, cx| {
+            root_store.update(cx, |playlists, cx| {
+                playlists.move_to_folder(root.clone(), None, cx)
+            });
+        }));
+    if all.is_empty() {
+        return menu;
+    }
+    let every = all.clone();
+    let id_of_all = id.clone();
+    menu = menu
+        .submenu("Show all folders", window, cx, move |sub, _, cx| {
+            folder_items(sub.scrollable(true), &id_of_all, &every, cx)
+        })
+        .separator()
+        .label("Recent");
+    let recent = &all[..all.len().min(RECENT_FOLDERS)];
+    folder_items(menu, id, recent, cx)
+}
+
+fn folder_items(
+    mut menu: PopupMenu,
+    id: &PlaylistId,
+    folders: &[(String, String)],
+    cx: &App,
+) -> PopupMenu {
+    let Some(playlists) = playlists::shared(cx) else {
+        return menu;
+    };
+    for (folder, name) in folders {
+        let (folder, id, playlists) = (folder.clone(), id.clone(), playlists.clone());
+        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+            playlists.update(cx, |playlists, cx| {
+                playlists.move_to_folder(id.clone(), Some(folder.clone()), cx)
+            });
+        }));
+    }
+    menu
+}
+
+/// O clique direito: o menu abre no ponteiro. `element` precisa de id.
+pub(super) fn on_right_click<E>(element: E, id: PlaylistId) -> ContextMenu<E>
+where
+    E: InteractiveElement + ParentElement + Styled,
+{
+    element.context_menu(move |menu, window, cx| fill(menu, &id, window, cx))
+}
+
+/// O mesmo menu, ancorado no botão `trigger`.
+pub(super) fn more_button(trigger: Button, id: PlaylistId) -> AnyElement {
+    trigger
+        .tooltip("More")
+        .dropdown_menu(move |menu, window, cx| fill(menu, &id, window, cx))
+        .into_any_element()
+}

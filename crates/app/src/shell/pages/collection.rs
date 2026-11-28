@@ -28,6 +28,7 @@ use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages};
 use crate::player::Player;
+use crate::playlists;
 use crate::router::{Route, Router};
 use crate::session::Session;
 use crate::shell::{icon, with_text_style};
@@ -107,6 +108,8 @@ pub struct CollectionView {
     /// Observa a sessão: o login chegando com a Coleção aberta carrega
     /// os grids da conta nova (nada fica preso no esqueleto).
     _session: Subscription,
+    /// Re-renderiza quando as playlists da conta mudam.
+    _playlists: Option<Subscription>,
 }
 
 /// Os grids da Coleção.
@@ -159,6 +162,7 @@ impl CollectionView {
             _pages,
             _tracks,
             _session,
+            _playlists: playlists::observe(cx),
         };
         this.route_changed(cx);
         this.session_changed(cx);
@@ -309,9 +313,21 @@ impl CollectionView {
             ),
             CollectionSection::Playlists => self.grid_section(
                 "collection-playlists",
-                self.grids
-                    .as_ref()
-                    .map(|grids| grids.playlists.iter().map(cards::playlist_card).collect()),
+                self.grids.as_ref().map(|grids| {
+                    // A lista viva da conta (criar e apagar aparecem na
+                    // hora); antes dela, a leitura da própria tela.
+                    let live = playlists::shared(cx).and_then(|playlists| {
+                        match playlists.read(cx).list() {
+                            Loadable::Ready { data, .. } => Some(data.clone()),
+                            _ => None,
+                        }
+                    });
+                    live.as_ref()
+                        .unwrap_or(&grids.playlists)
+                        .iter()
+                        .map(cards::playlist_card)
+                        .collect()
+                }),
                 tidal,
             ),
         };

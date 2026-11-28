@@ -563,8 +563,9 @@ async fn sidebar_playlists_cache_first(cx: &mut TestAppContext) {
     let settings = cx.update(|cx| cx.new(|_| Settings::default()));
     let router = cx.new(|cx| Router::new(Route::Home, cx));
     let pages = cx.new(|cx| Pages::new(session.clone(), dirs.clone(), cx));
-    let playlists =
-        cx.update(|cx| crate::playlists::install(session, pages, Some(dirs.clone()), cx));
+    let playlists = cx.update(|cx| {
+        crate::playlists::install(session, pages, router.clone(), Some(dirs.clone()), cx)
+    });
     let sidebar = cx.new(|cx| Sidebar::new(playlists, router, settings, Some(dirs), cx));
 
     // O cache pinta quando a LEITURA DE FUNDO do disco chega (ms) — a

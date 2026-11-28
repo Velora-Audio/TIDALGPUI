@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use tidalgpui_engine::{BlockedSet, Queue, RepeatMode, Start, Track};
 
-use super::{PanelAction, PanelInteractions, QueueFollow};
+use super::{PanelAction, PanelInteractions, QueueFollow, playlist_tracks, queue_name};
 use crate::player::QueueHistory;
 
 /// Uma faixa de teste: o id é a identidade (as duplicatas distinguem por
@@ -268,4 +268,25 @@ async fn next_up_wrap_rows_are_clickable(_cx: &mut gpui_kit::TestAppContext) {
         [3, 1, 2],
         "a volta continua a partir da clicada"
     );
+}
+
+/// A playlist feita da fila segue a ordem de tocar, sem repetir faixa.
+#[test]
+fn queue_playlist_keeps_playing_order_without_repeats() {
+    let mut queue = loaded(3);
+    queue.add(track(9));
+    queue.add(track(2));
+    let tracks: Vec<u64> = playlist_tracks(&queue.view(100, &unblocked()))
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    assert_eq!(tracks, [1, 9, 2, 3]);
+}
+
+#[test]
+fn queue_playlist_is_named_after_the_day() {
+    let at = |secs| std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+    assert_eq!(queue_name(at(0)), "Queue 1970-01-01");
+    assert_eq!(queue_name(at(951_782_400)), "Queue 2000-02-29");
+    assert_eq!(queue_name(at(1_795_996_799)), "Queue 2026-11-29");
 }

@@ -26,6 +26,13 @@ impl PlaylistCountsDto {
     }
 }
 
+/// O que o `playlists/{id}` diz sobre quem pode ver a playlist.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct PlaylistVisibilityDto {
+    pub public_playlist: Option<bool>,
+}
+
 /// O id da faixa de uma entrada embrulhada da lista de itens, quando a
 /// entrada é faixa; um vídeo ocupa a posição e vale `None` (o slot fica
 /// vazio, para as posições continuarem endereçáveis).

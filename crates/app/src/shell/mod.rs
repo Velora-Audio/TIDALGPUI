@@ -16,6 +16,7 @@ mod login;
 mod now_playing;
 mod pages;
 mod player_bar;
+mod playlist_menu;
 mod playlist_picker;
 pub mod quality_pill;
 mod queue_panel;
@@ -393,7 +394,13 @@ impl Shell {
         });
         let pages = cx.new(|cx| Pages::new(session.clone(), page_dirs, cx));
         // As playlists da conta: a sidebar, os menus e os diálogos as leem.
-        let playlists = playlists::install(session.clone(), pages.clone(), dirs.clone(), cx);
+        let playlists = playlists::install(
+            session.clone(),
+            pages.clone(),
+            router.clone(),
+            dirs.clone(),
+            cx,
+        );
         let sidebar = cx.new(|cx| {
             Sidebar::new(
                 playlists.clone(),

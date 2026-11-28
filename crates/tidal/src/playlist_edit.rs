@@ -294,6 +294,18 @@ impl TidalApi {
         Ok(())
     }
 
+    /// Se a playlist é pública (`publicPlaylist` de `playlists/{id}`);
+    /// `None` quando o TIDAL não diz.
+    pub async fn playlist_visibility(
+        &self,
+        id: &model::PlaylistId,
+    ) -> Result<Option<bool>, ApiError> {
+        let dto: dto::playlist_edit::PlaylistVisibilityDto = self
+            .get_json(Base::V1, &format!("playlists/{}", id.0), &[])
+            .await?;
+        Ok(dto.public_playlist)
+    }
+
     /// Cria uma playlist (`POST playlists`, OpenAPI JSON:API) e a põe numa
     /// pasta quando `folder` vem. Devolve o id (o UUID do TIDAL) e o ETag
     /// da versão nova, lido da própria playlist. Vazia a descrição, ela não
@@ -698,6 +710,29 @@ mod tests {
         assert_eq!(deletes.len(), 2, "o 412 repete o DELETE uma vez");
         assert_eq!(deletes[0].header("if-none-match"), Some("\"v1\""));
         assert_eq!(deletes[1].header("if-none-match"), Some("\"v2\""));
+    }
+
+    /// A visibilidade vem do `publicPlaylist`; sem o campo, desconhecida.
+    #[tokio::test]
+    async fn playlist_visibility_reads_public_flag() {
+        let server = TestServer::start().await;
+        let path = format!("/v1/playlists/{ID}");
+        server.on(
+            "GET",
+            &path,
+            ScriptedResponse::json(200, r#"{"publicPlaylist":true}"#),
+        );
+        server.on("GET", &path, ScriptedResponse::json(200, "{}"));
+        let (_tokens, api) = testing::api(&server);
+
+        assert_eq!(
+            api.playlist_visibility(&playlist_id()).await.expect("ler"),
+            Some(true)
+        );
+        assert_eq!(
+            api.playlist_visibility(&playlist_id()).await.expect("ler"),
+            None
+        );
     }
 
     #[tokio::test]

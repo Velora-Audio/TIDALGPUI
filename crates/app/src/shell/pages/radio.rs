@@ -10,13 +10,14 @@
 //!
 //! Herói: kind "Radio", nome "{nome da semente} Radio", byline "Based on
 //! this track/artist" ligando a página da semente (faixa não tem página: o
-//! texto fica sem link), capa da semente, contagem + duração. Sem botão de
-//! salvar: o crate `tidal` não tem `create_playlist` nesta fase (ver o
-//! relatório da Task 12).
+//! texto fica sem link), capa da semente, contagem + duração. "Save as
+//! playlist" abre o diálogo de criar com o nome da estação e as faixas
+//! mostradas, na ordem delas.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
@@ -28,7 +29,7 @@ use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, form
 use crate::player::Player;
 use crate::router::{RadioSeed, Route, Router};
 use crate::session::Session;
-use crate::shell::{icon, with_text_style};
+use crate::shell::{dialogs, icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
@@ -360,6 +361,19 @@ impl RadioView {
             .update(cx, |player, cx| player.play_station(station, &tracks, cx));
     }
 
+    /// Abre "Create playlist" com a estação que a página mostra.
+    fn save(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let RadioData::Ready {
+            seed_name, page, ..
+        } = &self.state
+        else {
+            return;
+        };
+        let name = station_title(seed_name);
+        let tracks = page.tracks.iter().map(|track| track.id).collect();
+        dialogs::show(dialogs::Request::Create { name, tracks }, window, cx);
+    }
+
     /// O "tentar de novo" do aviso de falha.
     fn retry(&mut self, cx: &mut Context<Self>) {
         if let Some(seed) = self.route_seed(cx) {
@@ -482,6 +496,15 @@ impl RadioView {
                     .icon(icon("refresh", 14.0))
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
+            .when(loaded, |actions| {
+                actions.child(
+                    Button::new("radio-save")
+                        .ghost()
+                        .label("Save as playlist")
+                        .icon(icon("circle-plus", 14.0))
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                )
+            })
             .into_any_element()
     }
 }
