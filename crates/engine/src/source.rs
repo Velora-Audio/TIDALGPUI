@@ -12,6 +12,7 @@
 
 use std::fmt;
 use std::io::Cursor;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -30,8 +31,8 @@ const FULL_WAIT: Duration = Duration::from_millis(5);
 /// Vigia dos estacionamentos: acorda sozinho se uma notificação escapar.
 const PARK_WATCHDOG: Duration = Duration::from_millis(250);
 
-/// Manifesto de uma faixa: arquivo HTTP único ou DASH (o XML do MPD em si —
-/// não uma URL; o app já o buscou).
+/// Manifesto de uma faixa: arquivo HTTP único, DASH (o XML do MPD em si —
+/// não uma URL; o app já o buscou) ou arquivo local já baixado.
 #[derive(Clone)]
 pub enum ManifestSpec {
     /// Arquivo único por URL no container dado.
@@ -46,12 +47,24 @@ pub enum ManifestSpec {
         /// Conteúdo do MPD.
         mpd: String,
     },
+    /// Arquivo local da biblioteca (bytes do stream como chegaram): abre
+    /// pelo decode de sempre (FLAC BTS cru ou MP4 montado do DASH). O
+    /// motor continua TIDAL-free e `library`-free: só recebe caminho e
+    /// container. Leituras locais nunca alimentam o medidor adaptativo.
+    LocalFile {
+        /// Caminho do `.bin` guardado (revela a pasta da conta: nunca em
+        /// `Debug` nem em erros).
+        path: PathBuf,
+        /// Container dos bytes (o registrado na loja: DASH FLAC é MP4).
+        container: Container,
+    },
 }
 
 impl fmt::Debug for ManifestSpec {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A URL assinada e as URLs dentro do MPD carregam token na query:
-        // nenhuma delas sai no Debug (como o `ManifestSource` do model).
+        // nenhuma delas sai no Debug (como o `ManifestSource` do model). O
+        // caminho local revela a pasta da conta: também não sai.
         match self {
             ManifestSpec::HttpFile { container, .. } => formatter
                 .debug_struct("HttpFile")
@@ -59,6 +72,11 @@ impl fmt::Debug for ManifestSpec {
                 .field("container", container)
                 .finish(),
             ManifestSpec::Dash { .. } => formatter.debug_tuple("Dash").field(&"<mpd xml>").finish(),
+            ManifestSpec::LocalFile { container, .. } => formatter
+                .debug_struct("LocalFile")
+                .field("path", &"<local file>")
+                .field("container", container)
+                .finish(),
         }
     }
 }
@@ -437,6 +455,20 @@ fn open_source(
                 discard_secs: start_secs,
             })
         }
+        ManifestSpec::LocalFile { path, container } => {
+            // Arquivo já em disco: sem rede, sem medidor (não alimenta o
+            // adaptativo) e sem o caminho em erros. Falta ou ilegível é
+            // definitiva: pula como 4xx/DRM, nunca segura como rede.
+            let file =
+                std::fs::File::open(path).map_err(|_| LoadError::Permanent(local_missing()))?;
+            // Um diretório abre mas não decodifica: a recusa continua
+            // definitiva (o decode falha como conteúdo).
+            Ok(Opened {
+                reader: Box::new(file),
+                container: *container,
+                discard_secs: start_secs,
+            })
+        }
         ManifestSpec::Dash { mpd } => {
             // DRM: recusado ANTES de qualquer busca — defesa em
             // profundidade (o app já recusa na fronteira dele)
@@ -506,6 +538,11 @@ fn fetch_error(error: FetchError) -> LoadError {
         }
         FetchError::Permanent(reason) => LoadError::Permanent(reason),
     }
+}
+
+/// Arquivo local ausente ou ilegível: definitiva (pula), sem o caminho.
+fn local_missing() -> String {
+    "arquivo local indisponível".to_string()
 }
 
 /// [`DashError`] → [`LoadError`]: o protegido é recusa definitiva de DRM.

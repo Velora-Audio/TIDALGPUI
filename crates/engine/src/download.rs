@@ -118,6 +118,8 @@ pub fn download_track(
             download_single(fetch, url, *container, codec, part_path, hooks)
         }
         ManifestSpec::Dash { mpd } => download_dash(fetch, mpd, codec, part_path, hooks),
+        // Já está em disco: nada a baixar (erro de programação do chamador).
+        ManifestSpec::LocalFile { .. } => Err(DownloadError::Unavailable),
     }
 }
 

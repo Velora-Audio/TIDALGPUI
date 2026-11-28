@@ -2977,3 +2977,122 @@ fn adaptive_engine_suggests_down_on_a_slow_fetch() {
         _ => unreachable!("o wait_for só devolve o que casou"),
     }
 }
+
+// ==================== Task 8: arquivo local como fonte ====================
+
+/// Um FLAC local (BTS) e um MP4 local (DASH montado) tocam em sequência
+/// sem rede: o `LocalFile` abre pelo decode de sempre, gapless com o
+/// vizinho — `Finished(1)` antes de `Started(2)` — e nenhuma busca sai.
+#[test]
+fn a_local_flac_and_a_local_dash_file_play_gapless() {
+    let dir = tempfile::tempdir().expect("dir temporário");
+    let flac_bytes = fixture("hires.flac");
+    let (init, segments) = dash_parts();
+    let mut dash_bytes = init.clone();
+    for segment in &segments {
+        dash_bytes.extend_from_slice(segment);
+    }
+    let (_, _, flac_frames) = decoded(flac_bytes.clone(), Container::Flac);
+    let (_, _, dash_frames) = decoded(dash_bytes.clone(), Container::Mp4);
+    let flac_path = dir.path().join("a.bin");
+    let dash_path = dir.path().join("b.bin");
+    std::fs::write(&flac_path, &flac_bytes).expect("flac local");
+    std::fs::write(&dash_path, &dash_bytes).expect("dash local");
+    let fetch = Arc::new(FakeFetch::new());
+    let calls = Arc::clone(&fetch);
+    let resolver = FakeResolver::new()
+        .with(
+            1,
+            ManifestSpec::LocalFile {
+                path: flac_path,
+                container: Container::Flac,
+            },
+        )
+        .with(
+            2,
+            ManifestSpec::LocalFile {
+                path: dash_path,
+                container: Container::Mp4,
+            },
+        );
+    let (harness, stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load_tracks(vec![track(1), long_track(2)]));
+    wait_for(&harness.events, finished(1));
+    wait_for(&harness.events, started(2));
+    wait_for(&harness.events, queue_ended);
+    assert_eq!(
+        stats.played_frames(),
+        flac_frames + dash_frames,
+        "as duas faixas locais tocam inteiras"
+    );
+    assert!(calls.calls().is_empty(), "local não busca na rede");
+    let seen = harness.seen();
+    let first = seen
+        .iter()
+        .position(|event| matches!(event, Event::Finished { id: 1 }))
+        .expect("Finished da faixa 1");
+    let second = seen
+        .iter()
+        .position(|event| matches!(event, Event::Started { id: 2, .. }))
+        .expect("Started da faixa 2");
+    assert!(first < second, "Finished(1) deve vir antes de Started(2)");
+}
+
+/// Leituras locais não alimentam o medidor adaptativo: duas faixas
+/// grandes em disco terminam sem nenhuma sugestão de qualidade.
+#[test]
+fn local_reads_do_not_feed_the_adaptive_meter() {
+    let dir = tempfile::tempdir().expect("dir temporário");
+    let bytes = fixture("fade.mp4");
+    let first_path = dir.path().join("a.bin");
+    let second_path = dir.path().join("b.bin");
+    std::fs::write(&first_path, &bytes).expect("local 1");
+    std::fs::write(&second_path, &bytes).expect("local 2");
+    let fetch = Arc::new(FakeFetch::new());
+    let resolver = FakeResolver::new()
+        .with(
+            1,
+            ManifestSpec::LocalFile {
+                path: first_path,
+                container: Container::Mp4,
+            },
+        )
+        .with(
+            2,
+            ManifestSpec::LocalFile {
+                path: second_path,
+                container: Container::Mp4,
+            },
+        );
+    let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
+    harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
+    wait_within(&harness.events, ADAPTIVE_TRACK_WAIT, finished(1));
+    wait_within(&harness.events, ADAPTIVE_TRACK_WAIT, finished(2));
+    wait_within(&harness.events, ADAPTIVE_TRACK_WAIT, queue_ended);
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::QualitySuggestion { .. })),
+        "leitura local não sugere qualidade"
+    );
+}
+
+/// O `Debug` do manifesto local esconde o caminho (ele revela a pasta da
+/// conta) e mostra só o container.
+#[test]
+fn local_manifest_debug_hides_the_path() {
+    let manifest = ManifestSpec::LocalFile {
+        path: PathBuf::from("/tmp/TidalGPUI/state/offline/bc614e/deadbeef.bin"),
+        container: Container::Flac,
+    };
+    let debug = format!("{manifest:?}");
+    assert!(!debug.contains("bc614e"), "conta no Debug: {debug}");
+    assert!(!debug.contains("deadbeef"), "arquivo no Debug: {debug}");
+    assert!(!debug.contains("offline"), "pasta no Debug: {debug}");
+    assert!(!debug.contains(".bin"), "extensão no Debug: {debug}");
+    assert!(
+        debug.contains("Flac"),
+        "o container continua visível: {debug}"
+    );
+}
