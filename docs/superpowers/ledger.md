@@ -114,3 +114,4 @@
 | 2026-11-27 | F5/épico FECHADO | — | — | BOM | 8/8 tarefas + revisão; vistos ao vivo no KDE: 2ª instância, MPRIS no bus, bandeja no Plasma, hw:0,0 exclusivo com reserva devolvida ao WirePlumber, janela compacta, SIGTERM salvando; mac/win = roteiro docs/testing/f5-macos-windows.md; carry-forwards: oclusão sem fio (GPUI), volume de hardware (F7), compacto sem capa/fade/heart (M5), shutdown cancelado fecha o app, logout real não testado |
 | 2026-11-27 | RULING ordem pós-F5 | autor | — | — | Fase curta de lacunas de paridade (F3.5) ANTES da F6 |
 | 2026-11-27 | RULING downloads (F6) | autor | — | — | Downloads por conta (pasta 0700), inacessíveis deslogado e de volta no login; sem exportação; sem checagem online periódica (paridade TidalFast) |
+| 2026-11-27 | F3.5/T1 escrita na API | claude2/claude-haiku-5-5#medium | 1 | BOM | favoritos, follow, criar/renomear/apagar playlist, pastas; cache de ids atualizado |
