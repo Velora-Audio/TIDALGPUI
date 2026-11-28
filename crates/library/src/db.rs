@@ -121,6 +121,21 @@ fn migrations() -> Migrations<'static> {
             "ALTER TABLE downloads ADD COLUMN artist_ids TEXT NOT NULL DEFAULT '[]';
              ALTER TABLE download_jobs ADD COLUMN artist_ids TEXT NOT NULL DEFAULT '[]';",
         ),
+        // A fila de uploads. `AUTOINCREMENT`: um id que saiu não volta, e a
+        // resposta atrasada de um trabalho apagado não cai em outro.
+        M::up(
+            "CREATE TABLE upload_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL CHECK (state IN
+                    ('waiting', 'paused', 'failed', 'done', 'cancelled')),
+                error TEXT,
+                release_requested INTEGER NOT NULL DEFAULT 0,
+                release_id TEXT,
+                track_id TEXT
+            ) STRICT;",
+        ),
     ])
 }
 
@@ -128,7 +143,7 @@ fn supported_version() -> u32 {
     // `Migrations` não expõe a contagem; o teste de idempotência confere que bate.
     MIGRATION_COUNT
 }
-const MIGRATION_COUNT: u32 = 9;
+const MIGRATION_COUNT: u32 = 10;
 
 /// Ponto de entrada: abre (e migra) o banco de uma conta.
 pub struct Library;

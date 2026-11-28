@@ -11,6 +11,7 @@ mod recent_searches;
 mod stats;
 #[cfg(test)]
 mod testing;
+mod uploads;
 
 pub use db::{Library, LibraryHandle};
 pub use downloads::{
@@ -30,3 +31,4 @@ pub use rusqlite::Connection;
 pub use stats::{
     Granularity, PeriodTotals, StatsQuery, StatsRange, StatsReport, TopEntry, Totals, report,
 };
+pub use uploads::{NewUpload, UploadFault, UploadJob, UploadRemote, UploadState, UploadStore};
