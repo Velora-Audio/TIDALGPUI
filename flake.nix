@@ -59,10 +59,16 @@
         });
         devShells.default = with pkgs; mkShell {
           buildInputs = build-dependencies ++ dynamic-libraries;
+          # mold só no devShell e só no Linux: acelera o link dos builds de
+          # desenvolvimento; o `nix build` do pacote segue com o linker padrão.
+          packages = lib.optionals stdenv.isLinux [ mold ];
 
           env = {
             RUST_BACKTRACE = "1";
             LD_LIBRARY_PATH = lib.makeLibraryPath dynamic-libraries;
+          } // lib.optionalAttrs stdenv.isLinux {
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
           };
         };
       }
