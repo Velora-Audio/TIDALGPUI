@@ -44,6 +44,17 @@ fn migrations() -> Migrations<'static> {
                 PRIMARY KEY (kind, id)
             ) STRICT;",
         ),
+        M::up(
+            "CREATE TABLE recent_searches (
+                kind TEXT NOT NULL CHECK (kind IN ('track', 'album', 'artist', 'playlist', 'video')),
+                id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                subtitle TEXT NOT NULL DEFAULT '',
+                cover TEXT,
+                opened_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (kind, id)
+            ) STRICT;",
+        ),
     ])
 }
 
@@ -51,7 +62,7 @@ fn supported_version() -> u32 {
     // `Migrations` não expõe a contagem; o teste de idempotência confere que bate.
     MIGRATION_COUNT
 }
-const MIGRATION_COUNT: u32 = 3;
+const MIGRATION_COUNT: u32 = 4;
 
 /// Ponto de entrada: abre (e migra) o banco de uma conta.
 pub struct Library;

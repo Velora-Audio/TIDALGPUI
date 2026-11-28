@@ -5,6 +5,7 @@ mod db;
 mod error;
 mod favorites;
 mod listens;
+mod recent_searches;
 mod stats;
 #[cfg(test)]
 mod testing;
@@ -17,6 +18,7 @@ pub use listens::{
     HistoryCursor, HistoryPage, Listen, ListenOrigin, ListenOutcome, ListenSource, NewListen,
     SAME_PLAY_MS, STREAM_AFTER_MS, is_stream,
 };
+pub use recent_searches::{RECENT_SEARCHES_CAP, RecentKind, RecentSearch};
 pub use rusqlite::Connection;
 pub use stats::{
     Granularity, PeriodTotals, StatsQuery, StatsRange, StatsReport, TopEntry, Totals, report,
