@@ -145,3 +145,4 @@
 | 2026-11-28 | RULING mold revertido | autor + orquestrador | — | — | Sem ganho (toolchain Nix já usa LLD): workspace ~7s vs ~7s; bin ~5s vs ~4s; rebuild completo custou ~6-10 min; flake inalterado |
 | 2026-11-28 | F6/epic revisão final + fixes | meta/muse-spark-1.3-contributor#xhigh (revisor) + mesmo (fix) | 1 | BOM | 4 IMPORTANT (I1 ordem offline por posição; I2 guarda de conta/era + reconcile; I3 ids persistidos, bloqueada pula offline; I4 listens.jsonl aposentado nunca reimportado) + 15 MINOR avaliados |
 | 2026-11-28 | F6/épico FECHADO | — | — | BOM | 11 tarefas (T0-T10) + varredura de flakes + 4 IMPORTANT; 846 testes; check.sh/build/smoke verdes; pendente do autor: baixar álbum, cortar rede, reiniciar, tocar (roteiro no plano F6) |
+| 2026-11-28 | F7/T0 pendências de áudio | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | buffer/release/hardware fiados; mixer pode persistir após crash; HDMI/S/PDIF software |
