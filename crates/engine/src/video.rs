@@ -1,0 +1,506 @@
+//! Trilha de vídeo: DASH-vídeo/HLS/TS, demux e relógio A/V.
+//!
+//! Reescrita a partir do comportamento do TidalFast (`tidal_engine/video.rs`,
+//! `hls.rs`, `ts.rs` — nunca copiada): o som do vídeo é o relógio (o quadro
+//! nunca passa do áudio), o manifesto protegido (DRM) é recusado ANTES de
+//! qualquer busca e nada de vídeo é guardado para offline (streaming só).
+//!
+//! - DASH-vídeo: o [`DashManifest`] de sempre (init + segmentos em série);
+//!   `ContentProtection` recusa com [`VideoError::Protected`].
+//! - HLS: mestre (variantes por resolução) + mídia (segmentos TS + `EXT-X-MAP`
+//!   opcional); `EXT-X-KEY` com método que não `NONE` é protegido.
+//! - TS: varredura de sincronia (`0x47` a cada 188 bytes) e fatiamento em
+//!   pacotes — o demux mínimo sem decodificar aqui (sem dep nova: o
+//!   symphonia do workspace só tem flac/aac/isomp4).
+//! - [`AvClock`]: a apresentação do vídeo nunca passa do áudio.
+
+use std::sync::Arc;
+
+use crate::dash::DashManifest;
+use crate::source::Fetch;
+
+/// Tamanho do pacote TS (MPEG-TS).
+pub const TS_PACKET: usize = 188;
+/// Byte de sincronia de todo pacote TS.
+pub const TS_SYNC: u8 = 0x47;
+
+/// Qualidade de vídeo, como o ajuste do TIDAL a oferece.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VideoQuality {
+    /// A melhor que cabe na janela.
+    #[default]
+    Auto,
+    P1080,
+    P720,
+    P480,
+    P360,
+}
+
+impl VideoQuality {
+    /// Todas as opções do ajuste, na ordem da referência.
+    pub const ALL: [Self; 5] = [Self::Auto, Self::P1080, Self::P720, Self::P480, Self::P360];
+
+    /// A altura máxima que o ajuste permite; `None` no Auto.
+    pub fn max_height(self) -> Option<u32> {
+        match self {
+            Self::Auto => None,
+            Self::P1080 => Some(1080),
+            Self::P720 => Some(720),
+            Self::P480 => Some(480),
+            Self::P360 => Some(360),
+        }
+    }
+
+    /// O rótulo do ajuste.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+            Self::P480 => "480p",
+            Self::P360 => "360p",
+        }
+    }
+}
+
+/// Erro da trilha de vídeo. Nunca carrega URL nem bytes: só a razão.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum VideoError {
+    /// O manifesto declara proteção (DRM): recusado antes de qualquer busca.
+    #[error("manifesto de vídeo protegido (DRM)")]
+    Protected,
+    /// Manifesto malformado ou sem o que a reprodução precisa.
+    #[error("{0}")]
+    Malformed(String),
+}
+
+/// Uma variante do mestre HLS (uma resolução).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Variant {
+    pub url: String,
+    pub bandwidth: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Um segmento da mídia HLS.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HlsSegment {
+    pub url: String,
+    /// Onde começa no vídeo, em milissegundos.
+    pub start_ms: u32,
+    pub duration_ms: u32,
+}
+
+/// A mídia HLS: os segmentos TS e o init opcional.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaPlaylist {
+    pub segments: Vec<HlsSegment>,
+    /// `EXT-X-KEY` com método que não `NONE`: protegido, nunca descriptografa.
+    pub encrypted: bool,
+    /// O init `EXT-X-MAP` (fragmentos MP4 — sem suporte nesta fase).
+    pub init: Option<String>,
+}
+
+impl MediaPlaylist {
+    /// A duração total em milissegundos.
+    pub fn duration_ms(&self) -> u32 {
+        self.segments
+            .last()
+            .map_or(0, |last| last.start_ms + last.duration_ms)
+    }
+
+    /// O segmento que contém `position_ms` (o último, além do fim).
+    pub fn segment_at(&self, position_ms: u32) -> usize {
+        self.segments
+            .iter()
+            .position(|segment| position_ms < segment.start_ms + segment.duration_ms)
+            .unwrap_or(self.segments.len().saturating_sub(1))
+    }
+}
+
+/// Se a playlist é um mestre (lista variantes).
+pub fn is_master(text: &str) -> bool {
+    text.contains("#EXT-X-STREAM-INF")
+}
+
+/// As variantes do mestre, com as URLs resolvidas contra `base`.
+pub fn parse_master(text: &str, base: &str) -> Vec<Variant> {
+    let mut variants = Vec::new();
+    let mut pending: Option<Variant> = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(attributes) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+            let mut variant = Variant::default();
+            for (key, value) in attribute_list(attributes) {
+                match key {
+                    "BANDWIDTH" => variant.bandwidth = value.parse().unwrap_or(0),
+                    "RESOLUTION" => {
+                        if let Some((width, height)) = value.split_once(['x', 'X']) {
+                            variant.width = width.parse().unwrap_or(0);
+                            variant.height = height.parse().unwrap_or(0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            pending = Some(variant);
+        } else if !line.is_empty()
+            && !line.starts_with('#')
+            && let Some(mut variant) = pending.take()
+        {
+            variant.url = join_url(base, line);
+            variants.push(variant);
+        }
+    }
+    variants
+}
+
+/// A mídia HLS: os segmentos com as URLs resolvidas contra `base`.
+///
+/// Criptografada (`EXT-X-KEY` com método que não `NONE`) recusa com
+/// [`VideoError::Protected`] — nunca há descriptografia. Com init
+/// (`EXT-X-MAP`, fragmentos MP4) recusa como malformada: sem suporte.
+pub fn parse_media(text: &str, base: &str) -> Result<MediaPlaylist, VideoError> {
+    let mut playlist = MediaPlaylist::default();
+    let mut duration: Option<f64> = None;
+    let mut at_ms = 0u32;
+    for line in text.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            let seconds = rest.split(',').next().unwrap_or_default().trim();
+            duration = seconds.parse().ok();
+        } else if let Some(attributes) = line.strip_prefix("#EXT-X-KEY:") {
+            let method = attribute_list(attributes)
+                .find(|(key, _)| *key == "METHOD")
+                .map(|(_, value)| value)
+                .unwrap_or("NONE");
+            if !method.eq_ignore_ascii_case("NONE") {
+                return Err(VideoError::Protected);
+            }
+        } else if let Some(attributes) = line.strip_prefix("#EXT-X-MAP:") {
+            playlist.init = attribute_list(attributes)
+                .find(|(key, _)| *key == "URI")
+                .map(|(_, value)| join_url(base, value));
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let seconds = duration.take().unwrap_or(0.0).max(0.0);
+            let start_ms = at_ms;
+            at_ms = at_ms.saturating_add((seconds * 1000.0).round() as u32);
+            playlist.segments.push(HlsSegment {
+                url: join_url(base, line),
+                start_ms,
+                duration_ms: at_ms.saturating_sub(start_ms),
+            });
+        }
+    }
+    if playlist.encrypted {
+        return Err(VideoError::Protected);
+    }
+    if playlist.init.is_some() {
+        return Err(VideoError::Malformed(
+            "vídeo fragmentado (fMP4) sem suporte".to_string(),
+        ));
+    }
+    if playlist.segments.is_empty() {
+        return Err(VideoError::Malformed(
+            "playlist HLS sem segmentos".to_string(),
+        ));
+    }
+    Ok(playlist)
+}
+
+/// A variante a tocar: a mais alta dentro do limite do ajuste; no Auto, a
+/// menor que ainda cobre `fit_height` (a altura da janela; 0 = a melhor).
+/// Sem nada pequeno o bastante, a menor que há.
+pub fn choose(variants: &[Variant], quality: VideoQuality, fit_height: u32) -> Option<&Variant> {
+    let mut sorted: Vec<&Variant> = variants.iter().collect();
+    sorted.sort_by_key(|variant| (variant.height, variant.bandwidth));
+    let limit = match quality.max_height() {
+        Some(limit) => limit,
+        None if fit_height > 0 => sorted
+            .iter()
+            .map(|variant| variant.height)
+            .find(|&height| height >= fit_height)
+            .unwrap_or(u32::MAX),
+        None => u32::MAX,
+    };
+    sorted
+        .iter()
+        .rev()
+        .find(|variant| variant.height <= limit)
+        .or_else(|| sorted.first())
+        .copied()
+}
+
+/// `reference` contra a URL da própria playlist.
+fn join_url(base: &str, reference: &str) -> String {
+    if reference.starts_with("http://") || reference.starts_with("https://") {
+        return reference.to_string();
+    }
+    match base.rsplit_once('/') {
+        Some((head, _)) if !head.is_empty() => format!("{head}/{reference}"),
+        _ => reference.to_string(),
+    }
+}
+
+/// Pares `CHAVE=valor` (com ou sem aspas) de uma linha de atributos HLS.
+fn attribute_list(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        rest = rest.trim_start_matches([',', ' ']);
+        if rest.is_empty() {
+            return None;
+        }
+        let (key, after) = rest.split_once('=')?;
+        let (value, remaining) = if let Some(quoted) = after.strip_prefix('"') {
+            let end = quoted.find('"').unwrap_or(quoted.len());
+            (&quoted[..end], quoted.get(end + 1..).unwrap_or(""))
+        } else {
+            let end = after.find(',').unwrap_or(after.len());
+            (&after[..end], &after[end..])
+        };
+        rest = remaining;
+        Some((key.trim(), value))
+    })
+}
+
+/// Onde começa o primeiro pacote TS válido: `0x47` com outro `0x47` 188
+/// adiante (corta o lixo do começo do segmento).
+pub fn ts_sync_offset(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .windows(TS_PACKET + 1)
+        .position(|window| window[0] == TS_SYNC && window[TS_PACKET] == TS_SYNC)
+}
+
+/// Quantos pacotes TS inteiros há a partir da sincronia.
+pub fn ts_packet_count(bytes: &[u8]) -> usize {
+    let Some(offset) = ts_sync_offset(bytes) else {
+        return 0;
+    };
+    bytes.len().saturating_sub(offset) / TS_PACKET
+}
+
+/// Os pacotes TS a partir da sincronia (cada um com 188 bytes).
+pub fn split_ts_packets(bytes: &[u8]) -> Vec<&[u8]> {
+    let Some(offset) = ts_sync_offset(bytes) else {
+        return Vec::new();
+    };
+    let body = &bytes[offset..];
+    (0..body.len() / TS_PACKET)
+        .map(|index| &body[index * TS_PACKET..(index + 1) * TS_PACKET])
+        .collect()
+}
+
+/// O MPD de vídeo: recusa `ContentProtection` (DRM) ANTES de devolver
+/// qualquer URL — nada é buscado além do próprio MPD.
+pub fn parse_video_mpd(xml: &str) -> Result<DashManifest, VideoError> {
+    if xml.to_ascii_lowercase().contains("contentprotection") {
+        return Err(VideoError::Protected);
+    }
+    DashManifest::parse(xml).map_err(|error| match error {
+        crate::dash::DashError::Protected => VideoError::Protected,
+        crate::dash::DashError::Malformed(reason) => VideoError::Malformed(reason),
+    })
+}
+
+/// As URLs dos segmentos do MPD de vídeo, na ordem (parse + lista, sem
+/// nenhuma busca).
+pub fn video_segment_urls(xml: &str) -> Result<Vec<String>, VideoError> {
+    parse_video_mpd(xml).map(|manifest| manifest.segment_urls())
+}
+
+/// O init do vídeo: primeiro o parse (a recusa DRM sai antes de qualquer
+/// busca), depois a única busca — a do init.
+pub fn load_video_init(mpd_xml: &str, fetch: &Arc<dyn Fetch>) -> Result<Vec<u8>, VideoError> {
+    let manifest = parse_video_mpd(mpd_xml)?;
+    fetch
+        .get_bytes(&manifest.init_url)
+        .map_err(|_| VideoError::Malformed("o init do vídeo não pôde ser baixado".to_string()))
+}
+
+/// O relógio A/V: o som do vídeo é o relógio — a apresentação do quadro
+/// nunca passa do áudio (o vídeo nunca lidera).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AvClock {
+    /// Onde o áudio ouvido está, em segundos.
+    pub audio_secs: f64,
+    /// Onde o quadro decodificado está, em segundos.
+    pub video_secs: f64,
+}
+
+impl AvClock {
+    /// Quando mostrar o quadro: o menor dos dois (nunca abaixo de zero).
+    pub fn presentation_secs(&self) -> f64 {
+        self.audio_secs.min(self.video_secs).max(0.0)
+    }
+
+    /// O vídeo passou do áudio (o quadro espera, nunca o contrário).
+    pub fn video_leads(&self) -> bool {
+        self.video_secs > self.audio_secs
+    }
+
+    /// A apresentação segue o áudio.
+    pub fn follows_audio(&self) -> bool {
+        self.presentation_secs() <= self.audio_secs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::source::{Fetch, FetchError};
+
+    /// O MPD de vídeo com `ContentProtection` (Widevine): DRM.
+    fn protected_mpd() -> String {
+        r#"<MPD mediaPresentationDuration="PT10S"><Period><AdaptationSet>
+<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>
+<Representation id="video" codecs="avc1.640028" bandwidth="5000000" width="1920" height="1080">
+<SegmentTemplate initialization="https://video.test/init.mp4" media="https://video.test/$Number$.m4s" startNumber="1" timescale="90000">
+<SegmentTimeline><S t="0" d="180000" r="4"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+            .to_string()
+    }
+
+    /// O MPD de vídeo limpo: 5 segmentos de 2 s na timescale 90000.
+    fn clean_mpd() -> String {
+        r#"<MPD mediaPresentationDuration="PT10S"><Period><AdaptationSet>
+<Representation id="video" codecs="avc1.640028" bandwidth="5000000" width="1920" height="1080">
+<SegmentTemplate initialization="https://video.test/init.mp4" media="https://video.test/$Number$.m4s" startNumber="1" timescale="90000">
+<SegmentTimeline><S t="0" d="180000" r="4"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+            .to_string()
+    }
+
+    /// A busca que conta chamadas (nada de rede: os bytes vêm da memória).
+    struct CountingFetch {
+        calls: AtomicUsize,
+        init: Vec<u8>,
+    }
+
+    impl Fetch for CountingFetch {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.init.clone())
+        }
+    }
+
+    #[test]
+    fn protected_video_refused_before_download() {
+        let counting = Arc::new(CountingFetch {
+            calls: AtomicUsize::new(0),
+            init: vec![0u8; 8],
+        });
+        let fetch: Arc<dyn Fetch> = counting.clone();
+
+        // DASH com ContentProtection: recusa tipada, sem nenhuma busca.
+        let error = load_video_init(&protected_mpd(), &fetch).expect_err("DRM recusa");
+        assert_eq!(error, VideoError::Protected);
+        assert_eq!(
+            counting.calls.load(Ordering::SeqCst),
+            0,
+            "protegido não baixa nem o init"
+        );
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains("video.test"), "URL nunca vaza: {text}");
+
+        // HLS com EXT-X-KEY criptografado: protegido também.
+        let media = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://key.test/k\"\n#EXTINF:6.0,\nseg0.ts\n";
+        let error = parse_media(media, "https://video.test/list.m3u8")
+            .expect_err("HLS criptografado recusa");
+        assert_eq!(error, VideoError::Protected);
+
+        // HLS com fragmentos fMP4 (EXT-X-MAP): sem suporte, recusa limpa.
+        let media = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6.0,\nseg0.ts\n";
+        let error = parse_media(media, "https://video.test/list.m3u8")
+            .expect_err("fMP4 recusa sem decodificar");
+        assert!(matches!(error, VideoError::Malformed(_)));
+
+        // O limpo passa e baixa só o init (1 chamada).
+        let init = load_video_init(&clean_mpd(), &fetch).expect("manifesto limpo");
+        assert_eq!(init, vec![0u8; 8]);
+        assert_eq!(counting.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn video_clock_follows_audio() {
+        // A linha do tempo cortada: o vídeo marca 12 s, o áudio só 10 s.
+        let clock = AvClock {
+            audio_secs: 10.0,
+            video_secs: 12.0,
+        };
+        assert_eq!(
+            clock.presentation_secs(),
+            10.0,
+            "o vídeo nunca passa do áudio"
+        );
+        assert!(clock.video_leads(), "12 s de vídeo lideram 10 s de áudio");
+
+        // Em dia: apresentação é o próprio vídeo, sem liderar.
+        let clock = AvClock {
+            audio_secs: 10.0,
+            video_secs: 9.5,
+        };
+        assert_eq!(clock.presentation_secs(), 9.5);
+        assert!(!clock.video_leads());
+        assert!(clock.follows_audio());
+    }
+
+    #[test]
+    fn master_lists_variants_and_chooses_by_window() {
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhigh.m3u8\n";
+        assert!(is_master(master));
+        let variants = parse_master(master, "https://video.test/master.m3u8");
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].url, "https://video.test/low.m3u8");
+        assert_eq!((variants[1].width, variants[1].height), (1920, 1080));
+        // Auto com janela 720: a menor que ainda cobre.
+        let picked = choose(&variants, VideoQuality::Auto, 720).expect("há variante");
+        assert_eq!(picked.height, 1080);
+        // Trava em 360: a baixa.
+        let picked = choose(&variants, VideoQuality::P360, 0).expect("há variante");
+        assert_eq!(picked.height, 360);
+        // Mídia não é mestre.
+        assert!(!is_master("#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n"));
+    }
+
+    #[test]
+    fn media_lists_segments_and_seeks_by_time() {
+        let media = "#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n#EXTINF:6.0,\nseg1.ts\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:4.0,\nseg2.ts\n";
+        let playlist = parse_media(media, "https://video.test/list.m3u8").expect("mídia");
+        assert!(!playlist.encrypted);
+        assert_eq!(playlist.duration_ms(), 16_000);
+        assert_eq!(playlist.segments[1].url, "https://video.test/seg1.ts");
+        assert_eq!(playlist.segment_at(0), 0);
+        assert_eq!(playlist.segment_at(6_000), 1);
+        assert_eq!(playlist.segment_at(15_999), 2);
+        assert_eq!(playlist.segment_at(99_000), 2);
+    }
+
+    #[test]
+    fn ts_demux_finds_sync_and_splits_packets() {
+        // Lixo + 3 pacotes com sync a cada 188.
+        let mut bytes = vec![0xFFu8; 7];
+        for _ in 0..3 {
+            let mut packet = vec![0u8; TS_PACKET];
+            packet[0] = TS_SYNC;
+            bytes.extend_from_slice(&packet);
+        }
+        assert_eq!(ts_sync_offset(&bytes), Some(7));
+        assert_eq!(ts_packet_count(&bytes), 3);
+        assert_eq!(split_ts_packets(&bytes).len(), 3);
+        // Sem sync: nada.
+        assert_eq!(ts_sync_offset(&[0u8; 400]), None);
+        assert_eq!(ts_packet_count(&[0u8; 400]), 0);
+    }
+
+    #[test]
+    fn dash_video_lists_init_and_segments() {
+        let manifest = parse_video_mpd(&clean_mpd()).expect("MPD de vídeo");
+        assert_eq!(manifest.init_url, "https://video.test/init.mp4");
+        assert_eq!(manifest.segment_urls().len(), 5);
+        assert_eq!(
+            video_segment_urls(&clean_mpd()).expect("URLs"),
+            manifest.segment_urls()
+        );
+    }
+}

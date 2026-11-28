@@ -120,6 +120,8 @@ pub fn download_track(
         ManifestSpec::Dash { mpd } => download_dash(fetch, mpd, codec, part_path, hooks),
         // Já está em disco: nada a baixar (erro de programação do chamador).
         ManifestSpec::LocalFile { .. } => Err(DownloadError::Unavailable),
+        // Vídeo é streaming apenas nesta fase (ruling da F8): sem download.
+        ManifestSpec::Video { .. } => Err(DownloadError::Unavailable),
     }
 }
 

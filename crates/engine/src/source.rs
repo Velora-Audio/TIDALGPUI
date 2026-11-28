@@ -47,6 +47,14 @@ pub enum ManifestSpec {
         /// Conteúdo do MPD.
         mpd: String,
     },
+    /// DASH-vídeo (F8): o XML do MPD de vídeo com init + segmentos. O
+    /// demux é o do DASH de áudio (mesma série init→segmentos, mesma
+    /// política de pulo/hold) e a recusa DRM sai ANTES de qualquer busca
+    /// ([`crate::video::parse_video_mpd`]).
+    Video {
+        /// Conteúdo do MPD de vídeo.
+        mpd: String,
+    },
     /// Arquivo local da biblioteca (bytes do stream como chegaram): abre
     /// pelo decode de sempre (FLAC BTS cru ou MP4 montado do DASH). O
     /// motor continua TIDAL-free e `library`-free: só recebe caminho e
@@ -72,6 +80,9 @@ impl fmt::Debug for ManifestSpec {
                 .field("container", container)
                 .finish(),
             ManifestSpec::Dash { .. } => formatter.debug_tuple("Dash").field(&"<mpd xml>").finish(),
+            ManifestSpec::Video { .. } => {
+                formatter.debug_tuple("Video").field(&"<mpd xml>").finish()
+            }
             ManifestSpec::LocalFile { container, .. } => formatter
                 .debug_struct("LocalFile")
                 .field("path", &"<local file>")
@@ -469,10 +480,16 @@ fn open_source(
                 discard_secs: start_secs,
             })
         }
-        ManifestSpec::Dash { mpd } => {
-            // DRM: recusado ANTES de qualquer busca — defesa em
-            // profundidade (o app já recusa na fronteira dele)
-            let manifest = DashManifest::parse(mpd).map_err(dash_error)?;
+        ManifestSpec::Dash { .. } | ManifestSpec::Video { .. } => {
+            // O vídeo recusa DRM pelo parse próprio (antes de qualquer
+            // busca); o áudio, pelo parse do DASH.
+            let manifest = match manifest {
+                ManifestSpec::Video { mpd } => {
+                    crate::video::parse_video_mpd(mpd).map_err(video_error)?
+                }
+                ManifestSpec::Dash { mpd } => DashManifest::parse(mpd).map_err(dash_error)?,
+                _ => unreachable!("só DASH chega aqui"),
+            };
             let urls = manifest.segment_urls();
             if urls.is_empty() {
                 return Err(LoadError::Permanent("MPD sem segmentos".to_string()));
@@ -550,6 +567,17 @@ fn dash_error(error: DashError) -> LoadError {
     match error {
         DashError::Protected => LoadError::Permanent("manifesto DASH protegido (DRM)".to_string()),
         DashError::Malformed(reason) => LoadError::Permanent(reason),
+    }
+}
+
+/// [`VideoError`] → [`LoadError`]: o protegido de vídeo é recusa
+/// definitiva de DRM, como o de áudio — pula, nunca segura.
+fn video_error(error: crate::video::VideoError) -> LoadError {
+    match error {
+        crate::video::VideoError::Protected => {
+            LoadError::Permanent("manifesto de vídeo protegido (DRM)".to_string())
+        }
+        crate::video::VideoError::Malformed(reason) => LoadError::Permanent(reason),
     }
 }
 

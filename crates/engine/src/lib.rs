@@ -22,6 +22,7 @@ pub mod queue;
 pub mod recent;
 pub mod ring;
 pub mod source;
+pub mod video;
 
 pub use adaptive::{Meter, SuggestedQuality, Window};
 pub use crossfade::{MAX_CROSSFADE_MS, MIN_CROSSFADE_MS, gains};
