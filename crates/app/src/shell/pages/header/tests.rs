@@ -535,6 +535,7 @@ async fn header_more_shows_item_menu(cx: &mut TestAppContext) {
             "Save for Later",
             "Go to artist",
             "Copy link",
+            "Download",
             "Credits",
         ]
     );

@@ -12,6 +12,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
     point, px, size,
 };
+use tidalgpui_library::{CollectionKind, CollectionRef};
 use tidalgpui_model as model;
 use tidalgpui_tidal::test_server::{RecordedRequest, ScriptedResponse, TestServer};
 
@@ -1231,9 +1232,50 @@ async fn card_right_click_opens_item_menu(cx: &mut TestAppContext) {
             "Save for Later",
             "Go to artist",
             "Copy link",
+            "Download",
             "Credits",
         ]
     );
+}
+
+/// "Download" no card de um álbum passa a mantê-lo; reaberto, o menu
+/// oferece "Remove download", que o larga.
+#[gpui_kit::test]
+async fn album_card_menu_keeps_and_releases_the_download(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    albums(&server);
+    server.on(
+        "GET",
+        "/v1/albums/1/tracks",
+        ScriptedResponse::json(200, &tracks_page(&[11, 12])),
+    );
+    let app = start(cx, server).await;
+    let state = tempfile::tempdir().expect("diretório temporário");
+    let root = state.path().to_path_buf();
+    let session = app.session.clone();
+    let downloads = cx.update(|cx| {
+        crate::shared_library::install(session.clone(), Some(root), cx);
+        let settings = cx.new(|_| Settings::default());
+        crate::downloads::install(session, settings, cx)
+    });
+    wait(cx, "os downloads", |cx| {
+        downloads.read_with(cx, |downloads, _| downloads.ready())
+    })
+    .await;
+    open_section(cx, &app, "albums").await;
+    until_label(cx, app.window, &card_title("albums", 0), "Zeta").await;
+    let album = CollectionRef::new(CollectionKind::Album, "1");
+
+    right_click(cx, app.window, "collection-albums-card-0");
+    pick(cx, app.window, "Download").await;
+    until_toast(cx, &app, "Download started").await;
+    assert!(downloads.read_with(cx, |downloads, _| downloads.keeps(&album)));
+
+    right_click(cx, app.window, "collection-albums-card-0");
+    pick(cx, app.window, "Remove download").await;
+    until_toast(cx, &app, "Download removed").await;
+    assert!(!downloads.read_with(cx, |downloads, _| downloads.keeps(&album)));
 }
 
 /// "Add to queue" e "Play next" de um card de álbum enfileiram as faixas
@@ -1348,6 +1390,7 @@ async fn playlist_menu_owned_has_edit_and_delete(cx: &mut TestAppContext) {
         "Edit playlist",
         "Delete playlist",
         "Copy link",
+        "Download",
     ] {
         assert!(
             labels.iter().any(|label| label == wanted),
@@ -1411,6 +1454,7 @@ async fn playlist_menu_foreign_has_follow(cx: &mut TestAppContext) {
         "Play next",
         "Add to playlist",
         "Copy link",
+        "Download",
     ] {
         assert!(
             labels.iter().any(|label| label == wanted),
@@ -1449,7 +1493,8 @@ async fn mix_menu_adds_to_collection(cx: &mut TestAppContext) {
             "Play next",
             "Add to playlist",
             "Add to My Collection",
-            "Copy link"
+            "Copy link",
+            "Download"
         ]
     );
     pick(cx, app.window, "Add to My Collection").await;

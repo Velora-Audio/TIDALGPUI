@@ -64,6 +64,15 @@ pub(super) fn save_later_hint(saved: bool) -> &'static str {
     }
 }
 
+/// O rótulo do item de download, conforme a faixa ou a coleção.
+pub(super) fn download_label(requested: bool) -> &'static str {
+    if requested {
+        "Remove download"
+    } else {
+        "Download"
+    }
+}
+
 /// A dica do coração, que também é o rótulo acessível dele.
 pub(super) fn heart_hint(liked: bool) -> &'static str {
     if liked {

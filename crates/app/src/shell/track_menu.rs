@@ -6,7 +6,7 @@
 //! (`menus.rs:1084-1136`): *Play next*, *Add to queue*, *Remove from queue*,
 //! *Add to playlist* (submenu), *Remove from playlist*, o coração da coleção,
 //! *Go to track radio*, *Go to album*, *Credits*, *Go to artist* (submenu com
-//! vários artistas) e *Copy link*.
+//! vários artistas), *Copy link* e *Download*/*Remove download*.
 //!
 //! - A faixa que está tocando não tem *Play next* (o menu "tocando").
 //! - Faixa bloqueada ou barrada pelo filtro de conteúdo não tem *Play next*
@@ -19,8 +19,7 @@
 //! - *Remove from playlist* só na linha de uma playlist da conta.
 //!
 //! [`entries`] decide a lista a partir de fatos já lidos ([`Facts`]) e não
-//! desenha nada; [`fill`] a transforma em `PopupMenu`. Save for later e
-//! Download (F6) ainda não entram.
+//! desenha nada; [`fill`] a transforma em `PopupMenu`.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -39,6 +38,7 @@ use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, PlaylistId, TrackId};
 use crate::save_later::SaveKey;
 
 use super::{icon, like, now_playing, playlist_picker, toast, with_text_style};
+use crate::downloads;
 use crate::player::Player;
 use crate::playlists;
 use crate::router::{RadioSeed, Route, Router};
@@ -76,6 +76,10 @@ pub(super) enum Entry {
     /// Um artista: o item direto; vários: um submenu.
     GoToArtist(Vec<(ArtistId, String)>),
     CopyLink,
+    /// "Download" / "Remove download"; `requested`: guardada ou na fila.
+    Download {
+        requested: bool,
+    },
     /// "Don't play this" / "Allow this track" (só no menu da barra);
     /// `blocked` é o estado atual da faixa.
     Block {
@@ -107,6 +111,8 @@ pub(super) struct Facts {
     pub block: Option<bool>,
     /// A linha é de uma playlist da conta: dá para tirá-la de lá.
     pub removable: bool,
+    /// A faixa está guardada ou na fila de downloads.
+    pub requested: bool,
 }
 
 impl Facts {
@@ -125,6 +131,7 @@ impl Facts {
             block: offer_block.then(|| player.track_blocked(track.id)),
             removable: false,
             saved: false,
+            requested: false,
         }
     }
 }
@@ -171,6 +178,9 @@ pub(super) fn entries(
         ));
     }
     list.push(Entry::CopyLink);
+    list.push(Entry::Download {
+        requested: facts.requested,
+    });
     if let Some(blocked) = facts.block {
         list.push(Entry::Block { blocked });
     }
@@ -212,6 +222,7 @@ impl TrackMenu {
         );
         facts.saved = like::save_key(&FavoriteItem::Track(track.id))
             .is_some_and(|key| like::is_saved(&key, cx));
+        facts.requested = is_requested(track.id, cx);
         facts.removable = self.playlist_row.as_ref().is_some_and(|row| {
             playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(&row.playlist))
         });
@@ -336,6 +347,9 @@ impl TrackMenu {
             Entry::CopyLink => PopupMenuItem::new("Copy link")
                 .icon(icon("link", 16.0))
                 .on_click(move |_, _, cx| copy_link(id, cx)),
+            Entry::Download { requested } => PopupMenuItem::new(like::download_label(requested))
+                .icon(icon("arrow-down-to-line", 16.0))
+                .on_click(move |_, _, cx| download(std::slice::from_ref(&track), requested, cx)),
             Entry::Block { blocked } => PopupMenuItem::new(if blocked {
                 "Allow this track"
             } else {
@@ -367,11 +381,13 @@ pub(super) struct PickedFacts {
     pub all_liked: bool,
     /// Todas as faixas escolhidas estão em Salvar para depois.
     pub all_saved: bool,
+    /// Todas as faixas escolhidas estão guardadas ou na fila.
+    pub all_requested: bool,
 }
 
 /// As entradas do menu de várias faixas (menus.rs:1229-1310): Play next,
-/// Add to playlist, Remove from playlist (só playlist da conta) e a coleção
-/// para todas. Download (F6) e plugins ficam de fora.
+/// Add to playlist, Remove from playlist (só playlist da conta), a coleção
+/// e o download para todas. Os plugins ficam de fora.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum PickedEntry {
     PlayNext,
@@ -384,6 +400,10 @@ pub(super) enum PickedEntry {
     /// Tira todas de Salvar para depois (`all_saved`) ou põe as que faltam.
     SaveLater {
         all_saved: bool,
+    },
+    /// Tira os downloads de todas (`all_requested`) ou baixa as que faltam.
+    Download {
+        all_requested: bool,
     },
 }
 
@@ -401,6 +421,9 @@ pub(super) fn picked_entries(facts: &PickedFacts) -> Vec<PickedEntry> {
     });
     list.push(PickedEntry::SaveLater {
         all_saved: facts.all_saved,
+    });
+    list.push(PickedEntry::Download {
+        all_requested: facts.all_requested,
     });
     list
 }
@@ -455,6 +478,7 @@ impl PickedMenu {
             removable,
             all_liked,
             all_saved,
+            all_requested: self.tracks.iter().all(|track| is_requested(track.id, cx)),
         });
         let label = picked_label(self.tracks.len());
         let mut menu = menu
@@ -486,7 +510,8 @@ impl PickedMenu {
                 PickedEntry::AddToPlaylist
                 | PickedEntry::RemoveFromPlaylist
                 | PickedEntry::Collection { .. }
-                | PickedEntry::SaveLater { .. } => 1,
+                | PickedEntry::SaveLater { .. }
+                | PickedEntry::Download { .. } => 1,
             };
             if previous.is_some_and(|previous| previous != group) {
                 menu = menu.separator();
@@ -577,6 +602,14 @@ impl PickedMenu {
                         }),
                     )
                 }
+                PickedEntry::Download { all_requested } => {
+                    let tracks = self.tracks.clone();
+                    menu.item(
+                        PopupMenuItem::new(like::download_label(all_requested))
+                            .icon(icon("arrow-down-to-line", 16.0))
+                            .on_click(move |_, _, cx| download(&tracks, all_requested, cx)),
+                    )
+                }
                 PickedEntry::SaveLater { all_saved } => {
                     let keys: Vec<SaveKey> = items.iter().filter_map(like::save_key).collect();
                     menu.item(
@@ -616,13 +649,32 @@ fn group_of(entry: &Entry) -> u8 {
         | Entry::Like { .. }
         | Entry::SaveLater { .. } => 1,
         Entry::TrackRadio | Entry::GoToAlbum(_) | Entry::Credits | Entry::GoToArtist(_) => 2,
-        Entry::CopyLink => 3,
+        Entry::CopyLink | Entry::Download { .. } => 3,
         Entry::Block { .. } => 4,
     }
 }
 
 fn open(router: &Entity<Router>, route: Route, cx: &mut App) {
     router.update(cx, |router, cx| router.open(route, cx));
+}
+
+/// A faixa está guardada ou na fila (`false` sem downloads).
+fn is_requested(track: TrackId, cx: &App) -> bool {
+    downloads::shared(cx).is_some_and(|downloads| downloads.read(cx).requested(track.0))
+}
+
+/// *Download*, ou *Remove download* quando as faixas já foram pedidas.
+fn download(tracks: &[model::Track], requested: bool, cx: &mut App) {
+    let Some(downloads) = downloads::shared(cx) else {
+        return;
+    };
+    downloads.update(cx, |downloads, cx| {
+        if requested {
+            downloads.remove_tracks(tracks.iter().map(|track| track.id.0).collect(), cx)
+        } else {
+            downloads.download_tracks(tracks.to_vec(), cx)
+        }
+    });
 }
 
 /// O link público da faixa, via área de transferência.

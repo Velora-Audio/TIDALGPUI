@@ -2,11 +2,12 @@
 //! banco da conta no login (em segundo plano) e o solta no logout ou na
 //! troca de conta. Quem precisa dela lê o [`LibraryHandle`] por
 //! [`SharedLibrary::handle`]; o [`crate::player`] segue o banco para as
-//! escutas, e os [`crate::favorites`] para o cache dos favoritos.
+//! escutas, os [`crate::favorites`] para o cache dos favoritos e os
+//! [`crate::downloads`] para a loja e a fila.
 //!
 //! Tudo é de UMA conta: o handle só existe enquanto a sessão é dela.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use tidalgpui_library::LibraryHandle;
@@ -69,6 +70,11 @@ impl SharedLibrary {
     /// A biblioteca aberta da conta da sessão (um clone barato), se houver.
     pub fn handle(&self) -> Option<LibraryHandle> {
         self.handle.clone()
+    }
+
+    /// O dir de state do app (onde moram também as faixas guardadas).
+    pub fn state_dir(&self) -> Option<&Path> {
+        self.state_dir.as_deref()
     }
 
     fn session_changed(&mut self, cx: &mut Context<Self>) {

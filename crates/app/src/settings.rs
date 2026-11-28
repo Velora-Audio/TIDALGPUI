@@ -137,10 +137,25 @@ pub struct Settings {
     /// A arrumação da biblioteca de cada conta (chave: o id do usuário).
     #[serde(default)]
     pub library: BTreeMap<String, LibraryPrefs>,
+    /// A qualidade dos downloads (minúscula no arquivo); `None` = a mesma
+    /// do streaming.
+    #[serde(default, with = "optional_quality_json")]
+    pub download_quality: Option<AudioQuality>,
+    /// Quantas faixas baixam ao mesmo tempo (padrão 2; vale de 1 a 6, ver
+    /// [`Settings::downloads_at_once`]).
+    #[serde(default = "default_download_concurrency")]
+    pub download_concurrency: u32,
 }
 
 /// A faixa válida do buffer da saída, em ms.
 pub const AUDIO_BUFFER_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=500;
+
+/// A faixa válida de downloads simultâneos.
+pub const DOWNLOAD_CONCURRENCY_RANGE: std::ops::RangeInclusive<u32> = 1..=6;
+
+fn default_download_concurrency() -> u32 {
+    2
+}
 
 /// O buffer padrão da saída, em ms.
 fn default_buffer_ms() -> u32 {
@@ -184,6 +199,8 @@ impl Default for Settings {
             compact: false,
             compact_size: None,
             library: BTreeMap::new(),
+            download_quality: None,
+            download_concurrency: default_download_concurrency(),
         }
     }
 }
@@ -226,6 +243,8 @@ impl fmt::Debug for Settings {
             .field("compact", &self.compact)
             .field("compact_size", &self.compact_size)
             .field("library_accounts", &self.library.len())
+            .field("download_quality", &self.download_quality)
+            .field("download_concurrency", &self.download_concurrency)
             .finish()
     }
 }
@@ -356,6 +375,19 @@ impl Settings {
             .filter(|id| self.bit_perfect && *id != "default")
     }
 
+    /// A qualidade em que os downloads são guardados.
+    pub fn effective_download_quality(&self) -> AudioQuality {
+        self.download_quality.unwrap_or(self.tidal_quality)
+    }
+
+    /// Quantas faixas baixam ao mesmo tempo, já dentro da faixa válida.
+    pub fn downloads_at_once(&self) -> usize {
+        self.download_concurrency.clamp(
+            *DOWNLOAD_CONCURRENCY_RANGE.start(),
+            *DOWNLOAD_CONCURRENCY_RANGE.end(),
+        ) as usize
+    }
+
     /// Os ids de cliente TIDAL das configurações; vazio vira `None`, e aí
     /// o `tidal` usa os ids públicos embutidos.
     pub fn client_ids(&self) -> ClientIds {
@@ -409,7 +441,7 @@ mod quality_json {
     use tidalgpui_model::AudioQuality;
 
     /// Como a qualidade aparece no `settings.json`.
-    fn as_str(quality: AudioQuality) -> &'static str {
+    pub(super) fn as_str(quality: AudioQuality) -> &'static str {
         match quality {
             AudioQuality::Low => "low",
             AudioQuality::High => "high",
@@ -420,7 +452,7 @@ mod quality_json {
 
     /// Aceita o formato do arquivo (minúsculo) e, por tolerância, o nome da
     /// variante e o da API (`"HI_RES"` incluso).
-    fn from_str(text: &str) -> Option<AudioQuality> {
+    pub(super) fn from_str(text: &str) -> Option<AudioQuality> {
         match text.trim().to_ascii_lowercase().as_str() {
             "low" => Some(AudioQuality::Low),
             "high" => Some(AudioQuality::High),
@@ -442,6 +474,36 @@ mod quality_json {
     ) -> Result<AudioQuality, D::Error> {
         let text = String::deserialize(deserializer)?;
         from_str(&text).ok_or_else(|| serde::de::Error::custom("qualidade de áudio desconhecida"))
+    }
+}
+
+/// A mesma forma, para uma qualidade opcional (`null` ou ausente = `None`).
+mod optional_quality_json {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use tidalgpui_model::AudioQuality;
+
+    use super::quality_json;
+
+    pub fn serialize<S: Serializer>(
+        quality: &Option<AudioQuality>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match quality {
+            Some(quality) => serializer.serialize_str(quality_json::as_str(*quality)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<AudioQuality>, D::Error> {
+        match Option::<String>::deserialize(deserializer)? {
+            None => Ok(None),
+            Some(text) if text.trim().is_empty() => Ok(None),
+            Some(text) => quality_json::from_str(&text)
+                .map(Some)
+                .ok_or_else(|| serde::de::Error::custom("qualidade de áudio desconhecida")),
+        }
     }
 }
 
@@ -473,6 +535,26 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dirs = dirs(root.path());
         assert_eq!(Settings::load(&dirs), Settings::default());
+    }
+
+    #[test]
+    fn download_settings_default_round_trip_and_stay_in_range() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        let mut settings = Settings::default();
+        assert_eq!(settings.downloads_at_once(), 2);
+        assert_eq!(
+            settings.effective_download_quality(),
+            settings.tidal_quality
+        );
+        settings.download_quality = Some(AudioQuality::High);
+        settings.download_concurrency = 40;
+        settings.save(&dirs).unwrap();
+        let loaded = Settings::load(&dirs);
+        assert_eq!(loaded.effective_download_quality(), AudioQuality::High);
+        assert_eq!(loaded.downloads_at_once(), 6);
+        settings.download_concurrency = 0;
+        assert_eq!(settings.downloads_at_once(), 1);
     }
 
     #[test]

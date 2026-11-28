@@ -7,18 +7,22 @@
 //! (inventário c-reproducao §14):
 //!
 //! - **Álbum**: *Play now*, *Play next*, *Add to queue*, *Add to playlist*,
-//!   o coração da coleção, *Go to artist*, *Copy link*, *Credits*.
+//!   o coração da coleção, *Go to artist*, *Copy link*, *Download*,
+//!   *Credits*.
 //! - **Playlist**: *Play now*, *Shuffle*, *Play next*, *Add to playlist* e,
 //!   da conta, o bloco de [`super::playlist_menu`] (*Move to folder*, *Edit
 //!   playlist*, *Make private*/*Make public*, *Delete playlist*); de outra
-//!   conta, *Follow*/*Unfollow*; e *Copy link*.
+//!   conta, *Follow*/*Unfollow*; *Copy link* e *Download*.
 //! - **Artista**: *Bio*, *Go to artist radio*, *Block*/*Unblock*, *Credits*,
 //!   *Follow*/*Unfollow*, *Copy link*.
 //! - **Mix**: *Play next*, *Add to playlist*, o coração da coleção,
-//!   *Copy link*.
+//!   *Copy link*, *Download*.
 //!
-//! Fora (ainda): Download (F6), os colaboradores, o embed e
-//! os plugins. *Credits* de um álbum abre a página dele, que já lista os
+//! *Download* (ou *Remove download*) mantém a coleção inteira baixada
+//! ([`crate::downloads`]).
+//!
+//! Fora (ainda): o download de um artista (a loja não guarda coleções de
+//! artista), os colaboradores, o embed e os plugins. *Credits* de um álbum abre a página dele, que já lista os
 //! créditos; o de um artista abre a página dele. *Bio* abre a página do
 //! artista com o "About" inteiro à vista.
 //!
@@ -42,6 +46,7 @@ use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Styled, Window, div, px, rgb,
 };
+use tidalgpui_library::{CollectionKind, CollectionRef};
 use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, MixId, PlaylistId};
 
@@ -49,6 +54,7 @@ use super::pages::artist;
 use super::pages::header::share_link;
 use super::pages::track_table::format_duration;
 use super::{icon, like, playlist_menu, playlist_picker, toast, with_text_style};
+use crate::downloads;
 use crate::player::{PlayContext, Player};
 use crate::playlists;
 use crate::router::{RadioSeed, Route, Router};
@@ -183,6 +189,16 @@ impl Subject {
         }
     }
 
+    /// A coleção que o *Download* mantém (o artista não tem).
+    fn collection(&self) -> Option<CollectionRef> {
+        Some(match self {
+            Self::Album { id, .. } => CollectionRef::new(CollectionKind::Album, id.to_string()),
+            Self::Playlist { id, .. } => CollectionRef::new(CollectionKind::Playlist, id.0.clone()),
+            Self::Mix { id, .. } => CollectionRef::new(CollectionKind::Mix, id.0.clone()),
+            Self::Artist { .. } => return None,
+        })
+    }
+
     fn favorite(&self) -> FavoriteItem {
         match self {
             Self::Album { id, .. } => FavoriteItem::Album(*id),
@@ -225,6 +241,10 @@ pub(super) enum Entry {
         blocked: bool,
     },
     CopyLink,
+    /// "Download" / "Remove download" da coleção; `kept`: já é mantida.
+    Download {
+        kept: bool,
+    },
     Credits,
     /// A biografia, no "About" da página do artista.
     Bio,
@@ -241,6 +261,8 @@ pub(super) struct Facts {
     pub owned: bool,
     /// O artista está bloqueado.
     pub blocked: bool,
+    /// A coleção é mantida baixada.
+    pub kept: bool,
 }
 
 /// As entradas do menu do item.
@@ -259,6 +281,7 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
                 list.push(Entry::GoToArtist(artists.clone()));
             }
             list.push(Entry::CopyLink);
+            list.push(Entry::Download { kept: facts.kept });
             list.push(Entry::Credits);
             list
         }
@@ -278,6 +301,7 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
                 });
             }
             list.push(Entry::CopyLink);
+            list.push(Entry::Download { kept: facts.kept });
             list
         }
         Subject::Artist { .. } => vec![
@@ -298,6 +322,7 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
             Entry::AddToPlaylist,
             Entry::Collection { liked: facts.liked },
             Entry::CopyLink,
+            Entry::Download { kept: facts.kept },
         ],
     }
 }
@@ -313,7 +338,7 @@ fn group_of(entry: &Entry) -> u8 {
         | Entry::Block { .. }
         | Entry::OwnPlaylist => 1,
         Entry::GoToArtist(_) | Entry::ArtistRadio | Entry::Bio => 2,
-        Entry::CopyLink | Entry::Credits => 3,
+        Entry::CopyLink | Entry::Download { .. } | Entry::Credits => 3,
     }
 }
 
@@ -385,22 +410,28 @@ impl ItemMenu {
         let liked = like::is_liked(&self.subject.favorite(), cx);
         let saved =
             like::save_key(&self.subject.favorite()).is_some_and(|key| like::is_saved(&key, cx));
+        let kept = self.subject.collection().is_some_and(|collection| {
+            downloads::shared(cx).is_some_and(|downloads| downloads.read(cx).keeps(&collection))
+        });
         match &self.subject {
             Subject::Playlist { id, .. } => Facts {
                 liked,
                 saved,
                 owned: playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(id)),
                 blocked: false,
+                kept,
             },
             Subject::Artist { id, .. } => Facts {
                 liked,
                 saved,
                 owned: false,
                 blocked: self.player.read(cx).artist_blocked(*id),
+                kept,
             },
             _ => Facts {
                 liked,
                 saved,
+                kept,
                 ..Facts::default()
             },
         }
@@ -680,6 +711,23 @@ impl ItemMenu {
                         cx.write_to_clipboard(ClipboardItem::new_string(link));
                         toast::info("Link copied", cx);
                     }
+                }),
+            Entry::Download { kept } => PopupMenuItem::new(like::download_label(kept))
+                .icon(icon("arrow-down-to-line", 16.0))
+                .on_click(move |_, _, cx| {
+                    let (Some(collection), Some(downloads)) =
+                        (subject.collection(), downloads::shared(cx))
+                    else {
+                        return;
+                    };
+                    let title = subject.title().to_string();
+                    downloads.update(cx, |downloads, cx| {
+                        if kept {
+                            downloads.remove_collection(collection, cx)
+                        } else {
+                            downloads.download_collection(collection, title, cx)
+                        }
+                    });
                 }),
             Entry::Credits => PopupMenuItem::new("Credits")
                 .icon(icon("music", 16.0))

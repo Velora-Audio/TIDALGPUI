@@ -25,7 +25,7 @@ use tidalgpui_tidal::auth::{
 };
 use tidalgpui_tidal::config::{ClientConfig, Endpoints};
 use tidalgpui_tidal::error::ApiError;
-use tidalgpui_tidal::http::build_client;
+use tidalgpui_tidal::http::{build_client, build_download_client};
 use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
 
 use crate::settings::Settings;
@@ -113,6 +113,8 @@ pub struct Session {
     /// Cliente HTTP; `None` quando o proxy das configurações é inválido (não
     /// há fallback em conexão direta).
     http: Option<reqwest::Client>,
+    /// O cliente dos downloads (sem prazo total), com o mesmo proxy.
+    download_http: Option<reqwest::Client>,
     /// A API da sessão logada.
     api: Option<Arc<TidalApi>>,
     /// O access token vivo, para o logout. Segredo: nunca imprimir.
@@ -175,6 +177,7 @@ struct FlowCtx {
     /// A trava que serializa toda mutação do cofre (gravar e apagar).
     lock: Arc<tokio::sync::Mutex<()>>,
     http: reqwest::Client,
+    download_http: Option<reqwest::Client>,
     ep: Endpoints,
     vault_tx: tokio::sync::mpsc::UnboundedSender<VaultStatus>,
     live: Arc<AtomicU64>,
@@ -195,6 +198,9 @@ impl Session {
                 (None, Some(error.to_string()))
             }
         };
+        // Mesmo proxy: se este não montar, os downloads usam o da API.
+        let download_http =
+            build_download_client(&deps.settings.http_config(&deps.user_agent)).ok();
         let (vault_tx, mut vault_rx) = tokio::sync::mpsc::unbounded_channel();
         // O refresh grava no cofre a partir do runtime; o resultado chega
         // aqui e vira aviso enquanto a sessão estiver `SignedIn`.
@@ -219,6 +225,7 @@ impl Session {
             notice: None,
             deps,
             http,
+            download_http,
             api: None,
             access_token: None,
             generation: 0,
@@ -273,6 +280,7 @@ impl Session {
                 .http
                 .clone()
                 .expect("operação de sessão sem cliente HTTP"),
+            download_http: self.download_http.clone(),
             ep: self.deps.endpoints.clone(),
             vault_tx: self.vault_tx.clone(),
             live: self.live_generation.clone(),
@@ -319,6 +327,7 @@ impl Session {
                 store,
                 lock,
                 http,
+                download_http,
                 ep,
                 vault_tx,
                 live,
@@ -396,6 +405,7 @@ impl Session {
                         store,
                         lock,
                         http,
+                        download_http,
                         ep,
                         vault_tx,
                         live,
@@ -463,6 +473,7 @@ impl Session {
                 store,
                 lock,
                 http,
+                download_http,
                 ep,
                 vault_tx,
                 live,
@@ -493,6 +504,7 @@ impl Session {
                         store,
                         lock,
                         http,
+                        download_http,
                         ep,
                         vault_tx,
                         live,
@@ -641,6 +653,9 @@ async fn establish(ctx: FlowCtx, origin: GrantOrigin, grant: TidalGrant) -> Outc
         ctx.ep.clone(),
         tokens.clone(),
     ));
+    if let Some(download) = &ctx.download_http {
+        api.set_download_client(download.clone());
+    }
     if needs_country && let Err(error) = api.session().await {
         return establish_error(error, &ctx).await;
     }

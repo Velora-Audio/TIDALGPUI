@@ -1,5 +1,6 @@
 mod account_cache;
 mod blocks;
+mod downloads;
 mod favorites;
 mod handoff;
 mod http;
@@ -143,6 +144,8 @@ fn main() {
             // A biblioteca da conta: uma só para o app, antes do player (que
             // segue o banco dela) e da shell (que o favorito lê).
             shared_library::install(session.clone(), state_dir.clone(), cx);
+            // A fila de downloads da conta, sobre a biblioteca dela.
+            downloads::install(session.clone(), settings_entity.clone(), cx);
             let player = cx.new(|cx| Player::new(session.clone(), &settings, state_dir, cx));
             player.update(cx, |player, cx| player.play_ids(&play_ids, cx));
 

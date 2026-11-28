@@ -23,11 +23,12 @@ use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::player::EngineSnapshot;
 use tidalgpui_engine::{
     BlockedSet, Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Origin, QueueView,
-    RepeatMode, Resolver, Start, SuggestedQuality, Track as EngineTrack, start_engine,
+    RangeDone, RepeatMode, Resolver, Start, SuggestedQuality, Track as EngineTrack, start_engine,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::{ArtistId, AudioQuality, TrackId};
 use tidalgpui_tidal::api::TidalApi;
+use tidalgpui_tidal::download::IDLE_TIMEOUT;
 use tidalgpui_tidal::error::ApiError;
 
 #[cfg(target_os = "linux")]
@@ -2973,7 +2974,7 @@ fn skip_notice(skipped: &[(TrackId, String)]) -> String {
 /// AAC (LC e HE) vem em MP4 (`.m4a`) — é assim que o TIDAL serve e como
 /// o TidalFast trata. O `Container::Adts` fica para streams `.aac`
 /// crus, que o BTS não serve nesta fase.
-fn container_of(codec: &str) -> Container {
+pub(crate) fn container_of(codec: &str) -> Container {
     if codec.eq_ignore_ascii_case("flac") {
         Container::Flac
     } else {
@@ -3195,7 +3196,10 @@ fn next_offset(offset: u32, page: &model::Page<model::Track>) -> Option<u32> {
 
 /// Todas as páginas de um contexto, na ordem dele; qualquer falha derruba a
 /// leitura inteira.
-async fn fetch_whole(api: &TidalApi, context: &PlayContext) -> Result<Vec<model::Track>, ApiError> {
+pub(crate) async fn fetch_whole(
+    api: &TidalApi,
+    context: &PlayContext,
+) -> Result<Vec<model::Track>, ApiError> {
     let mut tracks = Vec::new();
     let mut offset = 0;
     loop {
@@ -3406,19 +3410,32 @@ fn remap_snapshot(
 /// O fetch do app: os bytes do stream saem pela API da sessão, no runtime
 /// tokio da F1 — a thread do motor só bloqueia até a resposta. A URL
 /// assinada carrega token: nunca logada (o `TidalApi` garante).
-struct TidalFetcher {
+pub(crate) struct TidalFetcher {
     /// O slot da API corrente; o login/logout o troca.
     slot: Arc<Mutex<Option<Arc<TidalApi>>>>,
 }
 
+impl TidalFetcher {
+    /// O fetch de uma API só: o de um download, que é de uma conta.
+    pub(crate) fn fixed(api: Arc<TidalApi>) -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(Some(api))),
+        }
+    }
+
+    fn api(&self) -> Result<Arc<TidalApi>, FetchError> {
+        // Clone curto dentro do lock; o download corre fora dele.
+        self.slot
+            .lock()
+            .expect("slot da api")
+            .clone()
+            .ok_or_else(|| FetchError::Permanent("sem sessão do TIDAL; faça login".into()))
+    }
+}
+
 impl Fetch for TidalFetcher {
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
-        // Clone curto dentro do lock; o download corre fora dele.
-        let Some(api) = self.slot.lock().expect("slot da api").clone() else {
-            return Err(FetchError::Permanent(
-                "sem sessão do TIDAL; faça login".into(),
-            ));
-        };
+        let api = self.api()?;
         match crate::runtime::runtime().block_on(api.get_bytes(url)) {
             Ok(bytes) => Ok(bytes),
             // 5xx e 429 são transitórios: o motor segura a faixa e retenta
@@ -3431,6 +3448,42 @@ impl Fetch for TidalFetcher {
             }
             Err(ApiError::RateLimited | ApiError::Network(_)) => Err(FetchError::Transient),
             // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
+            Err(error) => Err(FetchError::Permanent(error.to_string())),
+        }
+    }
+
+    /// A busca dos downloads: em streaming, com `Range`, sem prazo total
+    /// (só de ociosidade) e sem o corpo inteiro na memória.
+    fn get_range(
+        &self,
+        url: &str,
+        offset: u64,
+        sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+    ) -> Result<RangeDone, FetchError> {
+        let api = self.api()?;
+        let mut chunks = |data: &[u8]| sink(data, None);
+        let done = crate::runtime::runtime().block_on(api.download_range(
+            url,
+            offset,
+            IDLE_TIMEOUT,
+            &mut chunks,
+        ));
+        match done {
+            Ok(done) => Ok(RangeDone {
+                resumed: done.resumed,
+                complete: done.complete,
+                total: done.total,
+            }),
+            Err(ApiError::Status {
+                status: 401 | 403, ..
+            }) => Err(FetchError::Expired),
+            Err(ApiError::RateLimited | ApiError::Status { status: 429, .. }) => {
+                Err(FetchError::RateLimited)
+            }
+            Err(ApiError::Status { status, .. }) if (500..600).contains(&status) => {
+                Err(FetchError::Transient)
+            }
+            Err(ApiError::Network(_)) => Err(FetchError::Transient),
             Err(error) => Err(FetchError::Permanent(error.to_string())),
         }
     }

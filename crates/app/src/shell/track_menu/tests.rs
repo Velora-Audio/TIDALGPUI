@@ -10,12 +10,16 @@ use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, AlbumRef, ArtistId, ArtistRef, TrackId};
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
-use super::{Entry, Facts, QueueRow, entries};
+use super::{Entry, Facts, PickedEntry, PickedFacts, QueueRow, entries, picked_entries};
 use crate::blocks::ContentFilter;
+use crate::downloads;
 use crate::player::Player;
 use crate::router::Route;
 use crate::session::tests::{USER_JSON, local_server, until};
+use crate::settings::Settings;
+use crate::shared_library;
 use crate::shell::Shell;
+use crate::shell::like::download_label;
 use crate::shell::tests::{open_shell, signed_in_session, test_player};
 
 fn track(id: u64) -> model::Track {
@@ -52,6 +56,7 @@ fn facts() -> Facts {
         route: Route::Home,
         block: None,
         removable: false,
+        requested: false,
     }
 }
 
@@ -71,8 +76,50 @@ fn menu_orders_queue_actions_first() {
             Entry::GoToAlbum(AlbumId(1)),
             Entry::GoToArtist(vec![(ArtistId(8847), "Artista".into())]),
             Entry::CopyLink,
+            Entry::Download { requested: false },
         ]
     );
+}
+
+/// "Download" vem depois do link e antes do bloqueio da barra; com a faixa
+/// guardada ou na fila, o item é o de tirar.
+#[test]
+fn download_follows_the_link_and_names_the_state() {
+    let list = entries(
+        &track(7),
+        None,
+        &Facts {
+            requested: true,
+            block: Some(false),
+            ..facts()
+        },
+    );
+    assert_eq!(
+        list[list.len() - 3..],
+        [
+            Entry::CopyLink,
+            Entry::Download { requested: true },
+            Entry::Block { blocked: false },
+        ]
+    );
+    assert_eq!(download_label(false), "Download");
+    assert_eq!(download_label(true), "Remove download");
+}
+
+/// No menu da seleção, "Download" é o último; só vira "Remove download" com
+/// todas pedidas.
+#[test]
+fn picked_menu_ends_with_download() {
+    for all_requested in [false, true] {
+        let list = picked_entries(&PickedFacts {
+            queueable: true,
+            removable: false,
+            all_liked: false,
+            all_saved: false,
+            all_requested,
+        });
+        assert_eq!(list.last(), Some(&PickedEntry::Download { all_requested }));
+    }
 }
 
 /// A faixa tocando não tem "Play next" (e ganha "Credits").
@@ -171,7 +218,7 @@ fn artist_script(server: &TestServer) {
         "/v1/artists/8847/toptracks",
         ScriptedResponse::json(
             200,
-            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":42,"title":"Rosewood","duration":200,"explicit":true,"artists":[{"id":8847,"name":"Artista"}]},{"id":43,"title":"Limpa","duration":200,"artists":[{"id":8847,"name":"Artista"}]}]}"#,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":42,"title":"Rosewood","duration":200,"explicit":true,"artists":[{"id":8847,"name":"Artista"}]},{"id":43,"title":"Limpa","duration":200,"allowStreaming":true,"artists":[{"id":8847,"name":"Artista"}]}]}"#,
         ),
     );
 }
@@ -318,4 +365,45 @@ async fn add_to_queue_blocked_track_hidden(cx: &mut TestAppContext) {
     let list = entries(&explicit, None, &facts_of(cx));
     assert!(!list.contains(&Entry::PlayNext));
     assert!(!list.contains(&Entry::AddToQueue));
+}
+
+/// "Download" no menu da linha põe a faixa na fila; reaberto, o item é
+/// "Remove download", que a tira.
+#[gpui_kit::test]
+async fn row_menu_downloads_and_removes_the_track(cx: &mut TestAppContext) {
+    let app = on_artist_page(cx).await;
+    let state = tempfile::tempdir().expect("diretório temporário");
+    let root = state.path().to_path_buf();
+    let session = app.shell.read_with(cx, |shell, _| shell.session.clone());
+    let downloads = cx.update(|cx| {
+        shared_library::install(session.clone(), Some(root), cx);
+        let settings = cx.new(|_| Settings::default());
+        downloads::install(session, settings, cx)
+    });
+    until(cx, Duration::from_secs(5), || {
+        downloads.read_with(cx, |downloads, _| downloads.ready())
+    })
+    .await;
+
+    for (label, requested) in [("Download", true), ("Remove download", false)] {
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("artist-top-row-1-menu-button", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let index = (0..24)
+            .find(|index| item_label(cx, app.window, *index).as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("o item {label}"));
+        cx.update_window(app.window, |_, window, cx| {
+            window.within("popup-menu").click(index, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            downloads.read_with(cx, |downloads, _| downloads.requested(43)),
+            requested,
+            "depois de {label}"
+        );
+    }
 }
