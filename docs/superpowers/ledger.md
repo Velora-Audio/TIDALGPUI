@@ -153,3 +153,4 @@
 | 2026-11-28 | F7/T4 i18n pt-BR | claude2/claude-sonnet-5-5#medium | 1 (+1 fix) | BOM | 479 chaves EN+pt-BR; 14 locales semeados do TidalFast; troca de idioma sem restart |
 | 2026-11-28 | F7/epic revisão final + fixes | meta/muse-spark-1.3-contributor#xhigh (revisor) + mesmo (fix) | 1 | BOM | 2 IMPORTANT (9 ajustes sem controle na UI, incl. report_plays ON sem interruptor; higiene do commit T4) + MINOR 3-9/11; M10 só registro |
 | 2026-11-28 | F7/épico FECHADO | — | — | BOM | T0-T4 + fix; 891 testes; check.sh/build/smoke verdes; pendente do autor: copy nova (M7 F3.5 + toasts F6 + eq/playback), fumaça visual logada pt-BR/claro/estreita (roteiro no plano) |
+| 2026-11-29 | F8/T1 vídeos e PiP | meta/muse-spark-1.3-contributor#xhigh | 1 (+1 fix) | BOM c/ ressalvas | trilha de vídeo + PiP; stream resolve; HLS-TS sem demux (follow-up) |
