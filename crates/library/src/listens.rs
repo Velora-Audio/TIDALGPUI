@@ -3,7 +3,7 @@
 //! de onde veio o registro). Uma escuta é uma linha; o mesmo play visto
 //! pelo relatório local e pelo TIDAL é uma linha só.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -320,6 +320,13 @@ fn import(
     account: &str,
     path: &Path,
 ) -> rusqlite::Result<Result<Option<usize>, std::io::ErrorKind>> {
+    // O log antigo aposentou-se noutra conta (`<log>.imported` existe): um
+    // `listens.jsonl` novo é resto dela, escrito sem biblioteca aberta, e
+    // importá-lo aqui misturaria as contas (I4). A marca no banco é por
+    // conta e não barra isso sozinha.
+    if PathBuf::from(format!("{}.imported", path.display())).exists() {
+        return Ok(Ok(None));
+    }
     let tx = conn.transaction()?;
     let marked: Option<String> = tx
         .query_row(
@@ -431,8 +438,10 @@ impl LibraryHandle {
     }
 
     /// Importa o `listens.jsonl` antigo, uma vez por conta: `None` se já foi
-    /// importado antes, `Some(n)` com as linhas lidas. Linha rasgada ou
-    /// ilegível é pulada. Arquivo ausente não deixa marca.
+    /// importado antes — ou se outra conta já o aposentou (`<log>.imported`
+    /// existe; importar aqui misturaria as contas) —, `Some(n)` com as
+    /// linhas lidas. Linha rasgada ou ilegível é pulada. Arquivo ausente
+    /// não deixa marca.
     pub async fn import_listens_jsonl(&self, path: &Path) -> Result<Option<usize>, LibraryError> {
         let account = self.account_id().to_owned();
         let path = path.to_owned();
@@ -606,6 +615,21 @@ mod tests {
             block_on(fresh.import_listens_jsonl(&missing)).unwrap(),
             Some(1)
         );
+    }
+
+    #[test]
+    fn import_skips_a_log_retired_by_another_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("listens.jsonl");
+        let line = format!(r#"{{"t":{T0},"l":120000,"d":200000,"c":false,"s":true,"tr":"9"}}"#);
+        std::fs::write(&log, format!("{line}\n")).unwrap();
+        // Outra conta já aposentou o log antigo: o arquivo novo é resto
+        // dela, escrito sem biblioteca aberta, e não entra nesta conta.
+        std::fs::write(dir.path().join("listens.jsonl.imported"), "").unwrap();
+
+        let lib = open(dir.path());
+        assert_eq!(block_on(lib.import_listens_jsonl(&log)).unwrap(), None);
+        assert!(all(&lib).is_empty());
     }
 
     #[test]

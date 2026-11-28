@@ -44,6 +44,11 @@ use tidalgpui_tidal::api::TidalApi;
 pub const QUEUE_FILE: &str = "play-reports.json";
 /// Arquivo do log local de listens (sempre, toda listen completa).
 pub const LISTENS_FILE: &str = "listens.jsonl";
+/// O resto aposentado do log antigo (`<LISTENS_FILE>.imported`): a primeira
+/// conta que o importou o renomeou para esse nome; depois disso um
+/// `listens.jsonl` novo só pode ser resto de outra conta escrito sem
+/// biblioteca aberta, e ninguém mais o importa (I4).
+pub const LISTENS_RETIRED_FILE: &str = "listens.jsonl.imported";
 
 /// A cada quanto a fila é enviada, como o SDK web do TIDAL.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(30);
@@ -996,6 +1001,13 @@ impl ListenLog {
         Self { path }
     }
 
+    /// O log antigo já se aposentou (`<log>.imported` existe)?
+    fn retired(&self) -> bool {
+        self.path
+            .parent()
+            .is_some_and(|dir| dir.join(LISTENS_RETIRED_FILE).exists())
+    }
+
     fn append(&mut self, record: &ListenRecord) -> std::io::Result<()> {
         use std::io::Write;
         let mut line = serde_json::to_string(record).map_err(std::io::Error::other)?;
@@ -1046,7 +1058,8 @@ enum Msg {
 struct Reporter {
     queue: EventQueue,
     /// O log local de antes da biblioteca: só recebe listens enquanto não
-    /// há biblioteca aberta (falha ao abrir, ou antes de ela abrir).
+    /// há biblioteca aberta (falha ao abrir, ou antes de ela abrir) e o
+    /// log antigo ainda não se aposentou.
     log: ListenLog,
     /// A biblioteca da conta da sessão: onde as listens terminadas vão.
     library: Option<LibraryHandle>,
@@ -1064,7 +1077,13 @@ impl Reporter {
             Some(_) if is_video_uri(&listen.track.uri) => {}
             Some(library) => library.record_listen_detached(listen.to_new_listen()),
             None => {
-                if let Err(error) = self.log.append(&ListenRecord::from(listen)) {
+                // Log antigo aposentado: não ressuscita. Um `listens.jsonl`
+                // novo depois disso é resto de outra conta escrito sem
+                // biblioteca aberta; recriá-lo faria a próxima conta
+                // importá-lo como seu (I4).
+                if !self.log.retired()
+                    && let Err(error) = self.log.append(&ListenRecord::from(listen))
+                {
                     log::warn!("não foi possível registrar a listen local: {error}");
                 }
             }

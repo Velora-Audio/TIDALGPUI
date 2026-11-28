@@ -999,3 +999,25 @@ async fn the_listen_ended_by_logout_still_reaches_the_library() {
         .unwrap();
     assert_eq!(all.totals.listens, 1, "só a do logout, na conta dela");
 }
+
+/// Aposentado o log antigo, sem biblioteca a listen não o ressuscita: um
+/// `listens.jsonl` novo só poderia ser resto de outra conta e a próxima
+/// conta o importaria como seu (I4). O envio ao TIDAL segue normal.
+#[tokio::test]
+async fn no_library_after_retirement_does_not_resurrect_the_log() {
+    let server = TestServer::start().await;
+    server.on(
+        "POST",
+        "/ec/api/event-batch",
+        ScriptedResponse::json(200, SQS_VAZIO),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(LISTENS_RETIRED_FILE), "").unwrap();
+    let mut r = reporter(dir.path(), &server, true);
+    r.on_listen(&listen(7, "tidal:track:7"), 1_000);
+    assert!(
+        !dir.path().join(LISTENS_FILE).exists(),
+        "log aposentado não ressuscita"
+    );
+    assert_eq!(r.queue.len(), 1, "o envio ao TIDAL segue normal");
+}

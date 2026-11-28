@@ -9,8 +9,9 @@ use tidalgpui_library::{LibraryError, LibraryHandle};
 
 /// A pasta dos bancos, dentro do dir de state.
 pub const LIBRARY_DIR: &str = "library";
-/// Onde o log antigo fica depois de importado.
-const IMPORTED_FILE: &str = "listens.jsonl.imported";
+/// Onde o log antigo fica depois de importado (o mesmo de
+/// [`crate::play_report::LISTENS_RETIRED_FILE`]).
+const IMPORTED_FILE: &str = crate::play_report::LISTENS_RETIRED_FILE;
 
 /// Abre a biblioteca da conta `user` e importa o log local antigo.
 ///
@@ -18,6 +19,9 @@ const IMPORTED_FILE: &str = "listens.jsonl.imported";
 /// biblioteca (na prática, a única que o usou) e é renomeado em seguida,
 /// para que outra conta não o importe de novo. O marcador no banco
 /// (por conta) garante que a mesma conta também não importe duas vezes.
+/// Depois de aposentado (`listens.jsonl.imported`), nenhum `listens.jsonl`
+/// novo é importado por conta nenhuma: seria resto de outra conta escrito
+/// sem biblioteca aberta (I4).
 pub async fn open(state_dir: &Path, user: u64) -> Result<LibraryHandle, LibraryError> {
     let dir = state_dir.join(LIBRARY_DIR);
     let account = user.to_string();
@@ -26,6 +30,15 @@ pub async fn open(state_dir: &Path, user: u64) -> Result<LibraryHandle, LibraryE
             .await
             .map_err(|_| LibraryError::Closed)??;
     let log = state_dir.join(crate::play_report::LISTENS_FILE);
+    // Aposentado o log antigo, ninguém mais importa: um `listens.jsonl`
+    // novo é resto de outra conta escrito sem biblioteca aberta (I4). A
+    // biblioteca também barra sozinha, mas aqui nem se chama.
+    if state_dir
+        .join(crate::play_report::LISTENS_RETIRED_FILE)
+        .exists()
+    {
+        return Ok(library);
+    }
     match library.import_listens_jsonl(&log).await {
         Ok(Some(count)) => {
             if count > 0 {
@@ -76,5 +89,35 @@ mod tests {
         drop(first);
         let again = open(dir.path(), 42).await.unwrap();
         assert_eq!(again.history(None, 10).await.unwrap().items.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_new_log_after_retirement_is_never_imported_by_another_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(crate::play_report::LISTENS_FILE);
+        let line = |t: i64, tr: u32| {
+            format!(r#"{{"t":{t},"l":120000,"d":200000,"c":false,"s":true,"tr":"{tr}"}}"#)
+        };
+        std::fs::write(&log, format!("{}\n", line(T0, 1))).unwrap();
+
+        let first = open(dir.path(), 42).await.unwrap();
+        assert_eq!(first.history(None, 10).await.unwrap().items.len(), 1);
+        assert!(!log.exists(), "o log antigo foi posto de lado");
+
+        // A conta A toca sem biblioteca aberta (abrir falhou, esquema novo,
+        // ou ainda não abriu): cai um `listens.jsonl` novo depois da
+        // aposentadoria.
+        std::fs::write(&log, format!("{}\n", line(T0 + 1000, 9))).unwrap();
+
+        // A segunda conta nunca herda o arquivo da primeira...
+        let second = open(dir.path(), 43).await.unwrap();
+        assert!(
+            second.history(None, 10).await.unwrap().items.is_empty(),
+            "a conta B não importa o log da A"
+        );
+        // ...nem a primeira reimporta (marca por conta).
+        drop(first);
+        let again = open(dir.path(), 42).await.unwrap();
+        assert_eq!(again.history(None, 10).await.unwrap().items.len(), 1);
     }
 }
