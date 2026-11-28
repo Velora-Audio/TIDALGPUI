@@ -188,17 +188,20 @@ impl TidalApi {
         match item {
             model::FavoriteItem::Track(id) => {
                 let path = format!("users/{user}/favorites/tracks");
-                self.post_favorite_form(&path, "trackIds", id.0).await?;
+                self.post_favorite_form(&path, ("trackIds", "trackId"), id.0)
+                    .await?;
                 self.note_favorite_write(Some((model::FavoriteKind::Tracks, id.0)), true);
             }
             model::FavoriteItem::Album(id) => {
                 let path = format!("users/{user}/favorites/albums");
-                self.post_favorite_form(&path, "albumIds", id.0).await?;
+                self.post_favorite_form(&path, ("albumIds", "albumId"), id.0)
+                    .await?;
                 self.note_favorite_write(Some((model::FavoriteKind::Albums, id.0)), true);
             }
             model::FavoriteItem::Artist(id) => {
                 let path = format!("users/{user}/favorites/artists");
-                self.post_favorite_form(&path, "artistIds", id.0).await?;
+                self.post_favorite_form(&path, ("artistIds", "artistId"), id.0)
+                    .await?;
                 self.note_favorite_write(Some((model::FavoriteKind::Artists, id.0)), true);
             }
             model::FavoriteItem::Playlist(id) => {
@@ -267,18 +270,40 @@ impl TidalApi {
         self.remove_favorite(&model::FavoriteItem::Artist(id)).await
     }
 
-    /// POST do form de um favorito (`trackIds`, `albumIds` ou `artistIds`).
-    async fn post_favorite_form(&self, path: &str, field: &str, id: u64) -> Result<(), ApiError> {
-        self.send_write(
-            reqwest::Method::POST,
-            Base::V1,
-            path,
-            &[],
-            &[],
-            Some(WriteBody::Form(vec![(field.to_string(), id.to_string())])),
-        )
-        .await?;
-        Ok(())
+    /// POST do form de um favorito. O campo vai no plural (`trackIds`…); um
+    /// 400 repete uma vez com o singular (`trackId`…), como no TidalFast.
+    async fn post_favorite_form(
+        &self,
+        path: &str,
+        (plural, singular): (&str, &str),
+        id: u64,
+    ) -> Result<(), ApiError> {
+        let form = |field: &str| Some(WriteBody::Form(vec![(field.to_string(), id.to_string())]));
+        match self
+            .send_write(
+                reqwest::Method::POST,
+                Base::V1,
+                path,
+                &[],
+                &[],
+                form(plural),
+            )
+            .await
+        {
+            Err(ApiError::Status { status: 400, .. }) => {
+                self.send_write(
+                    reqwest::Method::POST,
+                    Base::V1,
+                    path,
+                    &[],
+                    &[],
+                    form(singular),
+                )
+                .await?;
+                Ok(())
+            }
+            sent => sent.map(|_| ()),
+        }
     }
 
     /// DELETE de um favorito; um 404 vale como já removido.
@@ -1293,6 +1318,82 @@ mod tests {
         assert_eq!(posts[0].body_text(), "artistIds=8847");
         assert_eq!(
             sent(&server, "DELETE", &user_path("favorites/artists/8847")).len(),
+            1
+        );
+    }
+
+    /// Um 400 no favoritar repete uma vez com o campo singular (`trackId`,
+    /// `albumId`, `artistId`), como o TidalFast faz para os deployments
+    /// que ainda só aceitam ele.
+    #[tokio::test]
+    async fn save_retries_with_the_singular_field_on_400() {
+        let server = TestServer::start().await;
+        let cases = [
+            ("favorites/tracks", "trackIds=77646168", "trackId=77646168"),
+            ("favorites/albums", "albumIds=77646168", "albumId=77646168"),
+            (
+                "favorites/artists",
+                "artistIds=77646168",
+                "artistId=77646168",
+            ),
+        ];
+        for (path, _, _) in cases {
+            server.on(
+                "POST",
+                &user_path(path),
+                ScriptedResponse::json(400, r#"{"status":400}"#),
+            );
+            server.on("POST", &user_path(path), ScriptedResponse::json(201, "{}"));
+        }
+        let (_tokens, api) = testing::api(&server);
+        let items = [
+            model::FavoriteItem::Track(model::TrackId(77_646_168)),
+            model::FavoriteItem::Album(model::AlbumId(77_646_168)),
+            model::FavoriteItem::Artist(model::ArtistId(77_646_168)),
+        ];
+
+        for item in &items {
+            api.add_favorite(item).await.expect("o singular é aceito");
+        }
+
+        for (path, plural, singular) in cases {
+            let posts = sent(&server, "POST", &user_path(path));
+            assert_eq!(posts.len(), 2, "{path}: o plural e depois o singular");
+            assert_eq!(posts[0].body_text(), plural);
+            assert_eq!(posts[1].body_text(), singular);
+        }
+    }
+
+    /// Desfavoritar com 404 é feito: o item já não está na lista do TIDAL
+    /// e nenhuma das três rotas devolve erro a quem chamou.
+    #[tokio::test]
+    async fn unsave_treats_404_as_done() {
+        let server = TestServer::start().await;
+        for path in [
+            "favorites/tracks/77646168",
+            "favorites/albums/77646168",
+            "favorites/artists/77646168",
+        ] {
+            server.on(
+                "DELETE",
+                &user_path(path),
+                ScriptedResponse::json(404, r#"{"status":404}"#),
+            );
+        }
+        let (_tokens, api) = testing::api(&server);
+
+        api.remove_favorite(&model::FavoriteItem::Track(model::TrackId(77_646_168)))
+            .await
+            .expect("404 da faixa é feito");
+        api.remove_favorite(&model::FavoriteItem::Album(model::AlbumId(77_646_168)))
+            .await
+            .expect("404 do álbum é feito");
+        api.remove_favorite(&model::FavoriteItem::Artist(model::ArtistId(77_646_168)))
+            .await
+            .expect("404 do artista é feito");
+
+        assert_eq!(
+            sent(&server, "DELETE", &user_path("favorites/tracks/77646168")).len(),
             1
         );
     }
