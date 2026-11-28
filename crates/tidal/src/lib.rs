@@ -6,6 +6,7 @@ pub mod auth;
 pub mod catalog;
 pub mod collection;
 pub mod config;
+pub mod download;
 mod dto;
 pub mod error;
 pub mod events;

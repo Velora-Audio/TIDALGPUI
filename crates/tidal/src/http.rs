@@ -108,6 +108,36 @@ pub fn build_client(cfg: &HttpConfig) -> Result<reqwest::Client, ApiError> {
         .map_err(|error| ApiError::Network(error.without_url().to_string()))
 }
 
+/// O cliente dos downloads de faixa: o mesmo proxy e User-Agent do
+/// `build_client`, com gzip e HTTP/2 — mas SEM timeout total. Uma faixa
+/// hi-res passa fácil de 30 s de download; o teto é a ociosidade de cada
+/// busca (`download_range`), nunca o tempo total. Só o connect tem prazo
+/// (10 s): sem rota, falha rápido.
+pub fn build_download_client(cfg: &HttpConfig) -> Result<reqwest::Client, ApiError> {
+    let builder = reqwest::Client::builder()
+        .user_agent(&cfg.user_agent)
+        .connect_timeout(Duration::from_secs(10));
+    let builder = match &cfg.proxy {
+        ProxyConfig::Off => builder.no_proxy(),
+        ProxyConfig::System => builder,
+        ProxyConfig::Http {
+            host,
+            port,
+            username,
+            password,
+        } => builder.proxy(reqwest_proxy("http", host, *port, username, password)?),
+        ProxyConfig::Socks {
+            host,
+            port,
+            username,
+            password,
+        } => builder.proxy(reqwest_proxy("socks5h", host, *port, username, password)?),
+    };
+    builder
+        .build()
+        .map_err(|error| ApiError::Network(error.without_url().to_string()))
+}
+
 /// O `reqwest::Proxy` de um endereço manual, com as credenciais aplicadas
 /// à parte: um erro de montagem nunca ecoa a senha.
 fn reqwest_proxy(

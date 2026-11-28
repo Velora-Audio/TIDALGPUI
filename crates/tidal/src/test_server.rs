@@ -109,6 +109,10 @@ impl RecordedRequest {
 
 struct State {
     routes: HashMap<(String, String), VecDeque<ScriptedResponse>>,
+    /// Corpos que honram `Range: bytes=N-` como um servidor de stream real:
+    /// 200 inteiro sem Range (ou com `bytes=0-`) e 206 fatiado a partir de
+    /// N, com `Content-Range`. Para os testes de resume do baixador.
+    range_routes: HashMap<(String, String), Vec<u8>>,
     requests: Vec<RecordedRequest>,
 }
 
@@ -128,6 +132,7 @@ impl TestServer {
         let base = format!("http://{}", listener.local_addr().expect("addr"));
         let state = Arc::new(Mutex::new(State {
             routes: HashMap::new(),
+            range_routes: HashMap::new(),
             requests: Vec::new(),
         }));
         let shared = state.clone();
@@ -161,6 +166,20 @@ impl TestServer {
             .push_back(response);
     }
 
+    /// Registra um corpo que honra `Range: bytes=N-`: sem Range (ou
+    /// `bytes=0-`) responde 200 com o corpo inteiro; com `bytes=N-`
+    /// (0 < N < len) responde 206 com o corpo a partir de N e o
+    /// `Content-Range`; com N além do fim responde 416. A query é
+    /// ignorada no roteamento, como no `on`.
+    pub fn on_range(&self, method: &str, path: &str, body: Vec<u8>) {
+        let key = (method.to_ascii_uppercase(), path_only(path));
+        self.state
+            .lock()
+            .expect("server state")
+            .range_routes
+            .insert(key, body);
+    }
+
     /// Todas as requisições recebidas, na ordem.
     pub fn requests(&self) -> Vec<RecordedRequest> {
         self.state.lock().expect("server state").requests.clone()
@@ -190,12 +209,22 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         let mut state = state.lock().expect("server state");
         let key = (request.method.clone(), path_only(&request.path));
         state.requests.push(request);
-        match state.routes.get_mut(&key) {
-            // Num script com várias respostas, consome a próxima; a última
-            // se repete.
-            Some(script) if script.len() > 1 => script.pop_front().expect("non-empty"),
-            Some(script) => script.front().expect("non-empty").clone(),
-            None => ScriptedResponse::json(404, "{}"),
+        let range = state
+            .requests
+            .last()
+            .expect("recém-registrada")
+            .header("range")
+            .map(str::to_string);
+        if let Some(body) = state.range_routes.get(&key).cloned() {
+            range_response(&body, range_start(range.as_deref()))
+        } else {
+            match state.routes.get_mut(&key) {
+                // Num script com várias respostas, consome a próxima; a última
+                // se repete.
+                Some(script) if script.len() > 1 => script.pop_front().expect("non-empty"),
+                Some(script) => script.front().expect("non-empty").clone(),
+                None => ScriptedResponse::json(404, "{}"),
+            }
         }
     };
     if let Some(delay) = response.delay {
@@ -324,11 +353,13 @@ async fn read_chunked_body(
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        206 => "Partial Content",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         408 => "Request Timeout",
+        416 => "Range Not Satisfiable",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
@@ -340,6 +371,48 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+/// O deslocamento pedido pelo `Range: bytes=N-`, se houver e for válido.
+fn range_start(header: Option<&str>) -> Option<u64> {
+    let header = header?;
+    let rest = header.strip_prefix("bytes=")?;
+    let (start, _) = rest.split_once('-')?;
+    start.trim().parse().ok()
+}
+
+/// A resposta de uma rota `on_range`: 200 inteiro, 206 fatiado ou 416.
+fn range_response(body: &[u8], start: Option<u64>) -> ScriptedResponse {
+    let len = body.len() as u64;
+    match start {
+        None | Some(0) => ScriptedResponse {
+            status: 200,
+            headers: vec![("accept-ranges".to_string(), "bytes".to_string())],
+            body: body.to_vec(),
+            delay: None,
+        },
+        Some(start) if start < len => {
+            let from = start as usize;
+            ScriptedResponse {
+                status: 206,
+                headers: vec![
+                    ("accept-ranges".to_string(), "bytes".to_string()),
+                    (
+                        "content-range".to_string(),
+                        format!("bytes {start}-{}/{len}", len - 1),
+                    ),
+                ],
+                body: body[from..].to_vec(),
+                delay: None,
+            }
+        }
+        Some(_) => ScriptedResponse {
+            status: 416,
+            headers: vec![("content-range".to_string(), format!("bytes */{len}"))],
+            body: Vec::new(),
+            delay: None,
+        },
+    }
 }
 
 /// O caminho sem a query, ex. `/v1/token?a=1` -> `/v1/token`.
@@ -491,6 +564,55 @@ mod tests {
                 .status(),
             404
         );
+    }
+
+    #[tokio::test]
+    async fn range_routes_serve_200_206_and_416() {
+        let server = TestServer::start().await;
+        let body: Vec<u8> = (0..1024u32).map(|value| (value % 251) as u8).collect();
+        server.on_range("GET", "/audio", body.clone());
+        let client = reqwest::Client::new();
+        let base = server.base_url();
+
+        let response = client
+            .get(format!("{base}/audio"))
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.bytes().await.expect("body"), body);
+
+        let response = client
+            .get(format!("{base}/audio"))
+            .header("Range", "bytes=100-")
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(response.status(), 206);
+        assert_eq!(
+            response
+                .headers()
+                .get("content-range")
+                .expect("content-range"),
+            &"bytes 100-1023/1024".to_string()
+        );
+        assert_eq!(
+            response.bytes().await.expect("body"),
+            &body[100..],
+            "fatia a partir de N"
+        );
+
+        let response = client
+            .get(format!("{base}/audio"))
+            .header("Range", "bytes=9999-")
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(response.status(), 416);
+
+        let requests = server.requests_to("GET", "/audio");
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[1].header("range"), Some("bytes=100-"));
     }
 
     #[tokio::test]

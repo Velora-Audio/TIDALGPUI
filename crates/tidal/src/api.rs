@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::RwLock;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -39,6 +40,11 @@ pub enum Base {
 /// chamadas dividem o limite de 6 e a espera armada por um 429.
 pub struct TidalApi {
     http: reqwest::Client,
+    /// O cliente dos downloads (`download_range`): sem timeout total, só
+    /// ociosidade por busca. Instalado pelo app com
+    /// [`Self::set_download_client`]; sem ele o download cai no `http`
+    /// (com os 30 s totais — serve para testes, não para faixas hi-res).
+    download_http: RwLock<Option<reqwest::Client>>,
     ep: Endpoints,
     tokens: Arc<Tokens>,
     limiter: tokio::sync::Semaphore,
@@ -52,12 +58,28 @@ impl TidalApi {
     pub fn new(http: reqwest::Client, ep: Endpoints, tokens: Arc<Tokens>) -> Self {
         Self {
             http,
+            download_http: RwLock::new(None),
             ep,
             tokens,
             limiter: tokio::sync::Semaphore::new(MAX_IN_FLIGHT),
             cooldown: Mutex::new(None),
             favorites: Mutex::new(crate::collection::FavoriteCache::default()),
         }
+    }
+
+    /// Instala o cliente dos downloads (sem timeout total — ver
+    /// `http::build_download_client`). O app chama uma vez por sessão.
+    pub fn set_download_client(&self, client: reqwest::Client) {
+        *self.download_http.write().expect("download client") = Some(client);
+    }
+
+    /// O cliente do próximo `download_range`: o dedicado, ou o da API.
+    pub(crate) fn download_client(&self) -> reqwest::Client {
+        self.download_http
+            .read()
+            .expect("download client")
+            .clone()
+            .unwrap_or_else(|| self.http.clone())
     }
 
     /// Os tokens da sessão, para os endpoints da conta (`users/{id}`).
@@ -621,6 +643,11 @@ pub(crate) mod testing {
             user_agent: "TidalGPUI-test/0.1".into(),
         })
         .expect("client");
+        let download = crate::http::build_download_client(&HttpConfig {
+            proxy: ProxyConfig::Off,
+            user_agent: "TidalGPUI-test/0.1".into(),
+        })
+        .expect("download client");
         let base = server.base_url();
         let ep = Endpoints {
             auth: format!("{base}/oauth2"),
@@ -632,6 +659,7 @@ pub(crate) mod testing {
         let persist: PersistGrant = Arc::new(|_: &TidalGrant| {});
         let tokens = Tokens::new(grant(), http.clone(), ep.clone(), persist);
         let api = Arc::new(TidalApi::new(http, ep, tokens.clone()));
+        api.set_download_client(download);
         (tokens, api)
     }
 
