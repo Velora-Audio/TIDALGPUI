@@ -178,6 +178,8 @@ fn job_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DownloadJob>> {
             album_title: row.get(10)?,
             cover: row.get(11)?,
             duration_ms: row.get::<_, i64>(12)?.max(0) as u64,
+            explicit: row.get::<_, i64>(13)? != 0,
+            ai: row.get::<_, i64>(14)? != 0,
         },
     }))
 }
@@ -185,14 +187,14 @@ fn job_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DownloadJob>> {
 fn upsert_job(conn: &Connection, job: &DownloadJob) -> rusqlite::Result<usize> {
     conn.execute(
         "INSERT INTO download_jobs (track_id, quality, contexts, state, attempts, error, \
-         next_attempt_ms, title, artists, album_id, album_title, cover, duration_ms) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+         next_attempt_ms, title, artists, album_id, album_title, cover, duration_ms, explicit, ai) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
          ON CONFLICT(track_id) DO UPDATE SET quality = excluded.quality, \
          contexts = excluded.contexts, state = excluded.state, attempts = excluded.attempts, \
          error = excluded.error, next_attempt_ms = excluded.next_attempt_ms, \
          title = excluded.title, artists = excluded.artists, album_id = excluded.album_id, \
          album_title = excluded.album_title, cover = excluded.cover, \
-         duration_ms = excluded.duration_ms",
+         duration_ms = excluded.duration_ms, explicit = excluded.explicit, ai = excluded.ai",
         params![
             job.track_id,
             job.quality.as_api(),
@@ -207,6 +209,8 @@ fn upsert_job(conn: &Connection, job: &DownloadJob) -> rusqlite::Result<usize> {
             job.meta.album_title,
             job.meta.cover,
             job.meta.duration_ms as i64,
+            i64::from(job.meta.explicit),
+            i64::from(job.meta.ai),
         ],
     )
 }
@@ -219,7 +223,7 @@ impl DownloadStore {
                 let mut stmt = c.prepare(
                     "SELECT track_id, quality, contexts, state, attempts, error, \
                      next_attempt_ms, title, artists, album_id, album_title, cover, \
-                     duration_ms FROM download_jobs ORDER BY seq",
+                     duration_ms, explicit, ai FROM download_jobs ORDER BY seq",
                 )?;
                 let rows = stmt.query_map([], job_of)?;
                 rows.filter_map(Result::transpose).collect()
@@ -368,6 +372,8 @@ mod tests {
                 album_title: "Álbum".into(),
                 cover: None,
                 duration_ms: 1000,
+                explicit: false,
+                ai: false,
             },
         }
     }

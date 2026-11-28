@@ -99,6 +99,10 @@ pub struct DownloadMeta {
     pub album_title: String,
     pub cover: Option<String>,
     pub duration_ms: u64,
+    /// A faixa é explícita (regra 14): o filtro de conteúdo a barra sem rede.
+    pub explicit: bool,
+    /// O TIDAL a rotula como feita com IA (regra 14).
+    pub ai: bool,
 }
 
 /// Uma faixa que acabou de ser gravada (o tamanho vem do arquivo).
@@ -176,7 +180,7 @@ pub struct DownloadStore {
 const BIN: &str = "bin";
 const PART: &str = "part";
 const COLUMNS: &str = "track_id, container, codec, quality, size, file, title, artists, \
-                       album_id, album_title, cover, duration_ms, created_ms";
+                       album_id, album_title, cover, duration_ms, created_ms, explicit, ai";
 
 fn io_error(e: io::Error) -> LibraryError {
     LibraryError::Io {
@@ -220,6 +224,8 @@ fn entry_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadEntry> {
             album_title: row.get(9)?,
             cover: row.get(10)?,
             duration_ms: row.get::<_, i64>(11)?.max(0) as u64,
+            explicit: row.get::<_, i64>(13)? != 0,
+            ai: row.get::<_, i64>(14)? != 0,
         },
         created_ms: row.get(12)?,
     })
@@ -429,13 +435,14 @@ impl DownloadStore {
                 let tx = c.transaction()?;
                 tx.execute(
                     &format!(
-                        "INSERT INTO downloads ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+                        "INSERT INTO downloads ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
                          ON CONFLICT(track_id) DO UPDATE SET container = excluded.container, \
                          codec = excluded.codec, quality = excluded.quality, size = excluded.size, \
                          file = excluded.file, title = excluded.title, artists = excluded.artists, \
                          album_id = excluded.album_id, album_title = excluded.album_title, \
                          cover = excluded.cover, duration_ms = excluded.duration_ms, \
-                         created_ms = excluded.created_ms"
+                         created_ms = excluded.created_ms, explicit = excluded.explicit, \
+                         ai = excluded.ai"
                     ),
                     params![
                         row.track_id,
@@ -451,6 +458,8 @@ impl DownloadStore {
                         row.meta.cover,
                         row.meta.duration_ms as i64,
                         row.created_ms,
+                        i64::from(row.meta.explicit),
+                        i64::from(row.meta.ai),
                     ],
                 )?;
                 for ctx in &contexts {
@@ -692,6 +701,8 @@ mod tests {
                 album_title: "Álbum".into(),
                 cover: Some("capa".into()),
                 duration_ms: 1000,
+                explicit: false,
+                ai: false,
             },
             contexts: ctx.to_vec(),
         }

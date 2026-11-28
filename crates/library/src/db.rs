@@ -104,6 +104,12 @@ fn migrations() -> Migrations<'static> {
                 PRIMARY KEY (kind, id)
             ) STRICT;",
         ),
+        M::up(
+            "ALTER TABLE downloads ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE downloads ADD COLUMN ai INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE download_jobs ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE download_jobs ADD COLUMN ai INTEGER NOT NULL DEFAULT 0;",
+        ),
     ])
 }
 
@@ -111,7 +117,7 @@ fn supported_version() -> u32 {
     // `Migrations` não expõe a contagem; o teste de idempotência confere que bate.
     MIGRATION_COUNT
 }
-const MIGRATION_COUNT: u32 = 6;
+const MIGRATION_COUNT: u32 = 7;
 
 /// Ponto de entrada: abre (e migra) o banco de uma conta.
 pub struct Library;
