@@ -46,6 +46,7 @@ pub(crate) fn into_favorite_page<T, U>(
     asked_limit: u32,
     convert: impl FnMut(T) -> U,
 ) -> model::Page<U> {
+    let scanned = page.items.len() as u32;
     model::Page {
         items: page
             .items
@@ -56,6 +57,7 @@ pub(crate) fn into_favorite_page<T, U>(
         offset: page.offset.unwrap_or(0),
         limit: page.limit.unwrap_or(asked_limit),
         total: page.total_number_of_items.unwrap_or(0),
+        scanned,
     }
 }
 

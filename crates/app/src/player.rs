@@ -3196,16 +3196,40 @@ fn next_offset(offset: u32, page: &model::Page<model::Track>) -> Option<u32> {
 
 /// Onde a página seguinte à lida em `offset` começa, na leitura inteira. Sem
 /// `totalNumberOfItems` (o total chega zerado) só uma página vazia ou mais
-/// curta que a janela prova o fim.
+/// curta que a janela, em itens brutos (vídeos contam), prova o fim.
 fn whole_next_offset(offset: u32, page: &model::Page<model::Track>) -> Option<u32> {
     if page.total > 0 {
         return next_offset(offset, page);
     }
     let window = page.limit.max(1);
-    if page.items.is_empty() || (page.items.len() as u64) < u64::from(window) {
+    if page.scanned == 0 || u64::from(page.scanned) < u64::from(window) {
         return None;
     }
     Some(offset.saturating_add(window))
+}
+
+/// O teto de itens brutos de uma leitura sem total: acima dele é erro.
+pub(crate) const WHOLE_CEILING: usize = 20_000;
+
+/// A guarda de uma página lida sem total: `read` são os itens brutos já
+/// lidos. Estourar o teto, ou repetir a primeira faixa da página anterior
+/// (o TIDAL ignorou o offset), é erro — nunca fim de lista.
+pub(crate) fn unbounded_read_check(
+    read: usize,
+    page: &model::Page<model::Track>,
+    previous_first: Option<u64>,
+) -> Result<(), ApiError> {
+    if read + page.scanned as usize > WHOLE_CEILING {
+        return Err(ApiError::Decode(format!(
+            "lista sem total passou de {WHOLE_CEILING} itens"
+        )));
+    }
+    if previous_first.is_some() && previous_first == page.items.first().map(|track| track.id.0) {
+        return Err(ApiError::Decode(
+            "a página repetiu a anterior; o offset foi ignorado".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Todas as páginas de um contexto, na ordem dele; qualquer falha derruba a
@@ -3216,8 +3240,15 @@ pub(crate) async fn fetch_whole(
 ) -> Result<Vec<model::Track>, ApiError> {
     let mut tracks = Vec::new();
     let mut offset = 0;
+    let mut read = 0;
+    let mut previous_first = None;
     loop {
         let page = context_page(api, context, offset).await?;
+        if page.total == 0 {
+            unbounded_read_check(read, &page, previous_first)?;
+        }
+        read += page.scanned as usize;
+        previous_first = page.items.first().map(|track| track.id.0);
         let next = whole_next_offset(offset, &page);
         tracks.extend(page.items);
         match next {

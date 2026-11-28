@@ -148,13 +148,19 @@ fn page(ids: &[u64], offset: u32, limit: u32, total: u32) -> ScriptedResponse {
 
 /// Uma página de `playlists/{uuid}/items` sem `totalNumberOfItems`.
 fn page_without_total(ids: &[u64], offset: u32, limit: u32) -> ScriptedResponse {
+    without_total(&entries(ids), offset, limit)
+}
+
+fn without_total(items: &str, offset: u32, limit: u32) -> ScriptedResponse {
     ScriptedResponse::json(
         200,
-        &format!(
-            r#"{{"limit":{limit},"offset":{offset},"items":[{}]}}"#,
-            entries(ids)
-        ),
+        &format!(r#"{{"limit":{limit},"offset":{offset},"items":[{items}]}}"#),
     )
+}
+
+/// Um vídeo numa lista: entra na janela, mas não é faixa.
+fn video(id: u64) -> String {
+    format!(r#"{{"type":"video","item":{{"id":{id},"title":"Clipe {id}","duration":200}}}}"#)
 }
 
 fn whole(ids: &[u64]) -> ScriptedResponse {
@@ -793,6 +799,79 @@ async fn an_unknown_total_reads_every_page_before_releasing(cx: &mut TestAppCont
     assert_eq!(rig.downloaded(cx), [1, 2], "nada da 2ª página foi solto");
     assert_eq!(rig.files().len(), 2, "{:?}", rig.files());
     assert!(rig.read(cx, |downloads| downloads.keeps(&playlist())));
+}
+
+#[gpui_kit::test]
+async fn a_page_with_videos_is_not_mistaken_for_the_last(cx: &mut TestAppContext) {
+    let server = server();
+    serve(&server, 1);
+    serve(&server, 2);
+    // Janela de 2: a 1ª página traz uma faixa e um vídeo (1 faixa, 2 itens
+    // brutos). Não é a última, então a 2 ainda tem de vir.
+    let first = format!("{},{}", entries(&[1]), video(9));
+    for _ in 0..2 {
+        server.on("GET", &playlist_path(), without_total(&first, 0, 2));
+        server.on("GET", &playlist_path(), without_total(&entries(&[2]), 2, 2));
+    }
+    let rig = Rig::new(cx, &server).await;
+    rig.act(cx, |downloads, cx| {
+        downloads.download_collection(playlist(), "Road trip".into(), cx)
+    });
+    rig.until(cx, |downloads| downloads.downloaded().len() == 2)
+        .await;
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1, 2]);
+
+    rig.act(cx, |downloads, cx| downloads.sync_kept(cx));
+    until(cx, WAIT, || hits(&server, &playlist_path()) == 4).await;
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1, 2], "a 2 não foi solta");
+    assert_eq!(rig.files().len(), 2, "{:?}", rig.files());
+}
+
+#[gpui_kit::test]
+async fn a_server_ignoring_offset_stops_without_releasing(cx: &mut TestAppContext) {
+    let server = server();
+    serve(&server, 1);
+    serve(&server, 2);
+    server.on("GET", &playlist_path(), page_without_total(&[1], 0, 1));
+    server.on("GET", &playlist_path(), page_without_total(&[2], 1, 1));
+    server.on("GET", &playlist_path(), page_without_total(&[], 2, 1));
+    // Na sincronização o TIDAL ignora o offset e repete a primeira página.
+    server.on("GET", &playlist_path(), page_without_total(&[1], 0, 1));
+    server.on("GET", &playlist_path(), page_without_total(&[1], 0, 1));
+    let rig = Rig::new(cx, &server).await;
+    rig.act(cx, |downloads, cx| {
+        downloads.download_collection(playlist(), "Road trip".into(), cx)
+    });
+    rig.until(cx, |downloads| downloads.downloaded().len() == 2)
+        .await;
+    rig.settled(cx).await;
+
+    rig.act(cx, |downloads, cx| downloads.sync_kept(cx));
+    until(cx, WAIT, || hits(&server, &playlist_path()) == 5).await;
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1, 2]);
+    assert_eq!(rig.files().len(), 2, "{:?}", rig.files());
+    assert!(rig.read(cx, |downloads| downloads.keeps(&playlist())));
+}
+
+/// A guarda de uma leitura sem total: o teto de itens brutos e a página que
+/// repete a primeira faixa da anterior são erros, não fim de lista.
+#[test]
+fn an_unknown_total_read_is_bounded() {
+    use crate::player::{WHOLE_CEILING, unbounded_read_check};
+    let one = |id: u64| model::Page {
+        items: vec![track(id)],
+        offset: 0,
+        limit: 1,
+        total: 0,
+        scanned: 1,
+    };
+    assert!(unbounded_read_check(WHOLE_CEILING - 1, &one(1), None).is_ok());
+    assert!(unbounded_read_check(WHOLE_CEILING, &one(1), None).is_err());
+    assert!(unbounded_read_check(0, &one(1), Some(1)).is_err());
+    assert!(unbounded_read_check(0, &one(1), Some(2)).is_ok());
 }
 
 #[gpui_kit::test]

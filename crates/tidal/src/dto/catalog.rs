@@ -219,11 +219,13 @@ impl<T> PageDto<T> {
         asked_limit: u32,
         convert: impl FnMut(T) -> U,
     ) -> model::Page<U> {
+        let scanned = self.items.len() as u32;
         model::Page {
             items: self.items.into_iter().map(convert).collect(),
             offset: self.offset.unwrap_or(0),
             limit: self.limit.unwrap_or(asked_limit),
             total: self.total_number_of_items.unwrap_or(0),
+            scanned,
         }
     }
 }
@@ -300,6 +302,7 @@ pub(crate) fn into_track_page(
     let offset = page.offset.unwrap_or(0);
     let limit = page.limit.unwrap_or(asked_limit);
     let total = page.total_number_of_items.unwrap_or(0);
+    let scanned = page.items.len() as u32;
     model::Page {
         items: page
             .items
@@ -311,6 +314,7 @@ pub(crate) fn into_track_page(
         offset,
         limit,
         total,
+        scanned,
     }
 }
 
@@ -528,6 +532,7 @@ pub(crate) fn into_track_credits_page(
     let offset = page.offset.unwrap_or(0);
     let limit = page.limit.unwrap_or(asked_limit);
     let total = page.total_number_of_items.unwrap_or(0);
+    let scanned = page.items.len() as u32;
     model::Page {
         items: page
             .items
@@ -538,6 +543,7 @@ pub(crate) fn into_track_credits_page(
         offset,
         limit,
         total,
+        scanned,
     }
 }
 

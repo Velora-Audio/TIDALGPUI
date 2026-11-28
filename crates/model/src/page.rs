@@ -3,13 +3,16 @@ use serde::{Deserialize, Serialize};
 /// Uma página de uma lista do TIDAL. O `limit` é a janela que o TIDAL
 /// respondeu (a pedida, quando a resposta não traz) e não a contagem de
 /// `items`: entradas filtradas (vídeos, por ora) deixam a lista menor que
-/// a janela.
+/// a janela. O `scanned` é a contagem dessas entradas brutas, antes do
+/// filtro: é ele que diz se a janela veio cheia.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub offset: u32,
     pub limit: u32,
     pub total: u32,
+    #[serde(default)]
+    pub scanned: u32,
 }
 
 impl<T> Page<T> {
@@ -19,6 +22,7 @@ impl<T> Page<T> {
             offset: 0,
             limit: 0,
             total: 0,
+            scanned: 0,
         }
     }
 
@@ -46,6 +50,7 @@ mod tests {
             offset: 0,
             limit: 2,
             total: 3,
+            scanned: 2,
         };
         assert!(page.has_more());
 
@@ -54,6 +59,7 @@ mod tests {
             offset: 0,
             limit: 2,
             total: 2,
+            scanned: 2,
         };
         assert!(!page.has_more());
     }
@@ -67,6 +73,7 @@ mod tests {
             offset: 0,
             limit: 2,
             total: 2,
+            scanned: 2,
         };
         assert!(!page.has_more());
         assert_eq!(page.next_offset(), 2);
@@ -76,6 +83,7 @@ mod tests {
             offset: 0,
             limit: 2,
             total: 5,
+            scanned: 2,
         };
         assert!(page.has_more());
     }
@@ -87,6 +95,7 @@ mod tests {
             offset: u32::MAX,
             limit: 1,
             total: u32::MAX,
+            scanned: 0,
         };
         assert!(!page.has_more());
         assert_eq!(page.next_offset(), u32::MAX);
