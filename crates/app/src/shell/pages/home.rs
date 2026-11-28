@@ -216,7 +216,7 @@ impl HomeView {
     /// para mais que trocas de estado).
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let account = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.to_string()),
+            AuthState::SignedIn { user, .. } => Some(user.id.to_string()),
             _ => None,
         };
         if self.account_id.as_deref() == account.as_deref() {
@@ -565,7 +565,7 @@ impl HomeView {
     /// chega), nunca a cada render.
     fn library_tiles(&mut self, cx: &mut Context<Self>) -> Vec<CardView> {
         let account = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.to_string()),
+            AuthState::SignedIn { user, .. } => Some(user.id.to_string()),
             _ => None,
         };
         let Some(dirs) = &self.dirs else {
@@ -1364,7 +1364,7 @@ mod tests {
             .expect("grant B no cofre");
         session.update(cx, |session, cx| session.restore(cx));
         cx.condition(&session, |session, _| {
-            matches!(session.state(), AuthState::SignedIn { user } if user.id.0 == 87654321)
+            matches!(session.state(), AuthState::SignedIn { user, .. } if user.id.0 == 87654321)
         })
         .await;
 

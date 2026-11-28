@@ -276,7 +276,7 @@ impl SaveLater {
 
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let account = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.0),
+            AuthState::SignedIn { user, .. } => Some(user.id.0),
             _ => None,
         };
         if account != self.account {

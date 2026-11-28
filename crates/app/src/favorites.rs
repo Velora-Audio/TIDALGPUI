@@ -204,7 +204,10 @@ impl Favorites {
                 match result {
                     Ok(Ok(rows)) => {
                         this.set_synced(rows.iter().map(|row| row.item.clone()).collect());
-                        this.named = rows.into_iter().map(|row| (row.item.clone(), row)).collect();
+                        this.named = rows
+                            .into_iter()
+                            .map(|row| (row.item.clone(), row))
+                            .collect();
                         this.ids = Ids::Loaded;
                         this.commit_synced(cx);
                         cx.notify();
@@ -502,16 +505,18 @@ async fn fetch_full_favorites(
     loop {
         let page = api.favorite_tracks(offset, PAGE).await?;
         let total = page.total;
-        rows.extend(page.items.into_iter().map(|track| FavoriteRow {
-            item: FavoriteItem::Track(track.id),
-            title: track.title.clone(),
-            subtitle: artist_names(&track.artists),
-            cover: track
-                .album
-                .as_ref()
-                .and_then(|album| album.cover.as_ref())
-                .map(|cover| cover.0.clone()),
-            added_ms: 0,
+        rows.extend(page.items.into_iter().map(|track| {
+            FavoriteRow {
+                item: FavoriteItem::Track(track.id),
+                title: track.title.clone(),
+                subtitle: artist_names(&track.artists),
+                cover: track
+                    .album
+                    .as_ref()
+                    .and_then(|album| album.cover.as_ref())
+                    .map(|cover| cover.0.clone()),
+                added_ms: 0,
+            }
         }));
         offset = offset.saturating_add(page.limit.max(1));
         if offset >= total {
@@ -556,6 +561,7 @@ async fn fetch_full_favorites(
 /// A linha do cache com o que a cópia guardada sabe, quando o cache ainda
 /// não tem nome: título, artistas e capa vêm da loja de downloads. A página
 /// offline (Task 10) lê por aqui; o teste fixa o contrato.
+#[allow(dead_code)] // a página offline da Task 10 chama; o teste cobre
 pub fn with_download_fallback(
     row: FavoriteRow,
     entry: Option<&tidalgpui_library::DownloadEntry>,
@@ -572,6 +578,7 @@ pub fn with_download_fallback(
 }
 
 /// O texto que há, ou o reserva.
+#[allow(dead_code)] // só o `with_download_fallback` (Task 10) usa
 fn or_fallback(known: String, fallback: &str) -> String {
     if known.is_empty() {
         fallback.to_string()

@@ -145,6 +145,11 @@ pub struct Settings {
     /// [`Settings::downloads_at_once`]).
     #[serde(default = "default_download_concurrency")]
     pub download_concurrency: u32,
+    /// Modo offline manual: ligado, a sessão não faz nenhuma requisição ao
+    /// TIDAL e resolve do que está guardado (F6/T9). Arquivos antigos, sem
+    /// o campo, carregam com `false`.
+    #[serde(default)]
+    pub offline_mode: bool,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -201,6 +206,7 @@ impl Default for Settings {
             library: BTreeMap::new(),
             download_quality: None,
             download_concurrency: default_download_concurrency(),
+            offline_mode: false,
         }
     }
 }
@@ -245,6 +251,7 @@ impl fmt::Debug for Settings {
             .field("library_accounts", &self.library.len())
             .field("download_quality", &self.download_quality)
             .field("download_concurrency", &self.download_concurrency)
+            .field("offline_mode", &self.offline_mode)
             .finish()
     }
 }
@@ -309,6 +316,17 @@ impl Settings {
     /// chama). Sem diretórios do app (`None`), só o estado em memória muda.
     pub fn toggle_sidebar_collapsed(&mut self, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.sidebar_collapsed = !self.sidebar_collapsed;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o modo offline manual e grava o arquivo (a UI de
+    /// ajustes e o banner offline chamam). Sem diretórios, só a memória muda.
+    #[allow(dead_code)] // a Task 10 e a F7 chamam; o teste cobre
+    pub fn set_offline_mode(&mut self, offline: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.offline_mode = offline;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -735,6 +753,28 @@ mod tests {
         assert_eq!(Settings::load(&dirs).crossfade_secs, 12, "gravar mantém");
         let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
         assert!(json.contains("\"crossfade_secs\": 12"), "{json}");
+    }
+
+    /// O modo offline nasce DESLIGADO, arquivo antigo sem o campo carrega
+    /// com `false` e ligar grava (a sessão lê na entrada).
+    #[test]
+    fn offline_mode_defaults_off_and_persists() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert!(!Settings::default().offline_mode, "padrão desligado");
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert!(
+            !Settings::load(&dirs).offline_mode,
+            "arquivo antigo (sem o campo) usa o padrão desligado"
+        );
+        let mut settings = Settings::load(&dirs);
+        settings.set_offline_mode(true, Some(&dirs)).unwrap();
+        assert!(Settings::load(&dirs).offline_mode, "ligar grava");
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"offline_mode\": true"), "{json}");
+        settings.set_offline_mode(false, None).unwrap();
+        assert!(!settings.offline_mode, "sem diretórios, só a memória muda");
     }
 
     #[test]

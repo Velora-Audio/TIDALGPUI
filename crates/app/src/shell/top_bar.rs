@@ -91,11 +91,29 @@ impl RenderOnce for TopBar {
             .child(nav_pill(&self.router, &tidal, cx))
             .child(div().flex_1().min_w_0())
             .child(self.search.clone())
+            .child(offline_indicator(&self.session, cx))
             // Depois do avatar, os controles de janela (desenhados pela
             // `TitleBar` no fim da linha).
             .child(div().w(px(space::SCALE[3])).flex_shrink_0())
             .child(account(&self.session, cx))
     }
+}
+
+/// O indicador offline (F6/T9, mínimo): aparece quando a sessão está
+/// guardada. A faixa completa e o "Go online" chegam na Task 10.
+fn offline_indicator(session: &Entity<Session>, cx: &mut App) -> AnyElement {
+    if !session.read(cx).is_offline() {
+        return div().into_any_element();
+    }
+    with_text_style(
+        div()
+            .id("offline-indicator")
+            .test_support()
+            .child("Offline"),
+        typography::PARAGRAPH_20,
+    )
+    .text_color(cx.tidal().text_30)
+    .into_any_element()
 }
 
 /// Pílula voltar/avançar: 70x36, raio `FULL`, fundo `HEADER_CHIP`, padding 2,
@@ -748,7 +766,7 @@ fn hit_title(hit: &SearchTopHit) -> String {
 fn account(session: &Entity<Session>, cx: &mut App) -> AnyElement {
     let tidal = cx.tidal().clone();
     match session.read(cx).state() {
-        AuthState::SignedIn { user } => {
+        AuthState::SignedIn { user, .. } => {
             let name = user.name.clone();
             let session = session.clone();
             Popover::new("account-menu")

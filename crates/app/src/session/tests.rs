@@ -228,7 +228,13 @@ async fn restore_with_valid_grant_signs_in(cx: &mut TestAppContext) {
     .await;
 
     session.read_with(cx, |session, _| {
-        assert_eq!(session.state(), &AuthState::SignedIn { user: user() });
+        assert_eq!(
+            session.state(),
+            &AuthState::SignedIn {
+                user: user(),
+                offline: false
+            }
+        );
         assert!(session.api().is_some(), "API pronta para o catálogo");
         assert_eq!(session.notice(), None);
     });
@@ -241,6 +247,67 @@ async fn restore_with_valid_grant_signs_in(cx: &mut TestAppContext) {
     let gets = gets_to(&server, "/v1/users/12345678");
     assert_eq!(gets.len(), 1);
     assert_eq!(gets[0].header("authorization"), Some("Bearer new-access"));
+}
+
+/// A detecção automática: duas falhas seguidas ainda é online; a terceira
+/// cai no offline guardado (com a guarda da API ligada) — e um acerto no
+/// meio zera a contagem.
+#[gpui_kit::test]
+async fn repeated_network_failures_trip_offline_and_success_resets(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    store.save(VAULT_KEY, &expired_grant_json()).unwrap();
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, TOKEN_OK),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = new_session(cx, store, endpoints(&server));
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+
+    session.update(cx, |session, _| {
+        session.note_network_error();
+        session.note_network_error();
+    });
+    session.read_with(cx, |session, _| {
+        assert!(!session.is_offline(), "duas falhas ainda é online");
+    });
+    // Um acerto no meio zera: mais duas falhas e segue online.
+    session.update(cx, |session, _| {
+        session.note_network_ok();
+        session.note_network_error();
+        session.note_network_error();
+    });
+    session.read_with(cx, |session, _| {
+        assert!(!session.is_offline(), "o acerto zerou a contagem");
+    });
+    session.update(cx, |session, _| session.note_network_error());
+    session.read_with(cx, |session, _| {
+        assert!(session.is_offline(), "a terceira seguida cai no guardado");
+        assert!(
+            session.api().is_some_and(|api| api.is_offline()),
+            "a guarda da API liga junto"
+        );
+        match session.state() {
+            AuthState::SignedIn {
+                user,
+                offline: true,
+            } => {
+                assert_eq!(user.id.0, 12345678, "a conta segue a mesma");
+            }
+            other => panic!("esperava logado-offline, veio {other:?}"),
+        }
+    });
 }
 
 #[gpui_kit::test]
@@ -349,7 +416,13 @@ async fn pkce_redirect_signs_in_and_saves_grant(cx: &mut TestAppContext) {
     assert_eq!(stored.grant.country_code, "BR");
     assert_eq!(stored.grant.client_unique_key.len(), 16);
     session.read_with(cx, |session, _| {
-        assert_eq!(session.state(), &AuthState::SignedIn { user: user() });
+        assert_eq!(
+            session.state(),
+            &AuthState::SignedIn {
+                user: user(),
+                offline: false
+            }
+        );
         assert_eq!(session.notice(), None);
     });
 }
@@ -382,7 +455,13 @@ async fn sign_in_without_keyring_keeps_session_in_memory(cx: &mut TestAppContext
 
     // Sem cofre: a sessão vale na memória, com o aviso.
     session.read_with(cx, |session, _| {
-        assert_eq!(session.state(), &AuthState::SignedIn { user: user() });
+        assert_eq!(
+            session.state(),
+            &AuthState::SignedIn {
+                user: user(),
+                offline: false
+            }
+        );
         assert!(session.api().is_some(), "sessão viva na memória");
         assert_eq!(session.notice(), Some(VAULT_SAVE_NOTICE));
     });
@@ -458,7 +537,7 @@ async fn late_sign_in_after_cancel_is_dropped(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn restore_offline_keeps_the_grant_in_the_vault(cx: &mut TestAppContext) {
+async fn a_start_without_network_enters_the_offline_session(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let store = Arc::new(MemoryStore::default());
     store.save(VAULT_KEY, &expired_grant_json()).unwrap();
@@ -472,21 +551,73 @@ async fn restore_offline_keeps_the_grant_in_the_vault(cx: &mut TestAppContext) {
     session.update(cx, |session, cx| session.restore(cx));
 
     cx.condition(&session, |session, _| {
-        matches!(session.state(), AuthState::SignedOut { .. })
+        matches!(session.state(), AuthState::SignedIn { offline: true, .. })
     })
     .await;
 
     session.read_with(cx, |session, _| {
-        assert_eq!(
-            session.notice(),
-            Some("Sem conexão com o TIDAL"),
-            "rede fora avisa sem culpar o login"
-        );
+        match session.state() {
+            AuthState::SignedIn {
+                user,
+                offline: true,
+            } => {
+                assert_eq!(
+                    user.id.0, 12345678,
+                    "a conta vem do grant guardado, sem rede"
+                );
+            }
+            other => panic!("esperava logado-offline, veio {other:?}"),
+        }
+        assert!(session.is_offline());
+        assert!(session.api().is_some(), "a API existe, guardada");
     });
     // Rede fora não diz nada sobre o grant: ele fica no cofre, intacto.
     let stored = stored_grant(&store);
     assert_eq!(stored.grant.access_token, "stale-access");
     assert_eq!(stored.grant.refresh_token, "dev-refresh");
+}
+
+/// Um grant que o TIDAL recusa de verdade (401 de token inválido no
+/// `me()`) continua deslogando — com o cofre limpo — em vez de cair no
+/// offline.
+#[gpui_kit::test]
+async fn a_refused_grant_still_signs_out(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    // Grant ainda válido (sem refresh no caminho): o `me()` é quem recusa.
+    let fresh = expired_grant_json().replace("\"expires_at\":1", "\"expires_at\":9999999999");
+    store.save(VAULT_KEY, &fresh).unwrap();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(
+            401,
+            r#"{"status":401,"subStatus":11001,"userMessage":"Token is invalid"}"#,
+        ),
+    );
+    let session = new_session(cx, store.clone(), endpoints(&server));
+    session.update(cx, |session, cx| session.restore(cx));
+
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedOut { .. })
+    })
+    .await;
+
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.state(), &AuthState::SignedOut { notice: None });
+        assert!(!session.is_offline(), "recusa não é offline");
+        assert!(session.api().is_none());
+    });
+    assert_eq!(
+        store.load(VAULT_KEY).unwrap(),
+        None,
+        "grant recusado apagado do cofre"
+    );
+    assert!(
+        !gets_to(&server, "/v1/users/12345678").is_empty(),
+        "a recusa veio do me() de verdade, não de um atalho offline"
+    );
 }
 
 #[gpui_kit::test]
@@ -627,7 +758,13 @@ async fn device_code_signs_in_after_approval(cx: &mut TestAppContext) {
     let stored = stored_grant(&store);
     assert_eq!(stored.grant.access_token, "new-access");
     session.read_with(cx, |session, _| {
-        assert_eq!(session.state(), &AuthState::SignedIn { user: user() });
+        assert_eq!(
+            session.state(),
+            &AuthState::SignedIn {
+                user: user(),
+                offline: false
+            }
+        );
     });
 }
 

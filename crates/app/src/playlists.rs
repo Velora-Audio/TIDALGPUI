@@ -759,7 +759,7 @@ impl Playlists {
         cx: &mut Context<Self>,
     ) {
         let creator_name = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.name.clone()),
+            AuthState::SignedIn { user, .. } => Some(user.name.clone()),
             _ => None,
         };
         let playlist = model::Playlist {
@@ -1433,7 +1433,7 @@ impl Playlists {
     /// e a resposta viva é pedida; fora dele, nada da conta anterior fica.
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let account = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.to_string()),
+            AuthState::SignedIn { user, .. } => Some(user.id.to_string()),
             _ => None,
         };
         if account == self.account {

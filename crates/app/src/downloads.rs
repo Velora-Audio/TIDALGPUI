@@ -278,7 +278,11 @@ impl Downloads {
     fn new(session: Entity<Session>, settings: Entity<Settings>, cx: &mut Context<Self>) -> Self {
         let library = shared_library::shared(cx);
         let mut subscriptions = vec![
-            cx.observe(&session, |this, _, cx| this.account_changed(cx)),
+            cx.observe(&session, |this, _, cx| {
+                this.account_changed(cx);
+                // A volta do offline libera a fila (o `pump` decide).
+                this.pump(cx);
+            }),
             // Mais (ou menos) downloads de cada vez vale na hora.
             cx.observe(&settings, |this, _, cx| this.pump(cx)),
         ];
@@ -340,7 +344,7 @@ impl Downloads {
     /// loja da que está dentro, quando o banco dela está aberto.
     fn account_changed(&mut self, cx: &mut Context<Self>) {
         let user = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.0),
+            AuthState::SignedIn { user, .. } => Some(user.id.0),
             _ => None,
         };
         if self.account.is_some() && self.account != user {
@@ -936,7 +940,9 @@ impl Downloads {
     /// marca o despertar dos que esperam o relógio.
     fn pump(&mut self, cx: &mut Context<Self>) {
         self.wake = None;
-        if self.store.is_none() || self.paused.is_some() {
+        // Sem rede não parte nada: a fila espera a volta (a guarda da API
+        // recusaria de todo jeito, e o recuo não precisa crescer à toa).
+        if self.store.is_none() || self.paused.is_some() || self.session.read(cx).is_offline() {
             return;
         }
         let now = cx.background_executor().now();
@@ -1222,7 +1228,11 @@ impl Downloads {
     /// Compara as coleções mantidas com o TIDAL, uma de cada vez. Um álbum
     /// não muda: só é relido enquanto falta faixa dele.
     pub fn sync_kept(&mut self, cx: &mut Context<Self>) {
-        if self.store.is_none() || self.reading.is_some() || !self.to_read.is_empty() {
+        if self.store.is_none()
+            || self.reading.is_some()
+            || !self.to_read.is_empty()
+            || self.session.read(cx).is_offline()
+        {
             return;
         }
         let changing: Vec<CollectionRef> = self

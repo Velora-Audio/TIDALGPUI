@@ -1146,14 +1146,7 @@ mod tests {
         }
         // O GET, a escrita e os bytes do stream recusam sem socket.
         let write = api
-            .send_write(
-                reqwest::Method::POST,
-                Base::V1,
-                "ping",
-                &[],
-                &[],
-                None,
-            )
+            .send_write(reqwest::Method::POST, Base::V1, "ping", &[], &[], None)
             .await;
         assert!(
             matches!(write, Err(ApiError::Offline)),

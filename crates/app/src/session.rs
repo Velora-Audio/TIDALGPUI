@@ -42,6 +42,8 @@ pub(crate) const VAULT_SAVE_NOTICE: &str =
 /// Uma tarefa do runtime morreu (pânico): aviso genérico, sem ecoar a
 /// mensagem do pânico.
 const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
+/// Falhas de rede seguidas até a sessão cair no offline automático.
+const AUTO_OFFLINE_AFTER: u32 = 3;
 
 /// Onde a sessão está no fluxo de login.
 ///
@@ -62,7 +64,7 @@ pub enum AuthState {
     /// Falando com o TIDAL.
     Connecting,
     /// Logado.
-    SignedIn { user: model::User },
+    SignedIn { user: model::User, offline: bool },
 }
 
 impl std::fmt::Debug for AuthState {
@@ -85,7 +87,11 @@ impl std::fmt::Debug for AuthState {
                 f.debug_struct("AwaitingRedirect").finish_non_exhaustive()
             }
             Self::Connecting => f.debug_struct("Connecting").finish(),
-            Self::SignedIn { user } => f.debug_struct("SignedIn").field("user", user).finish(),
+            Self::SignedIn { user, offline } => f
+                .debug_struct("SignedIn")
+                .field("user", user)
+                .field("offline", offline)
+                .finish(),
         }
     }
 }
@@ -131,6 +137,15 @@ pub struct Session {
     login: Option<PkceLogin>,
     /// O resultado de cada gravação no cofre vinda do refresh.
     vault_tx: tokio::sync::mpsc::UnboundedSender<VaultStatus>,
+    /// Modo offline manual (o ajuste `offline_mode`): ligado, a sessão não
+    /// faz nenhuma requisição — resolve do que está guardado.
+    manual_offline: bool,
+    /// Offline pela detecção (falhas de rede repetidas): sai na `reconnect`
+    /// quando uma sonda vinga.
+    auto_offline: bool,
+    /// Falhas de rede seguidas observadas nesta sessão; no limite, liga o
+    /// automático.
+    net_failures: u32,
     /// A ÚNICA trava do cofre: gravações e apagamentos em série, com a
     /// conferência da geração dentro dela — nenhuma gravação atrasada
     /// passa por cima de um apagamento.
@@ -165,6 +180,13 @@ enum Outcome {
         token: String,
         vault_save_failed: bool,
     },
+    /// Logado sem rede: a API existe mas a guarda recusa tudo; o usuário
+    /// vem do grant guardado (sem nome) e o token do logout não foi
+    /// buscado (pediria rede) — sair não avisa o TIDAL.
+    SignedInOffline {
+        api: Arc<TidalApi>,
+        user: model::User,
+    },
     /// Sem sessão; o cofre já foi tratado pelo fluxo.
     SignedOut { notice: Option<String> },
     /// A geração envelheceu antes de tocar o cofre: nada a aplicar.
@@ -182,6 +204,8 @@ struct FlowCtx {
     vault_tx: tokio::sync::mpsc::UnboundedSender<VaultStatus>,
     live: Arc<AtomicU64>,
     era: u64,
+    /// O manual pedia offline ao restaurar: entra guardado sem rede.
+    manual_offline: bool,
 }
 
 impl Session {
@@ -223,6 +247,9 @@ impl Session {
                 notice: proxy_notice.clone(),
             },
             notice: None,
+            manual_offline: deps.settings.offline_mode,
+            auto_offline: false,
+            net_failures: 0,
             deps,
             http,
             download_http,
@@ -259,6 +286,139 @@ impl Session {
         self.api.clone()
     }
 
+    /// Logado sem rede: a sessão resolve do que está guardado (F6/T9).
+    pub fn is_offline(&self) -> bool {
+        matches!(self.state, AuthState::SignedIn { offline: true, .. })
+    }
+
+    /// A guarda vale quando o manual ou o automático pedem (só faz efeito
+    /// com API na mão — sem login não há o que guardar).
+    fn offline_effective(&self) -> bool {
+        self.manual_offline || self.auto_offline
+    }
+
+    /// Reflete o offline vigente na guarda da API da sessão.
+    fn apply_offline_guard(&self) {
+        if let Some(api) = &self.api {
+            api.set_offline_mode(self.offline_effective());
+        }
+    }
+
+    /// Põe o `SignedIn` no offline dado (sem login, nada a pôr). Devolve se
+    /// mudou (quem chama avisa).
+    fn set_signed_offline(&mut self, offline: bool) -> bool {
+        if !matches!(self.state, AuthState::SignedIn { .. }) {
+            return false;
+        }
+        if let AuthState::SignedIn {
+            offline: current, ..
+        } = &mut self.state
+        {
+            if *current == offline {
+                return false;
+            }
+            *current = offline;
+        }
+        self.net_failures = 0;
+        self.apply_offline_guard();
+        true
+    }
+
+    /// O interruptor manual (a Task 10 o liga no banner/"Go online"): ligar
+    /// derruba a sessão no offline guardado; desligar sonda a rede antes
+    /// de voltar.
+    #[allow(dead_code)] // a Task 10 chama (banner/"Go online"); os testes cobrem
+    pub fn set_offline_mode(&mut self, offline: bool, cx: &mut Context<Self>) {
+        if self.manual_offline == offline {
+            return;
+        }
+        self.manual_offline = offline;
+        if offline {
+            if self.set_signed_offline(true) {
+                cx.notify();
+            }
+        } else {
+            self.reconnect(cx);
+        }
+    }
+
+    /// Uma resposta de rede chegou: zera as falhas seguidas (o automático
+    /// só cai depois de [`AUTO_OFFLINE_AFTER`] falhas em sequência).
+    pub fn note_network_ok(&mut self) {
+        self.net_failures = 0;
+    }
+
+    /// A rede falhou (`Network`, ou a guarda): na terceira seguida, a
+    /// sessão cai no offline automático — a fila e a conta seguem. Devolve
+    /// se mudou (quem chama avisa).
+    pub fn note_network_error(&mut self) -> bool {
+        self.net_failures = self.net_failures.saturating_add(1);
+        if self.net_failures >= AUTO_OFFLINE_AFTER && !self.auto_offline {
+            self.auto_offline = true;
+            return self.set_signed_offline(true);
+        }
+        false
+    }
+
+    /// Sonda a rede para sair do offline: a guarda abre para o `me()` e o
+    /// resultado decide — vingou, online (a não ser com o manual ligado);
+    /// rede fora, segue guardado; grant recusado, desloga.
+    #[allow(dead_code)] // a Task 10 chama ("Go online"); os testes cobrem
+    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.state, AuthState::SignedIn { offline: true, .. }) {
+            return;
+        }
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        let era = self.begin();
+        api.set_offline_mode(false);
+        let store = self.deps.store.clone();
+        let lock = self.vault_lock.clone();
+        let live = self.live_generation.clone();
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let user = crate::runtime::spawn({
+                let api = api.clone();
+                async move { api.me().await }
+            })
+            .await;
+            _ = this.update(cx, |session, cx| {
+                if session.generation != era {
+                    api.set_offline_mode(true);
+                    return;
+                }
+                match user {
+                    Ok(Ok(user)) => {
+                        session.auto_offline = false;
+                        session.net_failures = 0;
+                        api.set_offline_mode(session.manual_offline);
+                        if !session.manual_offline
+                            && let AuthState::SignedIn { offline, .. } = &mut session.state
+                        {
+                            *offline = false;
+                        }
+                        if let AuthState::SignedIn { user: current, .. } = &mut session.state {
+                            *current = user;
+                        }
+                        cx.notify();
+                    }
+                    Ok(Err(ApiError::SignInExpired)) => {
+                        session.settle(era, Outcome::SignedOut { notice: None }, cx);
+                        let live = live.clone();
+                        let store = store.clone();
+                        let lock = lock.clone();
+                        crate::runtime::spawn(async move {
+                            vault_delete(&store, &lock, &live, era).await;
+                        });
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        api.set_offline_mode(true);
+                    }
+                }
+            });
+        }));
+    }
+
     /// Abre uma nova geração: cancela a sonda anterior e devolve o número
     /// que guia as respostas deste fluxo.
     fn begin(&mut self) -> u64 {
@@ -285,10 +445,13 @@ impl Session {
             vault_tx: self.vault_tx.clone(),
             live: self.live_generation.clone(),
             era,
+            manual_offline: self.manual_offline,
         }
     }
 
-    /// Restaura o login guardado no cofre ao abrir o app.
+    /// Restaura o login guardado no cofre ao abrir o app. Com o manual
+    /// ligado (ou sem rede e com grant válido), entra logado-offline em
+    /// vez de cair no login.
     pub fn restore(&mut self, cx: &mut Context<Self>) {
         if self.http.is_none() {
             log::warn!("restauração sem cliente HTTP (proxy inválido?)");
@@ -332,6 +495,7 @@ impl Session {
                 vault_tx,
                 live,
                 era,
+                manual_offline,
             } = ctx;
             // Fase 1: pedir o código de dispositivo.
             let start = crate::runtime::spawn({
@@ -410,6 +574,7 @@ impl Session {
                         vault_tx,
                         live,
                         era,
+                        manual_offline,
                     },
                     GrantOrigin::New,
                     grant,
@@ -478,6 +643,7 @@ impl Session {
                 vault_tx,
                 live,
                 era,
+                manual_offline,
             } = ctx;
             // O código vira grant no endpoint de token.
             let finish = crate::runtime::spawn({
@@ -509,6 +675,7 @@ impl Session {
                         vault_tx,
                         live,
                         era,
+                        manual_offline,
                     },
                     GrantOrigin::New,
                     grant,
@@ -580,7 +747,27 @@ impl Session {
                 self.notice = vault_save_failed.then(|| VAULT_SAVE_NOTICE.to_string());
                 self.cancel = None;
                 self.login = None;
-                self.state = AuthState::SignedIn { user };
+                self.auto_offline = false;
+                self.net_failures = 0;
+                self.apply_offline_guard();
+                self.state = AuthState::SignedIn {
+                    user,
+                    offline: false,
+                };
+            }
+            Outcome::SignedInOffline { api, user } => {
+                self.api = Some(api);
+                self.access_token = None;
+                self.notice = None;
+                self.cancel = None;
+                self.login = None;
+                self.auto_offline = true;
+                self.net_failures = 0;
+                self.apply_offline_guard();
+                self.state = AuthState::SignedIn {
+                    user,
+                    offline: true,
+                };
             }
             Outcome::SignedOut { notice } => {
                 self.api = None;
@@ -611,7 +798,10 @@ enum GrantOrigin {
     Vault,
 }
 
-/// Traz o grant do cofre e, se ainda valer, estabelece a sessão.
+/// Traz o grant do cofre e, se ainda valer, estabelece a sessão. Com o
+/// manual ligado, entra logado-offline sem rede; sem rede e com grant
+/// válido, entra logado-offline em vez de cair no login. Um grant que o
+/// TIDAL recusa ativamente continua deslogando.
 async fn restore_flow(ctx: FlowCtx) -> Outcome {
     let Some(grant) = vault_load(ctx.store.clone()).await else {
         return Outcome::SignedOut { notice: None };
@@ -621,7 +811,41 @@ async fn restore_flow(ctx: FlowCtx) -> Outcome {
         vault_delete(&ctx.store, &ctx.lock, &ctx.live, ctx.era).await;
         return Outcome::SignedOut { notice: None };
     }
+    if ctx.manual_offline {
+        return sign_in_offline(ctx, grant);
+    }
     establish(ctx, GrantOrigin::Vault, grant).await
+}
+
+/// Logado-offline a partir do grant guardado, sem nenhuma requisição: a
+/// API existe com a guarda ligada e a conta vem do grant (o nome e a foto
+/// só voltam com rede — a Task 10 os mostra).
+fn sign_in_offline(ctx: FlowCtx, grant: TidalGrant) -> Outcome {
+    let user = offline_user(grant.user_id, &grant.country_code);
+    let persist = persist_closure(
+        ctx.store.clone(),
+        ctx.lock.clone(),
+        ctx.vault_tx.clone(),
+        ctx.live.clone(),
+        ctx.era,
+    );
+    let tokens = Tokens::new(grant, ctx.http.clone(), ctx.ep.clone(), persist);
+    let api = Arc::new(TidalApi::new(ctx.http.clone(), ctx.ep.clone(), tokens));
+    if let Some(download) = &ctx.download_http {
+        api.set_download_client(download.clone());
+    }
+    api.set_offline_mode(true);
+    Outcome::SignedInOffline { api, user }
+}
+
+/// A conta do grant guardado, sem rede: só id e país existem.
+fn offline_user(user_id: u64, country_code: &str) -> model::User {
+    model::User {
+        id: model::UserId(user_id),
+        name: String::new(),
+        picture: None,
+        country_code: country_code.to_string(),
+    }
 }
 
 /// Depois de um grant válido: guarda no cofre (nos logins novos), busca a
@@ -656,17 +880,18 @@ async fn establish(ctx: FlowCtx, origin: GrantOrigin, grant: TidalGrant) -> Outc
     if let Some(download) = &ctx.download_http {
         api.set_download_client(download.clone());
     }
+    api.set_offline_mode(ctx.manual_offline);
     if needs_country && let Err(error) = api.session().await {
-        return establish_error(error, &ctx).await;
+        return establish_error(error, &ctx, &tokens, api).await;
     }
     let user = match api.me().await {
         Ok(user) => user,
-        Err(error) => return establish_error(error, &ctx).await,
+        Err(error) => return establish_error(error, &ctx, &tokens, api).await,
     };
     // O access token vivo (pós-refresh) para o logout — do cache, sem rede.
     let token = match tokens.access_token(None).await {
         Ok(token) => token,
-        Err(error) => return establish_error(error, &ctx).await,
+        Err(error) => return establish_error(error, &ctx, &tokens, api).await,
     };
     Outcome::SignedIn {
         api,
@@ -676,19 +901,30 @@ async fn establish(ctx: FlowCtx, origin: GrantOrigin, grant: TidalGrant) -> Outc
     }
 }
 
-/// O erro vira estado: recusado apaga o grant do cofre; rede fora mantém
-/// tudo como está.
-async fn establish_error(error: ApiError, ctx: &FlowCtx) -> Outcome {
+/// O erro vira estado: recusado apaga o grant do cofre e desloga; rede
+/// fora (ou a guarda) com grant válido entra logado-offline em vez de
+/// cair no login.
+async fn establish_error(
+    error: ApiError,
+    ctx: &FlowCtx,
+    tokens: &Arc<Tokens>,
+    api: Arc<TidalApi>,
+) -> Outcome {
     match error {
         // O TIDAL recusou o grant: só um novo login resolve — apaga.
         ApiError::SignInExpired => {
             vault_delete(&ctx.store, &ctx.lock, &ctx.live, ctx.era).await;
             Outcome::SignedOut { notice: None }
         }
-        // Rede fora não diz nada sobre o grant: ele fica no cofre.
-        ApiError::Network(_) => Outcome::SignedOut {
-            notice: Some(OFFLINE_NOTICE.to_string()),
-        },
+        // Rede fora não diz nada sobre o grant: ele fica no cofre e a
+        // sessão entra guardada.
+        ApiError::Network(_) | ApiError::Offline => {
+            api.set_offline_mode(true);
+            Outcome::SignedInOffline {
+                user: offline_user(tokens.user_id(), &tokens.country_code()),
+                api,
+            }
+        }
         error => Outcome::SignedOut {
             notice: Some(error.to_string()),
         },

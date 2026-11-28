@@ -350,7 +350,7 @@ impl CollectionView {
     /// que trocas de estado).
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let account = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.to_string()),
+            AuthState::SignedIn { user, .. } => Some(user.id.to_string()),
             _ => None,
         };
         if self.account_id.as_deref() == account.as_deref() {
@@ -686,7 +686,7 @@ impl CollectionView {
             ),
             Shelf::Playlists => {
                 let me = match self.session.read(cx).state() {
-                    AuthState::SignedIn { user } => user.name.clone(),
+                    AuthState::SignedIn { user, .. } => user.name.clone(),
                     _ => String::new(),
                 };
                 (
@@ -1653,7 +1653,7 @@ mod tests {
             .expect("grant B no cofre");
         session.update(cx, |session, cx| session.restore(cx));
         cx.condition(&session, |session, _| {
-            matches!(session.state(), AuthState::SignedIn { user } if user.id.0 == 87654321)
+            matches!(session.state(), AuthState::SignedIn { user, .. } if user.id.0 == 87654321)
         })
         .await;
         crate::session::tests::until(cx, Duration::from_secs(4), || {
@@ -1682,8 +1682,9 @@ mod tests {
         });
         assert_eq!(
             gets_to(&server, "/v1/users/87654321/favorites/albums").len(),
-            1,
-            "os grids foram re-pedidos para a conta B"
+            2,
+            "os grids foram re-pedidos para a conta B (e a sincronização \
+             dos corações lê a página para o cache, com nomes)"
         );
     }
 }

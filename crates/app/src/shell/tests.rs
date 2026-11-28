@@ -301,6 +301,45 @@ async fn sidebar_opens_route(cx: &mut TestAppContext) {
     );
 }
 
+/// `offline_indicator_shows_when_offline`: a top bar mostra "Offline" com a
+/// sessão guardada e esconde online (F6/T9, mínimo; a faixa completa é T10).
+#[gpui_kit::test]
+async fn offline_indicator_shows_when_offline(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, _shell) = open_shell(cx, session.clone(), player);
+
+    let online = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("offline-indicator").is_some()
+        })
+        .unwrap();
+    assert!(!online, "online não tem indicador");
+
+    session.update(cx, |session, cx| session.set_offline_mode(true, cx));
+    for _ in 0..300 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("offline-indicator").is_some()
+            })
+            .unwrap();
+        if found {
+            return;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("o indicador offline não apareceu na top bar");
+}
+
 /// `compact_replaces_window_single_taskbar_entry`: o compacto é uma janela
 /// PRÓPRIA que troca de lugar com a principal — sempre exatamente uma aberta
 /// (uma entrada na taskbar); sair abre a principal no tamanho guardado.

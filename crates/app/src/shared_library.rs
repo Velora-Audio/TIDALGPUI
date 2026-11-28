@@ -79,7 +79,7 @@ impl SharedLibrary {
 
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let user = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.0),
+            AuthState::SignedIn { user, .. } => Some(user.id.0),
             _ => None,
         };
         if user == self.user {

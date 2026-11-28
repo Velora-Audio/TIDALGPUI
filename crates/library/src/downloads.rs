@@ -367,6 +367,11 @@ impl DownloadStore {
         self.dir.join(&entry.file)
     }
 
+    /// O banco da conta dona (para ler favoritos e buscas sem rede).
+    pub fn handle(&self) -> LibraryHandle {
+        self.lib.clone()
+    }
+
     /// Começa a gravar a faixa em `<sha1>.part` (recomeça do zero se sobrou um).
     pub fn begin(&self, track_id: &str) -> io::Result<PartFile> {
         let stem = file_stem(track_id);
@@ -559,13 +564,14 @@ impl DownloadStore {
         self.record(new, size, &dest).await
     }
 
-    /// As faixas guardadas que a coleção mantém.
+    /// As faixas guardadas que a coleção mantém, na ordem de entrada (a
+    /// ordem em que a sincronização as anotou — a melhor ordem sem rede).
     pub async fn tracks_of(&self, collection: &CollectionRef) -> Result<Vec<String>, LibraryError> {
         let (kind, cid) = (collection.kind.tag(), collection.id.clone());
         self.lib
             .call(move |c| {
                 let mut stmt = c.prepare(
-                    "SELECT track_id FROM download_contexts WHERE kind = ?1 AND id = ?2",
+                    "SELECT track_id FROM download_contexts WHERE kind = ?1 AND id = ?2 ORDER BY rowid",
                 )?;
                 stmt.query_map(params![kind, cid], |r| r.get(0))?.collect()
             })

@@ -163,6 +163,46 @@ const T0: i64 = 1_760_000_000_000;
 
 // ------------------------------------------------------------------ testes --
 
+/// Tocada offline, a listen entra na fila da conta e fica lá: o flush
+/// guardado não abre socket; com a rede de volta, o lote sai.
+#[tokio::test]
+async fn offline_listens_are_queued_for_the_account() {
+    let server = TestServer::start().await;
+    server.on(
+        "POST",
+        "/ec/api/event-batch",
+        ScriptedResponse::json(200, SQS_VAZIO),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = reporter(dir.path(), &server, true);
+    // A sessão caiu no offline: a API da conta guarda tudo.
+    let api = r.api.clone().expect("a conta A está na sessão");
+    api.set_offline_mode(true);
+    r.on_listen(&listen(7, "tidal:track:7"), 1_000);
+    assert_eq!(r.queue.len(), 1, "a listen offline enfileira");
+    let due = r.queue.due(USER_A, 2_000, 10);
+    assert_eq!(due.len(), 1, "devida para a conta");
+    assert_eq!(due[0].user_id, USER_A, "a fila é da conta que tocou");
+
+    // O flush guardado segura tudo sem abrir socket.
+    r.flush(2_000).await;
+    assert_eq!(r.queue.len(), 1, "guardado, nada sai");
+    assert!(
+        server.requests_to("POST", "/ec/api/event-batch").is_empty(),
+        "zero socket com a guarda ligada"
+    );
+
+    // De volta à rede (o relógio andou): o lote sai no flush seguinte.
+    api.set_offline_mode(false);
+    r.flush(200_000).await;
+    assert!(r.queue.is_empty(), "o lote saiu ao voltar");
+    assert_eq!(
+        server.requests_to("POST", "/ec/api/event-batch").len(),
+        1,
+        "um lote ao voltar"
+    );
+}
+
 /// 12 listens saem em 2 POSTs: o primeiro lote traz as entradas 1..10 (a
 /// 10 existe, a 11 não), o segundo as 2 restantes — nunca mais de 10.
 #[tokio::test]

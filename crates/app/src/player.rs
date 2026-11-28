@@ -124,6 +124,8 @@ fn step_up(quality: AudioQuality) -> AudioQuality {
 
 /// O uri das curtidas: a sessão salva as relê inteiras.
 const LIKED_URI: &str = "tidal:collection";
+/// O uri de tudo que está guardado: o contexto que toca sem rede.
+const DOWNLOADS_URI: &str = "tidal:offline";
 
 /// Quantas faixas cada leitura de um contexto pede ao catálogo.
 const CONTEXT_PAGE: u32 = 100;
@@ -132,7 +134,8 @@ const CONTEXT_PAGE: u32 = 100;
 /// play report mapeia. As páginas entregam a família certa (álbum,
 /// playlist, artista, mix, curtidas); `List` cobre as listas sem página
 /// (rádio, sugestões, busca, uma vista das curtidas) e continua sendo o
-/// `list:<ids>` do play direto.
+/// `list:<ids>` do play direto. `Downloads` é tudo que está guardado
+/// (`tidal:offline`, como no TidalFast) — o que toca sem rede.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayContext {
     Album(model::AlbumId),
@@ -140,13 +143,15 @@ pub enum PlayContext {
     Artist(model::ArtistId),
     Mix(model::MixId),
     Liked,
+    Downloads,
     List,
 }
 
 impl PlayContext {
     /// O uri que o motor guarda como contexto e o play report lê
     /// (`tidal:album:<id>`, `tidal:playlist:<uuid>`, `tidal:artist:<id>`,
-    /// `tidal:mix:<uuid>`, `tidal:collection`, ou `list:<ids>`).
+    /// `tidal:mix:<uuid>`, `tidal:collection`, `tidal:offline`, ou
+    /// `list:<ids>`).
     pub fn uri(&self, ids: &[TrackId]) -> String {
         match self {
             Self::Album(id) => format!("tidal:album:{id}"),
@@ -154,6 +159,7 @@ impl PlayContext {
             Self::Artist(id) => format!("tidal:artist:{id}"),
             Self::Mix(id) => format!("tidal:mix:{id}"),
             Self::Liked => LIKED_URI.into(),
+            Self::Downloads => DOWNLOADS_URI.into(),
             Self::List => format!(
                 "list:{}",
                 ids.iter()
@@ -984,13 +990,23 @@ impl Player {
                 if (player.generation, player.feed_era) != era {
                     return None;
                 }
-                let Ok(Ok(page)) = read else {
-                    report_cut_context(name, cx);
-                    return None;
-                };
-                let next = next_offset(offset, &page);
-                player.extend_context(page.items);
-                next
+                match read {
+                    Ok(Ok(page)) => {
+                        let next = next_offset(offset, &page);
+                        player.extend_context(page.items);
+                        next
+                    }
+                    Ok(Err(error @ (ApiError::Network(_) | ApiError::Offline))) => {
+                        player.note_network_error(cx);
+                        log::debug!("página do contexto sem rede ({error})");
+                        report_cut_context(name, cx);
+                        None
+                    }
+                    _ => {
+                        report_cut_context(name, cx);
+                        None
+                    }
+                }
             });
             match next {
                 Ok(Some(next)) => offset = next,
@@ -1213,6 +1229,29 @@ impl Player {
     /// A API corrente da sessão, lida do slot.
     fn api(&self) -> Option<Arc<TidalApi>> {
         self.api.lock().expect("slot da api").clone()
+    }
+
+    /// A sessão está logada sem rede (manual ou automático): o play resolve
+    /// do que está guardado.
+    fn offline(&self, cx: &App) -> bool {
+        self.session.read(cx).is_offline()
+    }
+
+    /// Uma resposta de rede chegou: zera as falhas seguidas da sessão.
+    fn note_network_ok(&self, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |session, _| session.note_network_ok());
+    }
+
+    /// A rede falhou: conta para o offline automático (na terceira seguida
+    /// a sessão cai no guardado, e a fila segue).
+    fn note_network_error(&self, cx: &mut Context<Self>) {
+        if self
+            .session
+            .update(cx, |session, _| session.note_network_error())
+        {
+            cx.notify();
+        }
     }
 
     /// A resolução do play corre no runtime tokio e volta pela tarefa
@@ -1749,20 +1788,55 @@ impl Player {
             return;
         };
         let content = self.content;
+        let quality = self.quality;
         let era = (self.generation, self.feed_era);
         self.context_pending = Some(era);
+        // Sem rede (ou para o contexto dos guardados), o contexto volta da
+        // loja local: as faixas baixadas, na ordem salva, com os metadados
+        // dela — a sessão de fila restaura offline com as faixas locais.
+        let offline = self.offline(cx);
+        let local = self.local_store();
+        let from_store = offline
+            || matches!(
+                context_source(&snapshot.context_uri),
+                ContextSource::Pages(PlayContext::Downloads)
+            );
+        let loaded = if offline {
+            match context_source(&snapshot.context_uri) {
+                ContextSource::Pages(ref context) => loaded_context(context, cx),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let task = cx.spawn(async move |this, cx| {
             let context_uri = snapshot.context_uri.clone();
             let needed = Needed::of(&snapshot);
-            let read = crate::runtime::spawn({
-                let api = api.clone();
-                async move { fetch_context(&api, content, &context_uri, needed).await }
-            })
-            .await
-            .unwrap_or_else(|_| Fetched {
-                failed: true,
-                ..Fetched::default()
-            });
+            let read = if from_store {
+                crate::runtime::spawn(async move {
+                    fetch_context_offline(
+                        local.as_ref(),
+                        content,
+                        quality,
+                        &context_uri,
+                        loaded,
+                        needed,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_default()
+            } else {
+                crate::runtime::spawn({
+                    let api = api.clone();
+                    async move { fetch_context(&api, content, &context_uri, needed).await }
+                })
+                .await
+                .unwrap_or_else(|_| Fetched {
+                    failed: true,
+                    ..Fetched::default()
+                })
+            };
             let source = context_source(&snapshot.context_uri);
             let name = match source {
                 ContextSource::Pages(PlayContext::Liked) => "Liked Songs",
@@ -1808,8 +1882,17 @@ impl Player {
                 .meta
                 .get(&track.id.0)
                 .map_or(self.quality, |meta| meta.actual_quality);
-            self.meta
-                .insert(track.id.0, TrackMeta::catalog(track, quality));
+            let mut meta = TrackMeta::catalog(track, quality);
+            // Sem catálogo (restore offline), a linha leve não traz
+            // artistas: a barra segue com os nomes que o retrato já tinha.
+            if track.artists.is_empty()
+                && let Some(old) = self.meta.get(&track.id.0)
+                && !old.artist.is_empty()
+            {
+                meta.artist.clone_from(&old.artist);
+                meta.artists.clone_from(&old.artists);
+            }
+            self.meta.insert(track.id.0, meta);
         }
         let tracks: Vec<EngineTrack> = read.tracks.iter().map(engine_track).collect();
         let source = context_source(&snapshot.context_uri);
@@ -2292,13 +2375,18 @@ impl Player {
 
     /// O som começa com a primeira página que tem o que tocar; as seguintes
     /// entram atrás. A resposta que chega depois de um play mais novo é
-    /// descartada.
+    /// descartada. Sem rede (ou com a rede morta no meio), toca o que está
+    /// guardado do contexto, na ordem dele.
     fn play_from_catalog(
         &mut self,
         context: PlayContext,
         name: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.offline(cx) {
+            self.play_from_local(context, name, cx);
+            return;
+        }
         let Some(api) = self.api() else {
             log::warn!("sem sessão: o contexto pedido não toca");
             return;
@@ -2331,7 +2419,13 @@ impl Player {
                 }
                 match read {
                     Ok(Ok((ids, rest))) if !ids.is_empty() => {
+                        player.note_network_ok(cx);
                         player.play_context_from(context, name, &ids, StartAt::Beginning, rest, cx);
+                    }
+                    Ok(Err(error @ (ApiError::Network(_) | ApiError::Offline))) => {
+                        log::debug!("contexto sem rede ({error}); cai no guardado");
+                        player.note_network_error(cx);
+                        player.play_from_local(context, name, cx);
                     }
                     _ => {
                         let name = name.as_deref().unwrap_or("this list");
@@ -2341,6 +2435,82 @@ impl Player {
             });
         });
         self._tasks.push(task);
+    }
+
+    /// Toca o que está guardado do contexto, na ordem dele: as faixas da
+    /// página aberta que têm cópia, ou tudo que está guardado. Sem nada,
+    /// avisa em vez de segurar.
+    fn play_from_local(
+        &mut self,
+        context: PlayContext,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let local = self.local_store();
+        let content = self.content;
+        let quality = self.quality;
+        let loaded = loaded_context(&context, cx);
+        let asked = self.next_page_play();
+        let offline_context = context.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let ids = crate::runtime::spawn(async move {
+                let Some(store) = local else {
+                    return Vec::new();
+                };
+                match offline_context {
+                    PlayContext::Downloads => downloaded_all(&store, content)
+                        .await
+                        .into_iter()
+                        .map(|track| track.id)
+                        .collect(),
+                    _ => {
+                        let tracks = loaded.unwrap_or_default();
+                        if tracks.is_empty() {
+                            // Sem a página aberta, a ordem de entrada da
+                            // loja (a sincronização a anota na ordem da
+                            // coleção).
+                            match download_collection(&offline_context) {
+                                Some(collection) => match store.tracks_of(&collection).await {
+                                    Ok(ids) => ids
+                                        .into_iter()
+                                        .filter_map(|id| id.parse::<u64>().ok().map(TrackId))
+                                        .collect(),
+                                    Err(_) => Vec::new(),
+                                },
+                                None => Vec::new(),
+                            }
+                        } else {
+                            downloaded_only(&store, quality, content, tracks)
+                                .await
+                                .into_iter()
+                                .map(|track| track.id)
+                                .collect()
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap_or_default();
+            let _ = this.update(cx, |player, cx| {
+                if !player.is_latest_play(asked) {
+                    return;
+                }
+                if ids.is_empty() {
+                    let name = name.as_deref().unwrap_or("this list");
+                    crate::shell::toast::error(format!("Couldn't play {name}"), cx);
+                } else {
+                    player.play_context_from(context, name, &ids, StartAt::Beginning, None, cx);
+                }
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// Toca tudo que está guardado (o contexto `tidal:offline`): com ou sem
+    /// rede, a fila é a loja local. A página de Downloads (Task 10) chama.
+    #[allow(dead_code)] // a página de Downloads (Task 10) chama; o teste cobre
+    pub fn play_downloads(&mut self, cx: &mut Context<Self>) {
+        self.play_from_local(PlayContext::Downloads, Some("Downloads".to_string()), cx);
     }
 
     /// As faixas de um álbum, playlist ou mix INTEIRO (já sem o que o filtro
@@ -2355,18 +2525,26 @@ impl Player {
     ) -> Option<impl Future<Output = Option<Vec<model::Track>>> + use<>> {
         let api = self.api()?;
         let content = self.content;
+        let quality = self.quality;
         let loaded = loaded_context(&context, cx);
+        let offline = self.offline(cx);
+        let local = self.local_store();
         let read = crate::runtime::spawn(async move {
             let tracks = match loaded {
                 Some(tracks) => tracks,
                 None => fetch_whole(&api, &context).await?,
             };
-            Ok::<_, ApiError>(
-                tracks
-                    .into_iter()
-                    .filter(|track| content.allows(track))
-                    .collect::<Vec<_>>(),
-            )
+            let tracks: Vec<model::Track> = tracks
+                .into_iter()
+                .filter(|track| content.allows(track))
+                .collect();
+            if !offline {
+                return Ok::<_, ApiError>(tracks);
+            }
+            let Some(store) = local else {
+                return Ok(Vec::new());
+            };
+            Ok(downloaded_only(&store, quality, content, tracks).await)
         });
         Some(async move { read.await.ok()?.ok() })
     }
@@ -2387,6 +2565,14 @@ impl Player {
         if self.queueing.contains(&key) {
             return;
         }
+        // Sem rede, a página carregada decide — só entra o que está
+        // guardado, na ordem dela.
+        if self.offline(cx)
+            && let Some(tracks) = loaded_context(&context, cx)
+        {
+            self.queue_downloaded(name, tracks, front, cx);
+            return;
+        }
         if let Some(tracks) = loaded_context(&context, cx) {
             self.queue_many(&name, tracks, front, cx);
             return;
@@ -2397,17 +2583,78 @@ impl Player {
         self.queueing.insert(key.clone());
         crate::shell::toast::info(format!("Loading {name} to queue…"), cx);
         let era = self.queue_era;
+        let loaded = loaded_context(&context, cx);
         let read = crate::runtime::spawn(async move { fetch_whole(&api, &context).await });
         let task = cx.spawn(async move |this, cx| {
             let read = read.await;
-            let _ = this.update(cx, |player, cx| {
-                if player.queue_era != era {
-                    return;
+            match read {
+                // Rede morta no meio: o que a página aberta tem guardado
+                // ainda entra (e conta para o offline automático).
+                Ok(Err(ApiError::Network(_) | ApiError::Offline)) => {
+                    let _ = this.update(cx, |player, cx| {
+                        if player.queue_era != era {
+                            return;
+                        }
+                        player.queueing.remove(&key);
+                        player.note_network_error(cx);
+                        match loaded {
+                            Some(tracks) => player.queue_downloaded(name, tracks, front, cx),
+                            None => crate::shell::toast::error(
+                                format!("Couldn't add {name} to queue"),
+                                cx,
+                            ),
+                        }
+                    });
                 }
-                player.queueing.remove(&key);
-                match read {
-                    Ok(Ok(tracks)) => player.queue_many(&name, tracks, front, cx),
-                    _ => crate::shell::toast::error(format!("Couldn't add {name} to queue"), cx),
+                read => {
+                    let _ = this.update(cx, |player, cx| {
+                        if player.queue_era != era {
+                            return;
+                        }
+                        player.queueing.remove(&key);
+                        match read {
+                            Ok(Ok(tracks)) => {
+                                player.note_network_ok(cx);
+                                player.queue_many(&name, tracks, front, cx);
+                            }
+                            _ => crate::shell::toast::error(
+                                format!("Couldn't add {name} to queue"),
+                                cx,
+                            ),
+                        }
+                    });
+                }
+            }
+        });
+        self._tasks.push(task);
+    }
+
+    /// Só o guardado da página aberta entra na fila manual, na ordem dela
+    /// (o caminho sem rede do [`Self::queue_context`]).
+    fn queue_downloaded(
+        &mut self,
+        name: String,
+        tracks: Vec<model::Track>,
+        front: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let local = self.local_store();
+        let content = self.content;
+        let quality = self.quality;
+        let task = cx.spawn(async move |this, cx| {
+            let kept = crate::runtime::spawn(async move {
+                match local {
+                    Some(store) => downloaded_only(&store, quality, content, tracks).await,
+                    None => Vec::new(),
+                }
+            })
+            .await
+            .unwrap_or_default();
+            let _ = this.update(cx, |player, cx| {
+                if kept.is_empty() {
+                    crate::shell::toast::error(format!("Couldn't add {name} to queue"), cx);
+                } else {
+                    player.queue_many(&name, kept, front, cx);
                 }
             });
         });
@@ -2956,7 +3203,7 @@ impl Player {
 /// A conta logada (o dono das listas de bloqueio), quando há.
 fn signed_in_user(session: &Session) -> Option<u64> {
     match session.state() {
-        AuthState::SignedIn { user } => Some(user.id.0),
+        AuthState::SignedIn { user, .. } => Some(user.id.0),
         _ => None,
     }
 }
@@ -3013,7 +3260,79 @@ async fn resolve_local(
     if !content.ai && entry.meta.ai {
         return Err("AI content is turned off".into());
     }
-    Ok(Some((engine_track_of_entry(id, &entry), meta_of_entry(&entry))))
+    Ok(Some((
+        engine_track_of_entry(id, &entry),
+        meta_of_entry(&entry),
+    )))
+}
+
+/// As faixas guardadas que o filtro deixa tocar, na ordem dada: sem cópia
+/// ou barrada pelo conteúdo ficam fora. A ordem é a de `tracks` (a do
+/// contexto) — o que está baixado toca, o resto pula.
+async fn downloaded_only(
+    store: &DownloadStore,
+    wanted: AudioQuality,
+    content: ContentFilter,
+    tracks: Vec<model::Track>,
+) -> Vec<model::Track> {
+    let mut kept = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        if !track.streamable || content.refusal(&track).is_some() {
+            continue;
+        }
+        if let Ok(Some(_)) = store.best_for(&track.id.0.to_string(), wanted).await {
+            kept.push(track);
+        }
+    }
+    kept
+}
+
+/// Tudo que está guardado e o filtro deixa tocar, na ordem da loja (a mais
+/// recente primeiro): o contexto `tidal:offline`.
+async fn downloaded_all(store: &DownloadStore, content: ContentFilter) -> Vec<model::Track> {
+    let entries = store.list().await.unwrap_or_default();
+    entries
+        .into_iter()
+        .filter(|entry| {
+            (content.explicit || !entry.meta.explicit) && (content.ai || !entry.meta.ai)
+        })
+        .filter_map(|entry| {
+            entry
+                .track_id
+                .parse::<u64>()
+                .ok()
+                .map(|id| light_track_of_entry(id, &entry))
+        })
+        .collect()
+}
+
+/// Uma faixa leve a partir da cópia guardada: título, duração, álbum e os
+/// rótulos de conteúdo da linha — o filtro e o restore valem sem rede.
+fn light_track_of_entry(id: u64, entry: &DownloadEntry) -> model::Track {
+    model::Track {
+        id: TrackId(id),
+        title: entry.meta.title.clone(),
+        version: None,
+        duration_secs: u32::try_from(entry.meta.duration_ms / 1000).unwrap_or(u32::MAX),
+        track_number: 0,
+        volume_number: 0,
+        explicit: entry.meta.explicit,
+        ai: entry.meta.ai,
+        artists: Vec::new(),
+        album: entry
+            .meta
+            .album_id
+            .parse::<u64>()
+            .ok()
+            .map(|album| model::AlbumRef {
+                id: model::AlbumId(album),
+                title: entry.meta.album_title.clone(),
+                cover: entry.meta.cover.clone().map(model::Image),
+            }),
+        quality: Some(entry.quality),
+        streamable: true,
+        isrc: None,
+    }
 }
 
 /// Resolve UMA faixa: primeiro a cópia guardada (sem rede, metadados da
@@ -3263,6 +3582,9 @@ fn context_source(context_uri: &str) -> ContextSource {
     if context_uri == LIKED_URI {
         return ContextSource::Pages(PlayContext::Liked);
     }
+    if context_uri == DOWNLOADS_URI {
+        return ContextSource::Pages(PlayContext::Downloads);
+    }
     let Some(rest) = context_uri.strip_prefix("tidal:") else {
         return ContextSource::Other;
     };
@@ -3336,6 +3658,11 @@ async fn context_page(
         PlayContext::Artist(id) => api.artist_top_tracks(*id, offset, CONTEXT_PAGE).await,
         PlayContext::Mix(id) => api.mix_items(id, offset, CONTEXT_PAGE).await,
         PlayContext::Liked => api.favorite_tracks(offset, CONTEXT_PAGE).await,
+        // Os guardados saem da loja local (o restore e o play offline
+        // desviam antes); aqui nunca chega uma leitura de página.
+        PlayContext::Downloads => Err(ApiError::Decode(
+            "os downloads saem da loja local, não do catálogo".into(),
+        )),
         // Uma lista sem página já nomeia as faixas dela no uri.
         PlayContext::List => Ok(model::Page::empty()),
     }
@@ -3418,7 +3745,12 @@ fn loaded_context(context: &PlayContext, cx: &App) -> Option<Vec<model::Track>> 
         PlayContext::Album(id) => Route::Album(*id),
         PlayContext::Playlist(id) => Route::Playlist(id.clone()),
         PlayContext::Mix(id) => Route::Mix(id.clone()),
-        PlayContext::Artist(_) | PlayContext::Liked | PlayContext::List => return None,
+        PlayContext::Artist(_)
+        | PlayContext::Liked
+        | PlayContext::Downloads
+        | PlayContext::List => {
+            return None;
+        }
     };
     crate::playlists::loaded_tracks(&route, cx)
 }
@@ -3482,6 +3814,95 @@ async fn fetch_context(
         ContextSource::Other => {}
     }
     fetched
+}
+
+/// O contexto para o restore sem rede (ou o dos guardados): as faixas
+/// baixadas na ordem salva — `list:` na ordem dos ids; páginas, na ordem
+/// da página aberta, e sem ela na ordem de entrada da loja; curtidas, na
+/// ordem dos favoritos. `loaded` é a página aberta, quando há. Sem loja,
+/// volta vazio sem falhar (o retrato segura a faixa na posição).
+async fn fetch_context_offline(
+    local: Option<&DownloadStore>,
+    content: ContentFilter,
+    wanted: AudioQuality,
+    context_uri: &str,
+    loaded: Option<Vec<model::Track>>,
+    _needed: Needed,
+) -> Fetched {
+    let mut fetched = Fetched::default();
+    let Some(store) = local else {
+        return fetched;
+    };
+    match context_source(context_uri) {
+        ContextSource::List(ids) => {
+            for id in ids {
+                if let Ok(Some(entry)) = store.best_for(&id.to_string(), wanted).await {
+                    let track = light_track_of_entry(id, &entry);
+                    if content.allows(&track) {
+                        fetched.tracks.push(track);
+                    }
+                }
+            }
+        }
+        ContextSource::Pages(PlayContext::Downloads) => {
+            fetched.tracks = downloaded_all(store, content).await;
+        }
+        ContextSource::Pages(PlayContext::Liked) => {
+            let rows = match store.handle().favorites().await {
+                Ok(tidalgpui_library::FavoritesState::Known(rows)) => rows,
+                _ => Vec::new(),
+            };
+            for row in rows {
+                let model::FavoriteItem::Track(id) = row.item else {
+                    continue;
+                };
+                if let Ok(Some(entry)) = store.best_for(&id.0.to_string(), wanted).await {
+                    let track = light_track_of_entry(id.0, &entry);
+                    if content.allows(&track) {
+                        fetched.tracks.push(track);
+                    }
+                }
+            }
+            if fetched.tracks.is_empty() {
+                fetched.tracks =
+                    downloaded_only(store, wanted, content, loaded.unwrap_or_default()).await;
+            }
+        }
+        ContextSource::Pages(context) => {
+            if let Some(tracks) = loaded {
+                fetched.tracks = downloaded_only(store, wanted, content, tracks).await;
+            } else if let Some(collection) = download_collection(&context) {
+                let ids = store.tracks_of(&collection).await.unwrap_or_default();
+                for id in ids {
+                    let Ok(numeric) = id.parse::<u64>() else {
+                        continue;
+                    };
+                    if let Ok(Some(entry)) = store.best_for(&id, wanted).await {
+                        let track = light_track_of_entry(numeric, &entry);
+                        if content.allows(&track) {
+                            fetched.tracks.push(track);
+                        }
+                    }
+                }
+            }
+        }
+        ContextSource::Other => {}
+    }
+    fetched
+}
+
+/// A coleção que a loja local conhece para este contexto (`None` para o
+/// que a fila de downloads não mantém, como artista e lista).
+fn download_collection(context: &PlayContext) -> Option<tidalgpui_library::CollectionRef> {
+    use tidalgpui_library::{CollectionKind, CollectionRef};
+    match context {
+        PlayContext::Album(id) => Some(CollectionRef::new(CollectionKind::Album, id.0.to_string())),
+        PlayContext::Playlist(id) => {
+            Some(CollectionRef::new(CollectionKind::Playlist, id.0.clone()))
+        }
+        PlayContext::Mix(id) => Some(CollectionRef::new(CollectionKind::Mix, id.0.clone())),
+        _ => None,
+    }
 }
 
 /// O aviso de um contexto que não chegou inteiro.

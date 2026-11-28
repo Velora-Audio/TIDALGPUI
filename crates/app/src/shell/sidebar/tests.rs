@@ -168,7 +168,7 @@ async fn sign_in(
         .expect("grant no cofre de teste");
     session.update(cx, |session, cx| session.restore(cx));
     cx.condition(session, move |session, _| {
-        matches!(session.state(), AuthState::SignedIn { user: signed } if signed.id.0 == user)
+        matches!(session.state(), AuthState::SignedIn { user: signed, .. } if signed.id.0 == user)
     })
     .await;
 }

@@ -12,7 +12,7 @@ use std::time::Duration;
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{App, AppContext, Entity, TestAppContext};
 use tidalgpui_engine::{Fetch, FetchError, SuggestedQuality};
-use tidalgpui_library::LibraryHandle;
+use tidalgpui_library::{CollectionKind, CollectionRef, LibraryHandle};
 use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::auth::TidalGrant;
@@ -2248,6 +2248,7 @@ async fn queued_track_metadata_survives_new_context(cx: &mut TestAppContext) {
 // ==================== Task 8: reprodução local ====================
 
 /// Guarda o fixture no disco via a loja e devolve a loja aberta.
+#[allow(clippy::too_many_arguments)] // o seam do teste: faixa, bytes, qualidade e rótulos
 async fn local_store_with(
     state: &std::path::Path,
     track: u64,
@@ -2256,8 +2257,9 @@ async fn local_store_with(
     title: &str,
     explicit: bool,
     ai: bool,
+    collection: CollectionRef,
 ) -> tidalgpui_library::DownloadStore {
-    use tidalgpui_library::{CollectionKind, CollectionRef, DownloadMeta, DownloadStore, Library};
+    use tidalgpui_library::{DownloadMeta, DownloadStore, Library};
     use tidalgpui_library::{LibraryHandle, NewDownload};
     let title = title.to_owned();
     let library: LibraryHandle =
@@ -2289,7 +2291,7 @@ async fn local_store_with(
                         explicit,
                         ai,
                     },
-                    contexts: vec![CollectionRef::new(CollectionKind::Track, track.to_string())],
+                    contexts: vec![collection],
                 },
             )
             .await
@@ -2331,6 +2333,7 @@ async fn a_downloaded_track_resolves_without_any_request(cx: &mut TestAppContext
         "Local Title",
         false,
         false,
+        CollectionRef::new(CollectionKind::Track, "1"),
     )
     .await;
     let fetch = Arc::new(FakeFetch {
@@ -2423,6 +2426,7 @@ async fn a_missing_local_file_skips_instead_of_holding(cx: &mut TestAppContext) 
         "Local Title",
         false,
         false,
+        CollectionRef::new(CollectionKind::Track, "1"),
     )
     .await;
     let entry = crate::runtime::spawn({
@@ -2514,6 +2518,7 @@ async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
         "Explicit Local",
         true,
         false,
+        CollectionRef::new(CollectionKind::Track, "1"),
     )
     .await;
     let (factory, _stats) = pacing_factory();
@@ -2550,8 +2555,7 @@ async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
     player.read_with(cx, |player, _| match player.state() {
         PlayerState::Notice(notice) => {
             assert_eq!(
-                notice,
-                "1 track couldn't be played: explicit content is turned off",
+                notice, "1 track couldn't be played: explicit content is turned off",
                 "{notice}"
             );
         }
@@ -2567,4 +2571,405 @@ async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
         catalog.is_empty(),
         "a explícita local nem chega ao catálogo: {catalog:?}"
     );
+}
+
+/// Sem rede, o contexto toca o que está guardado dele, na ordem: o álbum 9
+/// tem 1..=4 no catálogo, mas só 4 e 2 estão baixados (nessa ordem de
+/// guarda) — a fila do motor recebe [4, 2], sem nenhum socket. Depois, o
+/// contexto "todos os downloads" toca tudo que está guardado.
+#[gpui_kit::test]
+async fn an_unreachable_context_plays_what_is_downloaded_in_its_order(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    let state = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let album = CollectionRef::new(CollectionKind::Album, "9");
+    // Guarda o 4 antes do 2: a ordem que a loja conhece é [4, 2].
+    for (id, title) in [(4u64, "Quarta"), (2u64, "Segunda")] {
+        local_store_with(
+            state.path(),
+            id,
+            &bytes,
+            AudioQuality::Lossless,
+            title,
+            false,
+            false,
+            album.clone(),
+        )
+        .await;
+    }
+    let store = local_store_with(
+        state.path(),
+        7,
+        &bytes,
+        AudioQuality::Lossless,
+        "Sétima avulsa",
+        false,
+        false,
+        CollectionRef::new(CollectionKind::Track, "7"),
+    )
+    .await;
+    let (factory, _stats) = pacing_factory();
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    player.update(cx, |player, _| {
+        player.set_local_store(Some(store));
+    });
+    // A rede some com a sessão de pé: a guarda recusa sem socket.
+    player.update(cx, |player, _| {
+        player.api().expect("sessão de pé").set_offline_mode(true);
+    });
+
+    // O álbum inteiro, sem rede: só o guardado, na ordem da loja.
+    player.update(cx, |player, cx| {
+        player.play_whole_context(PlayContext::Album(AlbumId(9)), "Álbum Nove".to_string(), cx)
+    });
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| {
+            let view = player.queue_view();
+            view.current.as_ref().is_some_and(|track| track.id == 4)
+                && view
+                    .next_up
+                    .iter()
+                    .map(|track| track.id)
+                    .collect::<Vec<_>>()
+                    == vec![2]
+        })
+    })
+    .await;
+    // Nenhum socket para o catálogo: a página do álbum nem foi pedida.
+    let catalog: Vec<String> = server
+        .requests()
+        .into_iter()
+        .filter(|request| {
+            request.path.starts_with("/v1/tracks")
+                || request.path.starts_with("/v1/albums")
+                || request.path.starts_with("/v1/playlists")
+        })
+        .map(|request| format!("{} {}", request.method, request.path))
+        .collect();
+    assert!(catalog.is_empty(), "sem rede, zero requisição: {catalog:?}");
+
+    // "Todos os downloads": o 7, o 2 e o 4, na ordem da loja (a mais
+    // recente primeiro).
+    player.update(cx, |player, cx| player.play_downloads(cx));
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| {
+            let view = player.queue_view();
+            view.current.as_ref().is_some_and(|track| track.id == 7)
+                && view
+                    .next_up
+                    .iter()
+                    .map(|track| track.id)
+                    .collect::<Vec<_>>()
+                    == vec![2, 4]
+        })
+    })
+    .await;
+}
+
+/// O restore sem rede (ou o contexto dos guardados) sai da loja: `list:`
+/// na ordem dos ids, o `tidal:offline` com tudo, as curtidas com as
+/// favoritas baixadas e o álbum com o guardado dele (página aberta manda,
+/// sem ela a entrada da loja).
+#[gpui_kit::test]
+async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let state = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let album = CollectionRef::new(CollectionKind::Album, "9");
+    for (id, title, collection) in [
+        (1u64, "Um", album.clone()),
+        (2u64, "Dois", album.clone()),
+        (
+            3u64,
+            "Três avulsa",
+            CollectionRef::new(CollectionKind::Track, "3"),
+        ),
+    ] {
+        local_store_with(
+            state.path(),
+            id,
+            &bytes,
+            AudioQuality::Lossless,
+            title,
+            false,
+            false,
+            collection,
+        )
+        .await;
+    }
+    // A faixa 1 é favorita (as outras, não).
+    let library = tidalgpui_library::Library::open(&state.path().join("library"), "12345678")
+        .expect("banco da conta");
+    let mut sync = library.favorites_sync();
+    sync.read(
+        "track",
+        vec![tidalgpui_library::FavoriteRow {
+            item: tidalgpui_model::FavoriteItem::Track(TrackId(1)),
+            title: "Um".into(),
+            subtitle: String::new(),
+            cover: None,
+            added_ms: 1,
+        }],
+    );
+    sync.commit_detached();
+    // A leitura na mesma alça escoa a fila: o commit entrou antes dela.
+    let state_now = library.favorites().await.expect("leitura do cache");
+    assert!(
+        matches!(state_now, tidalgpui_library::FavoritesState::Known(_)),
+        "a sincronização de teste entrou"
+    );
+    // A loja final vê tudo (linhas e favorita).
+    let library = tidalgpui_library::Library::open(&state.path().join("library"), "12345678")
+        .expect("banco da conta");
+    let store = crate::runtime::spawn({
+        let root = state.path().join("offline");
+        async move { tidalgpui_library::DownloadStore::open(&library, &root).await }
+    })
+    .await
+    .expect("tarefa do runtime")
+    .expect("loja local");
+    let local = Some(store);
+    let content = ContentFilter::default();
+    let quality = AudioQuality::Lossless;
+    let ids_of = |tracks: Vec<Track>| {
+        tracks
+            .into_iter()
+            .map(|track| track.id.0)
+            .collect::<Vec<_>>()
+    };
+
+    // `list:` na ordem dos ids, pulando o que não está guardado.
+    let read = crate::runtime::spawn({
+        let local = local.clone();
+        async move {
+            super::fetch_context_offline(
+                local.as_ref(),
+                content,
+                quality,
+                "list:1,2,9",
+                None,
+                super::Needed::default(),
+            )
+            .await
+        }
+    })
+    .await
+    .expect("tarefa do runtime");
+    assert!(!read.failed);
+    assert_eq!(ids_of(read.tracks), vec![1, 2]);
+
+    // `tidal:offline` com tudo que está guardado.
+    let read = crate::runtime::spawn({
+        let local = local.clone();
+        async move {
+            super::fetch_context_offline(
+                local.as_ref(),
+                content,
+                quality,
+                "tidal:offline",
+                None,
+                super::Needed::default(),
+            )
+            .await
+        }
+    })
+    .await
+    .expect("tarefa do runtime");
+    assert_eq!(ids_of(read.tracks).len(), 3);
+
+    // Curtidas: só a favorita baixada.
+    let read = crate::runtime::spawn({
+        let local = local.clone();
+        async move {
+            super::fetch_context_offline(
+                local.as_ref(),
+                content,
+                quality,
+                "tidal:collection",
+                None,
+                super::Needed::default(),
+            )
+            .await
+        }
+    })
+    .await
+    .expect("tarefa do runtime");
+    assert_eq!(ids_of(read.tracks), vec![1]);
+
+    // Álbum sem página: o guardado dele, na entrada da loja.
+    let read = crate::runtime::spawn({
+        let local = local.clone();
+        async move {
+            super::fetch_context_offline(
+                local.as_ref(),
+                content,
+                quality,
+                "tidal:album:9",
+                None,
+                super::Needed::default(),
+            )
+            .await
+        }
+    })
+    .await
+    .expect("tarefa do runtime");
+    assert_eq!(ids_of(read.tracks), vec![1, 2]);
+
+    // Álbum com a página aberta: só o que a página tem E está guardado.
+    let loaded = vec![model_track(3, false, false), model_track(9, false, false)];
+    let read = crate::runtime::spawn({
+        let local = local.clone();
+        async move {
+            super::fetch_context_offline(
+                local.as_ref(),
+                content,
+                quality,
+                "tidal:album:9",
+                Some(loaded),
+                super::Needed::default(),
+            )
+            .await
+        }
+    })
+    .await
+    .expect("tarefa do runtime");
+    assert_eq!(ids_of(read.tracks), vec![3]);
+
+    // Sem loja, volta vazio sem falhar (o retrato segura a posição).
+    let read = crate::runtime::spawn(async move {
+        super::fetch_context_offline(
+            None,
+            content,
+            quality,
+            "list:1,2",
+            None,
+            super::Needed::default(),
+        )
+        .await
+    })
+    .await
+    .expect("tarefa do runtime");
+    assert!(read.tracks.is_empty() && !read.failed);
+}
+
+/// Cair no offline (manual) não para a fila nem desloga: a sessão segue
+/// `SignedIn` guardada, o motor não recebe `Stop` e voltar sonda a rede.
+#[gpui_kit::test]
+async fn going_offline_keeps_the_queue_session(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    serve_two_tracks(&server, &track_json(1), &track_json(2));
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (factory, stats) = pacing_factory();
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let session = player.read_with(cx, |player, _| player.session_for_test());
+    // Online: a fila anda; pausa no primeiro som — a partir daí a fila fica
+    // congelada e o resto do teste é determinístico.
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    player.update(cx, |player, cx| player.pause(cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { paused: true, .. })
+    })
+    .await;
+
+    // Cai no offline manual: segue logado (guardado), pausado na mesma
+    // faixa, com a fila intacta e o motor rodando.
+    let before = player.read_with(cx, |player, _| {
+        let view = player.queue_view();
+        (
+            player.current_track(),
+            view.current.clone().map(|track| track.id),
+            view.next_up
+                .iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>(),
+        )
+    });
+    session.update(cx, |session, cx| session.set_offline_mode(true, cx));
+    session.read_with(cx, |session, _| {
+        assert!(session.is_offline(), "a sessão caiu no guardado");
+        assert!(session.api().is_some(), "a API segue, guardada");
+        match session.state() {
+            AuthState::SignedIn {
+                user,
+                offline: true,
+            } => {
+                assert_eq!(user.id.0, 12345678, "a conta segue a mesma");
+            }
+            other => panic!("esperava logado-offline, veio {other:?}"),
+        }
+    });
+    player.read_with(cx, |player, _| {
+        let view = player.queue_view();
+        let now = (
+            player.current_track(),
+            view.current.clone().map(|track| track.id),
+            view.next_up
+                .iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(now, before, "a fila segue inteira, na mesma faixa");
+        assert!(
+            matches!(player.state(), PlayerState::Playing { paused: true, .. }),
+            "o offline não para nem troca a faixa: {:?}",
+            player.state()
+        );
+    });
+    assert_eq!(stats.stops(), 0, "o motor nunca recebeu Stop");
+
+    // Voltar (desligar o manual) sonda a rede: com o servidor de pé, sai
+    // do offline sozinho.
+    session.update(cx, |session, cx| session.set_offline_mode(false, cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { offline: false, .. })
+    })
+    .await;
+    session.read_with(cx, |session, _| {
+        assert!(!session.is_offline());
+    });
+    player.read_with(cx, |player, _| {
+        assert!(
+            matches!(player.state(), PlayerState::Playing { paused: true, .. }),
+            "voltar não toca sozinho: {:?}",
+            player.state()
+        );
+    });
 }

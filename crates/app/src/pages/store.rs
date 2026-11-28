@@ -595,7 +595,7 @@ impl Pages {
     /// conta não sobra para a outra.
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let account = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.to_string()),
+            AuthState::SignedIn { user, .. } => Some(user.id.to_string()),
             _ => None,
         };
         match account {
