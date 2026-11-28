@@ -386,6 +386,8 @@ pub struct Player {
     state: PlayerState,
     /// O volume de software atual (0.0–1.0), para a barra do player mostrar.
     volume: f32,
+    /// O volume que o mudo guardou para devolver.
+    volume_before_mute: Option<f32>,
     /// A qualidade pedida ao TIDAL (das configurações).
     quality: AudioQuality,
     /// A geração do último `play_ids`: uma resolução de geração velha é
@@ -960,6 +962,7 @@ impl Player {
             meta: HashMap::new(),
             state: PlayerState::Idle,
             volume: 1.0,
+            volume_before_mute: None,
             quality,
             generation: 0,
             last_seek_secs: 0.0,
@@ -1897,8 +1900,48 @@ impl Player {
     pub fn volume(&mut self, value: f32, cx: &mut Context<Self>) {
         let value = value.clamp(0.0, 1.0);
         self.volume = value;
+        self.volume_before_mute = None;
         self.handle.send(Command::SetVolume(value));
         cx.notify();
+    }
+
+    /// Sobe ou desce o volume em pontos percentuais.
+    pub fn volume_by(&mut self, delta: i8, cx: &mut Context<Self>) {
+        let percent = (self.volume * 100.0).round() + f32::from(delta);
+        self.volume(percent / 100.0, cx);
+    }
+
+    /// Zera o volume ou devolve o de antes do mudo (50% quando o zero não
+    /// veio do mudo; nunca menos que 5%).
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if self.volume > 0.0 {
+            let before = self.volume;
+            self.volume(0.0, cx);
+            self.volume_before_mute = Some(before);
+        } else {
+            let restore = self.volume_before_mute.unwrap_or(0.5).max(0.05);
+            self.volume(restore, cx);
+        }
+    }
+
+    /// Anda `delta` segundos na faixa em curso, sem sair dela. A posição vale
+    /// na hora, para toques seguidos somarem antes de o motor responder.
+    pub fn seek_by(&mut self, delta: f64, cx: &mut Context<Self>) {
+        let PlayerState::Playing {
+            position_secs,
+            duration_secs,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let end = match *duration_secs {
+            0 => f64::MAX,
+            secs => f64::from(secs),
+        };
+        let target = (*position_secs + delta).clamp(0.0, end);
+        *position_secs = target;
+        self.seek(target, cx);
     }
 
     /// Salta para a próxima faixa da fila.
@@ -1961,6 +2004,16 @@ impl Player {
         self.repeat = repeat;
         self.handle.send(Command::Repeat(repeat));
         cx.notify();
+    }
+
+    /// Passa ao próximo modo de repetição: desligada, o contexto, a faixa.
+    pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        let next = match self.repeat {
+            RepeatMode::Off => RepeatMode::Context,
+            RepeatMode::Context => RepeatMode::Track,
+            RepeatMode::Track => RepeatMode::Off,
+        };
+        self.set_repeat(next, cx);
     }
 
     /// (regra 14) O filtro de conteúdo vigente.

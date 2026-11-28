@@ -52,6 +52,8 @@ pub mod color {
         pub const SHADOW: u32 = 0x000000a0;
         pub const TEXT_DIM: u32 = 0x79777fff;
         pub const DANGER: u32 = 0xff6b7aff;
+        pub const KEYCAP: u32 = 0x464648ff;
+        pub const CARD_DESCRIPTION: u32 = 0xb0b0b2ff;
     }
 
     /// Canal alfa de uma cor `0xRRGGBBAA` normalizado para `0.0..=1.0`.

@@ -18,7 +18,7 @@ use crate::player::PlayerState;
 use crate::theme::ActiveTidalTheme;
 
 use super::window::swap_window;
-use super::{Shell, ToggleCompact, icon};
+use super::{Shell, ToggleCompact, icon, keys};
 
 /// O tamanho padrão da janela compacta (lógico) e o mínimo que ela aceita.
 const COMPACT_SIZE: f32 = 320.0;
@@ -188,10 +188,12 @@ impl Shell {
             "player-pause"
         };
 
-        v_flex()
+        let root = v_flex()
             .id("compact-view")
             .test_support()
-            .track_focus(&self.compact_focus)
+            .track_focus(&self.focus)
+            .key_context(keys::CONTEXT);
+        Self::player_shortcuts(root, cx)
             .relative()
             .size_full()
             .overflow_hidden()

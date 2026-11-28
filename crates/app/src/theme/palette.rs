@@ -32,6 +32,9 @@ pub struct Palette {
     pub text_dim: Hsla,
     /// O ícone de um aviso de erro.
     pub danger: Hsla,
+    /// As teclas e as descrições do cartão de atalhos.
+    pub keycap: Hsla,
+    pub card_description: Hsla,
 }
 
 impl Palette {
@@ -55,6 +58,8 @@ impl Palette {
             shadow: hsla(color::dark::SHADOW),
             text_dim: hsla(color::dark::TEXT_DIM),
             danger: hsla(color::dark::DANGER),
+            keycap: hsla(color::dark::KEYCAP),
+            card_description: hsla(color::dark::CARD_DESCRIPTION),
         }
     }
 }

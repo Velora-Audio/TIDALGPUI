@@ -14,6 +14,7 @@ use gpui_kit::{
     WindowDecorations, WindowOptions, point, px, size,
 };
 
+use crate::player::Player;
 use crate::theme::tokens::layout;
 
 use super::Shell;
@@ -39,6 +40,19 @@ impl WindowSlot {
     }
 }
 
+/// O nome do app, o título da janela sem nada tocando.
+const APP_TITLE: &str = "TidalGPUI";
+
+/// O título da janela: "Artista - Título" enquanto a faixa TOCA; pausado,
+/// carregando ou parado, o nome do app.
+pub(super) fn title_for(player: &Player) -> String {
+    match player.now_playing().filter(|_| player.is_playing()) {
+        Some((title, "")) => format!("{title} - {APP_TITLE}"),
+        Some((title, artist)) => format!("{artist} - {title}"),
+        None => APP_TITLE.to_owned(),
+    }
+}
+
 /// O que as duas janelas têm igual: o título e a decoração do cliente (sem a
 /// barra do sistema no Linux/Windows; no macOS os semáforos ficam à
 /// esquerda), com o arrasto por conta do app.
@@ -47,7 +61,7 @@ fn base_options(bounds: WindowBounds, min_width: f32, min_height: f32) -> Window
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(min_width), px(min_height))),
         titlebar: Some(TitlebarOptions {
-            title: Some("TidalGPUI".into()),
+            title: Some(APP_TITLE.into()),
             // Semáforos do macOS centrados na linha de 56 da janela, a 16px
             // da borda esquerda (sobre a sidebar).
             traffic_light_position: Some(point(px(16.), px(20.))),

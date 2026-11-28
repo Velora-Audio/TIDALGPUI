@@ -605,6 +605,21 @@ impl NowPlaying {
         self._tasks.push(task);
     }
 
+    /// O atalho das letras: abre o now playing na aba Lyrics, ou o fecha se
+    /// ela já está à vista. Sem faixa, nada acontece.
+    pub fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
+        if self.player.read(cx).current_track().is_none() {
+            return;
+        }
+        let shown = self.player.read(cx).now_playing_open() && self.tab == NowPlayingTab::Lyrics;
+        if !shown {
+            self.tab = NowPlayingTab::Lyrics;
+            cx.notify();
+        }
+        self.player
+            .update(cx, |player, cx| player.set_now_playing_open(!shown, cx));
+    }
+
     /// As abas disponíveis: Lyrics só com palavras (ou enquanto a busca
     /// corre/falhou, para a aba poder explicar).
     fn available_tabs(&self) -> Vec<NowPlayingTab> {

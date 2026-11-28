@@ -28,7 +28,7 @@ use crate::settings::{ProxyMode, Settings};
 use crate::shell::Shell;
 
 /// O id da faixa que os testes pedem.
-const TRACK: u64 = 7;
+pub(in crate::shell) const TRACK: u64 = 7;
 
 /// Cada write na saída falsa custa esse tempo, simulando o consumo do
 /// dispositivo (sem isso a faixa de 6 s acabaria antes do teste olhar).
@@ -97,7 +97,7 @@ impl Output for PacingOutput {
 }
 
 /// A fábrica do teste: entrega a ÚNICA saída com passinho que o motor abre.
-struct TestFactory {
+pub(in crate::shell) struct TestFactory {
     slot: Mutex<Option<Box<dyn Output>>>,
 }
 
@@ -115,7 +115,7 @@ impl OutputFactory for TestFactory {
     }
 }
 
-fn pacing_factory() -> TestFactory {
+pub(in crate::shell) fn pacing_factory() -> TestFactory {
     let (output, _stats) = audio_out::fake::FakeOutput::shared();
     TestFactory {
         slot: Mutex::new(Some(Box::new(PacingOutput {
@@ -126,9 +126,9 @@ fn pacing_factory() -> TestFactory {
 }
 
 /// O fetch do teste: serve o fixture dado para qualquer URL pedida.
-struct FakeFetch {
-    bytes: Vec<u8>,
-    calls: AtomicUsize,
+pub(in crate::shell) struct FakeFetch {
+    pub(in crate::shell) bytes: Vec<u8>,
+    pub(in crate::shell) calls: AtomicUsize,
 }
 
 impl Fetch for FakeFetch {
@@ -139,7 +139,7 @@ impl Fetch for FakeFetch {
 }
 
 /// A sessão SignedIn no servidor local e o player sobre ela.
-async fn signed_in_player(
+pub(in crate::shell) async fn signed_in_player(
     cx: &mut TestAppContext,
     server: &TestServer,
     factory: Box<dyn OutputFactory>,
@@ -174,7 +174,7 @@ async fn signed_in_player(
 }
 
 /// O fixture do engine, pelos mesmos caminhos que os testes dele usam.
-fn fixture_path(name: &str) -> std::path::PathBuf {
+pub(in crate::shell) fn fixture_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../engine/tests/fixtures")
         .join(name)
@@ -215,7 +215,7 @@ fn open_shell(
 }
 
 /// Registra os endpoints da faixa `TRACK` com a qualidade real `quality`.
-fn serve_track(server: &TestServer, quality: &str) {
+pub(in crate::shell) fn serve_track(server: &TestServer, quality: &str) {
     server.on(
         "GET",
         "/v1/users/12345678",

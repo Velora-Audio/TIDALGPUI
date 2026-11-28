@@ -9,6 +9,7 @@
 
 mod audio_output;
 mod compact;
+mod keys;
 mod login;
 mod now_playing;
 mod pages;
@@ -74,10 +75,11 @@ actions!(shell, [ToggleSidebar, ToggleCompact]);
 /// handle por rota visitada, o mais antigo cai).
 const SCROLL_HANDLES_CAP: usize = 60;
 
-/// Liga o Ctrl+B da shell (recolher a sidebar). Chame uma vez ao abrir o
-/// app, depois de `gpui_kit::init` e antes de abrir janelas — como
-/// `router::init`.
+/// Liga as teclas da shell: o Ctrl+B (recolher a sidebar), o modo compacto
+/// e os atalhos globais ([`keys`]). Chame uma vez ao abrir o app, depois de
+/// `gpui_kit::init` e antes de abrir janelas — como `router::init`.
 pub fn init(cx: &mut App) {
+    keys::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-shift-m", ToggleCompact, None),
@@ -168,8 +170,15 @@ pub struct Shell {
     /// Os bounds da principal guardados ao entrar no compacto; a principal
     /// que volta abre neles.
     main_bounds: Option<WindowBounds>,
-    /// O foco da vista compacta: sem ele os atalhos não a alcançam.
-    compact_focus: FocusHandle,
+    /// O foco da raiz (principal ou compacta): sem ele os atalhos não a
+    /// alcançam.
+    focus: FocusHandle,
+    /// Devolve o foco à raiz quando o elemento que o tinha some.
+    _focus_lost: Option<Subscription>,
+    /// O título que a janela mostra (a faixa tocando, ou o nome do app).
+    title: String,
+    /// O cartão de atalhos está aberto.
+    shortcuts_open: bool,
     /// A gravação adiada do tamanho compacto.
     compact_save: Option<Task<()>>,
     /// Observa o tamanho da janela compacta.
@@ -272,10 +281,34 @@ impl Shell {
         self.window_compact = self.settings.read(cx).compact;
         self.compact_save = None;
         self._compact_bounds = self.window_compact.then(|| {
-            window.focus(&self.compact_focus, cx);
             cx.observe_window_bounds(window, |this, window, cx| this.compact_resized(window, cx))
         });
+        window.focus(&self.focus, cx);
+        self._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| {
+            window.focus(&this.focus, cx);
+        }));
+        self.title = window::title_for(self.player.read(cx));
+        window.set_window_title(&self.title);
         cx.notify();
+    }
+
+    /// O player mudou: se o título é outro, a janela aberta o recebe (no fim
+    /// do ciclo — ela pode estar no meio de um update).
+    fn sync_title(&mut self, cx: &mut Context<Self>) {
+        let title = window::title_for(self.player.read(cx));
+        if title == self.title {
+            return;
+        }
+        self.title.clone_from(&title);
+        let slot = self.window.clone();
+        cx.defer(move |cx| {
+            if let Err(error) = slot
+                .get()
+                .update(cx, |_, window, _| window.set_window_title(&title))
+            {
+                log::debug!("título não aplicado: {error}");
+            }
+        });
     }
 
     /// As configurações da shell (os testes conferem o compacto por elas).
@@ -401,7 +434,10 @@ impl Shell {
             )
         });
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
-        let player_subscription = cx.observe(&player, |_, _, cx| cx.notify());
+        let player_subscription = cx.observe(&player, |this, _, cx| {
+            this.sync_title(cx);
+            cx.notify();
+        });
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
         let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
@@ -416,7 +452,10 @@ impl Shell {
             window: WindowSlot::new(window.window_handle()),
             window_compact: false,
             main_bounds: None,
-            compact_focus: cx.focus_handle(),
+            focus: cx.focus_handle(),
+            _focus_lost: None,
+            title: String::new(),
+            shortcuts_open: false,
             compact_save: None,
             _compact_bounds: None,
             _quit_subscription: quit_subscription,
@@ -655,10 +694,14 @@ impl Render for Shell {
         // do GPUI-KIT no fim à direita; a linha inteira arrasta a janela.
         // O Ctrl+B (recolher a sidebar) chega aqui porque nenhum elemento
         // com foco o consome.
-        h_flex()
+        let root = h_flex()
             .id("shell-root")
             .test_support()
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .track_focus(&self.focus)
+            .key_context(keys::CONTEXT);
+        let root = Self::main_shortcuts(Self::player_shortcuts(root, cx), cx);
+        let shortcuts = self.shortcuts_open.then(|| self.shortcuts_card(window, cx));
+        root.on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleCompact, window, cx| this.toggle_compact(window, cx)),
             )
@@ -704,6 +747,7 @@ impl Render for Shell {
             .child(self.player_bar.clone())
             // O painel da fila flutua sobre a coluna, à direita.
             .child(self.queue_panel.clone())
+            .children(shortcuts)
             .child(self.toasts.clone())
             .into_any_element()
     }

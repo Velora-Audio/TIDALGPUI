@@ -87,7 +87,10 @@ fn test_dirs() -> (tempfile::TempDir, AppDirs) {
 }
 
 /// A sessão logada no servidor local — a conta 12345678 do `USER_JSON`.
-async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
+pub(super) async fn signed_in_session(
+    cx: &mut TestAppContext,
+    server: &TestServer,
+) -> Entity<Session> {
     let store = Arc::new(MemoryStore::default());
     store
         .save(VAULT_KEY, &grant_json())
@@ -140,7 +143,7 @@ impl Fetch for NoFetch {
 }
 
 /// O player sobre a sessão, com saída e fetch falsos.
-fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) -> Entity<Player> {
+pub(super) fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) -> Entity<Player> {
     cx.update(|cx| {
         cx.new(|cx| {
             Player::with_parts(
@@ -156,7 +159,7 @@ fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) -> Entity<Pla
 
 /// Abre a janela real com o `Shell` (que observa sessão, roteador e
 /// configurações) sobre a sessão e o player dados.
-fn open_shell(
+pub(super) fn open_shell(
     cx: &mut TestAppContext,
     session: Entity<Session>,
     player: Entity<Player>,

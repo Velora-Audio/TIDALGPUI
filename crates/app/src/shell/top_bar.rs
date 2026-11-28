@@ -201,6 +201,11 @@ impl SearchBar {
         }
     }
 
+    /// Leva o teclado para o campo.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
     /// Mudou o texto: agenda o `suggest` com debounce. Consulta em branco
     /// nem agenda (regra F1 — sem requisição); cada tecla nova cancela o
     /// pedido anterior pela geração.
