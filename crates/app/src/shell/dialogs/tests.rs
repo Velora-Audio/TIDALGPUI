@@ -12,7 +12,7 @@ use crate::player::Player;
 use crate::router::{RadioSeed, Route};
 use crate::session::tests::{USER_JSON, local_server};
 use crate::shell::Shell;
-use crate::shell::tests::{open_shell, signed_in_session, test_player};
+use crate::shell::tests::{gated_player, open_shell, signed_in_session, test_player};
 use tidalgpui_model as model;
 
 /// A playlist da conta que já existe.
@@ -882,4 +882,76 @@ async fn signing_out_closes_the_dialog(cx: &mut TestAppContext) {
     let session = app.shell.read_with(cx, |shell, _| shell.session.clone());
     session.update(cx, |session, cx| session.sign_out(cx));
     until_gone(cx, app.window, "dialog-card").await;
+}
+
+/// "Save as a playlist" leva a fila INTEIRA, além das 100 linhas de *Next up*
+/// que o painel mostra.
+#[gpui_kit::test]
+async fn save_queue_saves_whole_queue(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    account(&server);
+    creation(&server);
+    // A faixa que toca resolve; o stream fica preso no portão.
+    server.on(
+        "GET",
+        "/v1/tracks/1000/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            r#"{"trackId":1000,"assetPresentation":"FULL","audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{\"mimeType\":\"audio/mp4\",\"codecs\":\"mp4a.40.2\",\"encryptionType\":\"NONE\",\"urls\":[\"https://cdn-teste/1000.mp4\"]}"}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (player, _gate) = gated_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player.clone());
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = App {
+        server,
+        window,
+        shell,
+        player,
+    };
+    until_visible(cx, app.window, ROW_FRIDAY).await;
+    let station: Vec<model::Track> = (1000..1150)
+        .map(|id| model::Track {
+            id: model::TrackId(id),
+            title: format!("Radio {id}"),
+            version: None,
+            duration_secs: 180,
+            track_number: 1,
+            volume_number: 1,
+            explicit: false,
+            ai: false,
+            artists: Vec::new(),
+            album: None,
+            quality: None,
+            streamable: true,
+            isrc: None,
+        })
+        .collect();
+    app.player.update(cx, |player, cx| {
+        player.play_station("tidal:station:track:1000".into(), &station, cx)
+    });
+    wait(cx, "o retrato da fila", |cx| {
+        app.player
+            .read_with(cx, |player, _| !player.queue_view().next_up.is_empty())
+    })
+    .await;
+
+    click(cx, app.window, "queue");
+    until_visible(cx, app.window, "queue-save").await;
+    click(cx, app.window, "queue-save");
+    until_visible(cx, app.window, "dialog-card").await;
+    assert_eq!(
+        label(cx, app.window, "dialog-tracks-note").as_deref(),
+        Some("150 tracks will be added.")
+    );
+    click(cx, app.window, "dialog-submit");
+    let add = until_sent(cx, &app, "POST", &items_path(FRESH)).await;
+    let wanted: Vec<String> = (1000..1150).map(|id| id.to_string()).collect();
+    let form = add.body_text();
+    assert!(
+        form.contains(&format!("trackIds={}&", wanted.join("%2C"))),
+        "{form}"
+    );
 }

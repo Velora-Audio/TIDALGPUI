@@ -592,3 +592,92 @@ async fn sticky_bar_appears_after_header_scrolls(cx: &mut TestAppContext) {
     scroll(cx, 0.0);
     assert!(!visible(cx, app.window, "sticky-bar"));
 }
+
+/// A faixa `id` do álbum 8, como a API a entrega.
+fn long_track(id: u64) -> String {
+    format!(
+        r#"{{"id":{id},"title":"Faixa {id}","duration":100,"allowStreaming":true,"artists":[{{"id":8847,"name":"Ana"}}],"album":{{"id":8,"title":"Longo"}}}}"#
+    )
+}
+
+/// O Play da página toca o álbum inteiro, mesmo sem rolar até as janelas
+/// seguintes.
+#[gpui_kit::test]
+async fn page_play_feeds_unscrolled_pages(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        IDS,
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/8",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":8,"title":"Longo","artists":[{"id":8847,"name":"Ana"}],"numberOfTracks":250,"duration":25000}"#,
+        ),
+    );
+    for (offset, ids) in [(0, 1..=100u64), (100, 101..=200), (200, 201..=250)] {
+        let items = ids.map(long_track).collect::<Vec<_>>().join(",");
+        server.on(
+            "GET",
+            "/v1/albums/8/tracks",
+            ScriptedResponse::json(
+                200,
+                &format!(
+                    r#"{{"limit":100,"offset":{offset},"totalNumberOfItems":250,"items":[{items}]}}"#
+                ),
+            ),
+        );
+    }
+    for id in 1..=250u64 {
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}"),
+            ScriptedResponse::json(200, &long_track(id)),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+            ScriptedResponse::json(200, &bts_playbackinfo(id)),
+        );
+    }
+    let session = signed_in_session(cx, &server).await;
+    let (player, _gate) = gated_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player.clone());
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Album(AlbumId(8)), cx));
+    for _ in 0..300 {
+        if visible(cx, window, "album-row-1") {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    let view = shell.read_with(cx, |shell, _| shell.album_view().clone());
+    let table = view.read_with(cx, |view, _| view.table().clone());
+    table.update(cx, |table, cx| table.play_all(cx));
+    // Sair da página não corta o que falta.
+    router.update(cx, |router, cx| router.open(Route::Home, cx));
+    // O retrato exato do motor: a ordem de tocar inteira.
+    let queued =
+        |cx: &mut TestAppContext| player.read_with(cx, |player, _| player.snapshot().order.len());
+    for _ in 0..1500 {
+        cx.run_until_parked();
+        if queued(cx) == 250 {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    for _ in 0..30 {
+        cx.run_until_parked();
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert_eq!(queued(cx), 250);
+}

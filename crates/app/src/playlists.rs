@@ -267,6 +267,11 @@ pub fn shared(cx: &App) -> Option<Entity<Playlists>> {
     cx.try_global::<Shared>().map(|shared| shared.0.clone())
 }
 
+/// As faixas da rota, quando a página dela está pronta com TODAS.
+pub fn loaded_tracks(route: &Route, cx: &App) -> Option<Vec<model::Track>> {
+    shared(cx)?.read(cx).pages.read(cx).whole_tracks(route)
+}
+
 /// Redesenha a view quando as playlists mudam.
 pub fn observe<V: 'static>(cx: &mut Context<V>) -> Option<Subscription> {
     shared(cx).map(|playlists| cx.observe(&playlists, |_, _, cx| cx.notify()))

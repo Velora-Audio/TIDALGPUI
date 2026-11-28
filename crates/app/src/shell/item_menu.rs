@@ -21,10 +21,9 @@
 //! colaboradores, o embed e os plugins. *Credits* de um álbum abre a página
 //! dele, que já lista os créditos.
 //!
-//! Um contexto inteiro entra na fila faixa a faixa
-//! ([`Player::queue_context`]) e o submenu *Add to playlist* lê a primeira
-//! página do contexto ao abrir o menu: enquanto ela não chega, mostra
-//! "Loading…".
+//! Um contexto inteiro entra na fila de uma vez ([`Player::queue_context`])
+//! e o submenu *Add to playlist* lê o contexto inteiro quando é mostrado:
+//! enquanto ele não chega, mostra "Loading…".
 //!
 //! [`entries`] decide a lista a partir de fatos já lidos ([`Facts`]) e não
 //! desenha nada; [`ItemMenu::fill`] a transforma em `PopupMenu`.
@@ -301,10 +300,39 @@ fn group_of(entry: &Entry) -> u8 {
     }
 }
 
-/// As faixas do contexto, lidas ao abrir o menu (o submenu *Add to
-/// playlist* as usa).
+/// As faixas do contexto, lidas quando o submenu *Add to playlist* aparece.
 struct Tracks {
-    read: Option<Vec<model::Track>>,
+    context: Option<PlayContext>,
+    player: Entity<Player>,
+    asked: bool,
+    /// `Some(None)`: a leitura falhou.
+    read: Option<Option<Vec<model::Track>>>,
+}
+
+impl Tracks {
+    /// Começa a leitura, uma vez só.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.asked, true) {
+            return;
+        }
+        let read = self
+            .context
+            .clone()
+            .and_then(|context| self.player.read(cx).read_context(context, cx));
+        let Some(read) = read else {
+            self.read = Some(None);
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let loaded = read.await;
+            let _ = this.update(cx, |tracks, cx| {
+                tracks.read = Some(loaded);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 /// O que o *Refresh* do More faz.
@@ -367,7 +395,7 @@ impl ItemMenu {
         let list = entries(&self.subject, &self.facts(cx));
         let tracks = list
             .contains(&Entry::AddToPlaylist)
-            .then(|| self.read_tracks(cx));
+            .then(|| self.tracks(cx));
         let Subject::Playlist { id, .. } = &self.subject else {
             return self.render(menu, &list, true, tracks.as_ref(), window, cx);
         };
@@ -401,27 +429,16 @@ impl ItemMenu {
         menu
     }
 
-    /// Começa a ler as faixas do contexto para o *Add to playlist*.
-    fn read_tracks(&self, cx: &mut Context<PopupMenu>) -> Entity<Tracks> {
-        let tracks = cx.new(|_| Tracks { read: None });
-        let read = self
-            .subject
-            .context()
-            .and_then(|context| self.player.read(cx).read_context(context));
-        let target = tracks.clone();
-        match read {
-            Some(read) => cx
-                .spawn(async move |_, cx| {
-                    let loaded = read.await;
-                    target.update(cx, |tracks, cx| {
-                        tracks.read = Some(loaded);
-                        cx.notify();
-                    });
-                })
-                .detach(),
-            None => tracks.update(cx, |tracks, _| tracks.read = Some(Vec::new())),
-        }
-        tracks
+    /// A leitura das faixas do contexto para o *Add to playlist*.
+    fn tracks(&self, cx: &mut Context<PopupMenu>) -> Entity<Tracks> {
+        let context = self.subject.context();
+        let player = self.player.clone();
+        cx.new(|_| Tracks {
+            context,
+            player,
+            asked: false,
+            read: None,
+        })
     }
 
     fn render(
@@ -550,7 +567,7 @@ impl ItemMenu {
                 .on_click(move |_, _, cx| {
                     if let Some(context) = context.clone() {
                         player.update(cx, |player, cx| {
-                            player.play_first_page(context, name.clone(), cx)
+                            player.play_whole_context(context, name.clone(), cx)
                         });
                     }
                 }),
@@ -560,7 +577,7 @@ impl ItemMenu {
                     if let Some(context) = context.clone() {
                         player.update(cx, |player, cx| {
                             player.set_shuffle(true, cx);
-                            player.play_first_page(context, name.clone(), cx)
+                            player.play_whole_context(context, name.clone(), cx)
                         });
                     }
                 }),
@@ -568,14 +585,18 @@ impl ItemMenu {
                 .icon(icon("list-start", 16.0))
                 .on_click(move |_, _, cx| {
                     if let Some(context) = context.clone() {
-                        player.update(cx, |player, cx| player.queue_context(context, true, cx));
+                        player.update(cx, |player, cx| {
+                            player.queue_context(context, name.clone(), true, cx)
+                        });
                     }
                 }),
             Entry::AddToQueue => PopupMenuItem::new("Add to queue")
                 .icon(icon("list-end", 16.0))
                 .on_click(move |_, _, cx| {
                     if let Some(context) = context.clone() {
-                        player.update(cx, |player, cx| player.queue_context(context, false, cx));
+                        player.update(cx, |player, cx| {
+                            player.queue_context(context, name.clone(), false, cx)
+                        });
                     }
                 }),
             // O submenu é montado no `render`.
@@ -643,23 +664,37 @@ fn add_to_playlist(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     match tracks.read(cx).read.clone() {
-        Some(read) => loaded(sub, &read, cx),
+        Some(read) => loaded(sub, read, cx),
         None => {
             cx.observe_in(tracks, window, |sub, tracks, window, cx| {
-                let read = tracks.read(cx).read.clone().unwrap_or_default();
-                sub.rebuild(window, cx, |sub, _, cx| loaded(sub, &read, cx));
+                let Some(read) = tracks.read(cx).read.clone() else {
+                    return;
+                };
+                sub.rebuild(window, cx, move |sub, _, cx| loaded(sub, read.clone(), cx));
             })
             .detach();
-            sub.item(PopupMenuItem::new("Loading…").disabled(true))
+            let tracks = tracks.clone();
+            sub.item(
+                PopupMenuItem::element(move |_, cx| {
+                    // O submenu apareceu: só agora a leitura começa.
+                    let tracks = tracks.clone();
+                    cx.defer(move |cx| tracks.update(cx, |tracks, cx| tracks.load(cx)));
+                    div().child("Loading…")
+                })
+                .disabled(true),
+            )
         }
     }
 }
 
-fn loaded(sub: PopupMenu, tracks: &[model::Track], cx: &App) -> PopupMenu {
+fn loaded(sub: PopupMenu, tracks: Option<Vec<model::Track>>, cx: &App) -> PopupMenu {
+    let Some(tracks) = tracks else {
+        return sub.item(PopupMenuItem::new("Couldn't load the tracks").disabled(true));
+    };
     if tracks.is_empty() {
         return sub.item(PopupMenuItem::new("Nothing to add").disabled(true));
     }
-    playlist_picker::submenu(sub, tracks, cx)
+    playlist_picker::submenu(sub, &tracks, cx)
 }
 
 fn open(router: &Entity<Router>, route: Route, cx: &mut App) {

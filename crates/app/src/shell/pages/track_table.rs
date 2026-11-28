@@ -9,13 +9,13 @@
 //! de tocando marca a faixa em curso (`Player`).
 //!
 //! **Tocar da página**: duplo clique (ou Play no menu) chama
-//! [`TrackTable::play_from`], que entrega ao `Player::play_context` o
+//! [`TrackTable::play_from`], que entrega ao `Player::play_context_from` o
 //! CONTEXTO real da rota (`tidal:album/playlist/artist/mix`) e os ids
 //! carregados: a linha clicada começa na hora e o resto do contexto chega
 //! por `Place` (queue.md §21-44). O botão Play da página chama
 //! [`TrackTable::play_all`] (o começo do contexto). Uma faixa morta pula
-//! com aviso no player; a página não trava. As janelas que chegam depois
-//! juntam à fila por `Player::extend_context`.
+//! com aviso no player; a página não trava. O que vem depois das linhas
+//! carregadas o player lê do catálogo e junta à fila, mesmo sem rolar.
 //!
 //! **Filtro, ordem e volumes** (opt-in: [`TrackTable::enable_filter`],
 //! [`TrackTable::enable_sorting`]): o filtro casa título, artista e álbum;
@@ -64,7 +64,7 @@ use crate::player::{PlayContext, Player, PlayerState, StartAt};
 use crate::playlists;
 use crate::router::{Route, Router};
 use crate::shell::track_menu::{self, PickedMenu, PlaylistRow, TrackMenu};
-use crate::shell::{icon, like, with_text_style};
+use crate::shell::{icon, like, toast, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
@@ -161,15 +161,6 @@ pub struct TableConfig {
     /// Quantas linhas a tabela mostra no máximo (as 10 primeiras das top
     /// tracks do artista); `None` = a lista inteira.
     pub row_cap: Option<u32>,
-}
-
-/// (queue.md §21-44) A página que está tocando e quantas faixas do início
-/// já foram entregues ao player: as janelas que chegarem depois entram na
-/// fila por `Player::extend_context`.
-#[derive(Clone, Debug)]
-struct ContextFeed {
-    route: Route,
-    fed: usize,
 }
 
 /// A coluna pela qual a tabela ordena (`Album` só vale para dados: a
@@ -322,6 +313,14 @@ struct ViewState {
     sort: Option<Sort>,
 }
 
+/// Cada janela da lista já chegou? (Um vídeo pulado deixa um buraco no fim
+/// da janela dele, que não conta como falta.)
+fn all_windows_arrived(list: &WindowedList<model::Track>) -> bool {
+    (0..list.total())
+        .step_by(WINDOW as usize)
+        .all(|offset| list.item_at(offset as usize).is_some())
+}
+
 /// A tabela de faixas compartilhada.
 pub struct TrackTable {
     pages: Entity<Pages>,
@@ -331,8 +330,6 @@ pub struct TrackTable {
     config: TableConfig,
     /// A lista própria (fonte [`TableSource::Owned`]).
     owned: Option<Vec<model::Track>>,
-    /// O contexto desta tabela que está tocando (o feed das páginas).
-    feed: Option<ContextFeed>,
     /// O foco do coração de cada linha já desenhada: com ele (ou o
     /// ponteiro, ou o menu aberto) o coração aparece.
     heart_focus: HashMap<usize, FocusHandle>,
@@ -374,7 +371,6 @@ impl TrackTable {
         cx: &mut Context<Self>,
     ) -> Self {
         let _pages = cx.observe(&pages, |table, _, cx| {
-            table.feed_late_windows(cx);
             table.refresh_view(cx);
             cx.notify();
         });
@@ -400,7 +396,6 @@ impl TrackTable {
             source,
             config,
             owned: None,
-            feed: None,
             heart_focus: HashMap::new(),
             more_focus: HashMap::new(),
             menu_open: None,
@@ -478,8 +473,6 @@ impl TrackTable {
     /// faz `LoadMore` ao ordenar, collection.rs:2596) e a vista vale sobre
     /// as linhas carregadas enquanto elas chegam.
     fn view_changed(&mut self, cx: &mut Context<Self>) {
-        // A fila que o play anterior alimenta tem outra ordem agora.
-        self.feed = None;
         self.refresh_view(cx);
         if self.view_active() {
             let total = self.source_total(cx);
@@ -731,7 +724,7 @@ impl TrackTable {
     }
 
     /// Toca o contexto da página desde o começo (o botão Play): o
-    /// `Player::play_context` recebe a família real da rota e os ids
+    /// `Player::play_context_from` recebe a família real da rota e os ids
     /// carregados. A primeira faixa começa na hora; o resto do contexto
     /// chega por `Place` (§21-44). A janela em voo não entra — as que
     /// chegarem depois juntam por `extend_context` (`feed`).
@@ -775,9 +768,14 @@ impl TrackTable {
         };
         let ids: Vec<model::TrackId> = playable.iter().map(|(_, id)| *id).collect();
         let (context, name) = self.play_context_for(cx);
-        self.play_context_with(context, name, &ids, StartAt::Index(position), cx);
-        // A vista não alimenta janelas tardias: a ordem delas é outra.
-        self.feed = None;
+        // Uma vista só sabe ordenar o que chegou: se falta janela, avisa.
+        if self
+            .with_list(cx, |list| !all_windows_arrived(list))
+            .unwrap_or(false)
+        {
+            toast::info("Only the songs loaded so far are playing", cx);
+        }
+        self.play_context_with(context, name, &ids, StartAt::Index(position), None, cx);
     }
 
     /// O play de verdade: o contexto da rota + os ids carregados.
@@ -800,12 +798,26 @@ impl TrackTable {
                 // `ids` parcial não serve de contexto; o prefixo conhecido
                 // fica de fora e o contexto começa na linha carregada.
                 let (context, name) = self.play_context_for(cx);
-                return self.play_context_with(context, name, &tail, StartAt::Beginning, cx);
+                let rest = self.rest_offset(index + tail.len(), cx);
+                return self.play_context_with(context, name, &tail, StartAt::Beginning, rest, cx);
             }
             StartAt::Beginning => StartAt::Beginning,
         };
         let (context, name) = self.play_context_for(cx);
-        self.play_context_with(context, name, &ids, start, cx);
+        let rest = self.rest_offset(ids.len(), cx);
+        self.play_context_with(context, name, &ids, start, rest, cx);
+    }
+
+    /// Onde o catálogo continua depois das linhas que o play levou (até
+    /// `end`): o começo da janela seguinte. `None` quando não falta nada ou
+    /// a lista não é a de uma rota.
+    fn rest_offset(&self, end: usize, cx: &App) -> Option<u32> {
+        let total = self.with_list(cx, |list| list.total())?;
+        let next = u32::try_from(end)
+            .ok()?
+            .div_ceil(WINDOW)
+            .checked_mul(WINDOW)?;
+        (next < total).then_some(next)
     }
 
     fn play_context_with(
@@ -814,13 +826,12 @@ impl TrackTable {
         name: Option<String>,
         ids: &[model::TrackId],
         start: StartAt,
+        rest: Option<u32>,
         cx: &mut Context<Self>,
     ) {
-        let fed = ids.len();
         self.player.update(cx, |player, cx| {
-            player.play_context(context, name, ids, start, cx)
+            player.play_context_from(context, name, ids, start, rest, cx)
         });
-        self.feed = self.route(cx).map(|route| ContextFeed { route, fed });
     }
 
     /// O contexto real da rota corrente (álbum, playlist, artista, mix);
@@ -856,36 +867,6 @@ impl TrackTable {
             _ => None,
         });
         (context, name)
-    }
-
-    /// As janelas que chegaram depois do play: os ids novos (prefixo
-    /// carregado além do que o player já recebeu) vão para
-    /// `Player::extend_context`. A rota trocou durante o play? O feed morre
-    /// (o contexto é outro).
-    fn feed_late_windows(&mut self, cx: &mut Context<Self>) {
-        let Some(feed) = self.feed.clone() else {
-            return;
-        };
-        if self.route(cx).as_ref() != Some(&feed.route) {
-            self.feed = None;
-            return;
-        }
-        let ids = self.loaded_ids_from(0, cx);
-        if ids.len() < feed.fed {
-            // a página recarregou/mudou: o feed antigo não vale mais
-            self.feed = None;
-            return;
-        }
-        if ids.len() == feed.fed {
-            return;
-        }
-        let fresh = ids[feed.fed..].to_vec();
-        self.feed = Some(ContextFeed {
-            route: feed.route,
-            fed: ids.len(),
-        });
-        self.player
-            .update(cx, |player, cx| player.extend_context(&fresh, cx));
     }
 
     /// Pede ao [`Pages`] as janelas que cobrem `[range.start, range.end +

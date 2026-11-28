@@ -12,13 +12,13 @@
 //! Segredos: as URLs de stream carregam token na query e nunca saem em
 //! log nem em `Debug` (o `TidalApi` garante nos próprios erros e logs).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{Context, Entity, Subscription, Task};
+use gpui_kit::{App, Context, Entity, Subscription, Task};
 use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::player::EngineSnapshot;
 use tidalgpui_engine::{
@@ -37,6 +37,7 @@ use audio_out::{FallbackFactory, Output, OutputError, OutputFactory, OutputRepor
 use crate::blocks::{BLOCK_RETRY, BlockTarget, Blocks, ContentFilter};
 use crate::play_report::{PlayReporter, Playback, Report, ReportTrack};
 use crate::queue_session::{self, Saved};
+use crate::router::Route;
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 
@@ -114,8 +115,8 @@ fn step_up(quality: AudioQuality) -> AudioQuality {
     }
 }
 
-/// Quantas faixas um play de fora da página busca.
-const FIRST_PAGE: u32 = 100;
+/// Quantas faixas cada leitura de um contexto pede ao catálogo.
+const CONTEXT_PAGE: u32 = 100;
 
 /// De onde a fila toca — o contexto REAL que "Playing from" nomeia e o
 /// play report mapeia. As páginas entregam a família certa (álbum,
@@ -166,6 +167,7 @@ struct PendingPlay {
     name: Option<String>,
     ids: Vec<TrackId>,
     start: StartAt,
+    rest: Option<u32>,
 }
 
 /// O que o player está fazendo — o estado que a UI observa.
@@ -414,6 +416,17 @@ pub struct Player {
     report_seq: u64,
     /// Numera os plays pedidos fora de uma página: só o último vale.
     page_play: u64,
+    /// Muda quando a leitura do resto de um contexto deixa de valer sem um
+    /// play novo (conta trocada, motor reiniciado).
+    feed_era: u64,
+    /// O play (geração, `feed_era`) cujo contexto ainda está chegando.
+    context_pending: Option<(u64, u64)>,
+    /// (regra 2) Muda no Clear e na troca de conta: um contexto que ainda
+    /// vinha para a fila é largado.
+    queue_era: u64,
+    /// Os contextos a caminho da fila (uri e se é "Play next"): o segundo
+    /// clique de um duplo não pede outra vez.
+    queueing: HashSet<(String, bool)>,
     /// Sequência de seeks: o reporter deteta stop+start ao redor de cada um.
     report_seek: u64,
     /// O destino (segundos) do último seek: o `Seeked` do MPRIS o anuncia
@@ -623,6 +636,11 @@ impl Player {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn session_for_test(&self) -> Entity<Session> {
+        self.session.clone()
+    }
+
     /// Troca a fábrica que o restart do motor usa (só testes: a saída de
     /// teste não é o ALSA do sistema).
     #[cfg(test)]
@@ -656,6 +674,19 @@ impl Player {
         self.resolve_and_play(api, era, ids.to_vec(), cx);
     }
 
+    /// O [`Self::play_context_from`] de um contexto que já vai inteiro.
+    #[cfg(test)]
+    pub(crate) fn play_context(
+        &mut self,
+        context: PlayContext,
+        name: Option<String>,
+        ids: &[TrackId],
+        start: StartAt,
+        cx: &mut Context<Self>,
+    ) {
+        self.play_context_from(context, name, ids, start, None, cx);
+    }
+
     /// Toca uma página com o contexto REAL (queue.md §12-16, §21-44): o
     /// uri que "Playing from" nomeia e o play report mapeia
     /// (`tidal:album/playlist/artist/mix`, ou `list:` para as listas sem
@@ -665,12 +696,17 @@ impl Player {
     /// volta — o som não espera a playlist inteira (§21-44). A resolução
     /// é a mesma de sempre (catálogo + `playbackinfo`), agora fora do
     /// caminho do som.
-    pub fn play_context(
+    ///
+    /// Com `rest`, o contexto continua no catálogo: a partir dessa posição
+    /// as páginas são lidas aqui, depois de o contexto pedido assumir, e
+    /// juntam à fila uma a uma — sair da página não corta o que falta.
+    pub(crate) fn play_context_from(
         &mut self,
         context: PlayContext,
         name: Option<String>,
         ids: &[TrackId],
         start: StartAt,
+        rest: Option<u32>,
         cx: &mut Context<Self>,
     ) {
         if ids.is_empty() {
@@ -698,6 +734,7 @@ impl Player {
                 name,
                 ids: ids.to_vec(),
                 start,
+                rest,
             });
             cx.notify();
             return;
@@ -705,6 +742,8 @@ impl Player {
         let quality = self.quality;
         let content = self.content;
         let ids = ids.to_vec();
+        let feed = self.feed_era;
+        self.context_pending = Some((era, feed));
         let task = cx.spawn(async move |this, cx| {
             // Fase 1: SÓ a linha pedida — o som começa sem esperar as
             // outras faixas do contexto chegarem.
@@ -775,9 +814,9 @@ impl Player {
                     Vec::new(),
                 ),
             };
-            let _ = this.update(cx, |player, cx| {
+            let placed = this.update(cx, |player, cx| {
                 if player.generation != era {
-                    return;
+                    return false;
                 }
                 if let Ok(item) = &early {
                     slots[start_index] = Some(item.clone());
@@ -800,7 +839,7 @@ impl Player {
                 if tracks.is_empty() {
                     player.state = PlayerState::Notice(skip_notice(&skipped));
                     cx.notify();
-                    return;
+                    return false;
                 }
                 player.meta = meta;
                 if early_ok {
@@ -833,56 +872,77 @@ impl Player {
                     player.report_state(Playback::Loading, 0);
                 }
                 cx.notify();
+                true
+            });
+            // Fase 3: as páginas que o pedido não trazia.
+            if let Some(mut offset) = rest.filter(|_| placed.unwrap_or(false)) {
+                loop {
+                    let read = crate::runtime::spawn({
+                        let api = api.clone();
+                        let context = context.clone();
+                        async move { context_page(&api, &context, offset).await }
+                    })
+                    .await;
+                    let next = this.update(cx, |player, cx| {
+                        if (player.generation, player.feed_era) != (era, feed) {
+                            return None;
+                        }
+                        let Ok(Ok(page)) = read else {
+                            let name = name.as_deref().unwrap_or("this list");
+                            crate::shell::toast::error(
+                                format!("Couldn't load the rest of {name}"),
+                                cx,
+                            );
+                            return None;
+                        };
+                        let next = next_offset(offset, &page);
+                        player.extend_context(page.items);
+                        next
+                    });
+                    match next {
+                        Ok(Some(next)) => offset = next,
+                        _ => break,
+                    }
+                }
+            }
+            let _ = this.update(cx, |player, _| {
+                if player.context_pending == Some((era, feed)) {
+                    player.context_pending = None;
+                }
             });
         });
         self._tasks.push(task);
         cx.notify();
     }
 
-    /// (§21-44) As páginas seguintes do contexto chegaram (o scroll fundiu
-    /// outra janela): as faixas novas juntam ao fim da ordem pelo
-    /// `Command::ExtendContext` do motor — sem duplicar e sem tocar de
-    /// novo o que já passou. Uma resposta em voo de um play mais novo é
-    /// descartada pela geração.
-    pub(crate) fn extend_context(&mut self, ids: &[TrackId], cx: &mut Context<Self>) {
-        if ids.is_empty() {
+    /// (§21-44) Uma página seguinte do contexto chegou: as faixas juntam ao
+    /// fim da ordem pelo `Command::ExtendContext` do motor, sem tocar de
+    /// novo o que já passou. Entram como o catálogo as deu — o manifesto e
+    /// a qualidade saem na vez de cada uma, sem um pedido por faixa agora.
+    /// O que o TIDAL não toca ou o filtro de conteúdo barra fica fora.
+    pub(crate) fn extend_context(&mut self, tracks: Vec<model::Track>) {
+        let tracks: Vec<model::Track> = tracks
+            .into_iter()
+            .filter(|track| track.streamable && self.content.allows(track))
+            .collect();
+        if tracks.is_empty() {
             return;
         }
-        let Some(api) = self.api() else {
-            return;
-        };
-        let era = self.generation;
-        let quality = self.quality;
-        let content = self.content;
-        let ids = ids.to_vec();
-        let task = cx.spawn(async move |this, cx| {
-            let resolved = crate::runtime::spawn(async move {
-                let mut tracks = Vec::new();
-                let mut meta = HashMap::new();
-                for id in ids {
-                    if let Ok((track, track_meta)) = resolve_one(&api, quality, content, id).await {
-                        meta.insert(track.id, track_meta);
-                        tracks.push(track);
-                    }
-                }
-                (tracks, meta)
-            })
-            .await;
-            let _ = this.update(cx, |player, _cx| {
-                if player.generation != era {
-                    return;
-                }
-                let Ok((tracks, meta)) = resolved else {
-                    return;
-                };
-                if tracks.is_empty() {
-                    return;
-                }
-                player.meta.extend(meta);
-                player.handle.send(Command::ExtendContext { tracks });
-            });
+        let mut engine_tracks = Vec::with_capacity(tracks.len());
+        for track in &tracks {
+            engine_tracks.push(engine_track(track));
+            self.meta
+                .entry(track.id.0)
+                .or_insert_with(|| TrackMeta::catalog(track, self.quality));
+        }
+        self.handle.send(Command::ExtendContext {
+            tracks: engine_tracks,
         });
-        self._tasks.push(task);
+    }
+
+    /// O contexto que toca ainda está chegando (a fila não está inteira).
+    pub fn context_loading(&self) -> bool {
+        self.context_pending == Some((self.generation, self.feed_era))
     }
 
     /// Monta o motor, a bomba de eventos, o relógio da posição e o play
@@ -982,6 +1042,10 @@ impl Player {
             report_seq: 0,
             report_seek: 0,
             page_play: 0,
+            feed_era: 0,
+            context_pending: None,
+            queue_era: 0,
+            queueing: HashSet::new(),
             report_context: String::new(),
             context_name: None,
             context_name_uri: String::new(),
@@ -1380,6 +1444,12 @@ impl Player {
         // são dela. Limpa, manda o vazio ao motor e relê quando entrar.
         let user = signed_in_user(self.session.read(cx));
         if user != self.blocked_user {
+            // O que uma conta pediu e ainda vinha não vale na outra.
+            if self.blocked_user.is_some() {
+                self.generation += 1;
+                self.feed_era += 1;
+                self.cancel_queueing();
+            }
             self.blocked_user = user;
             self.blocks.clear();
             self.sync_blocked();
@@ -1398,11 +1468,12 @@ impl Player {
         }
         if signed_in {
             if let Some(pending) = self.pending_context.take() {
-                self.play_context(
+                self.play_context_from(
                     pending.context,
                     pending.name,
                     &pending.ids,
                     pending.start,
+                    pending.rest,
                     cx,
                 );
             } else if let Some(ids) = self.pending.take() {
@@ -1586,6 +1657,8 @@ impl Player {
             return;
         }
         let snapshot = self.handle.snapshot();
+        // O motor novo relê o contexto inteiro: a leitura antiga acaba.
+        self.feed_era += 1;
         self.audio_device = device;
         *self.output_report.lock().expect("relatório da saída") = OutputReport::default();
         let factory = (self.outputs)(
@@ -1971,113 +2044,186 @@ impl Player {
     }
 
     /// Toca o contexto inteiro de uma página (álbum, playlist, artista ou mix)
-    /// que só se conhece pelo id — o link `tidal:` que chega de fora: busca as
-    /// faixas no catálogo e toca do começo. Sem sessão, nada acontece.
+    /// que só se conhece pelo id — o link `tidal:` que chega de fora.
     pub fn play_page_context(&mut self, context: PlayContext, cx: &mut Context<Self>) {
-        let Some(api) = self.api() else {
-            log::warn!("sem sessão: o contexto pedido de fora não toca");
-            return;
-        };
-        let content = self.content;
-        let uri = context.uri(&[]);
-        let asked = self.next_page_play();
-        let task = cx.spawn(async move |this, cx| {
-            let tracks =
-                crate::runtime::spawn(async move { fetch_context(&api, content, &uri).await })
-                    .await
-                    .unwrap_or_default();
-            let ids: Vec<TrackId> = tracks.iter().map(|track| TrackId(track.id)).collect();
-            let _ = this.update(cx, |player, cx| {
-                if player.is_latest_play(asked) {
-                    player.play_context(context, None, &ids, StartAt::Beginning, cx);
-                }
-            });
-        });
-        self._tasks.push(task);
+        self.play_from_catalog(context, None, cx);
     }
 
-    /// "Play" de fora da página (a capa na sidebar e nos cards): toca a
-    /// primeira página do contexto — com [`PlayContext::List`], a das
-    /// curtidas —, como o Play da página antes de rolar. A resposta que chega depois de um
-    /// play mais novo é descartada.
-    pub fn play_first_page(&mut self, context: PlayContext, name: String, cx: &mut Context<Self>) {
+    /// "Play" de fora da página (a capa na sidebar e nos cards): toca o
+    /// contexto inteiro do começo — com [`PlayContext::List`], as curtidas.
+    pub fn play_whole_context(
+        &mut self,
+        context: PlayContext,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.play_from_catalog(context, Some(name), cx);
+    }
+
+    /// O som começa com a primeira página que tem o que tocar; as seguintes
+    /// entram atrás. A resposta que chega depois de um play mais novo é
+    /// descartada.
+    fn play_from_catalog(
+        &mut self,
+        context: PlayContext,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(api) = self.api() else {
+            log::warn!("sem sessão: o contexto pedido não toca");
             return;
         };
         let content = self.content;
         let asked = self.next_page_play();
-        let wanted = context.clone();
-        let read = crate::runtime::spawn(async move { first_page(&api, content, wanted).await });
         let task = cx.spawn(async move |this, cx| {
-            let page = read.await;
+            let wanted = context.clone();
+            let read = crate::runtime::spawn(async move {
+                let mut offset = 0;
+                loop {
+                    let page = context_page(&api, &wanted, offset).await?;
+                    let next = next_offset(offset, &page);
+                    let ids: Vec<TrackId> = page
+                        .items
+                        .iter()
+                        .filter(|track| content.allows(track))
+                        .map(|track| track.id)
+                        .collect();
+                    match next {
+                        Some(next) if ids.is_empty() => offset = next,
+                        _ => return Ok::<_, ApiError>((ids, next)),
+                    }
+                }
+            })
+            .await;
             let _ = this.update(cx, |player, cx| {
                 if !player.is_latest_play(asked) {
                     return;
                 }
-                let ids: Vec<TrackId> = page
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|track| track.id)
-                    .collect();
-                if ids.is_empty() {
-                    crate::shell::toast::error(format!("Couldn't play {name}"), cx);
-                    return;
+                match read {
+                    Ok(Ok((ids, rest))) if !ids.is_empty() => {
+                        player.play_context_from(context, name, &ids, StartAt::Beginning, rest, cx);
+                    }
+                    _ => {
+                        let name = name.as_deref().unwrap_or("this list");
+                        crate::shell::toast::error(format!("Couldn't play {name}"), cx);
+                    }
                 }
-                player.play_context(context, Some(name), &ids, StartAt::Beginning, cx);
             });
         });
         self._tasks.push(task);
     }
 
-    /// A primeira página (até 100 faixas, já sem o que o filtro de conteúdo
-    /// barra) de um contexto, lida fora do thread da UI; `None` sem sessão.
-    /// O menu de item a usa para o "Add to playlist" de um álbum, playlist
-    /// ou mix inteiro.
+    /// As faixas de um álbum, playlist ou mix INTEIRO (já sem o que o filtro
+    /// de conteúdo barra): as da página, se ela as tem todas, senão lidas do
+    /// catálogo fora do thread da UI. A leitura que falha numa página dá
+    /// `None`, nunca uma lista pela metade. O menu de item a usa para o "Add
+    /// to playlist"; `None` de fora sem sessão.
     pub(crate) fn read_context(
         &self,
         context: PlayContext,
-    ) -> Option<impl Future<Output = Vec<model::Track>> + use<>> {
+        cx: &App,
+    ) -> Option<impl Future<Output = Option<Vec<model::Track>>> + use<>> {
         let api = self.api()?;
         let content = self.content;
-        let read = crate::runtime::spawn(async move { first_page(&api, content, context).await });
-        Some(async move { read.await.unwrap_or_default() })
+        let loaded = loaded_context(&context, cx);
+        let read = crate::runtime::spawn(async move {
+            let tracks = match loaded {
+                Some(tracks) => tracks,
+                None => fetch_whole(&api, &context).await?,
+            };
+            Ok::<_, ApiError>(
+                tracks
+                    .into_iter()
+                    .filter(|track| content.allows(track))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        Some(async move { read.await.ok()?.ok() })
     }
 
-    /// "Play next" / "Add to queue" de um contexto inteiro (álbum, playlist
-    /// ou mix): lê a primeira página e enfileira as faixas NA ORDEM do
-    /// contexto — o motor só tem `InsertNext` de faixa avulsa, então o
-    /// "Play next" insere de trás para frente, e cada uma cai na cabeça de
-    /// *Playing next*. Faixas bloqueadas ficam de fora, como na fila de
-    /// uma faixa só. Só a primeira página (100 faixas) entra.
-    pub fn queue_context(&mut self, context: PlayContext, front: bool, cx: &mut Context<Self>) {
-        let Some(read) = self.read_context(context) else {
+    /// (regra 2) "Play next" / "Add to queue" de um contexto inteiro: as
+    /// faixas tocáveis entram JUNTAS, na ordem dele e com as repetidas. Com a
+    /// página inteira carregada é na hora; senão um aviso de carga fica até a
+    /// última página chegar. Uma página que falha não deixa nada entrar, e o
+    /// Clear ou a saída da conta largam o pedido.
+    pub fn queue_context(
+        &mut self,
+        context: PlayContext,
+        name: String,
+        front: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (context.uri(&[]), front);
+        if self.queueing.contains(&key) {
+            return;
+        }
+        if let Some(tracks) = loaded_context(&context, cx) {
+            self.queue_many(&name, tracks, front, cx);
+            return;
+        }
+        let Some(api) = self.api() else {
             return;
         };
+        self.queueing.insert(key.clone());
+        crate::shell::toast::info(format!("Loading {name} to queue…"), cx);
+        let era = self.queue_era;
+        let read = crate::runtime::spawn(async move { fetch_whole(&api, &context).await });
         let task = cx.spawn(async move |this, cx| {
-            let tracks = read.await;
+            let read = read.await;
             let _ = this.update(cx, |player, cx| {
-                let mut tracks: Vec<model::Track> = tracks
-                    .into_iter()
-                    .filter(|track| !player.is_blocked(track))
-                    .collect();
-                if tracks.is_empty() {
-                    crate::shell::toast::error("Couldn't add to the queue", cx);
+                if player.queue_era != era {
                     return;
                 }
-                if front {
-                    tracks.reverse();
+                player.queueing.remove(&key);
+                match read {
+                    Ok(Ok(tracks)) => player.queue_many(&name, tracks, front, cx),
+                    _ => crate::shell::toast::error(format!("Couldn't add {name} to queue"), cx),
                 }
-                for track in &tracks {
-                    if front {
-                        player.play_next(track, cx);
-                    } else {
-                        player.queue_track(track, cx);
-                    }
-                }
-                crate::shell::toast::info("Added to queue", cx);
             });
         });
         self._tasks.push(task);
+    }
+
+    /// As faixas tocáveis entram na fila manual num comando só.
+    fn queue_many(
+        &mut self,
+        name: &str,
+        tracks: Vec<model::Track>,
+        front: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let tracks: Vec<model::Track> = tracks
+            .into_iter()
+            .filter(|track| {
+                track.streamable && self.content.allows(track) && !self.is_blocked(track)
+            })
+            .collect();
+        if tracks.is_empty() {
+            crate::shell::toast::error(format!("{name} has no playable tracks to queue"), cx);
+            return;
+        }
+        for track in &tracks {
+            let quality = self
+                .meta
+                .get(&track.id.0)
+                .map_or(self.quality, |meta| meta.actual_quality);
+            self.meta
+                .insert(track.id.0, TrackMeta::catalog(track, quality));
+        }
+        let count = tracks.len();
+        self.handle.send(Command::QueueMany {
+            tracks: tracks.iter().map(engine_track).collect(),
+            front,
+        });
+        let noun = if count == 1 { "track" } else { "tracks" };
+        crate::shell::toast::info(format!("{count} {noun} from {name} added to queue"), cx);
+        cx.notify();
+    }
+
+    /// Larga os contextos que ainda vinham para a fila.
+    fn cancel_queueing(&mut self) {
+        self.queue_era += 1;
+        self.queueing.clear();
     }
 
     /// Numera um play que ainda vai buscar as faixas; guarda também a
@@ -2346,6 +2492,11 @@ impl Player {
         &self.queue_view
     }
 
+    /// A fila inteira, sem o teto de linhas do painel.
+    pub fn whole_queue(&self) -> QueueView {
+        self.handle.full_view()
+    }
+
     /// O nome humano do contexto carregado pela página ("Abbey Road"),
     /// quando houver: o painel o mostra no "Playing from" no lugar do
     /// rótulo genérico. O motor só guarda o uri; o nome é do app.
@@ -2385,8 +2536,10 @@ impl Player {
         cx.notify();
     }
 
-    /// (regra 7) O Clear esvazia SÓ a fila manual.
+    /// (regra 7) O Clear esvazia SÓ a fila manual — e o que ainda vinha
+    /// para ela (regra 2).
     pub fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        self.cancel_queueing();
         self.handle.send(Command::ClearQueue);
         cx.notify();
     }
@@ -2795,27 +2948,53 @@ where
     tracks
 }
 
-/// A primeira página de um contexto, sem o que o filtro de conteúdo barra;
-/// uma falha de leitura vira lista vazia.
-async fn first_page(
+/// A página de um contexto que começa em `offset`.
+async fn context_page(
     api: &TidalApi,
-    content: ContentFilter,
-    context: PlayContext,
-) -> Vec<model::Track> {
-    let page = match context {
-        PlayContext::Playlist(id) => api.playlist_items(&id, 0, FIRST_PAGE).await,
-        PlayContext::Album(id) => api.album_tracks(id, 0, FIRST_PAGE).await,
-        PlayContext::Artist(id) => api.artist_top_tracks(id, 0, FIRST_PAGE).await,
-        PlayContext::Mix(id) => api.mix_items(&id, 0, FIRST_PAGE).await,
-        PlayContext::List => api.favorite_tracks(0, FIRST_PAGE).await,
+    context: &PlayContext,
+    offset: u32,
+) -> Result<model::Page<model::Track>, ApiError> {
+    match context {
+        PlayContext::Playlist(id) => api.playlist_items(id, offset, CONTEXT_PAGE).await,
+        PlayContext::Album(id) => api.album_tracks(*id, offset, CONTEXT_PAGE).await,
+        PlayContext::Artist(id) => api.artist_top_tracks(*id, offset, CONTEXT_PAGE).await,
+        PlayContext::Mix(id) => api.mix_items(id, offset, CONTEXT_PAGE).await,
+        PlayContext::List => api.favorite_tracks(offset, CONTEXT_PAGE).await,
+    }
+}
+
+/// Onde a página seguinte à lida em `offset` começa. Conta pelo `limit` da
+/// resposta, não pelos itens: um vídeo pulado ocupa a posição dele.
+fn next_offset(offset: u32, page: &model::Page<model::Track>) -> Option<u32> {
+    let next = offset.saturating_add(page.limit.max(1));
+    (next < page.total).then_some(next)
+}
+
+/// Todas as páginas de um contexto, na ordem dele; qualquer falha derruba a
+/// leitura inteira.
+async fn fetch_whole(api: &TidalApi, context: &PlayContext) -> Result<Vec<model::Track>, ApiError> {
+    let mut tracks = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = context_page(api, context, offset).await?;
+        let next = next_offset(offset, &page);
+        tracks.extend(page.items);
+        match next {
+            Some(next) => offset = next,
+            None => return Ok(tracks),
+        }
+    }
+}
+
+/// As faixas do contexto que uma página aberta já tem inteiro.
+fn loaded_context(context: &PlayContext, cx: &App) -> Option<Vec<model::Track>> {
+    let route = match context {
+        PlayContext::Album(id) => Route::Album(*id),
+        PlayContext::Playlist(id) => Route::Playlist(id.clone()),
+        PlayContext::Mix(id) => Route::Mix(id.clone()),
+        PlayContext::Artist(_) | PlayContext::List => return None,
     };
-    page.map(|page| {
-        page.items
-            .into_iter()
-            .filter(|track| content.allows(track))
-            .collect()
-    })
-    .unwrap_or_default()
+    crate::playlists::loaded_tracks(&route, cx)
 }
 
 /// As faixas do contexto, do catálogo, na ordem do uri — a sessão

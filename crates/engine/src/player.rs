@@ -92,6 +92,14 @@ pub enum Command {
     /// (regra 2) "Play next": entra na cabeça da fila manual, antes das
     /// que já estão.
     InsertNext(Track),
+    /// (regra 2) Um contexto inteiro de uma vez, na ordem dele: no fim da
+    /// fila manual ou, com `front`, na cabeça dela.
+    QueueMany {
+        /// As faixas, na ordem de tocar.
+        tracks: Vec<Track>,
+        /// "Play next".
+        front: bool,
+    },
     /// (regra 7) Esvazia SÓ a fila manual.
     ClearQueue,
     /// (regra 11) Remove uma ocorrência futura do contexto (`Next up`).
@@ -364,6 +372,8 @@ enum Msg {
     Cmd(Command),
     /// O app pediu o retrato da sessão ([`EngineHandle::snapshot`]).
     Snapshot(Sender<EngineSnapshot>),
+    /// O app pediu a fila inteira ([`EngineHandle::full_view`]).
+    FullView(Sender<QueueView>),
     /// O relógio acordou a thread (prazo do hold).
     Tick,
     Shutdown,
@@ -394,6 +404,16 @@ impl EngineHandle {
     pub fn snapshot(&self) -> EngineSnapshot {
         let (tx, rx) = mpsc::channel();
         if self.tx.send(Msg::Snapshot(tx)).is_err() {
+            panic!("a thread do motor parou antes do retrato");
+        }
+        rx.recv().expect("a thread do motor parou antes do retrato")
+    }
+
+    /// A fila como o painel a vê, mas SEM o teto de linhas de *Next up*
+    /// (salvar a fila leva tudo). Bloqueia como o [`Self::snapshot`].
+    pub fn full_view(&self) -> QueueView {
+        let (tx, rx) = mpsc::channel();
+        if self.tx.send(Msg::FullView(tx)).is_err() {
             panic!("a thread do motor parou antes do retrato");
         }
         rx.recv().expect("a thread do motor parou antes do retrato")
@@ -832,6 +852,9 @@ impl Engine {
             Msg::Snapshot(reply) => {
                 let _ = reply.send(self.session_snapshot());
             }
+            Msg::FullView(reply) => {
+                let _ = reply.send(self.queue.view(usize::MAX, &self.blocked));
+            }
             Msg::Tick => {} // o hold reavalia o prazo no seu ramo do run()
             Msg::Shutdown => {}
         }
@@ -871,6 +894,18 @@ impl Engine {
             Command::InsertNext(track) => {
                 // (regra 2 — a cabeça de Playing next)
                 self.queue.insert_next(track);
+                self.queue_changed();
+            }
+            Command::QueueMany { tracks, front } => {
+                if front {
+                    for track in tracks.into_iter().rev() {
+                        self.queue.insert_next(track);
+                    }
+                } else {
+                    for track in tracks {
+                        self.queue.add(track);
+                    }
+                }
                 self.queue_changed();
             }
             Command::ClearQueue => {

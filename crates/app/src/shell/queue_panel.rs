@@ -36,7 +36,7 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
-use super::{dialogs, icon, with_text_style};
+use super::{dialogs, icon, toast, with_text_style};
 
 /// Largura do painel, como o TIDAL desktop mede.
 pub const PANEL_WIDTH: f32 = 334.0;
@@ -602,8 +602,9 @@ impl QueuePanel {
     /// Abre "Create playlist" com o que a fila vai tocar.
     fn save_as_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let player = self.player.read(cx);
-        let view = player.queue_view();
-        let tracks = playlist_tracks(view);
+        // A fila inteira: o retrato do painel para em 100 de *Next up*.
+        let view = player.whole_queue();
+        let tracks = playlist_tracks(&view);
         if tracks.is_empty() {
             return;
         }
@@ -612,6 +613,12 @@ impl QueuePanel {
             .playing_from_name()
             .filter(|_| station)
             .map_or_else(|| queue_name(SystemTime::now()), str::to_string);
+        if player.context_loading() {
+            toast::info(
+                "The queue is still loading: the playlist gets the songs loaded so far",
+                cx,
+            );
+        }
         dialogs::show(dialogs::Request::Create { name, tracks }, window, cx);
     }
 

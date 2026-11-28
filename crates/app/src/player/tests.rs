@@ -28,6 +28,7 @@ use crate::blocks::{BlockTarget, ContentFilter};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
+use crate::shell::toast::Toasts;
 
 /// O id da faixa que os testes pedem.
 const TRACK: u64 = 77_646_168;
@@ -43,7 +44,7 @@ const WRITE_PACE: Duration = Duration::from_millis(20);
 /// A faixa do catálogo que o teste pede (o `v1/tracks/{id}`).
 fn track_json(id: u64) -> String {
     format!(
-        r#"{{"id":{id},"title":"Faixa {id}","duration":369,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+        r#"{{"id":{id},"title":"Faixa {id}","duration":369,"allowStreaming":true,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
     )
 }
 
@@ -1720,8 +1721,11 @@ async fn context_feeds_late_pages(cx: &mut TestAppContext) {
     .await;
 
     // A janela seguinte da lista chega depois do play.
-    player.update(cx, |player, cx| {
-        player.extend_context(&[TrackId(304), TrackId(305)], cx)
+    player.update(cx, |player, _| {
+        player.extend_context(vec![
+            model_track(304, false, false),
+            model_track(305, false, false),
+        ])
     });
     until(cx, Duration::from_secs(5), || {
         player.read_with(cx, |player, _| player.queue_view().next_up.len() == 4)
@@ -1815,4 +1819,252 @@ async fn quit_flushes_report_outside_tokio_context(cx: &mut TestAppContext) {
     let _player = crate::mpris::tests::player_in(cx, Some(dir.path().to_path_buf()));
 
     cx.update(|cx| cx.shutdown());
+}
+
+/// Uma página de `albums/{id}/tracks` com as faixas dadas.
+fn album_page_json(offset: u32, limit: u32, total: u32, ids: &[u64]) -> String {
+    let items = ids
+        .iter()
+        .map(|&id| track_json(id))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"limit":{limit},"offset":{offset},"totalNumberOfItems":{total},"items":[{items}]}}"#
+    )
+}
+
+const ALBUM_PAGES: &str = "/v1/albums/9/tracks";
+
+/// Os avisos publicados, como a shell os publica.
+fn install_toasts(cx: &mut TestAppContext) -> Entity<Toasts> {
+    let toasts = cx.new(|_| Toasts::default());
+    cx.update(|cx| crate::shell::toast::install(&toasts, cx));
+    toasts
+}
+
+fn queued_ids(cx: &mut TestAppContext, player: &Entity<Player>) -> Vec<u64> {
+    player.read_with(cx, |player, _| {
+        player
+            .queue_view()
+            .queued
+            .iter()
+            .map(|track| track.id)
+            .collect()
+    })
+}
+
+/// Deixa o runtime da rede e o motor andarem.
+async fn settle(cx: &mut TestAppContext) {
+    for _ in 0..30 {
+        cx.run_until_parked();
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+}
+
+async fn catalog_player(cx: &mut TestAppContext, server: &TestServer) -> Entity<Player> {
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(server);
+    test_player(cx, server, Box::new(pacing_factory().0)).await
+}
+
+/// (queue.md regra 2) "Add to queue" de um álbum leva TODAS as páginas, na
+/// ordem do álbum, com as repetidas.
+#[gpui_kit::test]
+async fn queue_album_adds_all_pages_in_order(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    let first: Vec<u64> = (1..=100).collect();
+    let second: Vec<u64> = (101..=149).chain([1]).collect();
+    server.on(
+        "GET",
+        ALBUM_PAGES,
+        ScriptedResponse::json(200, &album_page_json(0, 100, 150, &first)),
+    );
+    server.on(
+        "GET",
+        ALBUM_PAGES,
+        ScriptedResponse::json(200, &album_page_json(100, 100, 150, &second)),
+    );
+    let player = catalog_player(cx, &server).await;
+    let toasts = install_toasts(cx);
+
+    player.update(cx, |player, cx| {
+        player.queue_context(PlayContext::Album(AlbumId(9)), "Long".into(), false, cx)
+    });
+    until(cx, Duration::from_secs(10), || {
+        player.read_with(cx, |player, _| !player.queue_view().queued.is_empty())
+    })
+    .await;
+    settle(cx).await;
+
+    let wanted: Vec<u64> = first.into_iter().chain(second).collect();
+    assert_eq!(queued_ids(cx, &player), wanted);
+    let said = toasts.read_with(cx, |toasts, _| toasts.messages());
+    assert!(
+        said.iter().any(|message| message.contains("150 tracks")),
+        "{said:?}"
+    );
+}
+
+/// (queue.md regra 2) Uma página que falha: nada entra na fila e o aviso é
+/// de erro, não de sucesso.
+#[gpui_kit::test]
+async fn queue_context_fetch_failure_adds_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    let first: Vec<u64> = (1..=100).collect();
+    server.on(
+        "GET",
+        ALBUM_PAGES,
+        ScriptedResponse::json(200, &album_page_json(0, 100, 150, &first)),
+    );
+    server.on(
+        "GET",
+        ALBUM_PAGES,
+        ScriptedResponse::json(404, r#"{"status":404,"subStatus":2001}"#),
+    );
+    let player = catalog_player(cx, &server).await;
+    let toasts = install_toasts(cx);
+
+    player.update(cx, |player, cx| {
+        player.queue_context(PlayContext::Album(AlbumId(9)), "Long".into(), false, cx)
+    });
+    settle(cx).await;
+    settle(cx).await;
+
+    assert_eq!(queued_ids(cx, &player), Vec::<u64>::new());
+    let said = toasts.read_with(cx, |toasts, _| toasts.messages());
+    assert!(
+        said.iter()
+            .any(|message| message.starts_with("Couldn't add")),
+        "{said:?}"
+    );
+    assert!(
+        !said
+            .iter()
+            .any(|message| message.contains("added to queue") || message == "Added to queue"),
+        "{said:?}"
+    );
+}
+
+/// (queue.md regra 2) Clear queue e sign-out cancelam a busca em curso.
+#[gpui_kit::test]
+async fn queue_fetch_cancelled_by_clear_and_signout(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    for _ in 0..2 {
+        server.on(
+            "GET",
+            ALBUM_PAGES,
+            ScriptedResponse::json(200, &album_page_json(0, 100, 2, &[1, 2]))
+                .with_delay(Duration::from_millis(200)),
+        );
+    }
+    let player = catalog_player(cx, &server).await;
+
+    player.update(cx, |player, cx| {
+        player.queue_context(PlayContext::Album(AlbumId(9)), "Long".into(), false, cx);
+        player.clear_queue(cx);
+    });
+    settle(cx).await;
+    assert_eq!(queued_ids(cx, &player), Vec::<u64>::new(), "Clear cancela");
+
+    player.update(cx, |player, cx| {
+        player.queue_context(PlayContext::Album(AlbumId(9)), "Long".into(), false, cx)
+    });
+    let session = player.read_with(cx, |player, _| player.session_for_test());
+    session.update(cx, |session, cx| session.sign_out(cx));
+    settle(cx).await;
+    assert_eq!(
+        queued_ids(cx, &player),
+        Vec::<u64>::new(),
+        "sign-out cancela"
+    );
+}
+
+/// O Play de um card toca o contexto INTEIRO: começa na primeira página e as
+/// seguintes entram atrás, na ordem.
+#[gpui_kit::test]
+async fn card_play_feeds_late_pages(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        ALBUM_PAGES,
+        ScriptedResponse::json(200, &album_page_json(0, 3, 5, &[501, 502, 503])),
+    );
+    server.on(
+        "GET",
+        ALBUM_PAGES,
+        ScriptedResponse::json(200, &album_page_json(3, 3, 5, &[504, 505])),
+    );
+    for id in 501..=505 {
+        serve_context_track(&server, id, None);
+    }
+    let player = catalog_player(cx, &server).await;
+
+    player.update(cx, |player, cx| {
+        player.play_whole_context(PlayContext::Album(AlbumId(9)), "Long".into(), cx)
+    });
+    // Pausada na primeira, a fila não anda enquanto o teste olha.
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    player.update(cx, |player, cx| player.pause(cx));
+    for _ in 0..500 {
+        if player.read_with(cx, |player, _| player.queue_view().next_up.len() == 4) {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    player.read_with(cx, |player, _| {
+        let next: Vec<u64> = player
+            .queue_view()
+            .next_up
+            .iter()
+            .map(|track| track.id)
+            .collect();
+        assert_eq!(next, [502, 503, 504, 505]);
+    });
+}
+
+/// O "Add to playlist" de um contexto inteiro lê todas as páginas; uma que
+/// falha não vira uma lista pela metade.
+#[gpui_kit::test]
+async fn read_context_takes_every_page_or_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    for (offset, ids) in [(0, [1, 2]), (2, [3, 4])] {
+        server.on(
+            "GET",
+            ALBUM_PAGES,
+            ScriptedResponse::json(200, &album_page_json(offset, 2, 4, &ids)),
+        );
+    }
+    server.on(
+        "GET",
+        ALBUM_PAGES,
+        ScriptedResponse::json(404, r#"{"status":404,"subStatus":2001}"#),
+    );
+    let player = catalog_player(cx, &server).await;
+    let read = |cx: &mut TestAppContext| {
+        player
+            .read_with(cx, |player, cx| {
+                player.read_context(PlayContext::Album(AlbumId(9)), cx)
+            })
+            .expect("há sessão")
+    };
+
+    let whole = read(cx).await.expect("as duas páginas");
+    let ids: Vec<u64> = whole.iter().map(|track| track.id.0).collect();
+    assert_eq!(ids, [1, 2, 3, 4]);
+    assert!(
+        read(cx).await.is_none(),
+        "a falha não devolve lista parcial"
+    );
 }

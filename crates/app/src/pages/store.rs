@@ -424,6 +424,26 @@ impl Pages {
             .collect()
     }
 
+    /// Todas as faixas de um álbum, playlist ou mix cuja página pronta as
+    /// tem inteiras.
+    pub fn whole_tracks(&self, route: &Route) -> Option<Vec<model::Track>> {
+        let Some(Loadable::Ready { data, .. }) = self.pages.get(route) else {
+            return None;
+        };
+        let list = match data {
+            PageData::Album(page) => &page.tracks,
+            PageData::Playlist(page) => &page.tracks,
+            PageData::Mix(page) => &page.tracks,
+            _ => return None,
+        };
+        if list.total() == 0 {
+            return None;
+        }
+        (0..list.total() as usize)
+            .map(|index| list.item_at(index).cloned())
+            .collect()
+    }
+
     /// A faixa na linha `index` e quantas vezes ela aparece antes (entre as
     /// linhas carregadas).
     pub fn playlist_row(

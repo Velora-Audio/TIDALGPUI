@@ -93,7 +93,7 @@ impl ContextPlay {
 
     pub fn start(&self, cx: &mut App) {
         self.player.update(cx, |player, cx| {
-            player.play_first_page(self.context.clone(), self.name.clone(), cx)
+            player.play_whole_context(self.context.clone(), self.name.clone(), cx)
         });
     }
 

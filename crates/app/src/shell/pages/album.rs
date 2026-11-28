@@ -3,7 +3,7 @@
 //! Play e a tabela de faixas virtualizada ([`TrackTable`]).
 //!
 //! **Tocar da página**: o pill Play e o duplo clique numa linha chamam
-//! `Player::play_context` com a vista exibida (ver [`TrackTable`]) — uma
+//! `Player::play_context_from` com a vista exibida (ver [`TrackTable`]) — uma
 //! faixa morta pula com aviso no player (Review Focus 1) e a página segue
 //! viva. O Shuffle liga o modo aleatório do player e toca o mesmo
 //! contexto; Share copia o link e More tem o Refresh ([`super::header`]).

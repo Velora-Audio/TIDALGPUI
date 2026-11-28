@@ -1176,7 +1176,7 @@ fn tracks_page(ids: &[u64]) -> String {
         .iter()
         .map(|id| {
             format!(
-                r#"{{"id":{id},"title":"Faixa {id}","duration":100,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}"#
+                r#"{{"id":{id},"title":"Faixa {id}","duration":100,"allowStreaming":true,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}"#
             )
         })
         .collect();
@@ -1253,7 +1253,7 @@ async fn album_card_menu_plays_next_and_queues(cx: &mut TestAppContext) {
     right_click(cx, app.window, "collection-albums-card-0");
     pick(cx, app.window, "Add to queue").await;
     wait(cx, "o álbum na fila", |cx| queued(cx, &app) == [11, 12]).await;
-    until_toast(cx, &app, "Added to queue").await;
+    until_toast(cx, &app, "2 tracks from Zeta added to queue").await;
 
     right_click(cx, app.window, "collection-albums-card-1");
     pick(cx, app.window, "Play next").await;
