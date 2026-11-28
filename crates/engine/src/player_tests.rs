@@ -720,13 +720,22 @@ impl Harness {
 
 /// Espera o próximo evento que casa; os que não casam passam direto.
 fn wait_for(events: &Receiver<Event>, predicate: impl Fn(&Event) -> bool) -> Event {
-    let deadline = Instant::now() + WAIT;
+    wait_within(events, WAIT, predicate)
+}
+
+/// [`wait_for`] com orçamento próprio (os testes que tocam faixas inteiras).
+fn wait_within(
+    events: &Receiver<Event>,
+    budget: Duration,
+    predicate: impl Fn(&Event) -> bool,
+) -> Event {
+    let deadline = Instant::now() + budget;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match events.recv_timeout(remaining) {
             Ok(event) if predicate(&event) => return event,
             Ok(_) => continue,
-            Err(RecvTimeoutError::Timeout) => panic!("evento não chegou em {WAIT:?}"),
+            Err(RecvTimeoutError::Timeout) => panic!("evento não chegou em {budget:?}"),
             Err(RecvTimeoutError::Disconnected) => panic!("a thread do motor caiu"),
         }
     }
@@ -2888,9 +2897,20 @@ fn long_crossfade_stays_audible() {
 
 // ===================== Qualidade adaptativa entre faixas =================
 
+/// Orçamento de cada espera do teste adaptativo: uma faixa de 15 s no
+/// passinho de 20 ms leva ~3,3 s (161 writes); o teto dá ~4,5× de folga
+/// para a carga da máquina.
+const ADAPTIVE_TRACK_WAIT: Duration = Duration::from_secs(15);
+
 /// Duas faixas de 15 s (245 KB: acima do piso de 128 KiB) baixadas na
 /// hora: a primeira só conta a folga; a segunda, com duas janelas
 /// seguidas, pede o degrau acima. O evento sai no FIM da segunda.
+///
+/// Toca no passinho lento: com 1 ms por write o consumo passa de 90×
+/// o tempo real e o decodificador perde a corrida quando a CPU está
+/// disputada — o anel seca, a faixa vira `stalled` e o medidor pede
+/// Down (a direção, não a medida, é que muda). Com 20 ms o consumo fica
+/// em ~4,6× e o decodificador acompanha.
 #[test]
 fn adaptive_engine_up_after_two_fast_tracks() {
     let bytes = fixture("fade.mp4");
@@ -2902,10 +2922,10 @@ fn adaptive_engine_up_after_two_fast_tracks() {
     let resolver = FakeResolver::new()
         .file(1, URL_FADE_A, Container::Mp4)
         .file(2, URL_FADE_B, Container::Mp4);
-    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
     harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
-    wait_for(&harness.events, finished(1));
-    match wait_for(&harness.events, |event| {
+    wait_within(&harness.events, ADAPTIVE_TRACK_WAIT, finished(1));
+    match wait_within(&harness.events, ADAPTIVE_TRACK_WAIT, |event| {
         matches!(event, Event::QualitySuggestion { .. })
     }) {
         Event::QualitySuggestion {
