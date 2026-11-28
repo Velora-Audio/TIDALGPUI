@@ -4,6 +4,8 @@
 //! (v2), o recentemente tocado e as faixas mais ouvidas da conta. O id do
 //! usuário vem dos tokens (`users/{id}`), como em `account.rs`.
 
+use std::collections::HashMap;
+
 use serde::de::DeserializeOwned;
 use tidalgpui_model as model;
 
@@ -31,6 +33,14 @@ const BLOCKS_PAGE_LIMIT: u32 = 100;
 const BLOCKS_ITEMS_CAP: usize = 5_000;
 /// A pasta raiz do v2.
 const ROOT_FOLDER: &str = "root";
+
+/// O cache dos ids de favoritos da conta, por tipo. `epoch` sobe a cada
+/// escrita: uma leitura que começou antes de uma escrita não grava o cache.
+#[derive(Debug, Default)]
+pub(crate) struct FavoriteCache {
+    ids: HashMap<model::FavoriteKind, Vec<u64>>,
+    epoch: u64,
+}
 
 impl TidalApi {
     /// A página crua dos favoritos de um tipo, do mais recente ao mais
@@ -121,6 +131,189 @@ impl TidalApi {
             )
             .await?;
         Ok(dto.ids_of(kind))
+    }
+
+    /// Os ids de um tipo pelo cache da API: a primeira leitura vai ao TIDAL
+    /// (`favorite_ids`), as seguintes saem dele. Cada escrita de favorito o
+    /// atualiza.
+    pub async fn cached_favorite_ids(
+        &self,
+        kind: model::FavoriteKind,
+    ) -> Result<model::FavoriteIds, ApiError> {
+        let epoch = {
+            let cache = self.favorites.lock().expect("cache de favoritos");
+            if let Some(ids) = cache.ids.get(&kind) {
+                return Ok(model::FavoriteIds { ids: ids.clone() });
+            }
+            cache.epoch
+        };
+        let fresh = self.favorite_ids(kind).await?;
+        let mut cache = self.favorites.lock().expect("cache de favoritos");
+        if cache.epoch == epoch {
+            cache.ids.insert(kind, fresh.ids.clone());
+        }
+        Ok(fresh)
+    }
+
+    /// Favorita um item. Faixa, álbum e artista vão para
+    /// `users/{id}/favorites/{tipo}s`; playlist alheia entra na raiz da
+    /// coleção (`add-favorites`); mix vai para `favorites/mixes/add`.
+    pub async fn add_favorite(&self, item: &model::FavoriteItem) -> Result<(), ApiError> {
+        let user = self.tokens().user_id();
+        match item {
+            model::FavoriteItem::Track(id) => {
+                let path = format!("users/{user}/favorites/tracks");
+                self.post_favorite_form(&path, "trackIds", id.0).await?;
+                self.note_favorite_write(Some((model::FavoriteKind::Tracks, id.0)), true);
+            }
+            model::FavoriteItem::Album(id) => {
+                let path = format!("users/{user}/favorites/albums");
+                self.post_favorite_form(&path, "albumIds", id.0).await?;
+                self.note_favorite_write(Some((model::FavoriteKind::Albums, id.0)), true);
+            }
+            model::FavoriteItem::Artist(id) => {
+                let path = format!("users/{user}/favorites/artists");
+                self.post_favorite_form(&path, "artistIds", id.0).await?;
+                self.note_favorite_write(Some((model::FavoriteKind::Artists, id.0)), true);
+            }
+            model::FavoriteItem::Playlist(id) => {
+                self.send_write(
+                    reqwest::Method::PUT,
+                    Base::V2,
+                    "my-collection/playlists/folders/add-favorites",
+                    &[
+                        ("folderId", ROOT_FOLDER.to_string()),
+                        ("uuids", id.0.clone()),
+                    ],
+                    &[],
+                    None,
+                )
+                .await?;
+                self.note_favorite_write(None, true);
+            }
+            model::FavoriteItem::Mix(id) => {
+                self.set_mix_favorite(id, true).await?;
+                self.note_favorite_write(None, true);
+            }
+        }
+        Ok(())
+    }
+
+    /// Desfavorita um item (o inverso de `add_favorite`). Faixa, álbum e
+    /// artista são DELETE; um 404 vale como já removido.
+    pub async fn remove_favorite(&self, item: &model::FavoriteItem) -> Result<(), ApiError> {
+        let user = self.tokens().user_id();
+        match item {
+            model::FavoriteItem::Track(id) => {
+                self.delete_favorite_path(&format!("users/{user}/favorites/tracks/{}", id.0))
+                    .await?;
+                self.note_favorite_write(Some((model::FavoriteKind::Tracks, id.0)), false);
+            }
+            model::FavoriteItem::Album(id) => {
+                self.delete_favorite_path(&format!("users/{user}/favorites/albums/{}", id.0))
+                    .await?;
+                self.note_favorite_write(Some((model::FavoriteKind::Albums, id.0)), false);
+            }
+            model::FavoriteItem::Artist(id) => {
+                self.delete_favorite_path(&format!("users/{user}/favorites/artists/{}", id.0))
+                    .await?;
+                self.note_favorite_write(Some((model::FavoriteKind::Artists, id.0)), false);
+            }
+            model::FavoriteItem::Playlist(id) => {
+                self.remove_from_collection(format!("trn:playlist:{}", id.0))
+                    .await?;
+                self.note_favorite_write(None, false);
+            }
+            model::FavoriteItem::Mix(id) => {
+                self.set_mix_favorite(id, false).await?;
+                self.note_favorite_write(None, false);
+            }
+        }
+        Ok(())
+    }
+
+    /// Segue um artista: é favoritá-lo (o TIDAL não tem outra lista).
+    pub async fn follow_artist(&self, id: model::ArtistId) -> Result<(), ApiError> {
+        self.add_favorite(&model::FavoriteItem::Artist(id)).await
+    }
+
+    /// Deixa de seguir um artista: é desfavoritá-lo.
+    pub async fn unfollow_artist(&self, id: model::ArtistId) -> Result<(), ApiError> {
+        self.remove_favorite(&model::FavoriteItem::Artist(id)).await
+    }
+
+    /// POST do form de um favorito (`trackIds`, `albumIds` ou `artistIds`).
+    async fn post_favorite_form(&self, path: &str, field: &str, id: u64) -> Result<(), ApiError> {
+        self.send_write(
+            reqwest::Method::POST,
+            Base::V1,
+            path,
+            &[],
+            &[],
+            Some(WriteBody::Form(vec![(field.to_string(), id.to_string())])),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// DELETE de um favorito; um 404 vale como já removido.
+    async fn delete_favorite_path(&self, path: &str) -> Result<(), ApiError> {
+        match self
+            .send_write(reqwest::Method::DELETE, Base::V1, path, &[], &[], None)
+            .await
+        {
+            Ok(_) | Err(ApiError::Status { status: 404, .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Põe ou tira um mix da coleção (`favorites/mixes/{add|remove}`, v2,
+    /// `mixIds`).
+    async fn set_mix_favorite(&self, id: &model::MixId, add: bool) -> Result<(), ApiError> {
+        let mut query = vec![("mixIds", id.0.clone())];
+        let path = if add {
+            query.push(("onArtifactNotFound", "FAIL".to_string()));
+            "favorites/mixes/add"
+        } else {
+            "favorites/mixes/remove"
+        };
+        self.send_write(reqwest::Method::PUT, Base::V2, path, &query, &[], None)
+            .await?;
+        Ok(())
+    }
+
+    /// Tira um trn (playlist ou pasta) da coleção, sem apagar nada:
+    /// `my-collection/playlists/folders/remove` com `trns`.
+    async fn remove_from_collection(&self, trn: String) -> Result<(), ApiError> {
+        self.send_write(
+            reqwest::Method::PUT,
+            Base::V2,
+            "my-collection/playlists/folders/remove",
+            &[("trns", trn)],
+            &[],
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Anota uma escrita de favorito no cache: sobe a época (leituras
+    /// em voo não gravam mais) e atualiza o tipo, se ele estiver lido.
+    fn note_favorite_write(&self, change: Option<(model::FavoriteKind, u64)>, added: bool) {
+        let mut cache = self.favorites.lock().expect("cache de favoritos");
+        cache.epoch += 1;
+        let Some((kind, id)) = change else {
+            return;
+        };
+        if let Some(ids) = cache.ids.get_mut(&kind) {
+            if added {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            } else {
+                ids.retain(|known| *known != id);
+            }
+        }
     }
 
     /// Uma página das playlists próprias do usuário
@@ -831,6 +1024,192 @@ mod tests {
         let gets = testing::gets_to(&server, "/v1/me/toptracks");
         assert_eq!(gets.len(), 1);
         assert!(gets[0].path.contains("limit=50"), "{}", gets[0].path);
+    }
+
+    // ===================== Escrita de favoritos =====================
+
+    /// As requisições de um método cujo caminho começa com o prefixo (a
+    /// query — `countryCode` e afins — vem junto no caminho registrado).
+    fn sent(
+        server: &TestServer,
+        method: &str,
+        prefix: &str,
+    ) -> Vec<crate::test_server::RecordedRequest> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == method && request.path.starts_with(prefix))
+            .collect()
+    }
+
+    /// Favoritar faixa: POST em `users/{id}/favorites/tracks` com o form
+    /// `trackIds` (plural, como o TidalFast manda), no escopo do usuário.
+    #[tokio::test]
+    async fn add_favorite_track_posts_user_scope() {
+        let server = TestServer::start().await;
+        server.on(
+            "POST",
+            &user_path("favorites/tracks"),
+            ScriptedResponse::json(201, "{}"),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        api.add_favorite(&model::FavoriteItem::Track(model::TrackId(77_646_168)))
+            .await
+            .expect("favoritar");
+
+        let posts = sent(&server, "POST", &user_path("favorites/tracks"));
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].body_text(), "trackIds=77646168");
+    }
+
+    /// Desfavoritar é DELETE no caminho do id; um 404 vale como já fora
+    /// da lista.
+    #[tokio::test]
+    async fn remove_favorite_is_delete() {
+        let server = TestServer::start().await;
+        server.on(
+            "DELETE",
+            &user_path("favorites/tracks/77646168"),
+            ScriptedResponse::json(204, ""),
+        );
+        server.on(
+            "DELETE",
+            &user_path("favorites/tracks/77646169"),
+            ScriptedResponse::json(404, "{}"),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        api.remove_favorite(&model::FavoriteItem::Track(model::TrackId(77_646_168)))
+            .await
+            .expect("desfavoritar");
+        api.remove_favorite(&model::FavoriteItem::Track(model::TrackId(77_646_169)))
+            .await
+            .expect("404 já está fora da lista");
+
+        let deletes = sent(&server, "DELETE", &user_path("favorites/tracks/77646168"));
+        assert_eq!(deletes.len(), 1);
+        assert!(deletes[0].body.is_empty());
+        assert!(sent(&server, "POST", &user_path("favorites/tracks")).is_empty());
+    }
+
+    /// Seguir artista é favoritar o artista (`favorites/artists` com
+    /// `artistIds`); deixar de seguir é o DELETE do mesmo caminho.
+    #[tokio::test]
+    async fn follow_artist_roundtrip() {
+        let server = TestServer::start().await;
+        server.on(
+            "POST",
+            &user_path("favorites/artists"),
+            ScriptedResponse::json(201, "{}"),
+        );
+        server.on(
+            "DELETE",
+            &user_path("favorites/artists/8847"),
+            ScriptedResponse::json(204, ""),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        api.follow_artist(model::ArtistId(8847))
+            .await
+            .expect("seguir");
+        api.unfollow_artist(model::ArtistId(8847))
+            .await
+            .expect("deixar de seguir");
+
+        let posts = sent(&server, "POST", &user_path("favorites/artists"));
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].body_text(), "artistIds=8847");
+        assert_eq!(
+            sent(&server, "DELETE", &user_path("favorites/artists/8847")).len(),
+            1
+        );
+    }
+
+    /// O cache de ids: a primeira leitura vai ao TIDAL, as escritas o
+    /// atualizam (sem repetir a mesma id, sem nova leitura).
+    #[tokio::test]
+    async fn favorite_ids_cache_updates_after_write() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            &user_path("favorites/ids"),
+            ScriptedResponse::json(200, r#"{"TRACK":["1","2"],"ALBUM":[],"ARTIST":[]}"#),
+        );
+        server.on(
+            "POST",
+            &user_path("favorites/tracks"),
+            ScriptedResponse::json(201, "{}"),
+        );
+        server.on(
+            "DELETE",
+            &user_path("favorites/tracks/1"),
+            ScriptedResponse::json(204, ""),
+        );
+        server.on(
+            "POST",
+            &user_path("favorites/artists"),
+            ScriptedResponse::json(201, "{}"),
+        );
+        server.on(
+            "POST",
+            &user_path("favorites/albums"),
+            ScriptedResponse::json(201, "{}"),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let tracks = model::FavoriteKind::Tracks;
+
+        let ids = api.cached_favorite_ids(tracks).await.expect("ids");
+        assert_eq!(ids.ids, vec![1, 2]);
+
+        api.add_favorite(&model::FavoriteItem::Track(model::TrackId(3)))
+            .await
+            .expect("favoritar");
+        api.add_favorite(&model::FavoriteItem::Track(model::TrackId(2)))
+            .await
+            .expect("de novo não duplica");
+        let ids = api.cached_favorite_ids(tracks).await.expect("cache");
+        assert_eq!(ids.ids, vec![1, 2, 3]);
+
+        api.remove_favorite(&model::FavoriteItem::Track(model::TrackId(1)))
+            .await
+            .expect("desfavoritar");
+        let ids = api.cached_favorite_ids(tracks).await.expect("cache");
+        assert_eq!(ids.ids, vec![2, 3]);
+
+        let artists = model::FavoriteKind::Artists;
+        assert!(
+            api.cached_favorite_ids(artists)
+                .await
+                .expect("ids")
+                .ids
+                .is_empty()
+        );
+        api.follow_artist(model::ArtistId(8847))
+            .await
+            .expect("seguir");
+        let ids = api.cached_favorite_ids(artists).await.expect("cache");
+        assert_eq!(ids.ids, vec![8847]);
+
+        let albums = model::FavoriteKind::Albums;
+        assert!(
+            api.cached_favorite_ids(albums)
+                .await
+                .expect("ids")
+                .ids
+                .is_empty()
+        );
+        api.add_favorite(&model::FavoriteItem::Album(model::AlbumId(77_646_164)))
+            .await
+            .expect("favoritar álbum");
+        let ids = api.cached_favorite_ids(albums).await.expect("cache");
+        assert_eq!(ids.ids, vec![77_646_164]);
+
+        assert_eq!(
+            sent(&server, "GET", &user_path("favorites/ids")).len(),
+            3,
+            "uma leitura por tipo; as escritas não relêem"
+        );
     }
 
     // ===================== Bloqueios (regra 13) =====================

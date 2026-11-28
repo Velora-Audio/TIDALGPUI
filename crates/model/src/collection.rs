@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Album, Artist, ArtistId, Playlist, Track, TrackId};
+use crate::{Album, AlbumId, Artist, ArtistId, MixId, Playlist, PlaylistId, Track, TrackId};
 
 /// O tipo de favorito que a lista de ids traz. Fica no `model` (e não só
 /// no `tidal`) porque é parte da assinatura pública de `favorite_ids` e
@@ -17,6 +17,17 @@ pub enum FavoriteKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FavoriteIds {
     pub ids: Vec<u64>,
+}
+
+/// Um item que a conta favorita (ou segue: artista e playlist alheia são
+/// favoritos no TIDAL).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FavoriteItem {
+    Track(TrackId),
+    Album(AlbumId),
+    Artist(ArtistId),
+    Playlist(PlaylistId),
+    Mix(MixId),
 }
 
 /// As listas de bloqueio da conta (`users/{id}/blocks/{artists,tracks}`,

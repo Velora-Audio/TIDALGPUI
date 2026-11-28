@@ -44,6 +44,8 @@ pub struct TidalApi {
     limiter: tokio::sync::Semaphore,
     /// Espera armada pelo último 429, comum a todas as requisições.
     cooldown: Mutex<Option<tokio::time::Instant>>,
+    /// Os ids de favoritos lidos (ver `collection::FavoriteCache`).
+    pub(crate) favorites: Mutex<crate::collection::FavoriteCache>,
 }
 
 impl TidalApi {
@@ -54,6 +56,7 @@ impl TidalApi {
             tokens,
             limiter: tokio::sync::Semaphore::new(MAX_IN_FLIGHT),
             cooldown: Mutex::new(None),
+            favorites: Mutex::new(crate::collection::FavoriteCache::default()),
         }
     }
 
