@@ -874,6 +874,24 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
             );
         })
         .unwrap();
+        // As telas com tabela virtualizada mostram as linhas.
+        let row = match &route {
+            Route::Collection => "collection-tracks-row-0",
+            Route::Album(_) => "album-row-0",
+            Route::ArtistTopTracks(_) => "artist-all-row-0",
+            Route::Playlist(_) => "playlist-row-0",
+            Route::Mix(_) => "mix-row-0",
+            Route::LikedSongs => "liked-row-0",
+            _ => continue,
+        };
+        until_visible(cx, window, row).await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let found = window.find(row);
+            assert!(found.visible(), "a linha está recortada: {found:?}");
+            assert_eq!(found.bounds().size.height, px(48.));
+        })
+        .unwrap();
     }
 }
 
@@ -915,8 +933,7 @@ async fn back_forward_restores_scroll(cx: &mut TestAppContext) {
         ScriptedResponse::json(200, USER_JSON),
     );
     // A Home: uma shelf no feed e as seções finais com muitas linhas —
-    // a página fica alta, bem além da dobra (é ela que rola a área de
-    // conteúdo; a página de álbum é `h_full` e rola lá dentro).
+    // a página fica alta, bem além da dobra.
     server.on(
         "GET",
         "/v2/home/feed/static",

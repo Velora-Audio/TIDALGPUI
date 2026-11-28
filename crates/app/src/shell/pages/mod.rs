@@ -10,6 +10,7 @@ pub mod cards;
 pub mod collection;
 pub mod home;
 pub mod mix;
+mod page_list;
 pub mod playlist;
 pub mod radio;
 pub mod search;

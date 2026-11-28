@@ -860,6 +860,48 @@ mod tests {
         });
     }
 
+    /// `liked_songs_table_rows_visible_in_window`: numa janela 1200x800 as
+    /// linhas das curtidas aparecem com altura, abaixo do título.
+    #[gpui_kit::test]
+    async fn liked_songs_table_rows_visible_in_window(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/tracks",
+            ScriptedResponse::json(200, FAVORITES_TRACKS),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| router.open(Route::LikedSongs, cx));
+        until_visible(cx, window, "liked-row-1").await;
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let page = window.find("liked-songs-page").bounds();
+            let first = window.find("liked-row-0");
+            let second = window.find("liked-row-1");
+            assert!(first.visible(), "a linha 0 está recortada: {first:?}");
+            assert!(second.visible(), "a linha 1 está recortada: {second:?}");
+            assert_eq!(first.bounds().size.height, px(48.));
+            assert!(first.bounds().size.width > px(0.));
+            assert!(
+                first.bounds().top() >= page.top() + px(40.),
+                "a linha 0 vem abaixo do título: {first:?}"
+            );
+            assert_eq!(second.bounds().top(), first.bounds().bottom());
+        })
+        .unwrap();
+    }
+
     /// O grant no cofre para a conta dada (id do usuário), válido por uma
     /// hora: o restore não refresca.
     fn grant_json_user(user_id: u64) -> String {

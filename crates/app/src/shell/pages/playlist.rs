@@ -9,8 +9,9 @@
 //! entra (o motor não tem). O menu `…` das linhas traz "Go to album" neste
 //! contexto (além de Go to artist e Copy link).
 //!
-//! Layout: a tabela é quem rola a página (virtualizada), então a seção de
-//! recomendações fica entre as ações e a tabela.
+//! Layout: a página inteira rola junto (a tabela virtualizada não tem
+//! rolagem própria) e a seção de recomendações fica entre as ações e a
+//! tabela.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -265,8 +266,8 @@ impl PlaylistView {
             .gap(px(space::SCALE[4]))
             .child(hero)
             .child(actions);
-        // Recomendações (T4) ao fim da página — acima da tabela, que é quem
-        // rola (virtualizada); só aparece quando há faixas recomendadas.
+        // Recomendações (T4), acima da tabela; só aparecem quando há faixas
+        // recomendadas.
         let recs_len = self.recs.read(cx).len(cx);
         if recs_len > 0 {
             column = column.child(
@@ -282,15 +283,7 @@ impl PlaylistView {
                     .child(self.recs.clone()),
             );
         }
-        column = column.child(
-            div()
-                .id("playlist-table-area")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(self.table.clone()),
-        );
-        column.into_any_element()
+        column.child(self.table.clone()).into_any_element()
     }
 }
 
@@ -339,7 +332,6 @@ impl Render for PlaylistView {
             .w_full()
             .max_w(px(PAGE_CAP))
             .mx_auto()
-            .h_full()
             .pt(px(space::SCALE[6]))
             .child(body)
     }

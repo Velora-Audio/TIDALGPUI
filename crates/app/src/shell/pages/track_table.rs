@@ -17,8 +17,9 @@
 //! juntam à fila por `Player::extend_context`.
 //!
 //! **Scroll fundo**: no layout [`TableLayout::Virtual`] a tabela é uma
-//! `v_virtual_list` sobre a lista janelada ([`WindowedList`]) da rota no
-//! [`Pages`]; a cada quadro a visão visível (mais um bloco à frente) chama
+//! [`page_list`](super::page_list) sobre a lista janelada ([`WindowedList`])
+//! da rota no [`Pages`], rolando junto com a página; a cada quadro o trecho à
+//! vista (mais um bloco à frente) chama
 //! [`TrackTable::request_windows_for_range`], que repassa a
 //! [`Pages::request_window`] — o store garante que cada janela sai UMA
 //! vez e a resposta só entra na geração que a pediu. Linhas de janelas
@@ -26,21 +27,21 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::rc::Rc;
 
-use gpui_kit::base::{InteractiveElementExt, TestSupportExt, v_virtual_list};
+use gpui_kit::base::{InteractiveElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, px, size,
+    WeakEntity, Window, div, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::WindowedList;
 
 use super::cards::cover_image;
+use super::page_list::page_list;
 use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages};
 use crate::player::{PlayContext, Player, PlayerState, StartAt};
@@ -66,8 +67,9 @@ const ARTIST_COL: f32 = 240.0;
 /// Como a tabela se apresenta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableLayout {
-    /// A tabela rola sozinha, virtualizada (páginas de álbum/playlist):
-    /// só a visão visível renderiza e o scroll fundo pede as janelas.
+    /// Virtualizada, rolando com a página (álbum, playlist, listas
+    /// longas): só o trecho à vista é montado e o scroll fundo pede as
+    /// janelas.
     Virtual,
     /// Linhas simples no fluxo da página (seções compactas da Home,
     /// recomendações): a lista é curta e a página rola como um todo.
@@ -735,25 +737,25 @@ impl Render for TrackTable {
         let total = self.total(cx);
         match self.config.layout {
             TableLayout::Virtual => {
-                let sizes = Rc::new(vec![size(px(0.), px(ROW_HEIGHT)); total]);
                 let view = self
                     .handle
                     .upgrade()
                     .expect("a tabela vive enquanto a página");
-                v_virtual_list(
-                    view,
+                page_list(
                     format!("{}-table", self.config.prefix),
-                    sizes,
-                    move |this, range, window, cx| {
-                        // O scroll fundo: a visão visível (mais o prefetch)
-                        // vira pedidos de janela no `Pages`.
-                        this.request_windows_for_range(range.clone(), cx);
-                        range
-                            .map(|index| this.row(index, &tidal, window, cx))
-                            .collect()
+                    total,
+                    px(ROW_HEIGHT),
+                    move |range, window, cx| {
+                        view.update(cx, |this, cx| {
+                            // O scroll fundo: o trecho à vista (mais o
+                            // prefetch) vira pedidos de janela no `Pages`.
+                            this.request_windows_for_range(range.clone(), cx);
+                            range
+                                .map(|index| this.row(index, &tidal, window, cx))
+                                .collect()
+                        })
                     },
                 )
-                .w_full()
                 .into_any_element()
             }
             TableLayout::Compact => v_flex()

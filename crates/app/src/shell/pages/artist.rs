@@ -506,7 +506,6 @@ impl Render for ArtistView {
             .w_full()
             .max_w(px(PAGE_CAP))
             .mx_auto()
-            .h_full()
             .pt(px(space::SCALE[6]))
             .child(body)
     }

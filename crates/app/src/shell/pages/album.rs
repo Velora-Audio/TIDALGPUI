@@ -10,9 +10,9 @@
 //!
 //! As seções de **review** (texto) e **créditos** (lista `Credit`) vêm
 //! dos extras do álbum (T4: `albums/{id}/review` e `albums/{id}/credits`),
-//! buscados a cada rota com geração; aparecem quando há dados. Como a
-//! tabela é quem rola a página (virtualizada, scroll próprio), as seções
-//! ficam entre as ações e a tabela.
+//! buscados a cada rota com geração; aparecem quando há dados, entre as
+//! ações e a tabela. A página inteira rola junto (a tabela não tem rolagem
+//! própria).
 //!
 //! Estados como na Home (T10): `Loading` → esqueleto; `Failed` → aviso
 //! legível + "Try again" (falha de rede → estado vazio offline).
@@ -253,8 +253,7 @@ impl AlbumView {
             .gap(px(space::SCALE[4]))
             .child(hero)
             .child(actions);
-        // Review e créditos (T4), quando há — acima da tabela, que é quem
-        // rola a página.
+        // Review e créditos (T4), quando há — acima da tabela.
         if let Some(extras) = &self.extras {
             if let Some(review) = &extras.review {
                 column = column.child(section(
@@ -297,15 +296,7 @@ impl AlbumView {
                 column = column.child(section("album-credits-section", "Credits", list, tidal));
             }
         }
-        column = column.child(
-            div()
-                .id("album-table-area")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(self.table.clone()),
-        );
-        column.into_any_element()
+        column.child(self.table.clone()).into_any_element()
     }
 }
 
@@ -354,7 +345,6 @@ impl Render for AlbumView {
             .w_full()
             .max_w(px(PAGE_CAP))
             .mx_auto()
-            .h_full()
             .pt(px(space::SCALE[6]))
             .child(body)
     }
@@ -789,6 +779,115 @@ mod tests {
                 "a página segue pronta no armazenamento"
             );
         });
+    }
+
+    /// Uma janela de 100 faixas de um álbum de `total`.
+    fn tracks_window(offset: u32, total: u32) -> String {
+        let items: Vec<String> = (offset..(offset + 100).min(total))
+            .map(|index| {
+                format!(
+                    r#"{{"id":{},"title":"Faixa {index}","duration":200}}"#,
+                    100_000 + index
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"limit":100,"offset":{offset},"totalNumberOfItems":{total},"items":[{}]}}"#,
+            items.join(",")
+        )
+    }
+
+    /// `album_table_rows_visible_in_window`: numa janela 1200x800 as linhas
+    /// da tabela aparecem com altura, abaixo do cabeçalho da página, rolam
+    /// junto com ela e só as visíveis (e uma folga) são montadas.
+    #[gpui_kit::test]
+    async fn album_table_rows_visible_in_window(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/3",
+            ScriptedResponse::json(
+                200,
+                r#"{"id":3,"title":"Album Longo","artists":[{"id":8847,"name":"Daft Punk"}],"numberOfTracks":300,"duration":36000}"#,
+            ),
+        );
+        for offset in [0, 100, 200] {
+            server.on(
+                "GET",
+                "/v1/albums/3/tracks",
+                ScriptedResponse::json(200, &tracks_window(offset, 300)),
+            );
+        }
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        let route = Route::Album(model::AlbumId(3));
+        router.update(cx, |router, cx| router.open(route.clone(), cx));
+        until_visible(cx, window, "album-row-0").await;
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let header = window.find("album-actions").bounds();
+            let first = window.find("album-row-0");
+            let second = window.find("album-row-1");
+            assert!(first.visible(), "a linha 0 está recortada: {first:?}");
+            assert_eq!(first.bounds().size.height, px(48.));
+            assert!(first.bounds().size.width > px(0.));
+            assert!(
+                first.bounds().top() >= header.bottom(),
+                "a linha 0 vem abaixo do cabeçalho: {first:?}"
+            );
+            assert!(second.visible(), "a linha 1 está recortada: {second:?}");
+            assert_eq!(second.bounds().top(), first.bounds().bottom());
+            assert!(
+                window.try_find("album-row-40").is_none(),
+                "linhas fora da janela não são montadas"
+            );
+        })
+        .unwrap();
+
+        // A página rola até o fim: a última linha aparece e a primeira sai.
+        let handle = shell.update(cx, |shell, _| shell.scroll_handle_for_test(&route));
+        assert!(
+            handle.max_offset().y >= px(300. * 48. - 800.),
+            "a rolagem da página cobre a lista inteira: {:?}",
+            handle.max_offset()
+        );
+        handle.set_offset(point(px(0.), -handle.max_offset().y));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let last = window.find("album-row-299");
+            assert!(last.visible(), "a última linha aparece: {last:?}");
+            assert_eq!(last.bounds().size.height, px(48.));
+            assert!(
+                window.try_find("album-row-0").is_none(),
+                "a primeira linha saiu da janela"
+            );
+            assert!(
+                window.try_find("album-row-150").is_none(),
+                "o meio da lista não é montado"
+            );
+        })
+        .unwrap();
+        // O scroll fundo da página pede a janela que apareceu.
+        crate::session::tests::until(cx, Duration::from_secs(4), || {
+            gets_to(&server, "/v1/albums/3/tracks").len() >= 2
+        })
+        .await;
     }
 
     /// `extras_fetch_after_sign_in`: a página aberta SEM sessão não marca
