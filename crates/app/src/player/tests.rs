@@ -515,6 +515,131 @@ async fn controls_drive_the_engine(cx: &mut TestAppContext) {
     });
 }
 
+/// Trocar o dispositivo reinicia o motor SEM perder a fila: o motor velho
+/// cai limpo (a saída dele para), o novo sobe com a fábrica do dispositivo
+/// escolhido, a faixa volta PAUSADA na mesma posição com o volume de antes,
+/// e o Play toca pela saída NOVA — a velha não escreve mais nada.
+#[gpui_kit::test]
+async fn device_change_restarts_engine_clean(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    for id in [1, 2] {
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}"),
+            ScriptedResponse::json(200, &track_json(id)),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+            ScriptedResponse::json(
+                200,
+                &bts_playbackinfo(id, &format!("https://cdn-teste/{id}.mp4?token=t1~{id}")),
+            ),
+        );
+    }
+    let (old_factory, old_stats) = pacing_factory();
+    let (new_factory, new_stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(old_factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    // O restart pede ao maker a fábrica do dispositivo novo (a de teste).
+    let asked: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let new_factory = Mutex::new(Some(new_factory));
+    let log = Arc::clone(&asked);
+    player.update(cx, |player, _| {
+        player.with_output_maker(Arc::new(move |device, _report| {
+            log.lock().unwrap().push(device.map(str::to_owned));
+            Box::new(new_factory.lock().unwrap().take().expect("uma fábrica só"))
+        }));
+    });
+
+    player.update(cx, |player, cx| {
+        player.volume(0.5, cx);
+        player.play_ids(&[TrackId(1), TrackId(2)], cx)
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(1)),
+    )
+    .await;
+    until(cx, Duration::from_secs(3), || {
+        player.read_with(cx, |player, _| player.position_secs() > 0.3)
+    })
+    .await;
+    player.update(cx, |player, cx| player.pause(cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { paused: true, .. })
+    })
+    .await;
+    let before = player.read_with(cx, |player, _| player.position_secs());
+    let old_frames = old_stats.played_frames();
+    assert!(old_frames > 0, "a saída velha tocou antes da troca");
+    assert_eq!(old_stats.stops(), 0, "ainda não parou");
+
+    player.update(cx, |player, cx| {
+        player.set_output_device(Some("hw:1,0".to_string()), cx)
+    });
+
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [Some("hw:1,0".to_string())],
+        "o maker recebeu o dispositivo pedido"
+    );
+    assert!(old_stats.stops() >= 1, "o motor velho caiu e parou a saída");
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.audio_device(), Some("hw:1,0"));
+        assert!(player.output_state().requested_exclusive);
+        assert!((player.volume_level() - 0.5).abs() < f32::EPSILON);
+        match player.state() {
+            PlayerState::Playing {
+                id,
+                paused: true,
+                position_secs,
+                ..
+            } => {
+                assert_eq!(*id, TrackId(1), "a mesma faixa");
+                assert!(
+                    (position_secs - before).abs() < 0.5,
+                    "mesma posição: {position_secs} vs {before}"
+                );
+            }
+            other => panic!("estado depois da troca: {other:?}"),
+        }
+    });
+    // A fila volta com o contexto (a faixa 2 em *Next up*).
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| {
+            player.queue_view().next_up.iter().any(|t| t.id == 2)
+        })
+    })
+    .await;
+
+    // O Play toca pela saída NOVA; a velha não escreve mais.
+    player.update(cx, |player, cx| player.resume(cx));
+    until(cx, Duration::from_secs(5), || new_stats.played_frames() > 0).await;
+    assert_eq!(old_stats.played_frames(), old_frames, "a velha ficou muda");
+    player.read_with(cx, |player, _| {
+        assert!(matches!(
+            player.state(),
+            PlayerState::Playing { id, paused: false, .. } if *id == TrackId(1)
+        ));
+    });
+}
+
 /// Política da fase (pular e continuar): a faixa que falha na resolução
 /// (404 no catálogo) é pulada com aviso legível e o RESTO da fila toca.
 #[gpui_kit::test]

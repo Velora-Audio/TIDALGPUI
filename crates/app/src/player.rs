@@ -31,10 +31,8 @@ use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::error::ApiError;
 
 #[cfg(target_os = "linux")]
-use audio_out::AlsaFactory;
-use audio_out::OutputFactory;
-#[cfg(not(target_os = "linux"))]
-use audio_out::{Output, OutputError};
+use audio_out::{AlsaFactory, DeviceChoice};
+use audio_out::{FallbackFactory, Output, OutputError, OutputFactory, OutputReport, SharedReport};
 
 use crate::blocks::{BLOCK_RETRY, BlockTarget, Blocks, ContentFilter};
 use crate::play_report::{PlayReporter, Playback, Report, ReportTrack};
@@ -461,6 +459,74 @@ pub struct Player {
     /// bloqueante do motor a cada leitura.
     shuffle: bool,
     repeat: RepeatMode,
+    /// O fetch e o resolver do motor: guardados para o restart limpo do
+    /// motor na troca de dispositivo subir o novo com os mesmos.
+    fetch: Arc<dyn Fetch>,
+    resolver: Arc<dyn Resolver>,
+    /// A bomba de eventos do motor corrente (trocada no restart; a antiga
+    /// cai e leva os eventos que sobraram do motor velho).
+    drain: Task<()>,
+    /// Como se monta a fábrica de saída para um dispositivo.
+    outputs: OutputMaker,
+    /// O que a saída em uso conta à interface (exclusivo ativo, motivo do
+    /// fallback, formato do último fluxo).
+    output_report: SharedReport,
+    /// O `hw:` exclusivo pedido (`None` = o compartilhado do sistema).
+    audio_device: Option<String>,
+    /// O crossfade das configurações (o status o conta como motivo de não
+    /// ser bit-perfect, e o restart do motor o reenvia).
+    crossfade_secs: u32,
+}
+
+/// Monta a fábrica de saída de um dispositivo exclusivo (`Some`) ou do
+/// compartilhado (`None`); o relatório recebe o motivo de um fallback.
+pub(crate) type OutputMaker =
+    Arc<dyn Fn(Option<&str>, SharedReport) -> Box<dyn OutputFactory> + Send + Sync>;
+
+/// A saída do player ao nascer: como montar fábricas, o relatório
+/// compartilhado e o dispositivo exclusivo pedido.
+struct OutputSetup {
+    maker: OutputMaker,
+    report: SharedReport,
+    device: Option<String>,
+}
+
+/// O que o status da saída precisa do player (v. `shell::audio_output`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutputState {
+    /// Um `hw:` exclusivo foi pedido (bit-perfect pedido).
+    pub requested_exclusive: bool,
+    /// O que a saída em uso reportou.
+    pub report: OutputReport,
+    /// O volume de software (0.0–1.0).
+    pub volume: f32,
+    /// O crossfade em segundos (0 = desligado).
+    pub crossfade_secs: u32,
+    /// A qualidade pedida é com perda (AAC): não há bits a preservar.
+    pub lossy: bool,
+}
+
+/// A saída do sistema: o `hw:` exclusivo primeiro (se pedido), o
+/// compartilhado como reserva, com o motivo do fallback no relatório.
+fn system_outputs(device: Option<&str>, report: SharedReport) -> Box<dyn OutputFactory> {
+    #[cfg(target_os = "linux")]
+    {
+        let primary = device.map(|name| {
+            Box::new(AlsaFactory {
+                device: DeviceChoice::Hw(name.to_string()),
+            }) as Box<dyn OutputFactory>
+        });
+        Box::new(FallbackFactory::new(
+            primary,
+            Box::new(AlsaFactory::default()),
+            report,
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = device;
+        Box::new(FallbackFactory::new(None, Box::new(NoAudio), report))
+    }
 }
 
 impl Player {
@@ -474,10 +540,9 @@ impl Player {
         state_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
-        #[cfg(target_os = "linux")]
-        let factory: Box<dyn OutputFactory> = Box::new(AlsaFactory::default());
-        #[cfg(not(target_os = "linux"))]
-        let factory: Box<dyn OutputFactory> = Box::new(NoAudio);
+        let audio_device = settings.exclusive_device().map(str::to_owned);
+        let output_report = SharedReport::default();
+        let factory = system_outputs(audio_device.as_deref(), Arc::clone(&output_report));
         let api = Arc::new(Mutex::new(None));
         let fetch: Arc<dyn Fetch> = Arc::new(TidalFetcher {
             slot: Arc::clone(&api),
@@ -492,6 +557,11 @@ impl Player {
             settings.report_plays,
             settings.crossfade_secs,
             state_dir,
+            OutputSetup {
+                maker: Arc::new(system_outputs),
+                report: output_report,
+                device: audio_device,
+            },
             cx,
         )
     }
@@ -532,8 +602,20 @@ impl Player {
             true,
             0,
             state_dir,
+            OutputSetup {
+                maker: Arc::new(system_outputs),
+                report: SharedReport::default(),
+                device: None,
+            },
             cx,
         )
+    }
+
+    /// Troca a fábrica que o restart do motor usa (só testes: a saída de
+    /// teste não é o ALSA do sistema).
+    #[cfg(test)]
+    pub(crate) fn with_output_maker(&mut self, maker: OutputMaker) {
+        self.outputs = maker;
     }
 
     /// Liga o play report num dir de state (só testes: fora deles o
@@ -809,6 +891,7 @@ impl Player {
         report_plays: bool,
         crossfade_secs: u32,
         state_dir: Option<PathBuf>,
+        output: OutputSetup,
         cx: &mut Context<Self>,
     ) -> Self {
         // A API da sessão, se já houver; o observe mantém o slot a par.
@@ -831,8 +914,8 @@ impl Player {
         let reporter_dir = state_dir.clone();
         let handle = start_engine(
             factory,
-            fetch,
-            resolver,
+            Arc::clone(&fetch),
+            Arc::clone(&resolver),
             Box::new(move |event| {
                 // O canal é sem limites: o motor nunca bloqueia.
                 let _ = events_tx.send_blocking(event);
@@ -846,16 +929,7 @@ impl Player {
         }
         // A bomba de eventos: cada evento do motor vira estado da entidade,
         // aplicado na thread da UI pelo `WeakEntity::update` + `notify`.
-        let drain = cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                if this
-                    .update(cx, |player, cx| player.apply(event, cx))
-                    .is_err()
-                {
-                    return; // a entidade sumiu
-                }
-            }
-        });
+        let drain = Self::spawn_drain(events, cx);
         // O relógio da posição: um tique de 250 ms enquanto houver faixa
         // tocando; fora de `Playing` o tique não muda nada.
         let position = cx.spawn(async move |this, cx| {
@@ -916,7 +990,7 @@ impl Player {
             blocked_sent: BlockedSet::default(),
             blocked_user: None,
             content,
-            _tasks: vec![drain, position],
+            _tasks: vec![position],
             _observe: observe,
             _on_quit: on_quit,
             state_dir,
@@ -926,6 +1000,13 @@ impl Player {
             queue_save: None,
             shuffle: false,
             repeat: RepeatMode::Off,
+            fetch,
+            resolver,
+            drain,
+            outputs: output.maker,
+            output_report: output.report,
+            audio_device: output.device,
+            crossfade_secs,
         };
         // (regra 13) Sessão já de pé ao abrir: as listas de bloqueio são
         // lidas UMA vez agora; fora do `SignedIn`, o `session_changed` as
@@ -942,6 +1023,21 @@ impl Player {
         player.queue_account = user.map(|id| id.to_string());
         player.restore_queue_session(cx);
         player
+    }
+
+    /// A bomba de eventos: cada evento do motor vira estado da entidade,
+    /// aplicado na thread da UI pelo `WeakEntity::update`.
+    fn spawn_drain(events: async_channel::Receiver<Event>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                if this
+                    .update(cx, |player, cx| player.apply(event, cx))
+                    .is_err()
+                {
+                    return; // a entidade sumiu
+                }
+            }
+        })
     }
 
     /// A API corrente da sessão, lida do slot.
@@ -1351,7 +1447,6 @@ impl Player {
         };
         // (regra 4) o History do painel volta com a sessão
         self.history.restore(saved.history.clone());
-        let snapshot = saved.snapshot;
         // O now playing volta aberto como estava (regra 9).
         self.now_playing_open = saved.now_playing_open;
         // O volume salvo volta antes do retrato: o primeiro bloco já sai
@@ -1360,6 +1455,13 @@ impl Player {
             self.volume = saved.volume;
             self.handle.send(Command::SetVolume(saved.volume));
         }
+        self.restore_snapshot(saved.snapshot, cx);
+    }
+
+    /// (regra 9) Põe a barra pausada na posição do retrato e completa a
+    /// ordem com o contexto buscado no catálogo. É o miolo da restauração
+    /// da sessão e do restart do motor na troca de dispositivo.
+    fn restore_snapshot(&mut self, snapshot: EngineSnapshot, cx: &mut Context<Self>) {
         // A barra mostra a faixa salva pausada na posição (regra 9:
         // começar o app NÃO toca nada — o Play retoma daqui).
         if let Some((track, _)) = &snapshot.current {
@@ -1452,6 +1554,75 @@ impl Player {
         } else {
             self.resolver_restoring.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// O dispositivo exclusivo pedido (`None` = o compartilhado).
+    pub fn audio_device(&self) -> Option<&str> {
+        self.audio_device.as_deref()
+    }
+
+    /// O estado da saída para o status do seletor.
+    pub fn output_state(&self) -> OutputState {
+        OutputState {
+            requested_exclusive: self.audio_device.is_some(),
+            report: *self.output_report.lock().expect("relatório da saída"),
+            volume: self.volume,
+            crossfade_secs: self.crossfade_secs,
+            lossy: matches!(self.quality, AudioQuality::Low | AudioQuality::High),
+        }
+    }
+
+    /// Troca o dispositivo de saída (`Some(hw:…)` exclusivo, `None` o
+    /// compartilhado) com um restart LIMPO do motor, mantendo a fila:
+    /// retrato → o motor velho cai (drena, solta a placa e a reserva,
+    /// grava os recentes) → o novo sobe com a fábrica do dispositivo →
+    /// volume, crossfade e bloqueios voltam → o retrato é restaurado
+    /// PAUSADO na posição (o `restore_snapshot` da sessão de fila; o
+    /// contexto volta do catálogo). Quem tocava fica pausado: o Play
+    /// retoma já no dispositivo novo. Mesmo dispositivo = nada a fazer.
+    pub fn set_output_device(&mut self, device: Option<String>, cx: &mut Context<Self>) {
+        if device == self.audio_device {
+            return;
+        }
+        let snapshot = self.handle.snapshot();
+        self.audio_device = device;
+        *self.output_report.lock().expect("relatório da saída") = OutputReport::default();
+        let factory = (self.outputs)(
+            self.audio_device.as_deref(),
+            Arc::clone(&self.output_report),
+        );
+        // O motor velho cai ANTES de o novo subir (a placa e os recentes
+        // em disco são dele até o fim): um motor de passagem, mudo, ocupa
+        // o lugar do handle nesse intervalo.
+        let interim = start_engine(
+            Box::new(NoAudio),
+            Arc::clone(&self.fetch),
+            Arc::clone(&self.resolver),
+            Box::new(|_| {}),
+            None,
+        );
+        drop(std::mem::replace(&mut self.handle, interim));
+        let (events_tx, events) = async_channel::unbounded();
+        self.handle = start_engine(
+            factory,
+            Arc::clone(&self.fetch),
+            Arc::clone(&self.resolver),
+            Box::new(move |event| {
+                let _ = events_tx.send_blocking(event);
+            }),
+            self.state_dir.clone(),
+        );
+        self.drain = Self::spawn_drain(events, cx);
+        if self.crossfade_secs > 0 {
+            self.handle.send(Command::SetCrossfade(self.crossfade_secs));
+        }
+        self.handle.send(Command::SetVolume(self.volume));
+        if self.blocked_sent != BlockedSet::default() {
+            self.handle
+                .send(Command::SetBlocked(self.blocked_sent.clone()));
+        }
+        self.restore_snapshot(snapshot, cx);
+        cx.notify();
     }
 
     /// (regra 9) O retrato do motor vai para o arquivo da conta, 3 s
@@ -2530,12 +2701,11 @@ impl Fetch for TidalFetcher {
     }
 }
 
-/// A fábrica das plataformas sem backend nesta fase (a F5 traz os
-/// demais): toda abertura falha e o motor fica parado.
-#[cfg(not(target_os = "linux"))]
+/// A fábrica sem backend: toda abertura falha e o motor fica parado. É a
+/// saída das plataformas sem backend nesta fase (a F5 traz os demais) e o
+/// motor de passagem do restart (ele nunca toca).
 struct NoAudio;
 
-#[cfg(not(target_os = "linux"))]
 impl OutputFactory for NoAudio {
     fn open(&self) -> Result<Box<dyn Output>, OutputError> {
         Err(OutputError::Unavailable(

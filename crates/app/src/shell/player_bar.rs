@@ -36,11 +36,15 @@ use gpui_kit::{
 
 use tidalgpui_model::AudioQuality;
 
+use desktop_platform::paths::AppDirs;
+
 use crate::player::{Player, PlayerState};
+use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
+use super::audio_output::{AudioOutputMenu, output_button};
 use super::quality_pill::quality_pill;
 use super::queue_panel::{QueueDrag, QueuePanel};
 use super::{icon, with_text_style};
@@ -83,6 +87,8 @@ pub struct PlayerBar {
     /// O painel da fila: o botão Queue o alterna e recebe o drop quando
     /// *Playing next* está vazio (regra 10).
     queue_panel: Entity<QueuePanel>,
+    /// O seletor de saída de áudio (popover do botão `output`).
+    output_menu: Entity<AudioOutputMenu>,
     /// Fração (0–1) do arraste em curso na barra de progresso — o preview;
     /// `None` fora do arraste, quando a barra mostra a posição real.
     seek_drag: Option<f32>,
@@ -118,12 +124,16 @@ impl PlayerBar {
     pub fn new(
         player: Entity<Player>,
         queue_panel: Entity<QueuePanel>,
+        settings: Entity<Settings>,
+        dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
     ) -> Self {
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
+        let output_menu = cx.new(|_| AudioOutputMenu::new(player.clone(), settings, dirs));
         Self {
             player,
             queue_panel,
+            output_menu,
             seek_drag: None,
             seek_bounds: None,
             volume_bounds: None,
@@ -615,12 +625,14 @@ impl PlayerBar {
                         })),
                     ),
             )
-            // Sem backend de dispositivos nesta fase.
-            .child(player_button(
-                "output",
-                icon("player-output", 24.0).text_color(tidal.text_20),
-                "Connect to a device",
-                true,
+            .child(output_button(
+                self.output_menu.clone(),
+                player_button(
+                    "output",
+                    icon("player-output", 24.0).text_color(tidal.text_20),
+                    "Audio output",
+                    false,
+                ),
             ))
             .child(self.volume_control(window, cx, tidal, volume, enabled))
             .child(player_button(

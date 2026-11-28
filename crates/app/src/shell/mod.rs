@@ -7,6 +7,7 @@
 //! recolhe/expande com Ctrl+B (persistido em `Settings`), Persistida no
 //! arquivo de configurações.
 
+mod audio_output;
 mod login;
 mod now_playing;
 mod pages;
@@ -233,7 +234,15 @@ impl Shell {
         // O painel da fila nasce fechado; a player bar o alterna e a
         // shell reserva a coluna dele quando aberto.
         let queue_panel = cx.new(|cx| QueuePanel::new(player.clone(), router.clone(), cx));
-        let player_bar = cx.new(|cx| PlayerBar::new(player.clone(), queue_panel.clone(), cx));
+        let player_bar = cx.new(|cx| {
+            PlayerBar::new(
+                player.clone(),
+                queue_panel.clone(),
+                settings.clone(),
+                dirs.clone(),
+                cx,
+            )
+        });
         let now_playing = cx.new(|cx| {
             NowPlaying::new(
                 session.clone(),

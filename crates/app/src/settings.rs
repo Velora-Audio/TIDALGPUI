@@ -105,6 +105,33 @@ pub struct Settings {
     /// entrada órfã é removida. A interface do interruptor chega na F7.
     #[serde(default)]
     pub autostart: bool,
+    /// O dispositivo de saída escolhido no seletor (id de `devices()`, ex.:
+    /// `hw:0,0`); `None` = o padrão compartilhado do sistema.
+    #[serde(default)]
+    pub audio_device: Option<String>,
+    /// Buffer da saída em ms (padrão 100, `AUDIO_BUFFER_MS_RANGE`; valor
+    /// fora da faixa é ajustado ao carregar). O exclusivo usa os 100 ms
+    /// fixos do blueprint por ora; o ajuste chega com a tela de áudio (F7).
+    #[serde(default = "default_buffer_ms")]
+    pub audio_buffer_ms: u32,
+    /// Bit-perfect pedido: com um `hw:` escolhido, toca exclusivo (reserva
+    /// de dispositivo). Padrão DESLIGADO; o seletor o liga ao escolher um
+    /// dispositivo exclusivo e o desliga ao voltar ao compartilhado.
+    #[serde(default)]
+    pub bit_perfect: bool,
+    /// Soltar a placa ao pausar. Padrão LIGADO — e o contrato da saída
+    /// exclusiva já o cumpre sempre (pausa drena e libera); o interruptor
+    /// chega com a tela de áudio (F7).
+    #[serde(default = "default_true")]
+    pub release_on_pause: bool,
+}
+
+/// A faixa válida do buffer da saída, em ms.
+pub const AUDIO_BUFFER_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=500;
+
+/// O buffer padrão da saída, em ms.
+fn default_buffer_ms() -> u32 {
+    100
 }
 
 /// Teto do crossfade em segundos (`MAX_CROSSFADE_MS`/1000 do motor): o
@@ -137,6 +164,10 @@ impl Default for Settings {
             crossfade_secs: 0,
             player_background: PlayerBackground::Blur,
             autostart: false,
+            audio_device: None,
+            audio_buffer_ms: default_buffer_ms(),
+            bit_perfect: false,
+            release_on_pause: true,
         }
     }
 }
@@ -172,6 +203,10 @@ impl fmt::Debug for Settings {
             .field("crossfade_secs", &self.crossfade_secs)
             .field("player_background", &self.player_background)
             .field("autostart", &self.autostart)
+            .field("audio_device", &self.audio_device)
+            .field("audio_buffer_ms", &self.audio_buffer_ms)
+            .field("bit_perfect", &self.bit_perfect)
+            .field("release_on_pause", &self.release_on_pause)
             .finish()
     }
 }
@@ -197,7 +232,12 @@ impl Settings {
             }
         };
         match serde_json::from_slice::<Settings>(&bytes) {
-            Ok(settings) => settings,
+            Ok(mut settings) => {
+                settings.audio_buffer_ms = settings
+                    .audio_buffer_ms
+                    .clamp(*AUDIO_BUFFER_MS_RANGE.start(), *AUDIO_BUFFER_MS_RANGE.end());
+                settings
+            }
             Err(error) => {
                 // A classe do erro basta: o conteúdo do arquivo tem segredos
                 // e a mensagem do serde pode ecoar um valor do arquivo.
@@ -248,6 +288,14 @@ impl Settings {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
         }
+    }
+
+    /// O `hw:` que toca exclusivo: o escolhido, com bit-perfect pedido.
+    /// `None` = o compartilhado do sistema (inclusive o `default`).
+    pub fn exclusive_device(&self) -> Option<&str> {
+        self.audio_device
+            .as_deref()
+            .filter(|id| self.bit_perfect && *id != "default")
     }
 
     /// Os ids de cliente TIDAL das configurações; vazio vira `None`, e aí
@@ -596,5 +644,38 @@ mod tests {
         );
         settings.cycle_player_background(None).unwrap();
         assert_eq!(settings.player_background, PlayerBackground::Blur);
+    }
+
+    #[test]
+    fn audio_settings_default_and_clamp_the_buffer() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.audio_device, None);
+        assert_eq!(defaults.audio_buffer_ms, 100);
+        assert!(!defaults.bit_perfect);
+        assert!(defaults.release_on_pause);
+        assert_eq!(defaults.exclusive_device(), None);
+
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(
+            Settings::path(&dirs),
+            br#"{"audio_device":"hw:1,0","audio_buffer_ms":5000,"bit_perfect":true}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(&dirs);
+        assert_eq!(loaded.audio_buffer_ms, 500, "fora da faixa: ajustado");
+        assert_eq!(loaded.exclusive_device(), Some("hw:1,0"));
+        assert!(loaded.release_on_pause, "campo ausente: padrão ligado");
+
+        let off = Settings {
+            bit_perfect: false,
+            ..loaded
+        };
+        assert_eq!(
+            off.exclusive_device(),
+            None,
+            "sem bit-perfect, compartilhado"
+        );
     }
 }
