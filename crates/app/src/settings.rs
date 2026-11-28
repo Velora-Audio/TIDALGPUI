@@ -322,9 +322,8 @@ impl Settings {
         }
     }
 
-    /// Liga/desliga o modo offline manual e grava o arquivo (a UI de
-    /// ajustes e o banner offline chamam). Sem diretórios, só a memória muda.
-    #[allow(dead_code)] // a Task 10 e a F7 chamam; o teste cobre
+    /// Liga/desliga o modo offline manual e grava o arquivo (a página de
+    /// Downloads e o aviso offline chamam). Sem diretórios, só a memória muda.
     pub fn set_offline_mode(&mut self, offline: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.offline_mode = offline;
         match dirs {

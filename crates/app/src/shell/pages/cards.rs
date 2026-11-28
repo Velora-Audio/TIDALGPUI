@@ -16,6 +16,7 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -23,9 +24,14 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     StatefulInteractiveElement, Styled, StyledImage, black, div, hsla, img, linear_color_stop,
-    linear_gradient, px, rgb, white,
+    linear_gradient, px, rgb, size, white,
 };
+use tidalgpui_library::CollectionRef;
 use tidalgpui_model as model;
+
+use super::grid::page_grid;
+use crate::downloads;
+use crate::shell::track_menu::{self, TrackMenu};
 
 use crate::player::{PlayContext, Player};
 use crate::router::{self, Route, Router};
@@ -57,6 +63,8 @@ const CARD_SUBTITLE: typography::TextStyle = typography::PARAGRAPH_10;
 pub(crate) struct ContextPlay {
     player: Entity<Player>,
     context: PlayContext,
+    /// Uma faixa sozinha no lugar do contexto.
+    track: Option<model::TrackId>,
     name: String,
     /// O contexto da barra já é este: o botão pausa e retoma.
     pub current: bool,
@@ -80,6 +88,21 @@ impl ContextPlay {
         Self {
             player: player.clone(),
             context,
+            track: None,
+            name,
+            current,
+            playing: current && bar.is_playing(),
+        }
+    }
+
+    /// O play de uma faixa sozinha.
+    pub fn track(player: &Entity<Player>, id: model::TrackId, name: String, cx: &App) -> Self {
+        let bar = player.read(cx);
+        let current = bar.current_track() == Some(id);
+        Self {
+            player: player.clone(),
+            context: PlayContext::List,
+            track: Some(id),
             name,
             current,
             playing: current && bar.is_playing(),
@@ -92,8 +115,11 @@ impl ContextPlay {
     }
 
     pub fn start(&self, cx: &mut App) {
-        self.player.update(cx, |player, cx| {
-            player.play_whole_context(self.context.clone(), self.name.clone(), cx)
+        self.player.update(cx, |player, cx| match self.track {
+            // Sem rede e sem cópia a faixa não toca.
+            Some(id) if player.unplayable_offline(id, cx) => {}
+            Some(id) => player.play_ids(&[id], cx),
+            None => player.play_whole_context(self.context.clone(), self.name.clone(), cx),
         });
     }
 
@@ -208,6 +234,17 @@ pub(crate) struct CollectionCard {
     pub play: PlayContext,
     /// O menu do item (`…` e clique direito).
     pub subject: Option<Subject>,
+    /// O que o card tem além de um item de catálogo.
+    pub extra: Option<CardExtra>,
+}
+
+/// O que um card da Coleção pode ser além de um item.
+#[derive(Clone)]
+pub(crate) enum CardExtra {
+    /// Uma faixa: o clique toca em vez de abrir, e o menu é o de faixa.
+    Track(Box<model::Track>),
+    /// Uma coleção baixada: o clique direito oferece "Remove download".
+    Download(CollectionRef),
 }
 
 /// O card de 232 da Coleção: a capa que escurece e mostra o play com o
@@ -221,7 +258,16 @@ pub(crate) fn collection_card(
     cx: &App,
 ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
     let width = COLLECTION_CARD_WIDTH;
-    let play = ContextPlay::new(player, card.play.clone(), card.title.clone(), cx);
+    let track = match &card.extra {
+        Some(CardExtra::Track(track)) => Some(track.as_ref()),
+        _ => None,
+    };
+    let play = match track {
+        Some(track) => ContextPlay::track(player, track.id, card.title.clone(), cx),
+        None => ContextPlay::new(player, card.play.clone(), card.title.clone(), cx),
+    };
+    let greyed = track.is_some_and(|track| player.read(cx).row_greyed(track, cx));
+    let on_card = track.is_some().then(|| play.clone());
     let corner = if card.round { width / 2.0 } else { 3.0 };
     let cover = match &card.cover {
         Some(url) => img(url.clone())
@@ -252,7 +298,11 @@ pub(crate) fn collection_card(
         .flex_shrink_0()
         .cursor_pointer()
         .when(card.round, |el| el.text_center())
-        .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
+        .when(greyed, |el| el.opacity(0.5))
+        .on_click(move |event, _, cx| match &on_card {
+            Some(play) => play.pressed(event, cx),
+            None => router.update(cx, |router, cx| router.open(route.clone(), cx)),
+        })
         .child(
             div()
                 .relative()
@@ -344,6 +394,93 @@ pub(crate) fn collection_card(
             )
         })
         .test_support()
+}
+
+/// Os cards da Coleção em grid que quebra linha e monta só o que está à
+/// vista: os ids são `{id}-card-{i}`.
+pub(crate) fn collection_grid(
+    id: &str,
+    cards: Vec<CollectionCard>,
+    router: &Entity<Router>,
+    player: &Entity<Player>,
+    tidal: &Palette,
+) -> AnyElement {
+    let height = cards
+        .iter()
+        .map(|card| card.text_height)
+        .fold(0.0, f32::max)
+        + COLLECTION_CARD_WIDTH;
+    let count = cards.len();
+    let (prefix, router, player, tidal) = (
+        id.to_string(),
+        router.clone(),
+        player.clone(),
+        tidal.clone(),
+    );
+    let grid = page_grid(
+        format!("{id}-grid"),
+        count,
+        size(px(COLLECTION_CARD_WIDTH), px(height)),
+        px(CARD_GAP),
+        move |index, _, cx| {
+            let card_id = format!("{prefix}-card-{index}");
+            grid_card(&card_id, &cards[index], &router, &player, &tidal, cx)
+        },
+    );
+    div()
+        .id(id.to_string())
+        .test_support()
+        .w_full()
+        .child(grid)
+        .into_any_element()
+}
+
+/// O card da Coleção com o menu do clique direito dele.
+pub(crate) fn grid_card(
+    id: &str,
+    card: &CollectionCard,
+    router: &Entity<Router>,
+    player: &Entity<Player>,
+    tidal: &Palette,
+    cx: &App,
+) -> AnyElement {
+    let element = collection_card(id, card, router, player, tidal, cx);
+    match (&card.extra, &card.subject) {
+        (Some(CardExtra::Track(track)), _) => track_menu::on_right_click(
+            element,
+            TrackMenu {
+                track: (**track).clone(),
+                queue_row: None,
+                player: player.clone(),
+                router: router.clone(),
+                offer_block: false,
+                playlist_row: None,
+            },
+        )
+        .into_any_element(),
+        (Some(CardExtra::Download(collection)), _) => {
+            let collection = collection.clone();
+            element
+                .context_menu(move |menu, _, _| {
+                    let collection = collection.clone();
+                    menu.item(
+                        PopupMenuItem::new("Remove download").on_click(move |_, _, cx| {
+                            if let Some(downloads) = downloads::shared(cx) {
+                                downloads.update(cx, |downloads, cx| {
+                                    downloads.remove_collection(collection.clone(), cx)
+                                });
+                            }
+                        }),
+                    )
+                })
+                .into_any_element()
+        }
+        (None, Some(subject)) => {
+            item_menu::on_right_click(element, ItemMenu::new(subject.clone(), player, router))
+                .into_any_element()
+        }
+        (None, None) => element.into_any_element(),
+    }
 }
 
 /// O que um card mostra e para onde leva.

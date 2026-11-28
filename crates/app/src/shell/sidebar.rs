@@ -763,32 +763,43 @@ impl Sidebar {
                 CollectionSection::Tracks => icon("music", 16.0),
                 CollectionSection::Artists => Icon::new(IconName::User).with_size(px(16.0)),
             };
-            h_flex()
-                .id(format!("collection-flyout-{}", section.slug()))
-                .test_support()
-                .w(px(FLYOUT_ROW.0))
-                .h(px(FLYOUT_ROW.1))
-                .items_center()
-                .gap(px(12.0))
-                .pl(px(12.0))
-                .rounded(px(12.0))
-                .cursor_pointer()
-                .text_color(tidal.text_20)
-                .hover(|style| {
-                    style
-                        .bg(white().opacity(26.0 / 255.0))
-                        .text_color(tidal.text_10)
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
+            flyout_row(section.slug(), glyph, section.label(), tidal).on_click(cx.listener(
+                move |this, _, _, cx| {
                     this.over_collection = false;
                     this.over_flyout = false;
                     collection::show_section(section, cx);
                     this.router
                         .update(cx, |router, cx| router.open(Route::Collection, cx));
                     cx.notify();
-                }))
-                .child(glyph)
-                .child(with_text_style(div().child(section.label()), STRONG))
+                },
+            ))
+        });
+        // As páginas próprias da conta, depois das seções.
+        let pages = [
+            (
+                "save-for-later",
+                "bookmark",
+                "Save for Later",
+                Route::SaveForLater,
+            ),
+            ("history", "clock", "History", Route::History),
+            (
+                "downloads",
+                "arrow-down-to-line",
+                "Downloads",
+                Route::Downloads,
+            ),
+        ]
+        .map(|(slug, glyph, label, route)| {
+            flyout_row(slug, icon(glyph, 16.0), label, tidal).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.over_collection = false;
+                    this.over_flyout = false;
+                    this.router
+                        .update(cx, |router, cx| router.open(route.clone(), cx));
+                    cx.notify();
+                },
+            ))
         });
         v_flex()
             .id("collection-flyout")
@@ -805,6 +816,7 @@ impl Sidebar {
                 cx.notify();
             }))
             .children(rows)
+            .children(pages)
             .into_any_element()
     }
 
@@ -1195,6 +1207,32 @@ fn items_count(count: usize) -> String {
     } else {
         format!("{count} items")
     }
+}
+
+/// Uma linha do submenu da Coleção.
+fn flyout_row(
+    slug: &str,
+    glyph: Icon,
+    label: &'static str,
+    tidal: &Palette,
+) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
+    h_flex()
+        .id(format!("collection-flyout-{slug}"))
+        .test_support()
+        .w(px(FLYOUT_ROW.0))
+        .h(px(FLYOUT_ROW.1))
+        .items_center()
+        .gap(px(12.0))
+        .pl(px(12.0))
+        .rounded(px(12.0))
+        .cursor_pointer()
+        .text_color(tidal.text_20)
+        .hover({
+            let text = tidal.text_10;
+            move |style| style.bg(white().opacity(26.0 / 255.0)).text_color(text)
+        })
+        .child(glyph)
+        .child(with_text_style(div().child(label), STRONG))
 }
 
 /// Linha de navegação do painel: o ícone de 18 e o rótulo 14 w600 numa

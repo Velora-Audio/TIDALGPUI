@@ -29,8 +29,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use desktop_platform::diskspace::available_space;
 use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use tidalgpui_library::{
-    CollectionKind, CollectionRef, DownloadJob, DownloadMeta, DownloadStore, JobError, JobState,
-    KeptCollection, LibraryError, LibraryHandle, NewDownload, PauseReason,
+    CollectionKind, CollectionRef, DownloadEntry, DownloadJob, DownloadMeta, DownloadStore,
+    JobError, JobState, KeptCollection, LibraryError, LibraryHandle, NewDownload, PauseReason,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::AudioQuality;
@@ -53,6 +53,8 @@ pub(crate) const RESERVE: u64 = 256 << 20;
 pub(crate) const SYNC_EVERY: Duration = Duration::from_secs(600);
 /// Uma leitura de coleção que não respondeu até aqui é largada.
 const READ_GIVE_UP: Duration = Duration::from_secs(120);
+/// De quanto em quanto tempo o avanço dos downloads é mostrado.
+const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 /// Quantas vezes uma falha passageira parte de novo antes de esperar o
 /// *Retry*, e a espera antes de cada uma (vezes o número dela).
 const AUTO_RETRIES: u32 = 2;
@@ -83,6 +85,15 @@ struct Loaded {
 struct Running {
     track: u64,
     cancel: Arc<AtomicBool>,
+    progress: Arc<job::Progress>,
+}
+
+/// O que a loja da conta guarda, para a página.
+pub struct Stored {
+    /// As faixas guardadas, a mais recente primeiro.
+    pub entries: Vec<DownloadEntry>,
+    /// Cada coleção mantida com as faixas dela que já estão no disco.
+    pub kept: Vec<(KeptCollection, Vec<String>)>,
 }
 
 /// O que um pedido mudou, para gravar de uma vez.
@@ -127,6 +138,10 @@ pub struct Downloads {
     ops: std::sync::mpsc::Sender<Op>,
     /// Pedidos ao disco ainda sem resposta.
     pending_ops: usize,
+    /// Muda quando o que está guardado pode ter mudado (a página relê).
+    revision: u64,
+    /// Avisa o avanço dos downloads no ar.
+    ticker: Option<Task<()>>,
     wake: Option<Task<()>>,
     sync_timer: Option<Task<()>>,
     _replies: Task<()>,
@@ -227,7 +242,7 @@ fn song_estimate(quality: AudioQuality) -> u64 {
     mib << 20
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const GIB: u64 = 1 << 30;
     if bytes >= GIB {
         format!("{:.1} GB", bytes as f64 / GIB as f64)
@@ -296,6 +311,7 @@ impl Downloads {
                     this.pending_ops = this.pending_ops.saturating_sub(1);
                     if this.era == era {
                         reply(this, cx);
+                        this.revision += 1;
                     }
                     cx.notify();
                 });
@@ -329,6 +345,8 @@ impl Downloads {
             free_space: Arc::new(available_space),
             ops,
             pending_ops: 0,
+            revision: 0,
+            ticker: None,
             wake: None,
             sync_timer: None,
             _replies,
@@ -399,6 +417,8 @@ impl Downloads {
         self.failed_run = 0;
         self.wake = None;
         self.sync_timer = None;
+        self.ticker = None;
+        self.revision += 1;
         cx.notify();
     }
 
@@ -461,21 +481,66 @@ impl Downloads {
     // ------------------------------------------------------------ leitura --
 
     /// A fila, na ordem em que as faixas entraram.
-    #[allow(dead_code)] // a página de Downloads (Task 10)
     pub fn queue(&self) -> &[DownloadJob] {
         &self.queue
     }
 
+    /// As coleções mantidas baixadas.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> &[KeptCollection] {
+        &self.kept
+    }
+
     /// Por que a fila inteira está parada.
-    #[allow(dead_code)] // a página de Downloads (Task 10)
     pub fn paused(&self) -> Option<PauseReason> {
         self.paused
     }
 
     /// O recuo em curso, quando o TIDAL pediu calma.
-    #[allow(dead_code)] // a página de Downloads (Task 10)
     pub fn cooldown(&self) -> Option<Duration> {
         self.cool_until.map(|_| self.cool)
+    }
+
+    /// Há uma cópia da faixa no disco (em qualquer qualidade).
+    pub fn has_copy(&self, track: u64) -> bool {
+        self.copies.contains_key(&track)
+    }
+
+    /// Muda quando o que está guardado pode ter mudado.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Quanto já chegou da tentativa no ar da faixa e o total, quando o
+    /// TIDAL o disse.
+    pub fn progress(&self, track: u64) -> Option<(u64, Option<u64>)> {
+        self.running
+            .values()
+            .find(|running| running.track == track && !running.cancel.load(Ordering::SeqCst))
+            .map(|running| running.progress.read())
+    }
+
+    /// O espaço livre no disco das faixas guardadas.
+    pub fn free_space(&self) -> Option<u64> {
+        self.free()
+    }
+
+    /// Lê o que a loja guarda; `None` sem loja aberta.
+    pub fn stored(&self) -> Option<impl Future<Output = Option<Stored>> + Send + 'static> {
+        let store = self.store.clone()?;
+        let kept = self.kept.clone();
+        Some(async move {
+            let entries = store.list().await.ok()?;
+            let mut held = Vec::with_capacity(kept.len());
+            for kept in kept {
+                let tracks = store.tracks_of(&kept.collection).await.ok()?;
+                held.push((kept, tracks));
+            }
+            Some(Stored {
+                entries,
+                kept: held,
+            })
+        })
     }
 
     /// A faixa está guardada ou na fila (o menu oferece *Remove download*).
@@ -643,8 +708,54 @@ impl Downloads {
         cx.notify();
     }
 
+    /// *Remove all downloads*: a fila, as coleções mantidas e todas as
+    /// faixas guardadas saem.
+    pub fn remove_all(&mut self, cx: &mut Context<Self>) {
+        if !self.accepting(cx) {
+            return;
+        }
+        self.drop_jobs(|_| true);
+        self.kept.clear();
+        self.to_read.clear();
+        self.paused = None;
+        self.cool = Duration::ZERO;
+        self.cool_until = None;
+        self.done_run = 0;
+        self.unavailable_run = 0;
+        self.failed_run = 0;
+        // Na thread do disco, depois do que já ia ser guardado: a lista é a
+        // do que estiver lá na vez deste pedido.
+        self.with_store(|store| async move {
+            warn_on_error(store.set_paused(None).await);
+            match store.kept_collections().await {
+                Ok(kept) => {
+                    for kept in kept {
+                        warn_on_error(store.forget_kept_collection(&kept.collection).await);
+                    }
+                }
+                Err(error) => log::warn!("as coleções mantidas não foram lidas: {error}"),
+            }
+            let ids: Vec<String> = match store.list().await {
+                Ok(entries) => entries.into_iter().map(|entry| entry.track_id).collect(),
+                Err(error) => {
+                    log::warn!("as faixas guardadas não foram lidas: {error}");
+                    return nothing();
+                }
+            };
+            let gone = parsed(&ids);
+            match store.remove(ids).await {
+                Ok(()) => forget_copies(gone),
+                Err(error) => {
+                    log::warn!("as faixas guardadas não saíram: {error}");
+                    nothing()
+                }
+            }
+        });
+        toast::info("Download removed", cx);
+        cx.notify();
+    }
+
     /// Para uma faixa da fila; ela espera o *Resume*.
-    #[allow(dead_code)] // a página de Downloads (Task 10)
     pub fn pause(&mut self, track: u64, cx: &mut Context<Self>) {
         let id = track.to_string();
         let Some(job) = self.queue.iter_mut().find(|job| {
@@ -661,14 +772,12 @@ impl Downloads {
     }
 
     /// Retoma uma faixa parada ou tenta de novo uma que falhou.
-    #[allow(dead_code)] // a página de Downloads (Task 10)
     pub fn resume(&mut self, track: u64, cx: &mut Context<Self>) {
         let id = track.to_string();
         self.wake_jobs(|job| job.track_id == id, cx);
     }
 
     /// Tira uma faixa da fila.
-    #[allow(dead_code)] // a página de Downloads (Task 10)
     pub fn cancel(&mut self, track: u64, cx: &mut Context<Self>) {
         let id = track.to_string();
         self.drop_jobs(|job| job.track_id == id);
@@ -677,7 +786,18 @@ impl Downloads {
         cx.notify();
     }
 
-    #[allow(dead_code)] // a página de Downloads (Task 10)
+    /// Esvazia a fila. As coleções continuam mantidas: a sincronização
+    /// delas volta a pedir o que falta.
+    pub fn cancel_all(&mut self, cx: &mut Context<Self>) {
+        if self.store.is_none() {
+            return;
+        }
+        self.to_read.clear();
+        self.drop_jobs(|_| true);
+        self.settle(cx);
+        cx.notify();
+    }
+
     pub fn pause_all(&mut self, cx: &mut Context<Self>) {
         if self.store.is_some() {
             self.halt(PauseReason::User);
@@ -685,7 +805,6 @@ impl Downloads {
         }
     }
 
-    #[allow(dead_code)] // a página de Downloads (Task 10)
     pub fn resume_all(&mut self, cx: &mut Context<Self>) {
         if self.store.is_none() {
             return;
@@ -698,7 +817,6 @@ impl Downloads {
         self.wake_jobs(|_| true, cx);
     }
 
-    #[allow(dead_code)] // a página de Downloads (Task 10)
     pub fn retry_failed(&mut self, cx: &mut Context<Self>) {
         self.wake_jobs(|job| job.state == JobState::Failed, cx);
     }
@@ -1030,13 +1148,16 @@ impl Downloads {
         self.queue[at].state = JobState::Active;
         self.save_one(&id);
         let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(job::Progress::default());
         self.running.insert(
             attempt,
             Running {
                 track,
                 cancel: cancel.clone(),
+                progress: progress.clone(),
             },
         );
+        self.watch_progress(cx);
         let run = crate::runtime::spawn(job::run(job::Job {
             api,
             track,
@@ -1044,6 +1165,7 @@ impl Downloads {
             have: self.copies.get(&track).copied(),
             staging,
             cancel,
+            progress,
         }));
         let era = self.era;
         cx.spawn(async move |this, cx| {
@@ -1064,6 +1186,37 @@ impl Downloads {
         })
         .detach();
         true
+    }
+
+    /// Enquanto há download no ar, avisa a cada passo em que chegou algo.
+    fn watch_progress(&mut self, cx: &mut Context<Self>) {
+        if self.ticker.is_some() {
+            return;
+        }
+        self.ticker = Some(cx.spawn(async move |this, cx| {
+            let mut seen = 0;
+            loop {
+                cx.background_executor().timer(PROGRESS_EVERY).await;
+                let going = this.update(cx, |this, cx| {
+                    let arrived: u64 = this
+                        .running
+                        .values()
+                        .map(|running| running.progress.read().0)
+                        .sum();
+                    if arrived != seen {
+                        seen = arrived;
+                        cx.notify();
+                    }
+                    if this.running.is_empty() {
+                        this.ticker = None;
+                    }
+                    !this.running.is_empty()
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// A resposta de uma tentativa. A de uma parada não muda nada.

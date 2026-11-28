@@ -338,8 +338,8 @@ async fn add_to_queue_blocked_track_hidden(cx: &mut TestAppContext) {
         explicit
     };
     let facts_of = |cx: &mut TestAppContext| {
-        app.player.read_with(cx, |player, _| {
-            Facts::read(&explicit, player, Route::Home, false, false)
+        app.player.read_with(cx, |player, cx| {
+            Facts::read(&explicit, player, Route::Home, false, false, cx)
         })
     };
     assert!(facts_of(cx).queueable, "tudo permitido: entra na fila");

@@ -41,6 +41,9 @@ impl TidalApi {
     /// Baixa `url` em streaming chamando `sink` por pedaço, a partir de
     /// `offset` (`Range: bytes={offset}-` quando `offset > 0`).
     ///
+    /// Cada pedaço vem com o tamanho total do recurso, quando o servidor o
+    /// disse (é o que o progresso mostra).
+    ///
     /// O `sink` devolve `false` para parar antes do fim (o [`RangeDone`]
     /// volta com `complete: false`). `idle_timeout` sem byte novo é
     /// [`ApiError::Network`]. Um 200 com `offset > 0` é Range ignorado:
@@ -53,7 +56,7 @@ impl TidalApi {
         url: &str,
         offset: u64,
         idle_timeout: Duration,
-        sink: &mut dyn FnMut(&[u8]) -> bool,
+        sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
     ) -> Result<RangeDone, ApiError> {
         if let Some(refused) = self.refuse_if_offline() {
             return Err(refused);
@@ -114,7 +117,7 @@ impl TidalApi {
                     if bytes.is_empty() {
                         continue;
                     }
-                    if !sink(&bytes) {
+                    if !sink(&bytes, total) {
                         return Ok(RangeDone {
                             resumed: true,
                             complete: false,
@@ -187,7 +190,7 @@ mod tests {
         // parar — o resto do pedaço em voo se perde, como num corte real.
         const KEPT: usize = 1000;
         let mut kept = Vec::new();
-        let mut sink = |data: &[u8]| -> bool {
+        let mut sink = |data: &[u8], _: Option<u64>| -> bool {
             let want = KEPT.saturating_sub(kept.len());
             kept.extend_from_slice(&data[..data.len().min(want)]);
             kept.len() < KEPT
@@ -204,7 +207,7 @@ mod tests {
 
         // O resume: o segundo pedido começa no primeiro byte que falta.
         let mut rest = Vec::new();
-        let mut sink = |data: &[u8]| -> bool {
+        let mut sink = |data: &[u8], _: Option<u64>| -> bool {
             rest.extend_from_slice(data);
             true
         };
@@ -250,7 +253,7 @@ mod tests {
         // Offset além do zero num servidor que ignora Range: 200, o `sink`
         // nem é chamado e o chamador recomeça do zero.
         let mut calls = 0u32;
-        let mut sink = |_: &[u8]| -> bool {
+        let mut sink = |_: &[u8], _: Option<u64>| -> bool {
             calls += 1;
             true
         };
@@ -264,7 +267,7 @@ mod tests {
 
         // Recomeçando do zero, o corpo vem inteiro e íntegro.
         let mut full = Vec::new();
-        let mut sink = |data: &[u8]| -> bool {
+        let mut sink = |data: &[u8], _: Option<u64>| -> bool {
             full.extend_from_slice(data);
             true
         };
@@ -292,7 +295,7 @@ mod tests {
         );
         let (_tokens, api) = testing::api(&server);
         let url = format!("{}/audio?token=segredo-do-stream", server.base_url());
-        let mut sink = |_: &[u8]| -> bool { true };
+        let mut sink = |_: &[u8], _: Option<u64>| -> bool { true };
         let error = api
             .download_range(&url, 0, IDLE_TIMEOUT, &mut sink)
             .await
@@ -308,7 +311,7 @@ mod tests {
         server.on("GET", "/audio", ScriptedResponse::json(403, "{}"));
         let (_tokens, api) = testing::api(&server);
         let url = format!("{}/audio?token=segredo-do-stream", server.base_url());
-        let mut sink = |_: &[u8]| -> bool { true };
+        let mut sink = |_: &[u8], _: Option<u64>| -> bool { true };
         let error = api
             .download_range(&url, 0, IDLE_TIMEOUT, &mut sink)
             .await
@@ -333,7 +336,7 @@ mod tests {
         );
         let (_tokens, api) = testing::api(&server);
         let url = format!("{}/audio?token=segredo-do-stream", server.base_url());
-        let mut sink = |_: &[u8]| -> bool { true };
+        let mut sink = |_: &[u8], _: Option<u64>| -> bool { true };
         let start = std::time::Instant::now();
         let error = api
             .download_range(&url, 0, Duration::from_millis(50), &mut sink)
@@ -358,7 +361,7 @@ mod tests {
         server.on("GET", "/audio", ScriptedResponse::json(403, "{}"));
         let (_tokens, api) = testing::api(&server);
         let url = format!("{}/audio?token=segredo-assinado-xyz", server.base_url());
-        let mut sink = |_: &[u8]| -> bool { true };
+        let mut sink = |_: &[u8], _: Option<u64>| -> bool { true };
         let error = api
             .download_range(&url, 0, IDLE_TIMEOUT, &mut sink)
             .await

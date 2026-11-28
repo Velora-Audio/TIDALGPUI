@@ -61,6 +61,12 @@ pub enum Route {
     /// A página de rádio da semente (F4/T12); a navegação existe desde o
     /// now playing (Task 11), que ainda não a desenha.
     Radio(RadioSeed),
+    /// Os downloads da conta: fila, coleções mantidas e faixas guardadas.
+    Downloads,
+    /// O histórico de escutas guardado neste computador.
+    History,
+    /// O "Save for Later" da conta.
+    SaveForLater,
 }
 
 impl Route {
@@ -81,6 +87,9 @@ impl Route {
             Route::Shelf { path, .. } => format!("shelf:{path}"),
             Route::LikedSongs => "liked".into(),
             Route::Radio(seed) => format!("radio:{}", seed.encode()),
+            Route::Downloads => "downloads".into(),
+            Route::History => "history".into(),
+            Route::SaveForLater => "save-for-later".into(),
         }
     }
 }

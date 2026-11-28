@@ -10,7 +10,7 @@ use gpui_kit::{
     InspectorElementId, LayoutId, Pixels, Style, Window, point, px, relative, size,
 };
 
-/// Linhas montadas além do recorte, de cada lado.
+/// Linhas montadas além do recorte, de cada lado (também as do grid).
 const OVERSCAN: usize = 2;
 
 type RenderRows = Box<dyn FnMut(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
@@ -40,7 +40,12 @@ pub fn page_list(
 
 /// As linhas que tocam o trecho `top..bottom` (medido do começo da lista),
 /// com a folga.
-fn rows_in(top: Pixels, bottom: Pixels, row_height: Pixels, count: usize) -> Range<usize> {
+pub(super) fn rows_in(
+    top: Pixels,
+    bottom: Pixels,
+    row_height: Pixels,
+    count: usize,
+) -> Range<usize> {
     let first = (top.max(px(0.)) / row_height).floor() as usize;
     let end = (bottom.max(px(0.)) / row_height).ceil() as usize;
     let first = first.saturating_sub(OVERSCAN).min(count);

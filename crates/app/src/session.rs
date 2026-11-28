@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use desktop_platform::secrets::SecretStore;
 use gpui_kit::{Context, Task};
@@ -44,6 +45,9 @@ pub(crate) const VAULT_SAVE_NOTICE: &str =
 const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
 /// Falhas de rede seguidas até a sessão cair no offline automático.
 const AUTO_OFFLINE_AFTER: u32 = 3;
+/// De quanto em quanto tempo a sessão sem rede (não a do modo ligado à mão)
+/// sonda se ela voltou.
+const RECONNECT_EVERY: Duration = Duration::from_secs(30);
 
 /// Onde a sessão está no fluxo de login.
 ///
@@ -153,6 +157,8 @@ pub struct Session {
     _vault_drain: Task<()>,
     /// A ponte da operação corrente.
     _task: Option<Task<()>>,
+    /// O relógio das sondas de volta da rede.
+    _probe: Task<()>,
 }
 
 /// Como o cofre respondeu à última gravação vinda do refresh.
@@ -242,6 +248,17 @@ impl Session {
                 });
             }
         });
+        let probe = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RECONNECT_EVERY).await;
+                if this
+                    .update(cx, |session, cx| session.reconnect(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         Session {
             state: AuthState::SignedOut {
                 notice: proxy_notice.clone(),
@@ -263,6 +280,7 @@ impl Session {
             vault_lock: Arc::new(tokio::sync::Mutex::new(())),
             _vault_drain: vault_drain,
             _task: None,
+            _probe: probe,
         }
     }
 
@@ -324,10 +342,9 @@ impl Session {
         true
     }
 
-    /// O interruptor manual (a Task 10 o liga no banner/"Go online"): ligar
-    /// derruba a sessão no offline guardado; desligar sonda a rede antes
+    /// O interruptor manual (a página de Downloads e o "Go online" do
+    /// aviso): ligar derruba a sessão no offline guardado; desligar sonda a rede antes
     /// de voltar.
-    #[allow(dead_code)] // a Task 10 chama (banner/"Go online"); os testes cobrem
     pub fn set_offline_mode(&mut self, offline: bool, cx: &mut Context<Self>) {
         if self.manual_offline == offline {
             return;
@@ -363,15 +380,16 @@ impl Session {
     /// Sonda a rede para sair do offline: a guarda abre para o `me()` e o
     /// resultado decide — vingou, online (a não ser com o manual ligado);
     /// rede fora, segue guardado; grant recusado, desloga.
-    #[allow(dead_code)] // a Task 10 chama ("Go online"); os testes cobrem
     pub fn reconnect(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.state, AuthState::SignedIn { offline: true, .. }) {
+        if self.manual_offline || !matches!(self.state, AuthState::SignedIn { offline: true, .. }) {
             return;
         }
         let Some(api) = self.api.clone() else {
             return;
         };
-        let era = self.begin();
+        // A mesma geração: a sessão é a mesma, e uma geração nova faria o
+        // cofre recusar os próximos tokens desta API.
+        let era = self.generation;
         api.set_offline_mode(false);
         let store = self.deps.store.clone();
         let lock = self.vault_lock.clone();

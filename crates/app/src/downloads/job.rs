@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use tidalgpui_engine::ManifestSpec;
 use tidalgpui_engine::download::{DownloadError, DownloadHooks, download_track};
@@ -29,6 +29,31 @@ pub(super) struct Job {
     /// O `.part` da tentativa; o arquivo pronto é ele sem o sufixo.
     pub staging: PathBuf,
     pub cancel: Arc<AtomicBool>,
+    /// Quanto já chegou, para a página.
+    pub progress: Arc<Progress>,
+}
+
+/// O avanço de uma tentativa, lido de fora da thread que baixa.
+#[derive(Debug, Default)]
+pub(super) struct Progress {
+    written: AtomicU64,
+    /// 0 = o servidor não disse.
+    total: AtomicU64,
+}
+
+impl Progress {
+    fn set(&self, written: u64, total: Option<u64>) {
+        self.written.store(written, Ordering::Relaxed);
+        self.total.store(total.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    pub(super) fn read(&self) -> (u64, Option<u64>) {
+        let total = self.total.load(Ordering::Relaxed);
+        (
+            self.written.load(Ordering::Relaxed),
+            (total > 0).then_some(total),
+        )
+    }
 }
 
 /// Um arquivo inteiro, à espera de ser guardado.
@@ -113,9 +138,13 @@ fn fetch(job: Job, info: PlaybackManifest) -> Outcome {
         }
         Ok(manifest_of(info))
     };
+    let seen = job.progress.clone();
+    let mut progress = move |at: tidalgpui_engine::download::Progress| {
+        seen.set(at.written, at.total);
+    };
     let mut hooks = DownloadHooks {
         cancel: Some(&job.cancel),
-        progress: None,
+        progress: Some(&mut progress),
         refresh: Some(&mut refresh),
     };
     match download_track(&fetcher, &manifest, &codec, &job.staging, &mut hooks) {

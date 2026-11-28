@@ -692,6 +692,11 @@ impl Player {
         )
     }
 
+    /// A sessão do player (as telas perguntam se está sem rede).
+    pub(crate) fn session_for_view(&self) -> &Entity<Session> {
+        &self.session
+    }
+
     #[cfg(test)]
     pub(crate) fn session_for_test(&self) -> Entity<Session> {
         self.session.clone()
@@ -1246,10 +1251,14 @@ impl Player {
     /// A rede falhou: conta para o offline automático (na terceira seguida
     /// a sessão cai no guardado, e a fila segue).
     fn note_network_error(&self, cx: &mut Context<Self>) {
-        if self
-            .session
-            .update(cx, |session, _| session.note_network_error())
-        {
+        let tripped = self.session.update(cx, |session, cx| {
+            let tripped = session.note_network_error();
+            if tripped {
+                cx.notify();
+            }
+            tripped
+        });
+        if tripped {
             cx.notify();
         }
     }
@@ -1625,6 +1634,12 @@ impl Player {
         self.local.lock().expect("loja local").clone()
     }
 
+    /// A loja local da conta já abriu.
+    #[cfg(test)]
+    pub(crate) fn has_local_store(&self) -> bool {
+        self.local_store().is_some()
+    }
+
     /// Fixa a loja local (só testes: fora deles ela abre do banco da conta).
     #[cfg(test)]
     pub(crate) fn set_local_store(&mut self, store: Option<DownloadStore>) {
@@ -1788,7 +1803,6 @@ impl Player {
             return;
         };
         let content = self.content;
-        let quality = self.quality;
         let era = (self.generation, self.feed_era);
         self.context_pending = Some(era);
         // Sem rede (ou para o contexto dos guardados), o contexto volta da
@@ -1814,15 +1828,8 @@ impl Player {
             let needed = Needed::of(&snapshot);
             let read = if from_store {
                 crate::runtime::spawn(async move {
-                    fetch_context_offline(
-                        local.as_ref(),
-                        content,
-                        quality,
-                        &context_uri,
-                        loaded,
-                        needed,
-                    )
-                    .await
+                    fetch_context_offline(local.as_ref(), content, &context_uri, loaded, needed)
+                        .await
                 })
                 .await
                 .unwrap_or_default()
@@ -2448,7 +2455,6 @@ impl Player {
     ) {
         let local = self.local_store();
         let content = self.content;
-        let quality = self.quality;
         let loaded = loaded_context(&context, cx);
         let asked = self.next_page_play();
         let offline_context = context.clone();
@@ -2480,7 +2486,7 @@ impl Player {
                                 None => Vec::new(),
                             }
                         } else {
-                            downloaded_only(&store, quality, content, tracks)
+                            downloaded_only(&store, content, tracks)
                                 .await
                                 .into_iter()
                                 .map(|track| track.id)
@@ -2507,8 +2513,8 @@ impl Player {
     }
 
     /// Toca tudo que está guardado (o contexto `tidal:offline`): com ou sem
-    /// rede, a fila é a loja local. A página de Downloads (Task 10) chama.
-    #[allow(dead_code)] // a página de Downloads (Task 10) chama; o teste cobre
+    /// rede, a fila é a loja local.
+    #[cfg(test)]
     pub fn play_downloads(&mut self, cx: &mut Context<Self>) {
         self.play_from_local(PlayContext::Downloads, Some("Downloads".to_string()), cx);
     }
@@ -2525,7 +2531,6 @@ impl Player {
     ) -> Option<impl Future<Output = Option<Vec<model::Track>>> + use<>> {
         let api = self.api()?;
         let content = self.content;
-        let quality = self.quality;
         let loaded = loaded_context(&context, cx);
         let offline = self.offline(cx);
         let local = self.local_store();
@@ -2544,7 +2549,7 @@ impl Player {
             let Some(store) = local else {
                 return Ok(Vec::new());
             };
-            Ok(downloaded_only(&store, quality, content, tracks).await)
+            Ok(downloaded_only(&store, content, tracks).await)
         });
         Some(async move { read.await.ok()?.ok() })
     }
@@ -2640,11 +2645,10 @@ impl Player {
     ) {
         let local = self.local_store();
         let content = self.content;
-        let quality = self.quality;
         let task = cx.spawn(async move |this, cx| {
             let kept = crate::runtime::spawn(async move {
                 match local {
-                    Some(store) => downloaded_only(&store, quality, content, tracks).await,
+                    Some(store) => downloaded_only(&store, content, tracks).await,
                     None => Vec::new(),
                 }
             })
@@ -2773,11 +2777,18 @@ impl Player {
         }
     }
 
-    /// (regra 14) A linha fica cinza e o duplo clique não toca? Só o
-    /// filtro de conteúdo — as linhas de bloqueio continuam normais nas
-    /// páginas (regra 13).
-    pub fn row_greyed(&self, track: &model::Track) -> bool {
-        !self.content.allows(track)
+    /// A linha fica cinza e não toca? Pelo filtro de conteúdo (regra 14) ou,
+    /// sem rede, por não estar baixada. As linhas de bloqueio continuam
+    /// normais nas páginas (regra 13).
+    pub fn row_greyed(&self, track: &model::Track, cx: &App) -> bool {
+        !self.content.allows(track) || self.unplayable_offline(track.id, cx)
+    }
+
+    /// Sem rede e sem cópia guardada: não há de onde tocar.
+    pub fn unplayable_offline(&self, id: TrackId, cx: &App) -> bool {
+        self.offline(cx)
+            && crate::downloads::shared(cx)
+                .is_some_and(|downloads| !downloads.read(cx).has_copy(id.0))
     }
 
     /// (regra 13) A faixa é bloqueada para a conta (id ou artista).
@@ -3266,12 +3277,12 @@ async fn resolve_local(
     )))
 }
 
-/// As faixas guardadas que o filtro deixa tocar, na ordem dada: sem cópia
-/// ou barrada pelo conteúdo ficam fora. A ordem é a de `tracks` (a do
+/// As faixas guardadas (em qualquer qualidade: é a lista de quando não há
+/// rede) que o filtro deixa tocar, na ordem dada: sem cópia ou barrada pelo
+/// conteúdo ficam fora. A ordem é a de `tracks` (a do
 /// contexto) — o que está baixado toca, o resto pula.
 async fn downloaded_only(
     store: &DownloadStore,
-    wanted: AudioQuality,
     content: ContentFilter,
     tracks: Vec<model::Track>,
 ) -> Vec<model::Track> {
@@ -3280,7 +3291,7 @@ async fn downloaded_only(
         if !track.streamable || content.refusal(&track).is_some() {
             continue;
         }
-        if let Ok(Some(_)) = store.best_for(&track.id.0.to_string(), wanted).await {
+        if let Ok(Some(_)) = store.best_for(&track.id.0.to_string(), ANY_COPY).await {
             kept.push(track);
         }
     }
@@ -3335,6 +3346,9 @@ fn light_track_of_entry(id: u64, entry: &DownloadEntry) -> model::Track {
     }
 }
 
+/// A qualidade que qualquer cópia atende: o pedido de quando não há rede.
+const ANY_COPY: AudioQuality = AudioQuality::Low;
+
 /// Resolve UMA faixa: primeiro a cópia guardada (sem rede, metadados da
 /// loja), senão catálogo (metadados) + `playbackinfo` (a qualidade
 /// REAL) — o manifesto em si o motor pede na hora de tocar, pela costura
@@ -3354,15 +3368,28 @@ async fn resolve_one(
             Err(refused) => return Err(refused),
         }
     }
-    let track = api.track(id).await.map_err(|error| error.to_string())?;
-    if let Some(reason) = content.refusal(&track) {
-        return Err(reason.to_string());
+    let online = async {
+        let track = api.track(id).await?;
+        if let Some(reason) = content.refusal(&track) {
+            return Ok(Err(reason.to_string()));
+        }
+        let info = api.playback_info(track.id, quality).await?;
+        Ok::<_, ApiError>(Ok((track, info.actual_quality)))
     }
-    let info = api
-        .playback_info(track.id, quality)
-        .await
-        .map_err(|error| error.to_string())?;
-    let actual_quality = info.actual_quality;
+    .await;
+    let (track, actual_quality) = match online {
+        Ok(answer) => answer?,
+        // Sem rede, a cópia que houver toca, qualquer que seja a qualidade.
+        Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
+            if let Some(store) = &local
+                && let Some(found) = resolve_local(store, id, ANY_COPY, content).await?
+            {
+                return Ok(found);
+            }
+            return Err(error.to_string());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
     let engine = EngineTrack {
         id: id.0,
         title: track.title.clone(),
@@ -3456,6 +3483,24 @@ struct LibraryResolver {
     local: Arc<Mutex<Option<DownloadStore>>>,
 }
 
+impl LibraryResolver {
+    /// O arquivo guardado da faixa que atende `wanted`, se há.
+    fn local_file(&self, track: &EngineTrack, wanted: AudioQuality) -> Option<ManifestSpec> {
+        let store = self.local.lock().expect("loja local").clone()?;
+        let entry = crate::runtime::runtime()
+            .block_on(store.best_for(&track.id.to_string(), wanted))
+            .ok()??;
+        let container = match entry.container {
+            tidalgpui_library::Container::Flac => Container::Flac,
+            tidalgpui_library::Container::Mp4 => Container::Mp4,
+        };
+        Some(ManifestSpec::LocalFile {
+            path: store.path_of(&entry),
+            container,
+        })
+    }
+}
+
 impl Resolver for LibraryResolver {
     fn apply_quality(&self, direction: SuggestedQuality) -> bool {
         self.adaptive
@@ -3471,18 +3516,8 @@ impl Resolver for LibraryResolver {
         // (F6/T8) Cópia guardada primeiro: ZERO rede quando há arquivo
         // válido para a qualidade pedida (com perdas nunca vale sem
         // perdas — a regra mora no `best_for`).
-        if let Some(store) = self.local.lock().expect("loja local").clone()
-            && let Ok(Some(entry)) =
-                crate::runtime::runtime().block_on(store.best_for(&track.id.to_string(), quality))
-        {
-            let container = match entry.container {
-                tidalgpui_library::Container::Flac => Container::Flac,
-                tidalgpui_library::Container::Mp4 => Container::Mp4,
-            };
-            return Ok(ManifestSpec::LocalFile {
-                path: store.path_of(&entry),
-                container,
-            });
+        if let Some(file) = self.local_file(track, quality) {
+            return Ok(file);
         }
         // Clone curto dentro do lock; a resolução corre fora dele.
         let Some(api) = self.slot.lock().expect("slot da api").clone() else {
@@ -3500,6 +3535,12 @@ impl Resolver for LibraryResolver {
                 model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
             })
         });
+        // Sem rede, a cópia que houver toca, mesmo abaixo do pedido.
+        if matches!(manifest, Err(ApiError::Network(_) | ApiError::Offline))
+            && let Some(file) = self.local_file(track, ANY_COPY)
+        {
+            return Ok(file);
+        }
         manifest.map_err(|error: ApiError| match error {
             // 5xx e 429 são transitórios: o motor segura a faixa e
             // retenta com backoff (a mesma política do fetch de bytes).
@@ -3824,7 +3865,6 @@ async fn fetch_context(
 async fn fetch_context_offline(
     local: Option<&DownloadStore>,
     content: ContentFilter,
-    wanted: AudioQuality,
     context_uri: &str,
     loaded: Option<Vec<model::Track>>,
     _needed: Needed,
@@ -3836,7 +3876,7 @@ async fn fetch_context_offline(
     match context_source(context_uri) {
         ContextSource::List(ids) => {
             for id in ids {
-                if let Ok(Some(entry)) = store.best_for(&id.to_string(), wanted).await {
+                if let Ok(Some(entry)) = store.best_for(&id.to_string(), ANY_COPY).await {
                     let track = light_track_of_entry(id, &entry);
                     if content.allows(&track) {
                         fetched.tracks.push(track);
@@ -3856,7 +3896,7 @@ async fn fetch_context_offline(
                 let model::FavoriteItem::Track(id) = row.item else {
                     continue;
                 };
-                if let Ok(Some(entry)) = store.best_for(&id.0.to_string(), wanted).await {
+                if let Ok(Some(entry)) = store.best_for(&id.0.to_string(), ANY_COPY).await {
                     let track = light_track_of_entry(id.0, &entry);
                     if content.allows(&track) {
                         fetched.tracks.push(track);
@@ -3864,20 +3904,19 @@ async fn fetch_context_offline(
                 }
             }
             if fetched.tracks.is_empty() {
-                fetched.tracks =
-                    downloaded_only(store, wanted, content, loaded.unwrap_or_default()).await;
+                fetched.tracks = downloaded_only(store, content, loaded.unwrap_or_default()).await;
             }
         }
         ContextSource::Pages(context) => {
             if let Some(tracks) = loaded {
-                fetched.tracks = downloaded_only(store, wanted, content, tracks).await;
+                fetched.tracks = downloaded_only(store, content, tracks).await;
             } else if let Some(collection) = download_collection(&context) {
                 let ids = store.tracks_of(&collection).await.unwrap_or_default();
                 for id in ids {
                     let Ok(numeric) = id.parse::<u64>() else {
                         continue;
                     };
-                    if let Ok(Some(entry)) = store.best_for(&id, wanted).await {
+                    if let Ok(Some(entry)) = store.best_for(&id, ANY_COPY).await {
                         let track = light_track_of_entry(numeric, &entry);
                         if content.allows(&track) {
                             fetched.tracks.push(track);
@@ -4081,7 +4120,7 @@ impl Fetch for TidalFetcher {
         sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
     ) -> Result<RangeDone, FetchError> {
         let api = self.api()?;
-        let mut chunks = |data: &[u8]| sink(data, None);
+        let mut chunks = |data: &[u8], total: Option<u64>| sink(data, total);
         let done = crate::runtime::runtime().block_on(api.download_range(
             url,
             offset,

@@ -1013,12 +1013,16 @@ fn the_download_fetcher_asks_for_ranges_and_types_refusals() {
     let url = |path: &str| format!("{}{path}?token=x", server.base_url());
 
     let mut got = Vec::new();
+    let mut totals = Vec::new();
     let done = fetch
-        .get_range(&url("/audio"), 4, &mut |data, _| {
+        .get_range(&url("/audio"), 4, &mut |data, total| {
             got.extend_from_slice(data);
+            totals.push(total);
             true
         })
         .expect("a cauda");
+    // O total vem com os pedaços: é dele a porcentagem da fila.
+    assert!(totals.iter().all(|total| *total == Some(10)), "{totals:?}");
     assert!(done.resumed && done.complete);
     assert_eq!(done.total, Some(10));
     assert_eq!(got, b"456789");

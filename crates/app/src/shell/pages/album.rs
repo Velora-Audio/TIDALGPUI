@@ -226,6 +226,12 @@ impl AlbumView {
             ))
     }
 
+    /// A tabela das faixas (os testes tocam por ela).
+    #[cfg(test)]
+    pub(crate) fn table_for_test(&self) -> &Entity<TrackTable> {
+        &self.table
+    }
+
     /// O fim medido da linha de ações.
     pub fn header_end(&self) -> &header::HeaderEnd {
         &self.header_end

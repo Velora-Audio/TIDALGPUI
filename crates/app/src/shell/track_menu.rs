@@ -122,10 +122,11 @@ impl Facts {
         route: Route,
         liked: bool,
         offer_block: bool,
+        cx: &App,
     ) -> Self {
         Self {
             playing: player.current_track() == Some(track.id),
-            queueable: !player.row_greyed(track) && !player.is_blocked(track),
+            queueable: !player.row_greyed(track, cx) && !player.is_blocked(track),
             liked,
             route,
             block: offer_block.then(|| player.track_blocked(track.id)),
@@ -168,14 +169,15 @@ pub(super) fn entries(
     if facts.playing {
         list.push(Entry::Credits);
     }
-    if !track.artists.is_empty() {
-        list.push(Entry::GoToArtist(
-            track
-                .artists
-                .iter()
-                .map(|artist| (artist.id, artist.name.clone()))
-                .collect(),
-        ));
+    // Uma cópia guardada traz os nomes sem os ids (id 0): sem página.
+    let artists: Vec<_> = track
+        .artists
+        .iter()
+        .filter(|artist| artist.id.0 != 0)
+        .map(|artist| (artist.id, artist.name.clone()))
+        .collect();
+    if !artists.is_empty() {
+        list.push(Entry::GoToArtist(artists));
     }
     list.push(Entry::CopyLink);
     list.push(Entry::Download {
@@ -219,6 +221,7 @@ impl TrackMenu {
             self.router.read(cx).current().clone(),
             like::is_liked(&FavoriteItem::Track(track.id), cx),
             self.offer_block,
+            cx,
         );
         facts.saved = like::save_key(&FavoriteItem::Track(track.id))
             .is_some_and(|key| like::is_saved(&key, cx));
@@ -457,7 +460,7 @@ impl PickedMenu {
         let queueable: Vec<model::Track> = self
             .tracks
             .iter()
-            .filter(|track| !player.row_greyed(track) && !player.is_blocked(track))
+            .filter(|track| !player.row_greyed(track, cx) && !player.is_blocked(track))
             .cloned()
             .collect();
         let items: Vec<FavoriteItem> = self

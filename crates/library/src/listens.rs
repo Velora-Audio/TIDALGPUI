@@ -92,6 +92,18 @@ impl Listen {
     pub fn is_stream(&self) -> bool {
         is_stream(self.listened_ms, self.duration_ms)
     }
+
+    /// O dia em que a escuta começou, no fuso `tz` ("Nov 28, 2026").
+    pub fn started_on(&self, tz: &TimeZone) -> String {
+        jiff::Timestamp::from_millisecond(self.started_ms)
+            .map(|at| {
+                at.to_zoned_datetime(tz.clone())
+                    .date()
+                    .strftime("%b %-d, %Y")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
 }
 
 /// O que `record_listen` fez.
@@ -409,6 +421,13 @@ impl LibraryHandle {
             None
         };
         Ok(HistoryPage { items, next })
+    }
+
+    /// Apaga todas as escutas guardadas ("Clear history"). A marca da
+    /// importação do log antigo fica: ele não volta.
+    pub async fn clear_listens(&self) -> Result<(), LibraryError> {
+        self.call(|c| c.execute("DELETE FROM listens", []).map(|_| ()))
+            .await
     }
 
     /// Importa o `listens.jsonl` antigo, uma vez por conta: `None` se já foi

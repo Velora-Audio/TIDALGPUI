@@ -10,6 +10,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::base::animation::cubic_bezier;
@@ -87,6 +88,16 @@ pub(super) enum Request {
     RenameFolder {
         id: String,
     },
+    /// Uma ação que não se desfaz: pergunta antes.
+    Confirm(Confirm),
+}
+
+/// A pergunta antes de apagar algo: o botão vermelho roda `run`.
+pub(super) struct Confirm {
+    pub title: &'static str,
+    pub body: &'static str,
+    pub action: &'static str,
+    pub run: Rc<dyn Fn(&mut App)>,
 }
 
 struct Shared(Entity<Dialogs>);
@@ -126,6 +137,7 @@ struct Form {
 enum Open {
     Form(Box<Form>),
     Delete(PlaylistId),
+    Confirm(Confirm),
     Duplicates {
         playlist: PlaylistId,
         name: String,
@@ -258,6 +270,7 @@ impl Dialogs {
                 self.form(Some(id), Vec::new(), title, description, window, cx)
             }
             Request::ConfirmDelete(id) => Open::Delete(id),
+            Request::Confirm(confirm) => Open::Confirm(confirm),
             Request::Picker(tracks) => {
                 let playlists = self.playlists.clone();
                 let picker = cx.new(|cx| PlaylistPicker::new(playlists, tracks, window, cx));
@@ -285,7 +298,7 @@ impl Dialogs {
             Open::Form(form) => form.title.read(cx).focus_handle(cx),
             Open::Folder { name, .. } => name.read(cx).focus_handle(cx),
             Open::Picker { picker, .. } => picker.read(cx).input().read(cx).focus_handle(cx),
-            Open::Delete(_) | Open::Duplicates { .. } => self.focus.clone(),
+            Open::Delete(_) | Open::Confirm(_) | Open::Duplicates { .. } => self.focus.clone(),
         };
         self.replace(open, cx);
         self.wants_focus = false;
@@ -423,6 +436,12 @@ impl Dialogs {
                 let id = id.clone();
                 self.close(cx);
                 playlists.update(cx, |playlists, cx| playlists.delete(id, cx));
+            }
+            Some(Open::Confirm(confirm)) => {
+                let run = confirm.run.clone();
+                self.close(cx);
+                // A ação mexe em outras entidades: fora deste update.
+                cx.defer(move |cx| run(cx));
             }
             Some(Open::Duplicates {
                 playlist, tracks, ..
@@ -732,6 +751,40 @@ impl Dialogs {
             .into_any_element()
     }
 
+    fn confirm_body(
+        &self,
+        confirm: &Confirm,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .w_full()
+            .child(heading_text(confirm.title, typography::HEADING_20).text_size(px(20.0)))
+            .child(
+                text_line("dialog-body", confirm.body.to_string())
+                    .mt(px(8.0))
+                    .mb(px(20.0))
+                    .text_size(px(14.0))
+                    .line_height(px(22.0))
+                    .text_color(tidal.text_30),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(16.0))
+                    .justify_end()
+                    .child(pill(
+                        "dialog-confirm",
+                        confirm.action,
+                        (rgb(DELETE_RED).into(), tidal.text_10),
+                        cx.listener(|this, _, _, cx| this.submit(cx)),
+                        cx,
+                    ))
+                    .child(cancel_pill(tidal, cx)),
+            )
+            .into_any_element()
+    }
+
     fn duplicates_body(
         &self,
         name: &str,
@@ -842,6 +895,7 @@ impl Render for Dialogs {
         let (body, wide) = match &open {
             Open::Form(form) => (self.form_body(form, &tidal, cx), true),
             Open::Delete(_) => (self.delete_body(&tidal, cx), true),
+            Open::Confirm(confirm) => (self.confirm_body(confirm, &tidal, cx), false),
             Open::Duplicates {
                 name,
                 tracks,

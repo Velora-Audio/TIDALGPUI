@@ -336,6 +336,8 @@ pub struct TrackTable {
     config: TableConfig,
     /// A lista própria (fonte [`TableSource::Owned`]).
     owned: Option<Vec<model::Track>>,
+    /// O contexto fixo (ver [`Self::set_context`]).
+    context: Option<(PlayContext, &'static str)>,
     /// O foco do coração de cada linha já desenhada: com ele (ou o
     /// ponteiro, ou o menu aberto) o coração aparece.
     heart_focus: HashMap<usize, FocusHandle>,
@@ -365,6 +367,7 @@ pub struct TrackTable {
     _pages: Subscription,
     _player: Subscription,
     _router: Subscription,
+    _downloads: Option<Subscription>,
     _favorites: Option<Subscription>,
     _filter: Option<Subscription>,
 }
@@ -384,6 +387,17 @@ impl TrackTable {
             cx.notify();
         });
         let _player = cx.observe(&player, |_, _, cx| cx.notify());
+        // O que se baixa ou se solta muda quais linhas tocam sem rede.
+        let _downloads = crate::downloads::shared(cx).map(|downloads| {
+            let mut seen = downloads.read(cx).revision();
+            cx.observe(&downloads, move |_, downloads, cx| {
+                let revision = downloads.read(cx).revision();
+                if revision != seen {
+                    seen = revision;
+                    cx.notify();
+                }
+            })
+        });
         let _router = cx.observe(&router, |table, _, cx| {
             // O menu que a navegação desmontou não avisa que fechou.
             table.menu_open = None;
@@ -406,6 +420,7 @@ impl TrackTable {
             source,
             config,
             owned: None,
+            context: None,
             heart_focus: HashMap::new(),
             more_focus: HashMap::new(),
             menu_open: None,
@@ -413,6 +428,7 @@ impl TrackTable {
             _pages,
             _player,
             _router,
+            _downloads,
             _favorites: favorites::observe(cx),
         }
     }
@@ -429,6 +445,12 @@ impl TrackTable {
     /// Tira a coluna "Album" (a página do próprio álbum).
     pub fn hide_album_column(&mut self) {
         self.view.no_album = true;
+    }
+
+    /// A tabela toca como este contexto, com o nome dado, e não como o da
+    /// rota (a página de Downloads: tudo que está guardado).
+    pub fn set_context(&mut self, context: PlayContext, name: &'static str) {
+        self.context = Some((context, name));
     }
 
     /// Liga o cabeçalho de colunas clicável (ordem por título, artista,
@@ -590,6 +612,16 @@ impl TrackTable {
             .collect()
     }
 
+    /// Sem rede só o guardado toca: a página leva só essas linhas, como uma
+    /// vista.
+    fn offline(&self, cx: &App) -> bool {
+        self.player
+            .read(cx)
+            .session_for_view()
+            .read(cx)
+            .is_offline()
+    }
+
     /// Os ids tocáveis da vista, na ordem exibida, cada um com o índice da
     /// linha exibida (queue.md "Views": faixa indisponível, bloqueada ou
     /// barrada pelos filtros fica fora do pedido de play).
@@ -598,7 +630,7 @@ impl TrackTable {
         (0..self.total(cx))
             .filter_map(|index| {
                 let track = self.track_at(index, cx)?;
-                (track.streamable && !player.row_greyed(&track) && !player.is_blocked(&track))
+                (track.streamable && !player.row_greyed(&track, cx) && !player.is_blocked(&track))
                     .then_some((index, track.id))
             })
             .collect()
@@ -607,7 +639,7 @@ impl TrackTable {
     /// O Play da página liga? Uma vista (filtrada ou ordenada) sem faixa
     /// tocável o desliga em vez de tocar a lista sem filtro (queue.md).
     pub fn can_play(&self, cx: &App) -> bool {
-        if self.view_active() {
+        if self.view_active() || self.offline(cx) {
             !self.playable_view(cx).is_empty()
         } else {
             self.total(cx) > 0
@@ -752,7 +784,7 @@ impl TrackTable {
     /// chega por `Place` (§21-44). A janela em voo não entra — as que
     /// chegarem depois juntam por `extend_context` (`feed`).
     pub fn play_all(&mut self, cx: &mut Context<Self>) {
-        if self.view_active() {
+        if self.view_active() || self.offline(cx) {
             self.play_view(0, cx);
         } else {
             self.play_from_at(StartAt::Beginning, cx);
@@ -770,10 +802,10 @@ impl TrackTable {
         let Some(track) = self.track_at(index, cx) else {
             return;
         };
-        if self.player.read(cx).row_greyed(&track) {
+        if self.player.read(cx).row_greyed(&track, cx) {
             return;
         }
-        if self.view_active() {
+        if self.view_active() || self.offline(cx) {
             self.play_view(index, cx);
         } else if let Some(source) = self.source_index(index) {
             self.play_from_at(StartAt::Index(source), cx);
@@ -867,6 +899,9 @@ impl TrackTable {
     /// curtidas); listas sem página (Home, busca, rádio) ficam `List`.
     /// O nome humano vem dos dados já carregados da página.
     fn play_context_for(&self, cx: &App) -> (PlayContext, Option<String>) {
+        if let Some((context, name)) = &self.context {
+            return (context.clone(), Some((*name).to_string()));
+        }
         let Some(route) = self.route(cx) else {
             return (PlayContext::List, None);
         };
@@ -1152,7 +1187,8 @@ impl TrackTable {
         );
         // (regra 14) Faixa barrada pelos filtros de conteúdo: a linha fica
         // cinza (como o `tableRowIsDisabled` do TIDAL) e não toca.
-        let greyed = self.player.read(cx).row_greyed(&track);
+        let greyed = self.player.read(cx).row_greyed(&track, cx);
+        let missing = self.player.read(cx).unplayable_offline(track.id, cx);
         let table = self
             .handle
             .upgrade()
@@ -1195,6 +1231,16 @@ impl TrackTable {
         }
         if greyed {
             row = row.opacity(0.5);
+        }
+        if missing {
+            row = row.child(
+                div()
+                    .id(format!("{id}-unavailable"))
+                    .aria_label("Not downloaded")
+                    .absolute()
+                    .size(px(1.0))
+                    .test_support(),
+            );
         }
         // 1ª coluna: capa (playlist/Home) ou o número — e o ícone de tocando.
         if self.config.covers {
@@ -1254,6 +1300,8 @@ impl TrackTable {
             }
             let router = self.router.clone();
             let route = Route::Artist(artist.id);
+            // Sem id (cópia guardada) o nome não leva a lugar nenhum.
+            let known = artist.id.0 != 0;
             artist_cell = artist_cell.child(
                 with_text_style(
                     div()
@@ -1267,7 +1315,9 @@ impl TrackTable {
                 .overflow_hidden()
                 .text_ellipsis()
                 .on_click(move |_, _, cx| {
-                    router.update(cx, |router, cx| router.open(route.clone(), cx))
+                    if known {
+                        router.update(cx, |router, cx| router.open(route.clone(), cx))
+                    }
                 }),
             );
         }

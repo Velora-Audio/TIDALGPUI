@@ -254,7 +254,7 @@ fn kept<T>(
         failed.insert(
             shelf,
             Failure {
-                offline: matches!(error, ApiError::Network(_)),
+                offline: matches!(error, ApiError::Network(_) | ApiError::Offline),
                 notice: error.to_string(),
             },
         );
@@ -790,7 +790,7 @@ fn sort_choices(
         })
 }
 
-fn album_card(album: &model::Album) -> CollectionCard {
+pub(super) fn album_card(album: &model::Album) -> CollectionCard {
     CollectionCard {
         cover: album.cover.as_ref().map(cards::cover_url),
         round: false,
@@ -808,10 +808,11 @@ fn album_card(album: &model::Album) -> CollectionCard {
         route: Route::Album(album.id),
         play: PlayContext::Album(album.id),
         subject: Some(Subject::album(album)),
+        extra: None,
     }
 }
 
-fn artist_card(artist: &model::Artist) -> CollectionCard {
+pub(super) fn artist_card(artist: &model::Artist) -> CollectionCard {
     CollectionCard {
         cover: artist.picture.as_ref().map(cards::cover_url),
         round: true,
@@ -824,10 +825,11 @@ fn artist_card(artist: &model::Artist) -> CollectionCard {
         route: Route::Artist(artist.id),
         play: PlayContext::Artist(artist.id),
         subject: Some(Subject::artist(artist)),
+        extra: None,
     }
 }
 
-fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionCard {
+pub(super) fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionCard {
     let tracks = playlist.number_of_tracks;
     CollectionCard {
         cover: playlist
@@ -852,6 +854,7 @@ fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionCard {
         route: Route::Playlist(playlist.id.clone()),
         play: PlayContext::Playlist(playlist.id.clone()),
         subject: Some(Subject::playlist(playlist)),
+        extra: None,
     }
 }
 
@@ -868,6 +871,7 @@ fn mix_card(mix: &model::Mix) -> CollectionCard {
         route: Route::Mix(mix.id.clone()),
         play: PlayContext::Mix(mix.id.clone()),
         subject: Some(Subject::mix(mix)),
+        extra: None,
     }
 }
 

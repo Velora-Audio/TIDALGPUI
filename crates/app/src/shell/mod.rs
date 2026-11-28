@@ -12,9 +12,12 @@ mod compact;
 mod dialogs;
 mod item_menu;
 mod keys;
+#[cfg(test)]
+mod library_tests;
 mod like;
 mod login;
 mod now_playing;
+mod offline;
 mod pages;
 mod player_bar;
 mod playlist_menu;
@@ -34,10 +37,13 @@ pub use now_playing::NowPlaying;
 pub use pages::album::AlbumView;
 pub use pages::artist::ArtistView;
 pub use pages::collection::{CollectionView, LikedSongsView};
+pub use pages::downloads::DownloadsView;
+pub use pages::history::HistoryView;
 pub use pages::home::HomeView;
 pub use pages::mix::MixView;
 pub use pages::playlist::PlaylistView;
 pub use pages::radio::RadioView;
+pub use pages::save_later::SaveLaterView;
 pub use pages::search::SearchView;
 pub use pages::shelf::ShelfView;
 pub use player_bar::PlayerBar;
@@ -67,7 +73,7 @@ use gpui_kit::{
 
 use crate::favorites::{self, Favorites};
 use crate::handoff::{self, Handoff};
-use crate::pages::store::Pages;
+use crate::pages::store::{Loadable, Pages};
 use crate::player::Player;
 use crate::playlists;
 use crate::power;
@@ -160,6 +166,14 @@ pub struct Shell {
     album: Entity<AlbumView>,
     /// A página de playlist (T11), despachada em `Route::Playlist`.
     playlist: Entity<PlaylistView>,
+    /// A página do histórico, despachada em `Route::History`.
+    history: Entity<HistoryView>,
+    /// A página de downloads, despachada em `Route::Downloads`.
+    downloads: Entity<DownloadsView>,
+    /// A página "Save for Later", despachada em `Route::SaveForLater`.
+    save_later: Entity<SaveLaterView>,
+    /// O modo offline: o aviso, o estado vazio e a saída dele.
+    offline: offline::OfflineSwitch,
     /// A página de artista (T12), despachada em `Route::Artist` e
     /// `Route::ArtistTopTracks`.
     artist: Entity<ArtistView>,
@@ -478,6 +492,23 @@ impl Shell {
                 cx,
             )
         });
+        let offline = offline::OfflineSwitch {
+            session: session.clone(),
+            settings: settings.clone(),
+            dirs: dirs.clone(),
+        };
+        let history = cx.new(|cx| HistoryView::new(router.clone(), player.clone(), cx));
+        let downloads = cx.new(|cx| {
+            DownloadsView::new(
+                router.clone(),
+                pages.clone(),
+                player.clone(),
+                offline.clone(),
+                cx,
+            )
+        });
+        let save_later =
+            cx.new(|cx| SaveLaterView::new(router.clone(), player.clone(), offline.clone(), cx));
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
         let favorites_subscription = cx.subscribe(&favorites, |this, _, refused, cx| {
             this.toasts
@@ -528,6 +559,10 @@ impl Shell {
             home,
             album,
             playlist,
+            history,
+            downloads,
+            save_later,
+            offline,
             artist,
             mix,
             collection,
@@ -573,6 +608,12 @@ impl Shell {
     #[cfg(test)]
     pub fn album_view(&self) -> &Entity<AlbumView> {
         &self.album
+    }
+
+    /// A página de histórico da shell.
+    #[cfg(test)]
+    pub fn history_view(&self) -> &Entity<HistoryView> {
+        &self.history
     }
 
     /// A página de playlist da shell (os testes tocam a tabela por ela).
@@ -685,6 +726,22 @@ impl Shell {
             Route::Search { .. } => self.search_page.clone().into_any_element(),
             Route::Shelf { .. } => self.shelf.clone().into_any_element(),
             Route::Radio(_) => self.radio.clone().into_any_element(),
+            Route::Downloads => self.downloads.clone().into_any_element(),
+            Route::History => self.history.clone().into_any_element(),
+            Route::SaveForLater => self.save_later.clone().into_any_element(),
+        };
+        // Com o modo offline ligado, a página que não pôde ser lida diz por
+        // quê e oferece a saída.
+        let unread = self.offline.manual(cx)
+            && self.session.read(cx).is_offline()
+            && matches!(
+                self.pages.read(cx).page(route),
+                Some(Loadable::Failed { offline: true, .. })
+            );
+        let page = if unread {
+            offline::blank(&self.offline, cx.tidal(), cx)
+        } else {
+            page
         };
         let area = div()
             .id(format!("scroll-{}", route.encode()))
@@ -860,6 +917,7 @@ impl Render for Shell {
                                 self.search.clone(),
                             )),
                     )
+                    .children(offline::banner(&self.offline, &tidal, cx))
                     .child(content),
             )
             // O now playing sobe sobre a coluna e a sidebar; a player bar

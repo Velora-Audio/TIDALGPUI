@@ -310,6 +310,81 @@ async fn repeated_network_failures_trip_offline_and_success_resets(cx: &mut Test
     });
 }
 
+/// Caída no offline automático, a sessão sonda a rede sozinha e volta; o
+/// token renovado depois disso continua indo para o cofre. Com o modo
+/// offline ligado à mão, nunca sonda.
+#[gpui_kit::test]
+async fn an_automatic_offline_session_reconnects_by_itself(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    store.save(VAULT_KEY, &expired_grant_json()).unwrap();
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, TOKEN_OK),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = new_session(cx, store.clone(), endpoints(&server));
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+    session.update(cx, |session, cx| {
+        for _ in 0..3 {
+            session.note_network_error();
+        }
+        cx.notify();
+    });
+    session.read_with(cx, |session, _| assert!(session.is_offline()));
+
+    cx.executor().advance_clock(Duration::from_secs(31));
+    until(cx, Duration::from_secs(5), || {
+        session.read_with(cx, |session, _| !session.is_offline())
+    })
+    .await;
+
+    // Um 401 depois da volta renova o token e ele é gravado.
+    store.delete(VAULT_KEY).unwrap();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(401, r#"{"status":401,"subStatus":11003}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let api = session.read_with(cx, |session, _| session.api().expect("api"));
+    let again = api.clone();
+    // A fila de respostas ainda tem a de antes na frente do 401.
+    for _ in 0..2 {
+        let api = again.clone();
+        crate::runtime::spawn(async move { api.me().await })
+            .await
+            .expect("tarefa")
+            .expect("o usuário");
+    }
+    until(cx, Duration::from_secs(5), || {
+        store.load(VAULT_KEY).unwrap().is_some()
+    })
+    .await;
+
+    // À mão, nenhuma sonda.
+    session.update(cx, |session, cx| session.set_offline_mode(true, cx));
+    let before = server.requests().len();
+    cx.executor().advance_clock(Duration::from_secs(120));
+    cx.executor().timer(Duration::from_millis(300)).await;
+    session.read_with(cx, |session, _| assert!(session.is_offline()));
+    assert_eq!(server.requests().len(), before, "o manual não sonda");
+}
+
 #[gpui_kit::test]
 async fn restore_without_grant_is_signed_out(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

@@ -1364,9 +1364,9 @@ async fn explicit_filter_greys_and_skips(cx: &mut TestAppContext) {
             cx,
         )
     });
-    player.read_with(cx, |player, _| {
-        assert!(player.row_greyed(&explicit), "a linha E fica cinza");
-        assert!(!player.row_greyed(&clean), "a limpa fica normal");
+    player.read_with(cx, |player, cx| {
+        assert!(player.row_greyed(&explicit, cx), "a linha E fica cinza");
+        assert!(!player.row_greyed(&clean, cx), "a limpa fica normal");
     });
 
     // Add to queue: só a permitida entra na fila manual.
@@ -2746,7 +2746,6 @@ async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
     .expect("loja local");
     let local = Some(store);
     let content = ContentFilter::default();
-    let quality = AudioQuality::Lossless;
     let ids_of = |tracks: Vec<Track>| {
         tracks
             .into_iter()
@@ -2761,7 +2760,6 @@ async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
             super::fetch_context_offline(
                 local.as_ref(),
                 content,
-                quality,
                 "list:1,2,9",
                 None,
                 super::Needed::default(),
@@ -2781,7 +2779,6 @@ async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
             super::fetch_context_offline(
                 local.as_ref(),
                 content,
-                quality,
                 "tidal:offline",
                 None,
                 super::Needed::default(),
@@ -2800,7 +2797,6 @@ async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
             super::fetch_context_offline(
                 local.as_ref(),
                 content,
-                quality,
                 "tidal:collection",
                 None,
                 super::Needed::default(),
@@ -2819,7 +2815,6 @@ async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
             super::fetch_context_offline(
                 local.as_ref(),
                 content,
-                quality,
                 "tidal:album:9",
                 None,
                 super::Needed::default(),
@@ -2839,7 +2834,6 @@ async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
             super::fetch_context_offline(
                 local.as_ref(),
                 content,
-                quality,
                 "tidal:album:9",
                 Some(loaded),
                 super::Needed::default(),
@@ -2853,15 +2847,8 @@ async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
 
     // Sem loja, volta vazio sem falhar (o retrato segura a posição).
     let read = crate::runtime::spawn(async move {
-        super::fetch_context_offline(
-            None,
-            content,
-            quality,
-            "list:1,2",
-            None,
-            super::Needed::default(),
-        )
-        .await
+        super::fetch_context_offline(None, content, "list:1,2", None, super::Needed::default())
+            .await
     })
     .await
     .expect("tarefa do runtime");

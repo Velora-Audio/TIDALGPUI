@@ -282,11 +282,15 @@ pub struct QueuePanel {
     pin_pending: bool,
     /// O player: o painel re-renderiza a cada retrato/History.
     _player: Subscription,
+    /// Os downloads: o que baixa muda quais linhas tocam sem rede.
+    _downloads: Option<Subscription>,
 }
 
 impl QueuePanel {
     pub fn new(player: Entity<Player>, router: Entity<Router>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&player, |_, _, cx| cx.notify());
+        let downloads = crate::downloads::shared(cx)
+            .map(|downloads| cx.observe(&downloads, |_, _, cx| cx.notify()));
         Self {
             player,
             router,
@@ -298,6 +302,7 @@ impl QueuePanel {
             pinned_offset: None,
             pin_pending: false,
             _player: subscription,
+            _downloads: downloads,
         }
     }
 
@@ -463,6 +468,20 @@ impl QueuePanel {
                 menu.clone(),
                 |_, _| {},
             ));
+        // Sem rede, a linha sem cópia fica cinza e o clique não a toca.
+        let missing = !current
+            && self
+                .player
+                .read(cx)
+                .unplayable_offline(model::TrackId(track.id), cx);
+        let unavailable = missing.then(|| {
+            div()
+                .id(format!("{id}-unavailable"))
+                .aria_label("Not downloaded")
+                .absolute()
+                .size(px(1.0))
+                .test_support()
+        });
         let mut row = h_flex()
             .id(id)
             .test_support()
@@ -487,7 +506,9 @@ impl QueuePanel {
                 row = row
                     .opacity(HISTORY_DIM)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        player.update(cx, |player, cx| player.replay_history(index, cx));
+                        if !missing {
+                            player.update(cx, |player, cx| player.replay_history(index, cx));
+                        }
                     }));
             }
             RowKind::Current => {}
@@ -537,6 +558,9 @@ impl QueuePanel {
                 let id = track.id;
                 row = row
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if missing {
+                            return;
+                        }
                         if let Some(action) =
                             this.interactions
                                 .next_up_clicked(id, occurrence, Instant::now())
@@ -547,7 +571,10 @@ impl QueuePanel {
                     .child(self.cross(format!("queue-next-up-remove-{index}"), tidal, remove, cx));
             }
         }
-        track_menu::on_right_click(row, menu).into_any_element()
+        if missing {
+            row = row.opacity(0.4);
+        }
+        track_menu::on_right_click(row.children(unavailable), menu).into_any_element()
     }
 
     /// O cabeçalho "Playing from" com o nome do contexto (link quando há

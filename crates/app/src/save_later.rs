@@ -109,6 +109,7 @@ pub struct SaveLater {
     accepted: HashMap<SaveKey, bool>,
     loaded: bool,
     loading: bool,
+    failed: bool,
     writes: Writes,
     _session: Subscription,
 }
@@ -137,6 +138,7 @@ impl SaveLater {
             accepted: HashMap::new(),
             loaded: false,
             loading: false,
+            failed: false,
             writes: Writes::default(),
             _session,
         };
@@ -149,6 +151,22 @@ impl SaveLater {
         self.writes
             .wish(key)
             .unwrap_or_else(|| self.members.contains(key))
+    }
+
+    /// A lista como o TIDAL a manda (a mais recente primeiro), com as
+    /// escritas aceitas.
+    pub(crate) fn items(&self) -> &[SaveKey] {
+        &self.ordered
+    }
+
+    /// A lista inteira já foi lida.
+    pub fn loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// A última leitura falhou (a próxima [`Self::refresh`] tenta de novo).
+    pub fn failed(&self) -> bool {
+        self.failed
     }
 
     /// Guarda ou tira o item, conforme o que a tela mostra agora.
@@ -176,6 +194,7 @@ impl SaveLater {
             return;
         };
         self.loading = true;
+        self.failed = false;
         self.accepted.clear();
         let era = self.era;
         let read = crate::runtime::spawn(read_all(api));
@@ -192,9 +211,13 @@ impl SaveLater {
                         this.loaded = true;
                     }
                     Ok(Err(error)) => {
-                        log::warn!("a lista de Salvar para depois não foi lida: {error}")
+                        log::warn!("a lista de Salvar para depois não foi lida: {error}");
+                        this.failed = true;
                     }
-                    Err(error) => log::warn!("a leitura de Salvar para depois caiu: {error}"),
+                    Err(error) => {
+                        log::warn!("a leitura de Salvar para depois caiu: {error}");
+                        this.failed = true;
+                    }
                 }
                 cx.notify();
             });
@@ -287,6 +310,7 @@ impl SaveLater {
             self.accepted.clear();
             self.loaded = false;
             self.loading = false;
+            self.failed = false;
             self.writes = Writes::default();
             cx.notify();
         }
