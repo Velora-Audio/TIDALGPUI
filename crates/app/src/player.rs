@@ -3194,6 +3194,20 @@ fn next_offset(offset: u32, page: &model::Page<model::Track>) -> Option<u32> {
     (next < page.total).then_some(next)
 }
 
+/// Onde a página seguinte à lida em `offset` começa, na leitura inteira. Sem
+/// `totalNumberOfItems` (o total chega zerado) só uma página vazia ou mais
+/// curta que a janela prova o fim.
+fn whole_next_offset(offset: u32, page: &model::Page<model::Track>) -> Option<u32> {
+    if page.total > 0 {
+        return next_offset(offset, page);
+    }
+    let window = page.limit.max(1);
+    if page.items.is_empty() || (page.items.len() as u64) < u64::from(window) {
+        return None;
+    }
+    Some(offset.saturating_add(window))
+}
+
 /// Todas as páginas de um contexto, na ordem dele; qualquer falha derruba a
 /// leitura inteira.
 pub(crate) async fn fetch_whole(
@@ -3204,7 +3218,7 @@ pub(crate) async fn fetch_whole(
     let mut offset = 0;
     loop {
         let page = context_page(api, context, offset).await?;
-        let next = next_offset(offset, &page);
+        let next = whole_next_offset(offset, &page);
         tracks.extend(page.items);
         match next {
             Some(next) => offset = next,

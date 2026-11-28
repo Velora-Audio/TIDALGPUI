@@ -123,8 +123,7 @@ fn track(id: u64) -> model::Track {
     }
 }
 
-/// Uma página de `playlists/{uuid}/items`.
-fn page(ids: &[u64], offset: u32, limit: u32, total: u32) -> ScriptedResponse {
+fn entries(ids: &[u64]) -> String {
     let items: Vec<String> = ids
         .iter()
         .map(|id| {
@@ -133,11 +132,27 @@ fn page(ids: &[u64], offset: u32, limit: u32, total: u32) -> ScriptedResponse {
             )
         })
         .collect();
+    items.join(",")
+}
+
+/// Uma página de `playlists/{uuid}/items`.
+fn page(ids: &[u64], offset: u32, limit: u32, total: u32) -> ScriptedResponse {
     ScriptedResponse::json(
         200,
         &format!(
             r#"{{"limit":{limit},"offset":{offset},"totalNumberOfItems":{total},"items":[{}]}}"#,
-            items.join(",")
+            entries(ids)
+        ),
+    )
+}
+
+/// Uma página de `playlists/{uuid}/items` sem `totalNumberOfItems`.
+fn page_without_total(ids: &[u64], offset: u32, limit: u32) -> ScriptedResponse {
+    ScriptedResponse::json(
+        200,
+        &format!(
+            r#"{{"limit":{limit},"offset":{offset},"items":[{}]}}"#,
+            entries(ids)
         ),
     )
 }
@@ -749,6 +764,62 @@ async fn an_empty_answer_does_not_release_a_kept_collection(cx: &mut TestAppCont
     until(cx, WAIT, || hits(&server, "/v1/albums/7/tracks") == 1).await;
     rig.settled(cx).await;
     assert!(!rig.read(cx, |downloads| downloads.keeps(&album)));
+}
+
+#[gpui_kit::test]
+async fn an_unknown_total_reads_every_page_before_releasing(cx: &mut TestAppContext) {
+    let server = server();
+    serve(&server, 1);
+    serve(&server, 2);
+    // Sem total: a 2 mantida está na 2ª página e só aparece se a leitura
+    // seguir até a página vazia.
+    for _ in 0..2 {
+        server.on("GET", &playlist_path(), page_without_total(&[1], 0, 1));
+        server.on("GET", &playlist_path(), page_without_total(&[2], 1, 1));
+        server.on("GET", &playlist_path(), page_without_total(&[], 2, 1));
+    }
+    let rig = Rig::new(cx, &server).await;
+    rig.act(cx, |downloads, cx| {
+        downloads.download_collection(playlist(), "Road trip".into(), cx)
+    });
+    rig.until(cx, |downloads| downloads.downloaded().len() == 2)
+        .await;
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1, 2]);
+
+    rig.act(cx, |downloads, cx| downloads.sync_kept(cx));
+    until(cx, WAIT, || hits(&server, &playlist_path()) == 6).await;
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1, 2], "nada da 2ª página foi solto");
+    assert_eq!(rig.files().len(), 2, "{:?}", rig.files());
+    assert!(rig.read(cx, |downloads| downloads.keeps(&playlist())));
+}
+
+#[gpui_kit::test]
+async fn a_failed_later_page_releases_nothing(cx: &mut TestAppContext) {
+    let server = server();
+    serve(&server, 1);
+    serve(&server, 2);
+    server.on("GET", &playlist_path(), page_without_total(&[1], 0, 1));
+    server.on("GET", &playlist_path(), page_without_total(&[2], 1, 1));
+    server.on("GET", &playlist_path(), page_without_total(&[], 2, 1));
+    // Na sincronização a 1ª página vem e a 2ª falha.
+    server.on("GET", &playlist_path(), page_without_total(&[1], 0, 1));
+    server.on("GET", &playlist_path(), status(404));
+    let rig = Rig::new(cx, &server).await;
+    rig.act(cx, |downloads, cx| {
+        downloads.download_collection(playlist(), "Road trip".into(), cx)
+    });
+    rig.until(cx, |downloads| downloads.downloaded().len() == 2)
+        .await;
+    rig.settled(cx).await;
+
+    rig.act(cx, |downloads, cx| downloads.sync_kept(cx));
+    until(cx, WAIT, || hits(&server, &playlist_path()) == 5).await;
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1, 2]);
+    assert_eq!(rig.files().len(), 2, "{:?}", rig.files());
+    assert!(rig.read(cx, |downloads| downloads.keeps(&playlist())));
 }
 
 #[gpui_kit::test]
