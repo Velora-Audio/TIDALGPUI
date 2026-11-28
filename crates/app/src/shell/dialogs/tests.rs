@@ -955,3 +955,154 @@ async fn save_queue_saves_whole_queue(cx: &mut TestAppContext) {
         "{form}"
     );
 }
+
+fn playbackinfo(server: &TestServer, id: u64) {
+    let manifest = format!(
+        r#"{{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["https://cdn-teste/{id}.mp4"]}}"#
+    )
+    .replace('"', "\\\"");
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"trackId":{id},"assetPresentation":"FULL","audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{manifest}"}}"#
+            ),
+        ),
+    );
+}
+
+/// Os ids de uma seção da fila.
+fn section(
+    cx: &mut TestAppContext,
+    app: &App,
+    pick: fn(&tidalgpui_engine::QueueView) -> &Vec<tidalgpui_engine::Track>,
+) -> Vec<u64> {
+    app.player.read_with(cx, |player, _| {
+        pick(player.queue_view())
+            .iter()
+            .map(|track| track.id)
+            .collect()
+    })
+}
+
+fn right_click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// (queue.md regra 11) As linhas do painel abrem o menu de faixa pelo `…` e
+/// pelo clique direito; *Playing next* e *Next up* oferecem "Remove from
+/// queue" (aquela ocorrência), a tocando e o History não.
+#[gpui_kit::test]
+async fn queue_panel_row_menu_removes_from_queue(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    account(&server);
+    playbackinfo(&server, 1000);
+    playbackinfo(&server, 7);
+    let session = signed_in_session(cx, &server).await;
+    let (player, _gate) = gated_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player.clone());
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = App {
+        server,
+        window,
+        shell,
+        player,
+    };
+    until_visible(cx, app.window, ROW_FRIDAY).await;
+    let station: Vec<model::Track> = [1000, 1001, 1002, 1001]
+        .into_iter()
+        .map(plain_track)
+        .collect();
+    app.player.update(cx, |player, cx| {
+        player.play_station("tidal:station:track:1000".into(), &station, cx);
+        for id in [7, 9, 7] {
+            player.queue_track(&plain_track(id), cx);
+        }
+    });
+    wait(cx, "a fila", |cx| {
+        section(cx, &app, |view| &view.queued) == [7, 9, 7]
+    })
+    .await;
+    click(cx, app.window, "queue");
+    until_visible(cx, app.window, "queue-next-up-2").await;
+
+    // *Playing next*: sai a ocorrência da linha; a outra cópia fica.
+    click(cx, app.window, "queue-playing-next-2-menu-button");
+    pick(cx, app.window, "popup-menu", "Remove from queue").await;
+    wait(cx, "a segunda cópia fora", |cx| {
+        section(cx, &app, |view| &view.queued) == [7, 9]
+    })
+    .await;
+
+    // *Next up*, pelo clique direito: sai só a segunda 1001.
+    right_click(cx, app.window, "queue-next-up-2");
+    pick(cx, app.window, "popup-menu", "Remove from queue").await;
+    wait(cx, "a linha de Next up fora", |cx| {
+        section(cx, &app, |view| &view.next_up) == [1001, 1002]
+    })
+    .await;
+
+    // Abrir o `…` de uma linha de *Next up* não pula para ela.
+    click(cx, app.window, "queue-next-up-1-menu-button");
+    wait(cx, "o menu", |cx| {
+        menu_index(cx, app.window, "popup-menu", "Add to queue").is_some()
+    })
+    .await;
+    settle(cx).await;
+    assert_eq!(section(cx, &app, |view| &view.next_up), [1001, 1002]);
+    press(cx, app.window, "escape");
+    until_gone(cx, app.window, "popup-menu").await;
+
+    // A tocando tem o menu, sem "Remove from queue".
+    click(cx, app.window, "queue-current-menu-button");
+    wait(cx, "o menu da tocando", |cx| {
+        menu_index(cx, app.window, "popup-menu", "Add to queue").is_some()
+    })
+    .await;
+    assert_eq!(
+        menu_index(cx, app.window, "popup-menu", "Remove from queue"),
+        None
+    );
+    press(cx, app.window, "escape");
+    until_gone(cx, app.window, "popup-menu").await;
+
+    // O History também.
+    app.player.update(cx, |player, cx| player.next(cx));
+    until_visible(cx, app.window, "queue-history-0").await;
+    right_click(cx, app.window, "queue-history-0");
+    wait(cx, "o menu do History", |cx| {
+        menu_index(cx, app.window, "popup-menu", "Add to queue").is_some()
+    })
+    .await;
+    assert_eq!(
+        menu_index(cx, app.window, "popup-menu", "Remove from queue"),
+        None
+    );
+}
+
+fn plain_track(id: u64) -> model::Track {
+    model::Track {
+        id: model::TrackId(id),
+        title: format!("Track {id}"),
+        version: None,
+        duration_secs: 180,
+        track_number: 1,
+        volume_number: 1,
+        explicit: false,
+        ai: false,
+        artists: Vec::new(),
+        album: None,
+        quality: None,
+        streamable: true,
+        isrc: None,
+    }
+}

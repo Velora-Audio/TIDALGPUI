@@ -1,6 +1,6 @@
 //! O menu de contexto da faixa: UM construtor só, aberto pelo clique
 //! direito (no ponteiro) e pelo botão `…` (ancorado nele), usado pelas
-//! tabelas de faixas, pela player bar e pelo now playing.
+//! tabelas de faixas, pela player bar, pelo now playing e pela fila.
 //!
 //! A ordem e as condições são as do menu de faixa do TidalFast
 //! (`menus.rs:1084-1136`): *Play next*, *Add to queue*, *Remove from queue*,
@@ -11,7 +11,9 @@
 //! - A faixa que está tocando não tem *Play next* (o menu "tocando").
 //! - Faixa bloqueada ou barrada pelo filtro de conteúdo não tem *Play next*
 //!   nem *Add to queue* (regras 13 e 14 do `queue.md`).
-//! - *Remove from queue* só em linha da fila manual (*Playing next*).
+//! - *Remove from queue* só em linha futura da fila (regra 11): a de
+//!   *Playing next* sai; a de *Next up* fica fora do contexto enquanto ele
+//!   toca.
 //! - *Go to album* some na página do próprio álbum.
 //! - *Credits* fala da faixa em reprodução: só nela.
 //! - *Remove from playlist* só na linha de uma playlist da conta.
@@ -52,8 +54,8 @@ const MENU_WIDTH: f32 = 240.0;
 pub(super) enum Entry {
     PlayNext,
     AddToQueue,
-    /// A `n`-ésima linha de *Playing next* (a ocorrência que o motor remove).
-    RemoveFromQueue(usize),
+    /// A linha da fila que o motor remove.
+    RemoveFromQueue(QueueRow),
     /// O submenu "Add to playlist".
     AddToPlaylist,
     RemoveFromPlaylist,
@@ -72,6 +74,13 @@ pub(super) enum Entry {
     Block {
         blocked: bool,
     },
+}
+
+/// Uma linha futura da fila: a seção e qual ocorrência da faixa nela (de 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum QueueRow {
+    PlayingNext(usize),
+    NextUp(usize),
 }
 
 /// O que o menu precisa saber do mundo para decidir as entradas.
@@ -110,9 +119,13 @@ impl Facts {
     }
 }
 
-/// As entradas do menu da faixa; `queue_row` é `Some(n)` quando a linha é
-/// a `n`-ésima da fila manual.
-pub(super) fn entries(track: &model::Track, queue_row: Option<usize>, facts: &Facts) -> Vec<Entry> {
+/// As entradas do menu da faixa; `queue_row` é `Some` quando a linha é uma
+/// das que ainda vêm na fila.
+pub(super) fn entries(
+    track: &model::Track,
+    queue_row: Option<QueueRow>,
+    facts: &Facts,
+) -> Vec<Entry> {
     let mut list = Vec::new();
     if !facts.playing && facts.queueable {
         list.push(Entry::PlayNext);
@@ -120,8 +133,8 @@ pub(super) fn entries(track: &model::Track, queue_row: Option<usize>, facts: &Fa
     if facts.queueable {
         list.push(Entry::AddToQueue);
     }
-    if let Some(occurrence) = queue_row {
-        list.push(Entry::RemoveFromQueue(occurrence));
+    if let Some(row) = queue_row {
+        list.push(Entry::RemoveFromQueue(row));
     }
     list.push(Entry::AddToPlaylist);
     if facts.removable {
@@ -157,8 +170,8 @@ pub(super) fn entries(track: &model::Track, queue_row: Option<usize>, facts: &Fa
 #[derive(Clone)]
 pub(super) struct TrackMenu {
     pub track: model::Track,
-    /// `Some(n)`: a linha é a `n`-ésima da fila manual.
-    pub queue_row: Option<usize>,
+    /// A linha da fila, quando o menu é de uma que ainda vem.
+    pub queue_row: Option<QueueRow>,
     pub player: Entity<Player>,
     pub router: Entity<Router>,
     /// Oferece "Don't play this" (o menu da player bar).
@@ -253,10 +266,17 @@ impl TrackMenu {
                     player.update(cx, |player, cx| player.queue_track(&track, cx));
                     toast::info("Added to queue", cx);
                 }),
-            Entry::RemoveFromQueue(occurrence) => PopupMenuItem::new("Remove from queue")
+            Entry::RemoveFromQueue(row) => PopupMenuItem::new("Remove from queue")
                 .icon(icon("list-x", 16.0))
                 .on_click(move |_, _, cx| {
-                    player.update(cx, |player, cx| player.remove_queued(id.0, occurrence, cx));
+                    player.update(cx, |player, cx| match row {
+                        QueueRow::PlayingNext(occurrence) => {
+                            player.remove_queued(id.0, occurrence, cx)
+                        }
+                        QueueRow::NextUp(occurrence) => {
+                            player.remove_from_queue(id.0, occurrence, cx)
+                        }
+                    });
                 }),
             // O submenu é montado no `fill`.
             Entry::AddToPlaylist => PopupMenuItem::new("Add to playlist"),

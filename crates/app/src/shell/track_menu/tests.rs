@@ -10,7 +10,7 @@ use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, AlbumRef, ArtistId, ArtistRef, TrackId};
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
-use super::{Entry, Facts, entries};
+use super::{Entry, Facts, QueueRow, entries};
 use crate::blocks::ContentFilter;
 use crate::player::Player;
 use crate::router::Route;
@@ -123,16 +123,19 @@ fn remove_from_playlist_only_when_editable() {
     assert!(entries(&track(7), None, &editable).contains(&Entry::RemoveFromPlaylist));
 }
 
-/// "Remove from queue" só nas linhas da fila manual.
+/// "Remove from queue" só nas linhas futuras da fila (*Playing next* e
+/// *Next up*).
 #[test]
-fn remove_from_queue_only_for_manual_rows() {
+fn remove_from_queue_only_for_upcoming_rows() {
     assert!(
         !entries(&track(7), None, &facts())
             .iter()
             .any(|entry| matches!(entry, Entry::RemoveFromQueue(_)))
     );
-    let list = entries(&track(7), Some(2), &facts());
-    assert!(list.contains(&Entry::RemoveFromQueue(2)));
+    for row in [QueueRow::PlayingNext(2), QueueRow::NextUp(1)] {
+        let list = entries(&track(7), Some(row), &facts());
+        assert!(list.contains(&Entry::RemoveFromQueue(row)));
+    }
 }
 
 const IDS: &str = "/v1/users/12345678/favorites/ids";

@@ -6,7 +6,8 @@
 //!
 //! As regras interativas de `queue.md` moram aqui: o clique numa linha de
 //! *Next up* pula PARA ela (o segundo clique de um duplo é ignorado), o X
-//! tira uma ocorrência, o arraste só reordena *Playing next* (*Next up*
+//! (e o "Remove from queue" do menu de faixa, o `…` e o clique direito de
+//! cada linha) tira uma ocorrência, o arraste só reordena *Playing next* (*Next up*
 //! nunca é alvo) e o Clear só esvazia a fila manual. O History é do app
 //! (a fila do motor só entrega a tocando e o que vem) e mora no
 //! [`Player`], que o guarda com a sessão (regra 9); o painel só o mostra e
@@ -36,6 +37,7 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
+use super::track_menu::{self, QueueRow, TrackMenu};
 use super::{dialogs, icon, toast, with_text_style};
 
 /// Largura do painel, como o TIDAL desktop mede.
@@ -438,6 +440,29 @@ impl QueuePanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = matches!(kind, RowKind::Current);
+        // O menu de faixa: o `…` e o clique direito abrem o mesmo.
+        let menu = TrackMenu {
+            track: self.player.read(cx).queue_row_track(track),
+            queue_row: match kind {
+                RowKind::History(_) | RowKind::Current => None,
+                RowKind::Queued { occurrence, .. } => Some(QueueRow::PlayingNext(occurrence)),
+                RowKind::NextUp { occurrence, .. } => Some(QueueRow::NextUp(occurrence)),
+            },
+            player: self.player.clone(),
+            router: self.router.clone(),
+            offer_block: false,
+            playlist_row: None,
+        };
+        // Abrir o menu não é clicar a linha.
+        let more = div()
+            .id(format!("{id}-more"))
+            .flex_shrink_0()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(track_menu::more_button(
+                track_menu::row_trigger(format!("{id}-menu-button"), tidal, 16.0),
+                menu.clone(),
+                |_, _| {},
+            ));
         let mut row = h_flex()
             .id(id)
             .test_support()
@@ -451,7 +476,8 @@ impl QueuePanel {
             .cursor_pointer()
             .hover(|style| style.bg(tidal.fill_30))
             .child(Self::row_cover(tidal, current))
-            .child(Self::row_text(track, tidal, current));
+            .child(Self::row_text(track, tidal, current))
+            .child(more);
         if current {
             row = row.bg(tidal.fill_30);
         }
@@ -521,7 +547,7 @@ impl QueuePanel {
                     .child(self.cross(format!("queue-next-up-remove-{index}"), tidal, remove, cx));
             }
         }
-        row.into_any_element()
+        track_menu::on_right_click(row, menu).into_any_element()
     }
 
     /// O cabeçalho "Playing from" com o nome do contexto (link quando há

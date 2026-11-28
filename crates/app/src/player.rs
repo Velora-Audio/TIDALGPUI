@@ -2341,32 +2341,39 @@ impl Player {
             .filter(|current| current.id == id.0)
             .map(|current| current.artist_ids.clone())
             .unwrap_or_default();
-        let artists = if ids.len() == meta.artists.len() {
-            ids.iter()
-                .zip(&meta.artists)
-                .map(|(id, name)| model::ArtistRef {
-                    id: ArtistId(*id),
-                    name: name.clone(),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Some(model::Track {
+        Some(light_track(
             id,
-            title: meta.title.clone(),
-            version: None,
-            duration_secs: meta.duration_secs,
-            track_number: 0,
-            volume_number: 0,
-            explicit: false,
-            ai: false,
-            artists,
-            album: None,
-            quality: None,
-            streamable: true,
-            isrc: None,
-        })
+            &meta.title,
+            &meta.artists,
+            &ids,
+            meta.duration_secs,
+        ))
+    }
+
+    /// A faixa de uma linha da fila como o catálogo a descreve; sem ele, o
+    /// que a faixa leve do motor sabe (sem álbum).
+    pub fn queue_row_track(&self, row: &EngineTrack) -> model::Track {
+        if let Some(track) = self
+            .meta
+            .get(&row.id)
+            .and_then(|meta| meta.catalog.as_ref())
+        {
+            return track.clone();
+        }
+        // A linha de artistas só se divide quando há um nome por id.
+        let mut names: Vec<String> = row.artist.split(", ").map(str::to_owned).collect();
+        if names.len() != row.artist_ids.len() {
+            names = vec![row.artist.clone()];
+        }
+        let mut track = light_track(
+            TrackId(row.id),
+            &row.title,
+            &names,
+            &row.artist_ids,
+            row.duration_secs,
+        );
+        track.isrc = row.isrc.clone();
+        track
     }
 
     /// A faixa da barra (tocando ou carregando).
@@ -2869,6 +2876,44 @@ impl Resolver for TidalResolver {
             // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
             error => FetchError::Permanent(error.to_string()),
         })
+    }
+}
+
+/// Uma faixa do `model` com o pouco que se sabe fora do catálogo; os
+/// artistas só entram quando há um id para cada nome.
+fn light_track(
+    id: TrackId,
+    title: &str,
+    names: &[String],
+    artist_ids: &[u64],
+    duration_secs: u32,
+) -> model::Track {
+    let artists = if artist_ids.len() == names.len() {
+        artist_ids
+            .iter()
+            .zip(names)
+            .map(|(id, name)| model::ArtistRef {
+                id: ArtistId(*id),
+                name: name.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    model::Track {
+        id,
+        title: title.to_owned(),
+        version: None,
+        duration_secs,
+        track_number: 0,
+        volume_number: 0,
+        explicit: false,
+        ai: false,
+        artists,
+        album: None,
+        quality: None,
+        streamable: true,
+        isrc: None,
     }
 }
 
