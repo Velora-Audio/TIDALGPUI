@@ -1,0 +1,76 @@
+//! Os textos de interface das telas da F7, cada um com a chave do catálogo.
+//!
+//! Hoje [`Message::text`] devolve o inglês; os catálogos (F7, tarefa 4)
+//! passam a procurar a tradução pela [`Message::key`] aqui, e nenhuma tela
+//! muda. Texto novo de tela entra nesta lista. Os textos das telas
+//! anteriores ainda moram nelas.
+
+/// Um texto de interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Message {
+    /// A chave estável no catálogo (o `msgctxt` do `.po`).
+    pub key: &'static str,
+    /// O original em inglês (o `msgid` e o texto de reserva).
+    pub en: &'static str,
+}
+
+impl Message {
+    pub fn text(self) -> &'static str {
+        self.en
+    }
+}
+
+macro_rules! messages {
+    ($($name:ident = $key:literal => $en:literal;)*) => {
+        $(pub const $name: Message = Message { key: $key, en: $en };)*
+
+        /// Todos os textos, para o catálogo conferir a cobertura.
+        #[cfg(test)]
+        pub const ALL: &[Message] = &[$($name),*];
+    };
+}
+
+messages! {
+    SETTINGS = "settings.title" => "Settings";
+    ACCOUNT = "settings.account" => "Account";
+    ACCOUNT_SIGNED_OUT = "settings.account.signed-out" => "You're not signed in.";
+    LOG_OUT = "settings.account.log-out" => "Log out";
+    PLAYBACK = "settings.playback" => "Playback";
+    OFFLINE_MODE = "settings.playback.offline" => "Offline mode";
+    OFFLINE_MODE_HELP = "settings.playback.offline.help" =>
+        "Play only your downloads and make no requests to TIDAL until you turn it off.";
+    AUDIO = "settings.audio" => "Audio";
+    OUTPUT_DEVICE = "settings.audio.output" => "Output device";
+    OUTPUT_DEVICE_HELP = "settings.audio.output.help" =>
+        "The speakers or headphones to play on.";
+    APPEARANCE = "settings.appearance" => "Appearance";
+    THEME = "settings.appearance.theme" => "Theme";
+    THEME_HELP = "settings.appearance.theme.help" => "Changes apply right away.";
+    THEME_DARK = "settings.appearance.theme.dark" => "Dark";
+    THEME_LIGHT = "settings.appearance.theme.light" => "Light";
+    LANGUAGE = "settings.language" => "Language";
+    LANGUAGE_CURRENT = "settings.language.current" => "English";
+    LANGUAGE_HELP = "settings.language.help" => "TidalGPUI is only in English for now.";
+    STORAGE = "settings.storage" => "Storage";
+    STORAGE_SETTINGS = "settings.storage.settings" => "Settings";
+    STORAGE_STATE = "settings.storage.state" => "Library, downloads and history";
+    STORAGE_CACHE = "settings.storage.cache" => "Cache";
+    STORAGE_UNKNOWN = "settings.storage.unknown" => "No folder on this system";
+    OPEN_DOWNLOADS = "settings.storage.open-downloads" => "Open Downloads";
+    ABOUT = "settings.about" => "About";
+    NOT_AFFILIATED = "settings.about.not-affiliated" =>
+        "TidalGPUI is not affiliated with TIDAL.";
+    KEYBOARD_SHORTCUTS = "settings.about.shortcuts" => "Keyboard shortcuts";
+    SIDEBAR_NEEDS_ROOM = "sidebar.needs-room" => "Widen the window to show the sidebar";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_unique() {
+        let keys: std::collections::HashSet<&str> = ALL.iter().map(|m| m.key).collect();
+        assert_eq!(keys.len(), ALL.len());
+    }
+}

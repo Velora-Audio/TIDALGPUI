@@ -67,6 +67,8 @@ pub enum Route {
     History,
     /// O "Save for Later" da conta.
     SaveForLater,
+    /// A tela de ajustes do app.
+    Settings,
 }
 
 impl Route {
@@ -90,6 +92,7 @@ impl Route {
             Route::Downloads => "downloads".into(),
             Route::History => "history".into(),
             Route::SaveForLater => "save-for-later".into(),
+            Route::Settings => "settings".into(),
         }
     }
 }

@@ -59,6 +59,7 @@ actions!(
         GoHome,
         GoLikedSongs,
         ShowShortcuts,
+        OpenSettings,
         Dismiss,
         CloseWindow,
         Quit
@@ -108,6 +109,7 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new(command!("/"), ShowShortcuts, None),
         KeyBinding::new(home, GoHome, None),
         KeyBinding::new(command!("l"), GoLikedSongs, None),
+        KeyBinding::new(command!(","), OpenSettings, None),
         KeyBinding::new(command!("w"), CloseWindow, None),
         KeyBinding::new(command!("q"), Quit, None),
     ]);
@@ -194,6 +196,11 @@ impl Shell {
             this.go_to(Route::LikedSongs, window, cx)
         }))
         .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| this.show_shortcuts(true, cx)))
+        .on_action(
+            cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.go_to(Route::Settings, window, cx)
+            }),
+        )
         .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
     }
 
@@ -250,7 +257,7 @@ const KEYCAP_MIN_WIDTH: f32 = 24.0;
 const FADE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// As linhas do cartão: as teclas e o que elas fazem.
-fn rows() -> [(&'static str, &'static str); 22] {
+fn rows() -> [(&'static str, &'static str); 23] {
     let mac = cfg!(target_os = "macos");
     let on = |ctrl: &'static str, cmd: &'static str| if mac { cmd } else { ctrl };
     [
@@ -283,6 +290,7 @@ fn rows() -> [(&'static str, &'static str); 22] {
         (on("Ctrl+H", "Cmd+Shift+H"), "Home"),
         (on("Ctrl+L", "Cmd+L"), "Tracks"),
         (on("Ctrl+/ or ?", "Cmd+/ or ?"), "Keyboard shortcuts"),
+        (on("Ctrl+,", "Cmd+,"), "Settings"),
         (on("Ctrl+W", "Cmd+W"), "Close the window"),
         (on("Ctrl+Q", "Cmd+Q"), "Quit"),
     ]

@@ -54,6 +54,87 @@ pub mod color {
         pub const DANGER: u32 = 0xff6b7aff;
         pub const KEYCAP: u32 = 0x464648ff;
         pub const CARD_DESCRIPTION: u32 = 0xb0b0b2ff;
+        /// A capa de uma pasta e o glifo sobre ela.
+        pub const FOLDER_PLATE: u32 = 0x1c1c1cff;
+        pub const FOLDER_INK: u32 = 0xffffff59;
+        /// O hover sobre uma superfície flutuante.
+        pub const HOVER_VEIL: u32 = 0xffffff1a;
+        /// O trilho de uma barra de progresso de download.
+        pub const PROGRESS_TRACK: u32 = 0xffffff26;
+        pub const JOB_FAILED: u32 = 0xff6b6bff;
+        /// Os rótulos e o preenchimento dos campos de um diálogo.
+        pub const TEXT_MUTED: u32 = 0x787887ff;
+        pub const FIELD: u32 = 0x242429ff;
+        /// O pill destrutivo e o texto dele.
+        pub const DELETE: u32 = 0xcc0023ff;
+        pub const ON_DELETE: u32 = 0xffffffff;
+        /// A segunda linha de um card ou do topo de um menu.
+        pub const TEXT_SECONDARY: u32 = 0xafafb6ff;
+        /// O véu atrás de um diálogo.
+        pub const BACKDROP: u32 = 0x000000cc;
+        /// O pill principal de um diálogo e o texto dele.
+        pub const PILL_FILL: u32 = 0xffffffff;
+        pub const PILL_LABEL: u32 = 0x000000ff;
+        pub const QUALITY_MAX: u32 = YELLOW;
+    }
+
+    /// Tema claro: os mesmos papéis do escuro (os que a paleta e o tema do
+    /// kit usam), para fundo claro.
+    pub mod light {
+        pub const WINDOW_BG: u32 = 0xffffffff;
+        pub const SURFACE_10: u32 = 0xf2f2f4ff;
+        pub const SURFACE_30: u32 = 0xffffffff;
+        pub const IMAGE_PLACEHOLDER: u32 = 0xe4e4e8ff;
+        /// O preenchimento principal (no escuro, o branco).
+        pub const FILL_WHITE: u32 = 0x101012ff;
+        pub const FILL_30: u32 = 0x00000024;
+        pub const FILL_40: u32 = 0x00000014;
+        pub const ROW_HOVER: u32 = 0x0000000f;
+        pub const DIVIDER_20: u32 = 0x0000001a;
+        pub const FLOATING_SURFACE: u32 = 0xfafafaf2;
+        pub const QUEUE_PANEL: u32 = 0xf5f5f6ff;
+        pub const HEADER_CHIP: u32 = 0x0000000f;
+        pub const TEXT_10: u32 = 0x101012ff;
+        pub const TEXT_20: u32 = 0x000000ad;
+        pub const TEXT_30: u32 = 0x0000008f;
+        pub const TABLE_HEADER: u32 = 0x00000099;
+        pub const BUTTON_PRIMARY_LABEL: u32 = 0xffffffff;
+        pub const ACCENT: u32 = 0x007068ff;
+        pub const RED: u32 = 0xc41030ff;
+        pub const OVERLAY: u32 = 0xffffffff;
+        pub const OUTLINE: u32 = 0xdcdce0ff;
+        pub const SHADOW: u32 = 0x00000040;
+        pub const TEXT_DIM: u32 = 0x6b6a70ff;
+        pub const DANGER: u32 = 0xc41030ff;
+        pub const KEYCAP: u32 = 0xe4e4e8ff;
+        pub const CARD_DESCRIPTION: u32 = 0x4c4c50ff;
+        pub const FOLDER_PLATE: u32 = 0xe4e4e8ff;
+        pub const FOLDER_INK: u32 = 0x00000066;
+        pub const HOVER_VEIL: u32 = 0x0000000f;
+        pub const PROGRESS_TRACK: u32 = 0x0000001f;
+        pub const JOB_FAILED: u32 = 0xc41030ff;
+        pub const TEXT_MUTED: u32 = 0x66666eff;
+        pub const FIELD: u32 = 0xececefff;
+        pub const DELETE: u32 = 0xcc0023ff;
+        pub const ON_DELETE: u32 = 0xffffffff;
+        pub const TEXT_SECONDARY: u32 = 0x55555cff;
+        pub const BACKDROP: u32 = 0x00000066;
+        pub const PILL_FILL: u32 = 0x101012ff;
+        pub const PILL_LABEL: u32 = 0xffffffff;
+        pub const QUALITY_MAX: u32 = 0x7a5d00ff;
+    }
+
+    /// Cores sobre capas e vídeo: iguais nos dois temas, porque o fundo é a
+    /// imagem.
+    pub mod media {
+        pub const INK: u32 = 0xffffffff;
+        pub const BLACK: u32 = 0x000000ff;
+        /// O texto escuro sobre um pill branco.
+        pub const INK_ON_LIGHT: u32 = 0x101010ff;
+        /// O hover do botão branco de play.
+        pub const BUTTON_HOVER: u32 = 0xddddddff;
+        /// A cor de um fundo sem capa (`0xRRGGBB`).
+        pub const TINT_FALLBACK: u32 = 0x1c1c1c;
     }
 
     /// Canal alfa de uma cor `0xRRGGBBAA` normalizado para `0.0..=1.0`.
@@ -200,10 +281,15 @@ pub mod layout {
     pub const PLAYER_BAR_HEIGHT: f32 = 88.0;
     pub const CONTENT_BOTTOM_PADDING: f32 = 112.0;
     pub const PAGE_SIDE_INSET: f32 = 48.0;
-    pub const MIN_WINDOW_WIDTH: f32 = 960.0;
+    pub const MIN_WINDOW_WIDTH: f32 = 800.0;
     pub const MIN_WINDOW_HEIGHT: f32 = 600.0;
     pub const DEFAULT_WINDOW_WIDTH: f32 = 1440.0;
     pub const DEFAULT_WINDOW_HEIGHT: f32 = 900.0;
+    /// Abaixo desta largura a sidebar vira o rail e a página perde margem.
+    pub const NARROW_WIDTH: f32 = 900.0;
+    pub const NARROW_SIDE_INSET: f32 = 16.0;
+    /// Abaixo desta largura a player bar aperta os vãos e o volume.
+    pub const COMPACT_PLAYER_WIDTH: f32 = 1100.0;
 }
 
 pub mod motion {

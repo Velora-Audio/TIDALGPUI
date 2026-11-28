@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Window, div, img, px, relative, rgb, white,
+    Subscription, Window, div, img, px, relative,
 };
 use tidalgpui_library::{
     CollectionKind, CollectionRef, DownloadEntry, DownloadJob, JobError, JobState, PauseReason,
@@ -46,8 +46,6 @@ const QUEUE_ROWS: usize = 6;
 /// As zonas do estado e dos controles de uma linha da fila.
 const STATUS_WIDTH: f32 = 180.0;
 const CONTROLS_WIDTH: f32 = 96.0;
-/// O vermelho de "Failed".
-const FAILED_RED: u32 = 0x00FF_6B6B;
 
 pub struct DownloadsView {
     router: Entity<Router>,
@@ -755,7 +753,7 @@ fn status(
         (JobState::Paused, _) => zone.child(line("Paused".into())).into_any_element(),
         (JobState::Failed, _) => {
             let why = failure(job.error);
-            zone.child(line("Failed".into()).text_color(rgb(FAILED_RED)))
+            zone.child(line("Failed".into()).text_color(tidal.job_failed))
                 .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
                 .into_any_element()
         }
@@ -768,7 +766,7 @@ fn bar(done: f32, tidal: &Palette) -> AnyElement {
         .w_full()
         .h(px(4.0))
         .rounded(px(2.0))
-        .bg(white().opacity(38.0 / 255.0))
+        .bg(tidal.progress_track)
         .child(
             div()
                 .h_full()

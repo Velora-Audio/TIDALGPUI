@@ -18,30 +18,32 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
-    anchored, deferred, div, hsla, img, px, rgb, white,
+    anchored, deferred, div, img, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::PlaylistId;
 
 use crate::library::{Entry, LIKED_KEY, LibraryPrefs, SidebarSort, sidebar_entries};
+use crate::messages;
 use crate::pages::store::Loadable;
 use crate::player::{PlayContext, Player};
 use crate::playlists::Playlists;
 use crate::router::{Route, Router};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
+use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
 use super::dialogs::{self, Request};
 use super::pages::cards::ContextPlay;
 use super::pages::collection::{self, CollectionSection};
-use super::{icon, playlist_menu, with_text_style};
+use super::{icon, is_narrow, playlist_menu, with_text_style};
 
 #[cfg(test)]
 mod tests;
@@ -82,10 +84,6 @@ const RAIL_TILE: f32 = 52.0;
 const FLYOUT_ROW: (f32, f32) = (190.0, 40.0);
 /// Quantas linhas esqueleto enquanto as playlists carregam.
 const SKELETON_ROWS: usize = 8;
-
-/// A capa de pasta do TIDAL e a tinta do glifo (branco a 35%).
-const FOLDER_PLATE: u32 = 0x001C_1C1C;
-const FOLDER_INK_ALPHA: f32 = 0.35;
 
 /// O que a barra toca, no que importa às linhas.
 #[derive(Clone, Default, PartialEq)]
@@ -222,10 +220,12 @@ fn edit_prefs(
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
-        if self.settings.read(cx).sidebar_collapsed {
-            self.render_rail(&tidal, cx).into_any_element()
+        // Na janela estreita o rail vale sempre; a preferência fica como está.
+        let narrow = is_narrow(window);
+        if narrow || self.settings.read(cx).sidebar_collapsed {
+            self.render_rail(narrow, &tidal, cx).into_any_element()
         } else {
             self.render_panel(&tidal, cx).into_any_element()
         }
@@ -239,6 +239,8 @@ impl Sidebar {
         let current = self.router.read(cx).current().clone();
         let liked = self.liked_menu(cx);
         v_flex()
+            .id("sidebar-panel")
+            .test_support()
             .w(px(layout::SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
@@ -535,7 +537,7 @@ impl Sidebar {
                 pinned,
                 title: playlist.title.clone(),
                 subtitle: items_count(playlist.number_of_tracks as usize),
-                art: cover_with_play(&id, playlist_cover(playlist, tidal), play, tidal),
+                art: cover_with_play(&id, playlist_cover(playlist, tidal), play),
                 title_style: STRONG,
             },
             tidal,
@@ -585,7 +587,7 @@ impl Sidebar {
                 pinned,
                 title: "Liked Songs".into(),
                 subtitle: "Playlist".into(),
-                art: cover_with_play(&id, art, play, tidal),
+                art: cover_with_play(&id, art, play),
                 title_style: STRONG,
             },
             tidal,
@@ -619,8 +621,8 @@ impl Sidebar {
             .items_center()
             .justify_center()
             .rounded(px(2.0))
-            .bg(rgb(FOLDER_PLATE))
-            .child(glyph.text_color(hsla(0.0, 0.0, 1.0, FOLDER_INK_ALPHA)))
+            .bg(tidal.folder_plate)
+            .child(glyph.text_color(tidal.folder_ink))
             .into_any_element();
         let toggled = folder.id.clone();
         let row = library_row(
@@ -822,10 +824,17 @@ impl Sidebar {
 
     /// O rail recolhido (72px): expandir, a navegação só com ícones, o criar
     /// e as capas das playlists.
-    fn render_rail(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_rail(
+        &mut self,
+        narrow: bool,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let current = self.router.read(cx).current().clone();
         let liked = self.liked_menu(cx);
         v_flex()
+            .id("sidebar-rail")
+            .test_support()
             .w(px(RAIL_WIDTH))
             .h_full()
             .flex_shrink_0()
@@ -844,7 +853,12 @@ impl Sidebar {
                     .child(
                         Button::new("expand-sidebar")
                             .ghost()
-                            .tooltip("Show sidebar (Ctrl+B)")
+                            .tooltip(if narrow {
+                                messages::SIDEBAR_NEEDS_ROOM.text()
+                            } else {
+                                "Show sidebar (Ctrl+B)"
+                            })
+                            .disabled(narrow)
                             .icon(icon("arrow-right-to-line", 20.0).text_color(tidal.text_30))
                             .h(px(40.0))
                             .w(px(40.0))
@@ -1004,8 +1018,8 @@ impl Sidebar {
                                 .items_center()
                                 .justify_center()
                                 .rounded(px(2.0))
-                                .bg(hsla(0.0, 0.0, 0.0, 150.0 / 255.0))
-                                .child(lucide("volume-2").text_color(tidal.accent)),
+                                .bg(media::scrim(150.0 / 255.0))
+                                .child(lucide("volume-2").text_color(media::accent())),
                         )
                     }),
             )
@@ -1071,7 +1085,7 @@ fn create_button(tidal: &Palette) -> impl IntoElement {
 }
 
 /// A capa com o véu e o play que aparecem com o ponteiro na linha.
-fn cover_with_play(row: &str, cover: AnyElement, play: ContextPlay, tidal: &Palette) -> AnyElement {
+fn cover_with_play(row: &str, cover: AnyElement, play: ContextPlay) -> AnyElement {
     div()
         .id(format!("{row}-cover"))
         .test_support()
@@ -1080,7 +1094,7 @@ fn cover_with_play(row: &str, cover: AnyElement, play: ContextPlay, tidal: &Pale
         .flex_shrink_0()
         .rounded(px(2.0))
         .child(cover)
-        .child(play.overlay(format!("{row}-play"), row, ROW_ART, tidal))
+        .child(play.overlay(format!("{row}-play"), row, ROW_ART))
         .into_any_element()
 }
 
@@ -1228,8 +1242,8 @@ fn flyout_row(
         .cursor_pointer()
         .text_color(tidal.text_20)
         .hover({
-            let text = tidal.text_10;
-            move |style| style.bg(white().opacity(26.0 / 255.0)).text_color(text)
+            let (veil, text) = (tidal.hover_veil, tidal.text_10);
+            move |style| style.bg(veil).text_color(text)
         })
         .child(glyph)
         .child(with_text_style(div().child(label), STRONG))

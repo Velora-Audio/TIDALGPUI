@@ -20,5 +20,6 @@ pub mod radio;
 pub mod save_later;
 pub mod search;
 pub mod selection;
+pub mod settings;
 pub mod shelf;
 pub mod track_table;

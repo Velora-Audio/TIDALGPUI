@@ -38,6 +38,7 @@
 //! vez e a resposta só entra na geração que a pediu. Linhas de janelas
 //! ainda desconhecidas renderizam como placeholder da mesma altura.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -121,6 +122,9 @@ const PREFETCH_ROWS: u32 = 100;
 const ROW_COVER: f32 = 32.0;
 /// A largura da coluna do artista.
 const ARTIST_COL: f32 = 240.0;
+/// Abaixo desta largura a tabela fica só com a coluna do título, e os
+/// artistas passam para baixo dele.
+const TIGHT_WIDTH: f32 = 600.0;
 
 /// Como a tabela se apresenta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +368,8 @@ pub struct TrackTable {
     /// O foco da lista: com ele as teclas da lista valem.
     list_focus: FocusHandle,
     handle: WeakEntity<Self>,
+    /// A largura medida no último quadro.
+    width: Rc<Cell<Option<f32>>>,
     _pages: Subscription,
     _player: Subscription,
     _router: Subscription,
@@ -425,6 +431,7 @@ impl TrackTable {
             more_focus: HashMap::new(),
             menu_open: None,
             handle: cx.weak_entity(),
+            width: Rc::default(),
             _pages,
             _player,
             _router,
@@ -1268,6 +1275,7 @@ impl TrackTable {
         if let Some(version) = &track.version {
             title.push_str(&format!(" {version}"));
         }
+        let tight = self.tight();
         let mut title_cell = h_flex()
             .flex_1()
             .min_w_0()
@@ -1282,12 +1290,16 @@ impl TrackTable {
         if track.explicit {
             title_cell = title_cell.child(icon("square-e", 12.0).text_color(tidal.text_30));
         }
-        row = row.child(title_cell);
         // Artista(s): cada nome abre a rota do artista.
         let artists = track.artists.clone();
         let mut artist_cell = h_flex()
-            .w(px(ARTIST_COL))
-            .flex_shrink_0()
+            .map(|cell| {
+                if tight {
+                    cell.w_full().min_w_0()
+                } else {
+                    cell.w(px(ARTIST_COL)).flex_shrink_0()
+                }
+            })
             .items_center()
             .gap(px(space::SCALE[1]))
             .overflow_hidden();
@@ -1321,8 +1333,18 @@ impl TrackTable {
                 }),
             );
         }
-        row = row.child(artist_cell);
-        if !self.view.no_album {
+        if tight {
+            row = row.child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(title_cell)
+                    .child(artist_cell),
+            );
+        } else {
+            row = row.child(title_cell).child(artist_cell);
+        }
+        if !self.view.no_album && !tight {
             let mut album_cell = h_flex()
                 .id(format!("{id}-album"))
                 .test_support()
@@ -1578,6 +1600,7 @@ impl TrackTable {
             })
         };
         let handle = self.handle.clone();
+        let tight = self.tight();
         h_flex()
             .id(format!("{prefix}-header"))
             .test_support()
@@ -1598,13 +1621,15 @@ impl TrackTable {
                 SortColumn::Title,
                 handle.clone(),
             )))
-            .child(div().w(px(ARTIST_COL)).flex_shrink_0().child(cell(
-                "artist",
-                "Artist",
-                SortColumn::Artist,
-                handle.clone(),
-            )))
-            .when(!self.view.no_album, |header| {
+            .when(!tight, |header| {
+                header.child(div().w(px(ARTIST_COL)).flex_shrink_0().child(cell(
+                    "artist",
+                    "Artist",
+                    SortColumn::Artist,
+                    handle.clone(),
+                )))
+            })
+            .when(!self.view.no_album && !tight, |header| {
                 header.child(div().flex_1().min_w_0().child(cell(
                     "album",
                     "Album",
@@ -1633,10 +1658,10 @@ impl Render for TrackTable {
         let list = self.keyed(list, cx);
         let field = self.filter_field(&tidal);
         if field.is_none() && !self.view.header {
-            return list;
+            return self.measured(list);
         }
         let empty = self.view_active() && self.total(cx) == 0;
-        v_flex()
+        let table = v_flex()
             .w_full()
             .gap(px(space::SCALE[2]))
             .children(field)
@@ -1657,11 +1682,37 @@ impl Render for TrackTable {
             } else {
                 list
             })
-            .into_any_element()
+            .into_any_element();
+        self.measured(table)
     }
 }
 
 impl TrackTable {
+    /// A tabela está estreita demais para as colunas de artista e álbum?
+    fn tight(&self) -> bool {
+        self.width.get().is_some_and(|width| width < TIGHT_WIDTH)
+    }
+
+    /// A tabela num invólucro que mede a largura dela; cruzar o limite pede
+    /// outro quadro.
+    fn measured(&self, content: AnyElement) -> AnyElement {
+        let width = self.width.clone();
+        v_flex()
+            .w_full()
+            .on_children_prepainted(move |children, window, _| {
+                let Some(bounds) = children.first() else {
+                    return;
+                };
+                let next = f32::from(bounds.size.width);
+                let was = width.replace(Some(next));
+                if was.is_some_and(|was| was < TIGHT_WIDTH) != (next < TIGHT_WIDTH) {
+                    window.request_animation_frame();
+                }
+            })
+            .child(content)
+            .into_any_element()
+    }
+
     /// A lista com o foco e as teclas dela: setas, Shift+setas, Ctrl+A,
     /// Delete e Esc, só com o foco na lista (o campo de filtro, que fica
     /// fora, guarda as teclas dele).

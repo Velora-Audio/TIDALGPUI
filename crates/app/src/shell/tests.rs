@@ -80,7 +80,7 @@ fn gets_to(server: &TestServer, path: &str) -> Vec<String> {
 }
 
 /// Diretórios de teste isolados por teste.
-fn test_dirs() -> (tempfile::TempDir, AppDirs) {
+pub(super) fn test_dirs() -> (tempfile::TempDir, AppDirs) {
     let dir = tempfile::tempdir().expect("diretório temporário");
     let dirs = AppDirs::under(dir.path());
     (dir, dirs)
@@ -204,20 +204,39 @@ pub(super) fn open_shell(
     session: Entity<Session>,
     player: Entity<Player>,
 ) -> (AnyWindowHandle, Entity<Shell>) {
+    let (_dir, dirs) = test_dirs();
+    open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    )
+}
+
+/// O mesmo, com as configurações, os diretórios e o tamanho de janela dados.
+pub(super) fn open_shell_with(
+    cx: &mut TestAppContext,
+    session: Entity<Session>,
+    player: Entity<Player>,
+    settings: Settings,
+    dirs: AppDirs,
+    (width, height): (f32, f32),
+) -> (AnyWindowHandle, Entity<Shell>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
         crate::router::init(cx);
         crate::shell::init(cx);
     });
-    let (_dir, dirs) = test_dirs();
-    let settings = cx.update(|cx| cx.new(|_| Settings::default()));
+    let settings = cx.update(|cx| cx.new(|_| settings));
     cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: point(px(0.), px(0.)),
-                    size: size(px(1200.), px(800.)),
+                    size: size(px(width), px(height)),
                 })),
                 ..Default::default()
             },
@@ -390,7 +409,7 @@ async fn compact_replaces_window_single_taskbar_entry(cx: &mut TestAppContext) {
         );
         assert_eq!(
             main_window_options(None, cx).window_min_size,
-            Some(size(px(960.), px(600.)))
+            Some(size(px(800.), px(600.)))
         );
     });
 
@@ -1181,4 +1200,156 @@ async fn page_scrolls_with_queue_open(cx: &mut TestAppContext) {
         "a página rola com a fila aberta: {:?}",
         handle.max_offset()
     );
+}
+
+/// Onde o elemento `id` está na janela: `(esquerda, topo, direita, base)`.
+fn edges(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> [f32; 4] {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window
+            .try_find(id.clone())
+            .unwrap_or_else(|| panic!("falta o elemento {id}"))
+            .bounds();
+        [
+            f32::from(bounds.left()),
+            f32::from(bounds.top()),
+            f32::from(bounds.right()),
+            f32::from(bounds.bottom()),
+        ]
+    })
+    .unwrap()
+}
+
+/// Abaixo de 900 a sidebar vira o rail sozinha (sem gravar a preferência), a
+/// player bar cabe sem sobrepor os blocos e o painel da fila abre inteiro,
+/// ao lado da página.
+#[gpui_kit::test]
+async fn narrow_layout_keeps_queue_reachable(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) =
+        open_shell_with(cx, session, player, Settings::default(), dirs, (899., 600.));
+    cx.update(|cx| {
+        let min = main_window_options(None, cx)
+            .window_min_size
+            .expect("a principal tem mínimo");
+        assert!(
+            min.width < px(900.),
+            "o layout estreito precisa ser alcançável: mínimo {min:?}"
+        );
+    });
+    let min_width = cx.update(|cx| {
+        f32::from(
+            main_window_options(None, cx)
+                .window_min_size
+                .expect("mínimo")
+                .width,
+        )
+    });
+
+    for width in [899., min_width] {
+        cx.simulate_window_resize(window, size(px(width), px(600.)));
+        cx.run_until_parked();
+
+        let rail = edges(cx, window, "sidebar-rail");
+        assert_eq!(rail[2] - rail[0], 72.0, "rail em {width}");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("sidebar-panel").is_none(), "em {width}");
+        })
+        .unwrap();
+
+        let track = edges(cx, window, "player-track");
+        let transport = edges(cx, window, "player-transport");
+        let utilities = edges(cx, window, "player-utilities");
+        assert!(track[0] >= 0.0, "{track:?} em {width}");
+        assert!(
+            track[2] <= transport[0],
+            "{track:?} {transport:?} em {width}"
+        );
+        assert!(
+            transport[2] <= utilities[0],
+            "{transport:?} {utilities:?} em {width}"
+        );
+        assert!(utilities[2] <= width, "{utilities:?} em {width}");
+        for inside in ["previous", "next", "seek-bar"] {
+            let found = edges(cx, window, inside);
+            assert!(
+                found[0] >= transport[0] && found[2] <= transport[2],
+                "{inside} sai do transporte em {width}: {found:?} {transport:?}"
+            );
+        }
+        let queue = edges(cx, window, "queue");
+        assert!(
+            queue[0] >= utilities[0] && queue[2] <= width,
+            "o botão da fila fica à vista em {width}: {queue:?}"
+        );
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("queue", cx);
+        })
+        .unwrap();
+        until_visible(cx, window, "queue-panel").await;
+        let panel = edges(cx, window, "queue-panel");
+        let page = edges(cx, window, "page-column");
+        let rail = edges(cx, window, "sidebar-rail");
+        assert!(panel[2] <= width, "{panel:?} em {width}");
+        assert!(panel[0] >= rail[2], "o painel não cobre o rail: {panel:?}");
+        assert!(
+            page[2] <= panel[0],
+            "a página termina antes do painel em {width}: {page:?} {panel:?}"
+        );
+        assert!(
+            page[2] - page[0] >= 340.0,
+            "sobra página com a fila aberta em {width}: {page:?}"
+        );
+        assert!(panel[1] >= 56.0 && panel[3] <= 600.0 - 88.0, "{panel:?}");
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("queue-close", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("queue-panel").is_none(), "o X alcança");
+        })
+        .unwrap();
+    }
+
+    // O Ctrl+B no estreito não mexe na preferência da janela larga.
+    cx.dispatch_keystroke(window, Keystroke::parse("ctrl-b").unwrap());
+    cx.run_until_parked();
+    cx.update(|cx| assert!(!settings_of(&shell, cx).sidebar_collapsed));
+
+    // Alargar devolve o painel, e os blocos da barra seguem separados.
+    for width in [900., 1200.] {
+        cx.simulate_window_resize(window, size(px(width), px(600.)));
+        cx.run_until_parked();
+        let panel = edges(cx, window, "sidebar-panel");
+        assert_eq!(panel[2] - panel[0], 240.0, "em {width}");
+        let track = edges(cx, window, "player-track");
+        let transport = edges(cx, window, "player-transport");
+        let utilities = edges(cx, window, "player-utilities");
+        assert!(
+            track[2] <= transport[0],
+            "{track:?} {transport:?} em {width}"
+        );
+        assert!(
+            transport[2] <= utilities[0] && utilities[2] <= width,
+            "{transport:?} {utilities:?} em {width}"
+        );
+        let seek = edges(cx, window, "seek-bar");
+        assert!(
+            seek[0] >= transport[0] && seek[2] <= transport[2],
+            "{seek:?} {transport:?} em {width}"
+        );
+    }
 }

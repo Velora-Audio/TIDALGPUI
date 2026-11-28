@@ -51,6 +51,17 @@ pub enum PlayerBackground {
     Color,
 }
 
+/// A aparência escolhida na tela de ajustes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    /// O escuro do TIDAL (padrão).
+    #[default]
+    Dark,
+    /// A paleta clara.
+    Light,
+}
+
 /// Configurações do usuário, persistidas em `config/settings.json`.
 ///
 /// Campos novos ganham valor padrão; campos desconhecidos são ignorados,
@@ -151,6 +162,9 @@ pub struct Settings {
     /// o campo, carregam com `false`.
     #[serde(default)]
     pub offline_mode: bool,
+    /// O tema do app. Arquivos antigos, sem o campo, carregam o escuro.
+    #[serde(default)]
+    pub theme: ThemeChoice,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -208,6 +222,7 @@ impl Default for Settings {
             download_quality: None,
             download_concurrency: default_download_concurrency(),
             offline_mode: false,
+            theme: ThemeChoice::Dark,
         }
     }
 }
@@ -253,6 +268,7 @@ impl fmt::Debug for Settings {
             .field("download_quality", &self.download_quality)
             .field("download_concurrency", &self.download_concurrency)
             .field("offline_mode", &self.offline_mode)
+            .field("theme", &self.theme)
             .finish()
     }
 }
@@ -338,6 +354,15 @@ impl Settings {
     /// Downloads e o aviso offline chamam). Sem diretórios, só a memória muda.
     pub fn set_offline_mode(&mut self, offline: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.offline_mode = offline;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Escolhe o tema e grava o arquivo.
+    pub fn set_theme(&mut self, theme: ThemeChoice, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.theme = theme;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -786,6 +811,25 @@ mod tests {
         assert!(json.contains("\"offline_mode\": true"), "{json}");
         settings.set_offline_mode(false, None).unwrap();
         assert!(!settings.offline_mode, "sem diretórios, só a memória muda");
+    }
+
+    /// O tema nasce escuro, arquivo antigo sem o campo carrega o escuro e
+    /// escolher o claro grava.
+    #[test]
+    fn theme_defaults_dark_and_persists() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert_eq!(Settings::default().theme, ThemeChoice::Dark);
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        let mut settings = Settings::load(&dirs);
+        assert_eq!(settings.theme, ThemeChoice::Dark, "arquivo antigo");
+        settings.set_theme(ThemeChoice::Light, Some(&dirs)).unwrap();
+        assert_eq!(Settings::load(&dirs).theme, ThemeChoice::Light);
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"theme\": \"light\""), "{json}");
+        settings.set_theme(ThemeChoice::Dark, None).unwrap();
+        assert_eq!(settings.theme, ThemeChoice::Dark, "só a memória");
     }
 
     #[test]

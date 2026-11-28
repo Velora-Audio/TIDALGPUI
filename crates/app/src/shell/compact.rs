@@ -11,11 +11,12 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    Window, WindowControlArea, black, div, linear_color_stop, linear_gradient, px, relative, white,
+    Window, WindowControlArea, div, linear_color_stop, linear_gradient, px, relative,
 };
 
 use crate::player::PlayerState;
-use crate::theme::ActiveTidalTheme;
+use crate::theme::media;
+use crate::theme::palette::Palette;
 
 use super::window::swap_window;
 use super::{Shell, ToggleCompact, icon, keys};
@@ -158,7 +159,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tidal = cx.tidal().clone();
+        // O mini-player é todo texto branco sobre fundo escuro: a paleta
+        // escura nos dois temas.
+        let tidal = Palette::dark();
         let width = f32::from(window.bounds().size.width);
         let player = self.player.read(cx);
         let (title, artist) = player
@@ -210,8 +213,8 @@ impl Shell {
                     .inset_0()
                     .bg(linear_gradient(
                         180.0,
-                        linear_color_stop(black().opacity(0.35), 0.0),
-                        linear_color_stop(black().opacity(0.7), 1.0),
+                        linear_color_stop(media::scrim(0.35), 0.0),
+                        linear_color_stop(media::scrim(0.7), 1.0),
                     ))
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
@@ -250,7 +253,7 @@ impl Shell {
                     .child(
                         div()
                             .id("compact-title")
-                            .text_color(white())
+                            .text_color(media::ink())
                             .font_weight(FontWeight::BOLD)
                             .text_size(px(title_size(width)))
                             .truncate()
@@ -259,7 +262,7 @@ impl Shell {
                     .child(
                         div()
                             .text_size(px(12.0))
-                            .text_color(white().opacity(0.7))
+                            .text_color(media::ink().opacity(0.7))
                             .truncate()
                             .child(artist),
                     )
@@ -299,13 +302,13 @@ impl Shell {
                             .w_full()
                             .h(px(PROGRESS_HEIGHT))
                             .rounded(px(PROGRESS_HEIGHT / 2.0))
-                            .bg(white().opacity(0.2))
+                            .bg(media::ink().opacity(0.2))
                             .child(
                                 div()
                                     .h_full()
                                     .w(relative(fraction))
                                     .rounded(px(PROGRESS_HEIGHT / 2.0))
-                                    .bg(white()),
+                                    .bg(media::ink()),
                             ),
                     ),
             )
@@ -329,12 +332,12 @@ fn circle_button(id: &'static str, icon: Icon, disabled: bool) -> Button {
     Button::new(id)
         .ghost()
         .disabled(disabled)
-        .icon(icon.text_color(white()))
+        .icon(icon.text_color(media::ink()))
         .h(px(BUTTON_SIZE))
         .w(px(BUTTON_SIZE))
         .p_0()
         .rounded_full()
-        .bg(black().opacity(0.3))
+        .bg(media::scrim(0.3))
 }
 
 #[cfg(test)]

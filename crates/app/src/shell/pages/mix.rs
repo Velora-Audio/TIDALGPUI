@@ -20,7 +20,7 @@ use gpui_kit::{
     Render, Styled, Subscription, Window, div, px,
 };
 
-use super::cards::cover_image;
+use super::cards::hero_image;
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
@@ -206,7 +206,7 @@ impl MixView {
             .w_full()
             .items_end()
             .gap(px(space::SCALE[6]))
-            .child(cover_image(&image, HERO_COVER, false, tidal))
+            .child(hero_image(&image, HERO_COVER, false, tidal))
             .child(
                 v_flex()
                     .flex_1()
@@ -233,6 +233,7 @@ impl MixView {
             .id("mix-actions")
             .test_support()
             .w_full()
+            .flex_wrap()
             .pt(px(space::SCALE[4]));
         v_flex()
             .id("mix-page-body")

@@ -999,6 +999,7 @@ impl Render for LikedSongsView {
                         .id("liked-actions")
                         .test_support()
                         .w_full()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(space::SCALE[3]))
                         .child(header::play_button("liked-play", &self.table, cx))

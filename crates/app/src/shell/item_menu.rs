@@ -44,7 +44,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Styled, Window, div, px, rgb,
+    ParentElement, Styled, Window, div, px,
 };
 use tidalgpui_library::{CollectionKind, CollectionRef};
 use tidalgpui_model as model;
@@ -63,8 +63,6 @@ use crate::theme::tokens::typography;
 
 /// A largura do menu (`menus.rs:1-11`).
 const MENU_WIDTH: f32 = 240.0;
-/// O cinza da segunda linha do cabeçalho.
-const HEAD_SECONDARY: u32 = 0x00AF_AFB6;
 /// O lado do ícone do cabeçalho.
 const HEAD_ICON: f32 = 38.0;
 
@@ -604,7 +602,7 @@ impl ItemMenu {
                         )
                         .child(
                             with_text_style(div().child(subtitle.clone()), HEAD_SUBTITLE)
-                                .text_color(rgb(HEAD_SECONDARY))
+                                .text_color(tidal.text_secondary)
                                 .truncate(),
                         ),
                 )

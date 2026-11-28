@@ -1,9 +1,10 @@
-//! Tema TIDAL escuro: fonte empacotada, ícones próprios e o tema derivado
-//! dos tokens de `tokens`.
+//! Os temas escuro e claro: fonte empacotada, ícones próprios e o tema
+//! derivado dos tokens de `tokens`.
 //!
 //! `init` deve rodar depois de `gpui_kit::init` e antes de abrir qualquer
 //! janela: registra a Hanken Grotesk no sistema de texto e aplica o tema.
 
+pub mod media;
 pub mod palette;
 pub mod tokens;
 
@@ -18,7 +19,7 @@ use std::rc::Rc;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{App, AssetSource, Hsla, Result, SharedString};
 
-use tokens::color;
+use crate::settings::ThemeChoice;
 
 /// Cor `0xRRGGBBAA` como `#rrggbbaa` minúsculo.
 pub fn hex(c: u32) -> SharedString {
@@ -30,45 +31,59 @@ pub fn hsla(c: u32) -> Hsla {
     gpui_kit::rgba(c).into()
 }
 
-/// Tema escuro do TIDAL, derivado dos tokens de `tokens::color::dark`.
-pub fn tidal_dark() -> ThemeConfig {
-    let mut config = ThemeConfig::default();
-    config.name = "TIDAL Dark".into();
-    config.mode = ThemeMode::Dark;
-    config.font_family = Some(tokens::typography::FAMILY.into());
-    config.font_size = Some(tokens::typography::BODY.size);
-    config.radius = Some(tokens::radius::SMALL as usize);
+/// O tema do kit para um módulo de tokens, igual nos dois temas.
+macro_rules! theme_config {
+    ($theme:ident, $name:literal, $mode:expr) => {{
+        use tokens::color::$theme as color;
 
-    let colors = &mut config.colors;
-    colors.background = Some(hex(color::dark::WINDOW_BG));
-    colors.foreground = Some(hex(color::dark::TEXT_10));
-    colors.muted_foreground = Some(hex(color::dark::TEXT_20));
-    colors.muted = Some(hex(color::dark::SURFACE_10));
-    colors.border = Some(hex(color::dark::DIVIDER_20));
-    colors.primary = Some(hex(color::dark::FILL_WHITE));
-    colors.primary_foreground = Some(hex(color::dark::BUTTON_PRIMARY_LABEL));
-    colors.secondary = Some(hex(color::dark::FILL_40));
-    colors.secondary_hover = Some(hex(color::dark::FILL_30));
-    colors.accent = Some(hex(color::dark::ROW_HOVER));
-    colors.accent_foreground = Some(hex(color::dark::TEXT_10));
-    colors.link = Some(hex(color::dark::ACCENT));
-    colors.ring = Some(hex(color::dark::FILL_WHITE));
-    colors.danger = Some(hex(color::dark::RED));
-    colors.popover = Some(hex(color::dark::SURFACE_30));
-    colors.popover_foreground = Some(hex(color::dark::TEXT_10));
-    colors.list_hover = Some(hex(color::dark::ROW_HOVER));
-    colors.list_active = Some(hex(color::dark::ROW_HOVER));
-    colors.title_bar = Some(hex(color::dark::WINDOW_BG));
-    colors.title_bar_border = Some(hex(color::dark::WINDOW_BG));
-    colors.sidebar = Some(hex(color::dark::WINDOW_BG));
-    colors.scrollbar_thumb = Some(hex(color::dark::FILL_30));
-    colors.table_head_foreground = Some(hex(color::dark::TABLE_HEADER));
+        let mut config = ThemeConfig::default();
+        config.name = $name.into();
+        config.mode = $mode;
+        config.font_family = Some(tokens::typography::FAMILY.into());
+        config.font_size = Some(tokens::typography::BODY.size);
+        config.radius = Some(tokens::radius::SMALL as usize);
 
-    config
+        let colors = &mut config.colors;
+        colors.background = Some(hex(color::WINDOW_BG));
+        colors.foreground = Some(hex(color::TEXT_10));
+        colors.muted_foreground = Some(hex(color::TEXT_20));
+        colors.muted = Some(hex(color::SURFACE_10));
+        colors.border = Some(hex(color::DIVIDER_20));
+        colors.primary = Some(hex(color::FILL_WHITE));
+        colors.primary_foreground = Some(hex(color::BUTTON_PRIMARY_LABEL));
+        colors.secondary = Some(hex(color::FILL_40));
+        colors.secondary_hover = Some(hex(color::FILL_30));
+        colors.accent = Some(hex(color::ROW_HOVER));
+        colors.accent_foreground = Some(hex(color::TEXT_10));
+        colors.link = Some(hex(color::ACCENT));
+        colors.ring = Some(hex(color::FILL_WHITE));
+        colors.danger = Some(hex(color::RED));
+        colors.popover = Some(hex(color::SURFACE_30));
+        colors.popover_foreground = Some(hex(color::TEXT_10));
+        colors.list_hover = Some(hex(color::ROW_HOVER));
+        colors.list_active = Some(hex(color::ROW_HOVER));
+        colors.title_bar = Some(hex(color::WINDOW_BG));
+        colors.title_bar_border = Some(hex(color::WINDOW_BG));
+        colors.sidebar = Some(hex(color::WINDOW_BG));
+        colors.scrollbar_thumb = Some(hex(color::FILL_30));
+        colors.table_head_foreground = Some(hex(color::TABLE_HEADER));
+
+        config
+    }};
 }
 
-/// Registra a fonte empacotada, aplica o tema TIDAL escuro e instala a
-/// paleta global do tema ativo.
+/// Tema escuro do TIDAL, derivado dos tokens de `tokens::color::dark`.
+pub fn tidal_dark() -> ThemeConfig {
+    theme_config!(dark, "TIDAL Dark", ThemeMode::Dark)
+}
+
+/// Tema claro, derivado dos tokens de `tokens::color::light`.
+pub fn tidal_light() -> ThemeConfig {
+    theme_config!(light, "TIDAL Light", ThemeMode::Light)
+}
+
+/// Registra a fonte empacotada e aplica o tema escuro (o padrão; a shell
+/// aplica o gravado nas configurações).
 ///
 /// Deve rodar depois de `gpui_kit::init` e antes de abrir qualquer janela.
 pub fn init(cx: &mut App) {
@@ -78,9 +93,18 @@ pub fn init(cx: &mut App) {
         )])
         .expect("falha ao registrar a fonte Hanken Grotesk");
 
-    let config = Rc::new(tidal_dark());
+    apply(ThemeChoice::Dark, cx);
+}
+
+/// Troca o tema do kit e a paleta global; as janelas se redesenham.
+pub fn apply(choice: ThemeChoice, cx: &mut App) {
+    let (config, palette) = match choice {
+        ThemeChoice::Dark => (tidal_dark(), Palette::dark()),
+        ThemeChoice::Light => (tidal_light(), Palette::light()),
+    };
+    cx.set_global(palette);
+    let config = Rc::new(config);
     Theme::update(cx, |theme| theme.apply_config(&config));
-    cx.set_global(Palette::dark());
 }
 
 /// Arquivos próprios do app embutidos de `crates/app/assets` (os ícones em

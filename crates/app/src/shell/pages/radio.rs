@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use tidalgpui_model as model;
 
-use super::cards::cover_image;
+use super::cards::hero_image;
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::player::Player;
@@ -515,7 +515,7 @@ impl RadioView {
             .w_full()
             .items_end()
             .gap(px(space::SCALE[6]))
-            .child(cover_image(
+            .child(hero_image(
                 &seed_cover.map(str::to_string),
                 HERO_COVER,
                 false,
@@ -555,6 +555,7 @@ impl RadioView {
             .id("radio-actions")
             .test_support()
             .w_full()
+            .flex_wrap()
             .pt(px(space::SCALE[4]));
         header::measured(row, &self.header_end).into_any_element()
     }

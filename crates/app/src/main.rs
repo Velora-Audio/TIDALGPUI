@@ -7,6 +7,7 @@ mod http;
 mod library;
 mod listen_library;
 mod lyrics;
+mod messages;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod pages;

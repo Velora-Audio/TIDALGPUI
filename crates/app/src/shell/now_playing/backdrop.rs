@@ -111,7 +111,7 @@ fn brightened_average(image: &RgbaImage) -> u32 {
         count += 1;
     }
     if count == 0 {
-        return 0x1c1c1c;
+        return crate::theme::media::TINT_FALLBACK;
     }
     let mut rgb = [
         (sums[0] / count) as f32 / 255.0,

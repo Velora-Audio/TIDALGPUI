@@ -35,32 +35,81 @@ pub struct Palette {
     /// As teclas e as descrições do cartão de atalhos.
     pub keycap: Hsla,
     pub card_description: Hsla,
+    /// A capa de uma pasta e o glifo sobre ela.
+    pub folder_plate: Hsla,
+    pub folder_ink: Hsla,
+    /// O hover sobre uma superfície flutuante.
+    pub hover_veil: Hsla,
+    pub progress_track: Hsla,
+    pub job_failed: Hsla,
+    /// Os rótulos e o preenchimento dos campos de um diálogo.
+    pub text_muted: Hsla,
+    pub field: Hsla,
+    /// O pill destrutivo e o texto dele.
+    pub delete: Hsla,
+    pub on_delete: Hsla,
+    /// A segunda linha de um card ou do topo de um menu.
+    pub text_secondary: Hsla,
+    /// O véu atrás de um diálogo.
+    pub backdrop: Hsla,
+    /// O pill principal de um diálogo e o texto dele.
+    pub pill_fill: Hsla,
+    pub pill_label: Hsla,
+    /// A pílula de qualidade MAX.
+    pub quality_max: Hsla,
+}
+
+/// A paleta de um módulo de tokens: os dois temas têm os mesmos papéis (um
+/// que falte num deles não compila).
+macro_rules! palette {
+    ($theme:ident) => {
+        Palette {
+            window_bg: hsla(color::$theme::WINDOW_BG),
+            surface_10: hsla(color::$theme::SURFACE_10),
+            text_10: hsla(color::$theme::TEXT_10),
+            text_20: hsla(color::$theme::TEXT_20),
+            text_30: hsla(color::$theme::TEXT_30),
+            fill_30: hsla(color::$theme::FILL_30),
+            divider_20: hsla(color::$theme::DIVIDER_20),
+            header_chip: hsla(color::$theme::HEADER_CHIP),
+            floating_surface: hsla(color::$theme::FLOATING_SURFACE),
+            queue_panel: hsla(color::$theme::QUEUE_PANEL),
+            accent: hsla(color::$theme::ACCENT),
+            image_placeholder: hsla(color::$theme::IMAGE_PLACEHOLDER),
+            overlay: hsla(color::$theme::OVERLAY),
+            outline: hsla(color::$theme::OUTLINE),
+            shadow: hsla(color::$theme::SHADOW),
+            text_dim: hsla(color::$theme::TEXT_DIM),
+            danger: hsla(color::$theme::DANGER),
+            keycap: hsla(color::$theme::KEYCAP),
+            card_description: hsla(color::$theme::CARD_DESCRIPTION),
+            folder_plate: hsla(color::$theme::FOLDER_PLATE),
+            folder_ink: hsla(color::$theme::FOLDER_INK),
+            hover_veil: hsla(color::$theme::HOVER_VEIL),
+            progress_track: hsla(color::$theme::PROGRESS_TRACK),
+            job_failed: hsla(color::$theme::JOB_FAILED),
+            text_muted: hsla(color::$theme::TEXT_MUTED),
+            field: hsla(color::$theme::FIELD),
+            delete: hsla(color::$theme::DELETE),
+            on_delete: hsla(color::$theme::ON_DELETE),
+            text_secondary: hsla(color::$theme::TEXT_SECONDARY),
+            backdrop: hsla(color::$theme::BACKDROP),
+            pill_fill: hsla(color::$theme::PILL_FILL),
+            pill_label: hsla(color::$theme::PILL_LABEL),
+            quality_max: hsla(color::$theme::QUALITY_MAX),
+        }
+    };
 }
 
 impl Palette {
     /// Paleta do tema escuro, derivada de `tokens::color::dark`.
     pub fn dark() -> Self {
-        Self {
-            window_bg: hsla(color::dark::WINDOW_BG),
-            surface_10: hsla(color::dark::SURFACE_10),
-            text_10: hsla(color::dark::TEXT_10),
-            text_20: hsla(color::dark::TEXT_20),
-            text_30: hsla(color::dark::TEXT_30),
-            fill_30: hsla(color::dark::FILL_30),
-            divider_20: hsla(color::dark::DIVIDER_20),
-            header_chip: hsla(color::dark::HEADER_CHIP),
-            floating_surface: hsla(color::dark::FLOATING_SURFACE),
-            queue_panel: hsla(color::dark::QUEUE_PANEL),
-            accent: hsla(color::dark::ACCENT),
-            image_placeholder: hsla(color::dark::IMAGE_PLACEHOLDER),
-            overlay: hsla(color::dark::OVERLAY),
-            outline: hsla(color::dark::OUTLINE),
-            shadow: hsla(color::dark::SHADOW),
-            text_dim: hsla(color::dark::TEXT_DIM),
-            danger: hsla(color::dark::DANGER),
-            keycap: hsla(color::dark::KEYCAP),
-            card_description: hsla(color::dark::CARD_DESCRIPTION),
-        }
+        palette!(dark)
+    }
+
+    /// Paleta do tema claro, derivada de `tokens::color::light`.
+    pub fn light() -> Self {
+        palette!(light)
     }
 }
 

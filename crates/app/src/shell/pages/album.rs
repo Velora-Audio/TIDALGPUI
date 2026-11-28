@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 use tidalgpui_model as model;
 
-use super::cards::cover_image;
+use super::cards::hero_image;
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::favorites;
@@ -294,7 +294,7 @@ impl AlbumView {
             .test_support()
             .w_full()
             .gap(px(space::SCALE[6]))
-            .child(cover_image(&cover, HERO_COVER, false, tidal))
+            .child(hero_image(&cover, HERO_COVER, false, tidal))
             .child(
                 v_flex()
                     .flex_1()
@@ -315,6 +315,7 @@ impl AlbumView {
             .id("album-actions")
             .test_support()
             .w_full()
+            .flex_wrap()
             .pt(px(space::SCALE[4]));
         let mut column = v_flex()
             .w_full()

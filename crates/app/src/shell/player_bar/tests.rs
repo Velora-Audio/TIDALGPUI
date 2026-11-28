@@ -286,6 +286,33 @@ async fn pill_shows_actual_quality(cx: &mut TestAppContext) {
         assert!(pill.visible(), "a pílula está visível: {pill:?}");
     })
     .unwrap();
+
+    // Na janela mais estreita, com tempos e pílula à vista, nada se sobrepõe.
+    cx.simulate_window_resize(window, size(px(800.), px(600.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let [track, transport, utilities] =
+            ["player-track", "player-transport", "player-utilities"]
+                .map(|id| window.find(id).bounds());
+        assert!(track.right() <= transport.left(), "{track:?} {transport:?}");
+        assert!(transport.right() <= utilities.left());
+        assert!(utilities.right() <= px(800.));
+        for id in ["previous", "next", "elapsed", "seek-bar", "duration"] {
+            let Some(found) = window.try_find(id) else {
+                assert!(id == "elapsed" || id == "duration", "falta {id}");
+                continue;
+            };
+            let found = found.bounds();
+            assert!(
+                found.left() >= transport.left() && found.right() <= transport.right(),
+                "{id} sai do transporte: {found:?} {transport:?}"
+            );
+        }
+        assert!(window.find("seek-bar").bounds().size.width >= px(80.));
+        let pill = window.find_by_label("LOSSLESS").bounds();
+        assert!(pill.right() <= utilities.right());
+    })
+    .unwrap();
 }
 
 /// `seek_commit_calls_player`: arrastar a barra de seek mostra o preview sem

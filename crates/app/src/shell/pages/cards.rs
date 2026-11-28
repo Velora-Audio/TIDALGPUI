@@ -23,8 +23,8 @@ use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    StatefulInteractiveElement, Styled, StyledImage, black, div, hsla, img, linear_color_stop,
-    linear_gradient, px, rgb, size, white,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, linear_color_stop, linear_gradient,
+    px, relative, size,
 };
 use tidalgpui_library::CollectionRef;
 use tidalgpui_model as model;
@@ -37,6 +37,7 @@ use crate::player::{PlayContext, Player};
 use crate::router::{self, Route, Router};
 use crate::shell::item_menu::{self, ItemMenu, Subject};
 use crate::shell::{icon, with_text_style};
+use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
@@ -124,9 +125,9 @@ impl ContextPlay {
     }
 
     /// O véu com o play, que aparece com o ponteiro no grupo `group`.
-    pub fn overlay(self, id: String, group: &str, size: f32, tidal: &Palette) -> AnyElement {
+    pub fn overlay(self, id: String, group: &str, size: f32) -> AnyElement {
         let glyph = self.glyph();
-        let accent = tidal.accent;
+        let accent = media::accent();
         div()
             .id(id)
             .test_support()
@@ -135,8 +136,8 @@ impl ContextPlay {
             .flex()
             .items_center()
             .justify_center()
-            .bg(hsla(0.0, 0.0, 0.0, 204.0 / 255.0))
-            .text_color(white())
+            .bg(media::scrim(204.0 / 255.0))
+            .text_color(media::ink())
             .hover(move |style| style.text_color(accent))
             .invisible()
             .group_hover(group.to_string(), |style| style.visible())
@@ -157,9 +158,9 @@ impl ContextPlay {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(white())
-            .text_color(black())
-            .hover(|style| style.bg(rgb(PLAY_HOVER)))
+            .bg(media::ink())
+            .text_color(media::black())
+            .hover(|style| style.bg(media::button_hover()))
             .invisible()
             .group_hover(group.to_string(), |style| style.visible())
             .child(icon(self.glyph(), 16.0))
@@ -190,13 +191,8 @@ impl ContextPlay {
     }
 }
 
-/// O botão de play sob o ponteiro.
-const PLAY_HOVER: u32 = 0x00DD_DDDD;
-
 /// Largura do card da Coleção.
 pub(crate) const COLLECTION_CARD_WIDTH: f32 = 232.0;
-/// O cinza das linhas de baixo dos cards da Coleção.
-const COLLECTION_SECONDARY: u32 = 0x00AF_AFB6;
 
 /// Título e subtítulo dos cards da Coleção: 14/20 w600.
 const COLLECTION_LINE: typography::TextStyle = typography::TextStyle {
@@ -281,7 +277,7 @@ pub(crate) fn collection_card(
             .bg(tidal.image_placeholder)
             .into_any_element(),
     };
-    let secondary = rgb(COLLECTION_SECONDARY);
+    let secondary = tidal.text_secondary;
     let title_id = format!("{id}-title");
     let item = card
         .subject
@@ -317,12 +313,12 @@ pub(crate) fn collection_card(
                         .group_hover(id.to_string(), |style| style.visible())
                         .map(|shade| {
                             if card.round {
-                                shade.bg(hsla(0.0, 0.0, 0.0, 70.0 / 255.0))
+                                shade.bg(media::scrim(70.0 / 255.0))
                             } else {
                                 shade.bg(linear_gradient(
                                     180.0,
-                                    linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 0.0),
-                                    linear_color_stop(hsla(0.0, 0.0, 0.0, 166.0 / 255.0), 1.0),
+                                    linear_color_stop(media::scrim(0.0), 0.0),
+                                    linear_color_stop(media::scrim(166.0 / 255.0), 1.0),
                                 ))
                             }
                         }),
@@ -353,7 +349,7 @@ pub(crate) fn collection_card(
                         .invisible()
                         .group_hover(id.to_string(), |style| style.visible())
                         .child(item_menu::more_button(
-                            more_trigger(format!("{id}-menu-button"), tidal, white()),
+                            more_trigger(format!("{id}-menu-button"), tidal, media::ink()),
                             menu,
                         ))
                 })),
@@ -670,6 +666,40 @@ pub(crate) fn cover_image(
             .bg(tidal.image_placeholder)
             .into_any_element(),
     }
+}
+
+/// A capa grande de um cabeçalho: `size` onde cabe, e nunca mais que 45% da
+/// coluna, para o texto ao lado sobreviver a uma página estreita.
+pub(crate) fn hero_image(
+    cover: &Option<String>,
+    size: f32,
+    round: bool,
+    tidal: &Palette,
+) -> AnyElement {
+    let corner = if round {
+        px(radius::FULL)
+    } else {
+        px(radius::EXTRA_SMALL)
+    };
+    let art = match cover {
+        Some(url) => img(url.clone())
+            .size_full()
+            .rounded(corner)
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => div()
+            .size_full()
+            .rounded(corner)
+            .bg(tidal.image_placeholder)
+            .into_any_element(),
+    };
+    div()
+        .w(px(size))
+        .max_w(relative(0.45))
+        .aspect_square()
+        .flex_shrink_0()
+        .child(art)
+        .into_any_element()
 }
 
 /// Um card: capa, título, subtítulo e o menu `…` (Play para faixa, Go

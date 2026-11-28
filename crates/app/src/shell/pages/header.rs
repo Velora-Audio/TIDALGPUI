@@ -25,7 +25,7 @@ use crate::router::Route;
 use crate::shell::item_menu::ItemMenu;
 use crate::shell::{icon, toast, with_text_style};
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{layout, space, typography};
+use crate::theme::tokens::{space, typography};
 
 /// Os ids dos botões de uma linha de ações: a do cabeçalho e a da barra
 /// fixa moram na mesma janela e não repetem ids.
@@ -40,6 +40,8 @@ pub struct ActionIds {
 
 /// A altura da barra fixa.
 pub const STICKY_HEIGHT: f32 = 64.0;
+/// O que o título da barra fixa pede antes de as ações descerem.
+const STICKY_TITLE_MIN: f32 = 160.0;
 
 /// Onde a linha de ações do cabeçalho de uma página termina (o `y` na
 /// janela, medido no último quadro): dali depende a barra fixa.
@@ -86,7 +88,7 @@ pub fn sticky_visible(scrolled: f32, header: f32) -> bool {
 /// **Desvios do inventário** (b-paginas §22): 64 de altura, sem a capa de
 /// 64 e a linha do autor, sem o véu da capa desfocada, sem o ajuste das
 /// legendas por largura e sem o fade.
-pub fn sticky_bar(sticky: Sticky, tidal: &Palette) -> AnyElement {
+pub fn sticky_bar(sticky: Sticky, inset: f32, tidal: &Palette) -> AnyElement {
     let title = SharedString::from(sticky.title);
     h_flex()
         .id("sticky-bar")
@@ -95,9 +97,12 @@ pub fn sticky_bar(sticky: Sticky, tidal: &Palette) -> AnyElement {
         .top_0()
         .left_0()
         .right_0()
-        .h(px(STICKY_HEIGHT))
-        .px(px(layout::PAGE_SIDE_INSET))
-        .gap(px(space::SCALE[4]))
+        // Sem espaço ao lado do título, as ações descem para outra linha.
+        .min_h(px(STICKY_HEIGHT))
+        .flex_wrap()
+        .px(px(inset))
+        .py(px(space::SCALE[2]))
+        .gap_x(px(space::SCALE[4]))
         .items_center()
         .occlude()
         .bg(tidal.window_bg)
@@ -110,7 +115,7 @@ pub fn sticky_bar(sticky: Sticky, tidal: &Palette) -> AnyElement {
                     .aria_label(title.clone())
                     .test_support()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(STICKY_TITLE_MIN))
                     .truncate()
                     .child(title),
                 typography::HEADING_20,

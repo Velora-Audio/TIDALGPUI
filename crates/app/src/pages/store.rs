@@ -979,7 +979,8 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
         | Route::Radio(_)
         | Route::Downloads
         | Route::History
-        | Route::SaveForLater => unreachable!("rota sem página: o ensure_loaded não dispara"),
+        | Route::SaveForLater
+        | Route::Settings => unreachable!("rota sem página: o ensure_loaded não dispara"),
     }
 }
 
@@ -1014,6 +1015,7 @@ fn has_page(route: &Route) -> bool {
             | Route::Downloads
             | Route::History
             | Route::SaveForLater
+            | Route::Settings
     )
 }
 
@@ -1118,7 +1120,11 @@ fn bucket_of(route: &Route) -> Option<Bucket> {
         Route::Mix(_) => Some(Bucket::Mix),
         Route::Shelf { .. } => Some(Bucket::Shelf),
         Route::Home | Route::Search { .. } | Route::Collection | Route::LikedSongs => None,
-        Route::Radio(_) | Route::Downloads | Route::History | Route::SaveForLater => None,
+        Route::Radio(_)
+        | Route::Downloads
+        | Route::History
+        | Route::SaveForLater
+        | Route::Settings => None,
     }
 }
 

@@ -15,7 +15,7 @@
 //!
 //! No `SignedIn` o avatar mostra a foto do usuário (`Image::url(80, 80)`)
 //! ou a inicial do nome sobre `IMAGE_PLACEHOLDER`, com o nome no tooltip, e
-//! abre um menu com "Log out" (`Session::sign_out`).
+//! abre um menu com "Settings" e "Log out" (`Session::sign_out`).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -34,6 +34,7 @@ use tidalgpui_library::{LibraryHandle, RECENT_SEARCHES_CAP, RecentKind, RecentSe
 use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, ArtistId, PlaylistId, SearchTopHit};
 
+use crate::messages;
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shared_library;
@@ -95,7 +96,7 @@ impl RenderOnce for TopBar {
             // Depois do avatar, os controles de janela (desenhados pela
             // `TitleBar` no fim da linha).
             .child(div().w(px(space::SCALE[3])).flex_shrink_0())
-            .child(account(&self.session, cx))
+            .child(account(&self.session, &self.router, cx))
     }
 }
 
@@ -763,12 +764,13 @@ fn hit_title(hit: &SearchTopHit) -> String {
 /// Avatar da conta: no `SignedIn`, foto do usuário (ou a inicial do nome)
 /// com o nome no tooltip, abrindo o menu com "Log out"; fora dele, o
 /// placeholder circular.
-fn account(session: &Entity<Session>, cx: &mut App) -> AnyElement {
+fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> AnyElement {
     let tidal = cx.tidal().clone();
     match session.read(cx).state() {
         AuthState::SignedIn { user, .. } => {
             let name = user.name.clone();
             let session = session.clone();
+            let router = router.clone();
             Popover::new("account-menu")
                 .trigger(
                     Button::new("account-avatar")
@@ -780,19 +782,37 @@ fn account(session: &Entity<Session>, cx: &mut App) -> AnyElement {
                         .rounded_full()
                         .child(avatar_visual(user, &tidal)),
                 )
-                .content(move |_, _, _| {
-                    v_flex().w(px(180.0)).child(
-                        Button::new("log-out")
-                            .ghost()
-                            .label("Log out")
-                            .w_full()
-                            .on_click({
-                                let session = session.clone();
-                                move |_, _, cx| {
-                                    session.update(cx, |session, cx| session.sign_out(cx))
-                                }
-                            }),
-                    )
+                .content(move |_, _, cx| {
+                    let menu = cx.entity();
+                    v_flex()
+                        .w(px(180.0))
+                        .child(
+                            Button::new("account-settings")
+                                .ghost()
+                                .label(messages::SETTINGS.text())
+                                .w_full()
+                                .on_click({
+                                    let router = router.clone();
+                                    move |_, window, cx| {
+                                        menu.update(cx, |menu, cx| menu.dismiss(window, cx));
+                                        router.update(cx, |router, cx| {
+                                            router.open(Route::Settings, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("log-out")
+                                .ghost()
+                                .label(messages::LOG_OUT.text())
+                                .w_full()
+                                .on_click({
+                                    let session = session.clone();
+                                    move |_, _, cx| {
+                                        session.update(cx, |session, cx| session.sign_out(cx))
+                                    }
+                                }),
+                        )
                 })
                 .into_any_element()
         }

@@ -45,6 +45,7 @@ pub use pages::playlist::PlaylistView;
 pub use pages::radio::RadioView;
 pub use pages::save_later::SaveLaterView;
 pub use pages::search::SearchView;
+pub use pages::settings::SettingsView;
 pub use pages::shelf::ShelfView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
@@ -79,9 +80,9 @@ use crate::playlists;
 use crate::power;
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
-use crate::settings::Settings;
-use crate::theme::ActiveTidalTheme;
+use crate::settings::{Settings, ThemeChoice};
 use crate::theme::tokens::{layout, space, typography};
+use crate::theme::{self, ActiveTidalTheme};
 use queue_panel::{PAGE_RESERVE, QueuePanel};
 
 // Recolher/expandir a sidebar (Ctrl+B, ligado em `init`) e o modo compacto
@@ -112,6 +113,11 @@ pub(crate) fn with_text_style<T: Styled>(element: T, style: typography::TextStyl
         .text_size(px(style.size))
         .line_height(px(style.line_height))
         .font_weight(FontWeight::from(style.weight as f32))
+}
+
+/// A janela é estreita: a sidebar vira o rail e a página aperta a margem.
+pub(crate) fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(layout::NARROW_WIDTH)
 }
 
 /// Ícone próprio de `assets/icons`, servido como `tidal/icons/<nome>.svg`:
@@ -172,6 +178,10 @@ pub struct Shell {
     downloads: Entity<DownloadsView>,
     /// A página "Save for Later", despachada em `Route::SaveForLater`.
     save_later: Entity<SaveLaterView>,
+    /// Os Ajustes, despachados em `Route::Settings`.
+    settings_page: Entity<SettingsView>,
+    /// O tema aplicado (o das configurações, no último aviso delas).
+    theme: ThemeChoice,
     /// O modo offline: o aviso, o estado vazio e a saída dele.
     offline: offline::OfflineSwitch,
     /// A página de artista (T12), despachada em `Route::Artist` e
@@ -509,6 +519,17 @@ impl Shell {
         });
         let save_later =
             cx.new(|cx| SaveLaterView::new(router.clone(), player.clone(), offline.clone(), cx));
+        let settings_page = cx.new(|cx| {
+            SettingsView::new(
+                router.clone(),
+                player.clone(),
+                offline.clone(),
+                dirs.clone(),
+                cx,
+            )
+        });
+        let theme = settings.read(cx).theme;
+        theme::apply(theme, cx);
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
         let favorites_subscription = cx.subscribe(&favorites, |this, _, refused, cx| {
             this.toasts
@@ -521,7 +542,7 @@ impl Shell {
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
         let dialogs_subscription = cx.observe(&dialogs, |_, _, cx| cx.notify());
-        let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
+        let settings_subscription = cx.observe(&settings, |this, _, cx| this.settings_changed(cx));
         // A energia: inibidor de sono enquanto toca e salvamento da sessão
         // quando o sistema avisa que vai dormir (o ack é a sessão de fila).
         let _power = power::attach(cx, &player);
@@ -562,6 +583,8 @@ impl Shell {
             history,
             downloads,
             save_later,
+            settings_page,
+            theme,
             offline,
             artist,
             mix,
@@ -647,6 +670,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// As configurações mudaram: o tema novo vale na hora.
+    fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let theme = self.settings.read(cx).theme;
+        if theme != self.theme {
+            self.theme = theme;
+            theme::apply(theme, cx);
+        }
+        cx.notify();
+    }
+
     /// A sessão mudou (o login chegou depois de a janela abrir): a rota
     /// corrente carrega agora que há API.
     fn session_changed(&mut self, cx: &mut Context<Self>) {
@@ -655,7 +688,11 @@ impl Shell {
 
     /// O toggle da sidebar (Ctrl+B): inverte `sidebar_collapsed` nas
     /// configurações e grava o arquivo (quando há diretórios).
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    /// Na janela estreita o rail é fixo e o atalho não faz nada.
+    fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if is_narrow(window) {
+            return;
+        }
         let dirs = self.dirs.clone();
         if let Err(error) = self.settings.update(cx, |settings, _| {
             settings.toggle_sidebar_collapsed(dirs.as_ref())
@@ -705,7 +742,12 @@ impl Shell {
     /// aqui o handle sobrevive na shell e o voltar/avançar restaura a
     /// rolagem (a estrutura espelha o do kit: wrapper → bounce → área →
     /// conteúdo de altura mínima cheia, scrollbar sobreposto).
-    fn content_area(&mut self, route: &Route, cx: &mut Context<Self>) -> AnyElement {
+    fn content_area(&mut self, route: &Route, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let inset = if narrow {
+            layout::NARROW_SIDE_INSET
+        } else {
+            layout::PAGE_SIDE_INSET
+        };
         let handle = self.scroll_handle_for(route);
         // (Bio) A página do artista pede para trazer o "About" à vista.
         if let Route::Artist(id) = route
@@ -713,7 +755,7 @@ impl Shell {
         {
             handle.set_offset(point(px(0.), px(-offset)));
         }
-        let sticky = self.sticky_bar(route, &handle, cx);
+        let sticky = self.sticky_bar(route, &handle, inset, cx);
         let page_top = self.page_top.clone();
         let page: AnyElement = match route {
             Route::Home => self.home.clone().into_any_element(),
@@ -729,6 +771,7 @@ impl Shell {
             Route::Downloads => self.downloads.clone().into_any_element(),
             Route::History => self.history.clone().into_any_element(),
             Route::SaveForLater => self.save_later.clone().into_any_element(),
+            Route::Settings => self.settings_page.clone().into_any_element(),
         };
         // Com o modo offline ligado, a página que não pôde ser lida diz por
         // quê e oferece a saída.
@@ -765,7 +808,7 @@ impl Shell {
                     .h_auto()
                     .min_h_full()
                     .w_full()
-                    .px(px(layout::PAGE_SIDE_INSET))
+                    .px(px(inset))
                     .pb(px(layout::CONTENT_BOTTOM_PADDING))
                     .child(page),
             );
@@ -813,6 +856,7 @@ impl Shell {
         &self,
         route: &Route,
         handle: &ScrollHandle,
+        inset: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let end = match route {
@@ -837,7 +881,7 @@ impl Shell {
             Route::Radio(_) => self.radio.read(cx).sticky(self.radio.clone()),
             _ => None,
         }?;
-        Some(pages::header::sticky_bar(sticky, cx.tidal()))
+        Some(pages::header::sticky_bar(sticky, inset, cx.tidal()))
     }
 }
 
@@ -854,7 +898,9 @@ impl Render for Shell {
         let queue_open = self.queue_panel.read(cx).is_open();
         let content: AnyElement = if signed_in {
             let route = self.router.read(cx).current().clone();
-            let page = self.content_area(&route, cx).into_any_element();
+            let page = self
+                .content_area(&route, is_narrow(window), cx)
+                .into_any_element();
             if queue_open {
                 // O painel da fila abre a própria coluna: a página termina
                 // 8 px antes dele, como o `page_reserve` do TIDAL desktop
@@ -883,59 +929,61 @@ impl Render for Shell {
             .key_context(keys::CONTEXT);
         let root = Self::main_shortcuts(Self::player_shortcuts(root, cx), cx);
         let shortcuts = self.shortcuts_open.then(|| self.shortcuts_card(window, cx));
-        root.on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(
-                cx.listener(|this, _: &ToggleCompact, window, cx| this.toggle_compact(window, cx)),
-            )
-            .relative()
-            .items_stretch()
-            .size_full()
-            .bg(tidal.window_bg)
-            .text_color(tidal.text_10)
-            .child(self.sidebar.clone())
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(
-                        TitleBar::new()
-                            // Sem isto o X do kit remove a janela por conta
-                            // própria, sem passar pela regra da bandeja.
-                            .on_close_window(cx.listener(|this, _, window, cx| {
-                                this.request_close(window, cx);
-                            }))
-                            .h(px(layout::HEADER_HEIGHT))
-                            // Em todas as plataformas a pílula começa 16px
-                            // depois da borda da coluna; no macOS os
-                            // semáforos ficam sobre a sidebar (a 16,20), não
-                            // sobre a coluna.
-                            .pl(px(16.0))
-                            .child(TopBar::new(
-                                self.session.clone(),
-                                self.router.clone(),
-                                self.search.clone(),
-                            )),
-                    )
-                    .children(offline::banner(&self.offline, &tidal, cx))
-                    .child(content),
-            )
-            // O now playing sobe sobre a coluna e a sidebar; a player bar
-            // fica por cima dele (o TIDAL mantém a barra no pé) e o painel
-            // da fila, por último, sobre ambos.
-            .when(self.player.read(cx).now_playing_open(), |root| {
-                root.child(self.now_playing.clone())
-            })
-            // O player bar flutua sobre a base, largura total.
-            .child(self.player_bar.clone())
-            // O painel da fila flutua sobre a coluna, à direita.
-            .child(self.queue_panel.clone())
-            .children(shortcuts)
-            .when(self.dialogs.read(cx).is_open(), |root| {
-                root.child(self.dialogs.clone())
-            })
-            .child(self.toasts.clone())
-            .into_any_element()
+        root.on_action(
+            cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &ToggleCompact, window, cx| this.toggle_compact(window, cx)),
+        )
+        .relative()
+        .items_stretch()
+        .size_full()
+        .bg(tidal.window_bg)
+        .text_color(tidal.text_10)
+        .child(self.sidebar.clone())
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(
+                    TitleBar::new()
+                        // Sem isto o X do kit remove a janela por conta
+                        // própria, sem passar pela regra da bandeja.
+                        .on_close_window(cx.listener(|this, _, window, cx| {
+                            this.request_close(window, cx);
+                        }))
+                        .h(px(layout::HEADER_HEIGHT))
+                        // Em todas as plataformas a pílula começa 16px
+                        // depois da borda da coluna; no macOS os
+                        // semáforos ficam sobre a sidebar (a 16,20), não
+                        // sobre a coluna.
+                        .pl(px(16.0))
+                        .child(TopBar::new(
+                            self.session.clone(),
+                            self.router.clone(),
+                            self.search.clone(),
+                        )),
+                )
+                .children(offline::banner(&self.offline, &tidal, cx))
+                .child(content),
+        )
+        // O now playing sobe sobre a coluna e a sidebar; a player bar
+        // fica por cima dele (o TIDAL mantém a barra no pé) e o painel
+        // da fila, por último, sobre ambos.
+        .when(self.player.read(cx).now_playing_open(), |root| {
+            root.child(self.now_playing.clone())
+        })
+        // O player bar flutua sobre a base, largura total.
+        .child(self.player_bar.clone())
+        // O painel da fila flutua sobre a coluna, à direita.
+        .child(self.queue_panel.clone())
+        .children(shortcuts)
+        .when(self.dialogs.read(cx).is_open(), |root| {
+            root.child(self.dialogs.clone())
+        })
+        .child(self.toasts.clone())
+        .into_any_element()
     }
 }
 

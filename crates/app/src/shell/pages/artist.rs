@@ -301,7 +301,7 @@ impl ArtistView {
             .w_full()
             .items_end()
             .gap(px(space::SCALE[6]))
-            .child(cards::cover_image(&photo, HERO_PHOTO, true, tidal))
+            .child(cards::hero_image(&photo, HERO_PHOTO, true, tidal))
             .child(
                 v_flex()
                     .flex_1()
@@ -323,6 +323,7 @@ impl ArtistView {
             .id("artist-actions")
             .test_support()
             .w_full()
+            .flex_wrap()
             .pt(px(space::SCALE[4]));
         let mut column = v_flex()
             .w_full()

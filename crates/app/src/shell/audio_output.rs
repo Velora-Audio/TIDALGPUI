@@ -6,19 +6,20 @@
 //! Referência: `labs/TidalFast/src/ui/audio_output.rs` (builder do status
 //! e controles). No Linux o formato do dispositivo só é conhecido depois
 //! que ele toca (não há sondagem sem abrir o `hw:`), então o status o
-//! mostra só então. Ainda não há tela de configurações (F7): o seletor
-//! mora num popover ao lado do volume. Trocar o dispositivo grava as
+//! mostra só então. A mesma lista ([`device_list`]) aparece num popover ao
+//! lado do volume e nos Ajustes. Trocar o dispositivo grava as
 //! configurações e reinicia o motor com a fila preservada
 //! ([`Player::set_output_device`]).
 
 use audio_out::{FallbackReason, StreamParams};
 use desktop_platform::paths::AppDirs;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div,
-    px,
+    App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div, px,
 };
 
 use crate::player::{OutputState, Player};
@@ -283,44 +284,55 @@ pub fn output_button(menu: Entity<AudioOutputMenu>, trigger: Button) -> impl Int
                 on_open.update(cx, |menu, cx| menu.refresh(cx));
             }
         })
-        .content(move |_, _, cx| {
-            let tidal = cx.tidal().clone();
-            let (rows, selected, status) = {
-                let menu = menu.read(cx);
-                let picker = menu.picker(cx);
-                let selected: Vec<bool> = picker
-                    .rows()
-                    .iter()
-                    .map(|row| picker.is_selected(&row.id))
-                    .collect();
-                (picker.rows().to_vec(), selected, menu.status(cx))
-            };
-            let mut list = v_flex().w(px(280.0)).gap(px(space::SCALE[1]));
-            for (row, selected) in rows.into_iter().zip(selected) {
-                let menu = menu.clone();
-                let id = row.id.clone();
-                let label = if selected {
-                    format!("✓ {}", row.name)
-                } else {
-                    row.name.clone()
-                };
-                list = list.child(
-                    Button::new(format!("output-{}", row.id))
-                        .ghost()
-                        .label(label)
-                        .w_full()
-                        .on_click(move |_, _, cx| {
-                            menu.update(cx, |menu, cx| menu.choose(&id, cx));
-                        }),
-                );
-            }
-            list.child(
-                with_text_style(div().id("output-status").child(status), STATUS_TEXT)
-                    .text_color(tidal.text_20)
-                    .px(px(space::SCALE[2]))
-                    .pt(px(space::SCALE[2])),
-            )
-        })
+        .content(move |_, _, cx| device_list(&menu, "output", cx).w(px(280.0)))
+}
+
+/// A lista de dispositivos com a escolha marcada e o status embaixo: o
+/// popover da player bar e os Ajustes mostram a mesma. `prefix` separa os
+/// ids das duas.
+pub fn device_list(menu: &Entity<AudioOutputMenu>, prefix: &str, cx: &App) -> Div {
+    let tidal = cx.tidal().clone();
+    let (rows, selected, status) = {
+        let menu = menu.read(cx);
+        let picker = menu.picker(cx);
+        let selected: Vec<bool> = picker
+            .rows()
+            .iter()
+            .map(|row| picker.is_selected(&row.id))
+            .collect();
+        (picker.rows().to_vec(), selected, menu.status(cx))
+    };
+    let mut list = v_flex().gap(px(space::SCALE[1]));
+    for (row, selected) in rows.into_iter().zip(selected) {
+        let menu = menu.clone();
+        let id = row.id.clone();
+        let label = if selected {
+            format!("✓ {}", row.name)
+        } else {
+            row.name.clone()
+        };
+        list = list.child(
+            Button::new(format!("{prefix}-{}", row.id))
+                .ghost()
+                .label(label)
+                .w_full()
+                .on_click(move |_, _, cx| {
+                    menu.update(cx, |menu, cx| menu.choose(&id, cx));
+                }),
+        );
+    }
+    list.child(
+        with_text_style(
+            div()
+                .id(format!("{prefix}-status"))
+                .test_support()
+                .child(status),
+            STATUS_TEXT,
+        )
+        .text_color(tidal.text_20)
+        .px(px(space::SCALE[2]))
+        .pt(px(space::SCALE[2])),
+    )
 }
 
 #[cfg(test)]

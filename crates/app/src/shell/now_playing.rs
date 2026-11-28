@@ -34,12 +34,12 @@ use std::time::{Duration, Instant};
 use desktop_platform::paths::AppDirs;
 use gpui_kit::base::{Easing, Transition};
 use gpui_kit::base::{ElementExt, TestSupportExt, box_shadow, transition};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, Context, Entity, Global, Hsla,
+    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, Context, Entity, Global,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
     Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, StyledImage,
     Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, point, px,
@@ -52,8 +52,7 @@ use crate::router::{RadioSeed, Route, Router};
 use crate::runtime;
 use crate::session::Session;
 use crate::settings::{PlayerBackground, Settings};
-use crate::theme::ActiveTidalTheme;
-use crate::theme::hsla;
+use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
@@ -781,9 +780,9 @@ impl NowPlaying {
             .backdrop
             .as_ref()
             .map(|backdrop| backdrop.tint)
-            .unwrap_or(0x1c1c1c);
+            .unwrap_or(media::TINT_FALLBACK);
         if background == PlayerBackground::Color {
-            layer = layer.bg(hsla((color << 8) | 0xff));
+            layer = layer.bg(media::art(color));
         } else if let Some(current) = &self.backdrop {
             let left = (width - base) / 2.0;
             let top = (height - base) / 2.0;
@@ -816,7 +815,7 @@ impl NowPlaying {
             // Sem capa: um degradê morno da cor padrão, sem imagem.
             layer = layer.child(div().absolute().inset_0().bg(linear_gradient(
                 160.0,
-                linear_color_stop(hsla((color << 8) | 0xff), 0.0),
+                linear_color_stop(media::art(color), 0.0),
                 linear_color_stop(tidal.window_bg, 1.0),
             )));
         }
@@ -826,16 +825,16 @@ impl NowPlaying {
         layer
             .child(div().absolute().inset_0().bg(linear_gradient(
                 180.0,
-                linear_color_stop(hsla(0x000000d9), 0.0),
-                linear_color_stop(hsla(0x00000000), 0.55),
+                linear_color_stop(media::scrim(f32::from(0xd9u8) / 255.0), 0.0),
+                linear_color_stop(media::scrim(0.0), 0.55),
             )))
             .child(div().absolute().inset_0().bg(linear_gradient(
                 0.0,
-                linear_color_stop(hsla(0x000000a6), 0.0),
-                linear_color_stop(hsla(0x00000000), 0.5),
+                linear_color_stop(media::scrim(f32::from(0xa6u8) / 255.0), 0.0),
+                linear_color_stop(media::scrim(0.0), 0.5),
             )))
             .child(div().absolute().inset_0().shadow(vec![BoxShadow {
-                color: hsla(0x000000a6),
+                color: media::scrim(f32::from(0xa6u8) / 255.0),
                 offset: point(px(0.0), px(0.0)),
                 blur_radius: px(240.0),
                 spread_radius: px(0.0),
@@ -874,7 +873,7 @@ impl NowPlaying {
                         tidal.window_bg.opacity(0.0)
                     })
                     .text_color(if selected {
-                        hsl_dark_text()
+                        media::ink_on_light()
                     } else {
                         tidal.text_20
                     })
@@ -1020,7 +1019,13 @@ impl NowPlaying {
                 .w(px(rect.width))
                 .h(px(rect.height))
                 .bg(tidal.surface_10)
-                .shadow(vec![box_shadow(0.0, 16.0, 32.0, 0.0, hsla(0x0000004d))])
+                .shadow(vec![box_shadow(
+                    0.0,
+                    16.0,
+                    32.0,
+                    0.0,
+                    media::scrim(f32::from(0x4du8) / 255.0),
+                )])
                 .into_any_element();
         };
         let url = cover.url(640, 640);
@@ -1034,7 +1039,13 @@ impl NowPlaying {
             .top(px(rect.y + self.cover_tilt.1))
             .w(px(rect.width))
             .h(px(rect.height))
-            .shadow(vec![box_shadow(0.0, 16.0, 32.0, 0.0, hsla(0x0000004d))])
+            .shadow(vec![box_shadow(
+                0.0,
+                16.0,
+                32.0,
+                0.0,
+                media::scrim(f32::from(0x4du8) / 255.0),
+            )])
             .on_prepaint(move |bounds, _, cx| {
                 let _ = weak.update(cx, |now, _| now.cover_bounds = Some(bounds));
             })
@@ -1710,7 +1721,13 @@ impl NowPlaying {
             stack = stack.child(
                 div().absolute().bottom(px(32.0)).right(px(16.0)).child(
                     gpui_kit::component::button::Button::new("np-lyrics-sync")
-                        .primary()
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(media::ink())
+                                .foreground(media::ink_on_light())
+                                .hover(media::ink().opacity(0.85))
+                                .active(media::ink().opacity(0.7)),
+                        )
                         .label("Sync Lyrics")
                         .icon(icon("audio-lines", 16.0))
                         .on_click(cx.listener(|now, _, _, cx| {
@@ -1805,11 +1822,6 @@ fn radio_card(
         .into_any_element()
 }
 
-/// O texto preto das pílulas brancas (o `#101010` do TIDAL).
-fn hsl_dark_text() -> Hsla {
-    hsla(0x101010ff)
-}
-
 /// Ease-out cúbico — a curva do slide, do giro na pausa e do fade da capa.
 fn ease_out_cubic(progress: f32) -> f32 {
     let progress = progress.clamp(0.0, 1.0);
@@ -1843,7 +1855,8 @@ fn release_backdrop(backdrop: Option<backdrop::Backdrop>, cx: &mut Context<NowPl
 
 impl Render for NowPlaying {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tidal = cx.tidal().clone();
+        // A tela fica sobre a capa: a paleta escura nos dois temas.
+        let tidal = Palette::dark();
         self.advance_motion(window, cx);
         let tabs = self.available_tabs();
         let tab = self.effective_tab(&tabs);

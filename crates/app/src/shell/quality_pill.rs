@@ -3,9 +3,8 @@
 //! (`PlayerState::Playing::actual_quality` — nunca a pedida, para o
 //! downgrade ficar visível), com a cor do tier.
 //!
-//! Cores (tokens da paleta em `theme::tokens::color`): MAX dourada
-//! (`YELLOW`), LOSSLESS teal (`ACCENT`), HIGH/LOW cinza (`TEXT_20` sobre
-//! `FILL_30`). Geometria do badge de qualidade do spec §6: 22 de altura,
+//! Cores da paleta do tema ativo: MAX dourada (`quality_max`), LOSSLESS
+//! teal (`accent`), HIGH/LOW cinza (`text_20` sobre `fill_30`). Geometria do badge de qualidade do spec §6: 22 de altura,
 //! padding 0 8, raio 8, texto 8/12 w700 em maiúsculas com tracking .96.
 //!
 //! A referência de comportamento é `labs/TidalFast/src/ui/quality_pill.rs`
@@ -19,9 +18,8 @@ use gpui_kit::{
 };
 use tidalgpui_model::AudioQuality;
 
-use crate::theme::hsla;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{color, radius, typography};
+use crate::theme::tokens::{radius, typography};
 
 use super::with_text_style;
 
@@ -55,14 +53,8 @@ const PILL_LABEL: typography::TextStyle = typography::TextStyle {
 /// (spec §6) — MAX dourada, LOSSLESS teal, HIGH/LOW cinza.
 fn pill_colors(q: AudioQuality, tidal: &Palette) -> (Hsla, Hsla) {
     match q {
-        AudioQuality::HiResLossless => {
-            let gold = hsla(color::dark::YELLOW);
-            (gold, gold.opacity(0.10))
-        }
-        AudioQuality::Lossless => {
-            let teal = hsla(color::dark::ACCENT);
-            (teal, teal.opacity(0.10))
-        }
+        AudioQuality::HiResLossless => (tidal.quality_max, tidal.quality_max.opacity(0.10)),
+        AudioQuality::Lossless => (tidal.accent, tidal.accent.opacity(0.10)),
         AudioQuality::High | AudioQuality::Low => (tidal.text_20, tidal.fill_30),
     }
 }
@@ -88,6 +80,8 @@ pub(crate) fn quality_pill(q: AudioQuality, tidal: &Palette) -> impl IntoElement
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::hsla;
+    use crate::theme::tokens::color;
 
     /// O rótulo cobre os quatro tiers: HiResLossless vira "MAX", o resto
     /// "LOSSLESS"/"HIGH"/"LOW".

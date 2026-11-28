@@ -24,7 +24,7 @@ use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Entity, FocusHandle,
     Focusable, Global, Hsla, InteractiveElement, IntoElement, KeyBinding, ObjectFit, ParentElement,
     PathPromptOptions, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription,
-    Window, actions, div, hsla, img, point, px, rgb,
+    Window, actions, div, img, point, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::{PlaylistId, TrackId};
@@ -57,11 +57,6 @@ const COVER: f32 = 150.0;
 const MARGIN: f32 = 25.0;
 const BACKDROP_FADE: std::time::Duration = std::time::Duration::from_millis(350);
 const CARD_FADE: std::time::Duration = std::time::Duration::from_millis(200);
-
-/// O vermelho de apagar e os cinzas dos campos e do botão desligado.
-const DELETE_RED: u32 = 0x00CC_0023;
-const MUTED_TEXT: u32 = 0x0078_7887;
-const FIELD: u32 = 0x0024_2429;
 
 pub(super) fn init(cx: &mut App) {
     cx.bind_keys([
@@ -559,7 +554,7 @@ impl Dialogs {
                             .px(px(12.0))
                             .text_size(px(12.0))
                             .line_height(px(17.0))
-                            .text_color(rgb(MUTED_TEXT))
+                            .text_color(tidal.text_muted)
                             .child("Title"),
                     )
                     .child(
@@ -588,7 +583,7 @@ impl Dialogs {
                 text_line("dialog-count", count)
                     .px(px(12.0))
                     .text_size(px(12.0))
-                    .text_color(rgb(MUTED_TEXT)),
+                    .text_color(tidal.text_muted),
             );
         let public_box = h_flex()
             .w_full()
@@ -696,7 +691,7 @@ impl Dialogs {
             .rounded(px(2.0))
             .overflow_hidden()
             .cursor_pointer()
-            .bg(rgb(FIELD))
+            .bg(tidal.field)
             .child(match picture {
                 Some(picture) => picture
                     .size_full()
@@ -742,7 +737,7 @@ impl Dialogs {
                     .child(pill(
                         "dialog-submit",
                         "Delete",
-                        (rgb(DELETE_RED).into(), tidal.text_10),
+                        (tidal.delete, tidal.on_delete),
                         cx.listener(|this, _, _, cx| this.submit(cx)),
                         cx,
                     ))
@@ -776,7 +771,7 @@ impl Dialogs {
                     .child(pill(
                         "dialog-confirm",
                         confirm.action,
-                        (rgb(DELETE_RED).into(), tidal.text_10),
+                        (tidal.delete, tidal.on_delete),
                         cx.listener(|this, _, _, cx| this.submit(cx)),
                         cx,
                     ))
@@ -854,7 +849,7 @@ impl Dialogs {
                         div()
                             .px(px(12.0))
                             .text_size(px(12.0))
-                            .text_color(rgb(MUTED_TEXT))
+                            .text_color(tidal.text_muted)
                             .child("Title"),
                     )
                     .child(Input::new(name).id("dialog-title-input").appearance(false)),
@@ -962,7 +957,7 @@ impl Render for Dialogs {
             .flex()
             .items_center()
             .justify_center()
-            .bg(hsla(0.0, 0.0, 0.0, 0.8))
+            .bg(tidal.backdrop)
             .child(card);
         if reduced {
             backdrop.into_any_element()
@@ -1056,10 +1051,11 @@ fn cancel_pill(tidal: &Palette, cx: &mut Context<Dialogs>) -> gpui_kit::Div {
 
 /// O "Save" dos formulários, desligado sem título.
 fn save_pill(enabled: bool, cx: &mut Context<Dialogs>) -> AnyElement {
+    let tidal = cx.tidal();
     let colors = if enabled {
-        (gpui_kit::white(), gpui_kit::black())
+        (tidal.pill_fill, tidal.pill_label)
     } else {
-        (rgb(FIELD).into(), rgb(MUTED_TEXT).into())
+        (tidal.field, tidal.text_muted)
     };
     let button = Button::new("dialog-submit")
         .custom(pill_style(colors, cx))

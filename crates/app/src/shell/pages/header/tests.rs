@@ -923,3 +923,44 @@ async fn artist_bio_item_shows_about(cx: &mut TestAppContext) {
     assert!(bottom - top > collapsed, "o texto inteiro aparece");
     assert!(top < 200.0, "o About vem à vista: {top} (era {before})");
 }
+
+/// No layout estreito, com a fila aberta, o cabeçalho e as linhas cabem na
+/// coluna: nenhum botão fica cortado nem sob o painel.
+#[gpui_kit::test]
+async fn narrow_album_keeps_header_and_row_actions_visible(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    cx.simulate_window_resize(
+        app.window,
+        gpui_kit::size(gpui_kit::px(800.), gpui_kit::px(900.)),
+    );
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("queue", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let column = window.find("page-column").bounds();
+        let panel = window.find("queue-panel").bounds();
+        assert!(column.right() <= panel.left());
+        for id in [
+            "album-hero",
+            "album-play",
+            "album-shuffle",
+            "album-like",
+            "album-share",
+            "album-more",
+            "album-header",
+            "album-row-1",
+            "album-row-1-menu-button",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.left() >= column.left() && bounds.right() <= column.right(),
+                "{id} sai da coluna: {bounds:?} em {column:?}"
+            );
+        }
+    })
+    .unwrap();
+}

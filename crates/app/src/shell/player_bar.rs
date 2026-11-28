@@ -83,6 +83,9 @@ const SLIDER_HIT_HEIGHT: f32 = 16.0;
 
 /// Largura do slider de volume (utilitários à direita, spec §11).
 const VOLUME_WIDTH: f32 = 80.0;
+const COMPACT_VOLUME_WIDTH: f32 = 64.0;
+/// Quanto da barra o bloco da faixa pode tomar; o título trunca.
+const TRACK_MAX_SHARE: f32 = 0.28;
 
 /// A barra do player, sobreposta na base da janela. Vive como entidade para
 /// guardar o preview do arraste e os bounds dos sliders entre os eventos.
@@ -249,6 +252,10 @@ impl Render for PlayerBar {
             shown_secs,
         };
 
+        // Em janelas menores os vãos e o volume apertam para os três blocos
+        // caberem sem se sobrepor.
+        let compact = window.viewport_size().width < px(layout::COMPACT_PLAYER_WIDTH);
+
         h_flex()
             .absolute()
             .bottom_0()
@@ -257,7 +264,11 @@ impl Render for PlayerBar {
             .h(px(layout::PLAYER_BAR_HEIGHT))
             .items_center()
             .px(px(18.0))
-            .gap(px(space::SCALE[7]))
+            .gap(px(if compact {
+                space::SCALE[3]
+            } else {
+                space::SCALE[7]
+            }))
             .bg(tidal.floating_surface)
             .border_t_1()
             .border_color(tidal.divider_20)
@@ -270,7 +281,7 @@ impl Render for PlayerBar {
                 self.player.read(cx).current_catalog_track(),
             ))
             .child(self.transport(window, cx, &tidal, view))
-            .child(self.utilities(window, cx, &tidal, view, volume))
+            .child(self.utilities(window, cx, &tidal, view, volume, compact))
     }
 }
 
@@ -296,7 +307,10 @@ impl PlayerBar {
         let player = self.player.clone();
         let cover_player = player.clone();
         h_flex()
-            .flex_shrink_0()
+            .id("player-track")
+            .test_support()
+            .min_w_0()
+            .max_w(relative(TRACK_MAX_SHARE))
             .items_center()
             .gap(px(space::SCALE[3]))
             .child(
@@ -324,16 +338,20 @@ impl PlayerBar {
                 v_flex()
                     .min_w_0()
                     .child(with_text_style(
-                        div().child(title.to_owned()).text_ellipsis(),
+                        div().child(title.to_owned()).truncate(),
                         TRACK_TITLE,
                     ))
                     .child(
-                        with_text_style(div().child(artist.to_owned()), typography::PARAGRAPH_10)
-                            .text_color(tidal.text_20),
+                        with_text_style(
+                            div().child(artist.to_owned()).truncate(),
+                            typography::PARAGRAPH_10,
+                        )
+                        .text_color(tidal.text_20),
                     ),
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap(px(space::SCALE[2]))
                     .child(like::labelled(
@@ -407,6 +425,8 @@ impl PlayerBar {
         } = view;
         let enabled = playing.is_some();
         v_flex()
+            .id("player-transport")
+            .test_support()
             .flex_1()
             .min_w_0()
             .items_center()
@@ -513,6 +533,8 @@ impl PlayerBar {
             None => (String::new(), String::new()),
         };
         h_flex()
+            .w_full()
+            .justify_center()
             .items_center()
             .gap(px(space::SCALE[3]))
             .child(time_label("elapsed", &elapsed, tidal))
@@ -545,7 +567,10 @@ impl PlayerBar {
         let mut bar = div()
             .id("seek-bar")
             .test_support()
-            .w(bar_width)
+            // Até `bar_width`, encolhendo com o espaço que há.
+            .flex_1()
+            .min_w_0()
+            .max_w(bar_width)
             .h(px(SLIDER_HIT_HEIGHT))
             .flex()
             .items_center()
@@ -610,14 +635,21 @@ impl PlayerBar {
         tidal: &Palette,
         view: BarView,
         volume: f32,
+        compact: bool,
     ) -> impl IntoElement {
         let quality = view.playing.map(|p| p.actual_quality);
         let enabled = quality.is_some();
         let queue_open = self.queue_panel.read(cx).is_open();
         h_flex()
+            .id("player-utilities")
+            .test_support()
             .flex_shrink_0()
             .items_center()
-            .gap(px(space::SCALE[4]))
+            .gap(px(if compact {
+                space::SCALE[2]
+            } else {
+                space::SCALE[4]
+            }))
             .child(
                 div()
                     .id("queue-drop")
@@ -663,7 +695,7 @@ impl PlayerBar {
                     false,
                 ),
             ))
-            .child(self.volume_control(window, cx, tidal, volume, enabled))
+            .child(self.volume_control(window, cx, tidal, volume, enabled, compact))
             .child(
                 player_button(
                     "compact",
@@ -673,12 +705,15 @@ impl PlayerBar {
                 )
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleCompact), cx)),
             )
-            .child(player_button(
-                "picture-in-picture",
-                icon("picture-in-picture", 24.0).text_color(tidal.text_20),
-                "Picture in picture",
-                true,
-            ))
+            // Ainda sem função: na barra apertada ele sai.
+            .when(!compact, |row| {
+                row.child(player_button(
+                    "picture-in-picture",
+                    icon("picture-in-picture", 24.0).text_color(tidal.text_20),
+                    "Picture in picture",
+                    true,
+                ))
+            })
             .when_some(quality, |row, q| row.child(quality_pill(q, tidal)))
     }
 
@@ -691,6 +726,7 @@ impl PlayerBar {
         tidal: &Palette,
         volume: f32,
         enabled: bool,
+        compact: bool,
     ) -> impl IntoElement {
         let this = cx.entity();
         let weak = this.downgrade();
@@ -704,7 +740,11 @@ impl PlayerBar {
         let mut slider = div()
             .id("volume-slider")
             .test_support()
-            .w(px(VOLUME_WIDTH))
+            .w(px(if compact {
+                COMPACT_VOLUME_WIDTH
+            } else {
+                VOLUME_WIDTH
+            }))
             .h(px(SLIDER_HIT_HEIGHT))
             .flex()
             .items_center()
