@@ -122,3 +122,4 @@
 | 2026-11-28 | F3.5/T4 menu de contexto | claude1/claude-sonnet-5-5#medium | 1 | BOM | um construtor p/ tabela, barra e now playing; InsertNext no engine; condições do inventário |
 | 2026-11-28 | F3.5/flake adaptativo 2 | claude1/claude-haiku-5-5#medium | 1 | BOM | causa real: decoder sem CPU seca o anel → starved → Down; ritmo realista + espera própria; 30/30 sob carga |
 | 2026-11-28 | F3.5/T5 playlists | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | Add to playlist + duplicatas, criar/editar/apagar, pastas, salvar fila/rádio; store compartilhado de playlists |
+| 2026-11-28 | F3.5/T6 cabeçalhos, filtro, ordem | claude1/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | Shuffle/coração/Share/More/Refresh, filtro, ordem por coluna, discos; desvios de medida anotados |
