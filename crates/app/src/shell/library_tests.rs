@@ -39,6 +39,7 @@ use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
 use crate::shared_library;
 use crate::shell::Shell;
+use crate::shell::pages::collection::{self, CollectionSection};
 
 const ACCOUNT: &str = "12345678";
 const WAIT: Duration = Duration::from_secs(8);
@@ -894,6 +895,52 @@ impl App_ {
             .update(cx, |shell, _| shell.scroll_handle_for_test(&route));
         handle.set_offset(point(px(0.), -handle.max_offset().y));
     }
+}
+
+// ------------------------------------------------------------- os grids --
+
+/// O grid de 200 álbuns monta só os cards à vista; rolando, os do fim entram
+/// e os do começo saem.
+#[gpui_kit::test]
+async fn collection_grid_renders_only_visible_cards(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_dir, dirs) = disk();
+    let server = account_server();
+    let items: Vec<String> = (0..200)
+        .map(|index| {
+            format!(
+                r#"{{"item":{{"id":{},"title":"Disco {index}","artists":[{{"id":8847,"name":"Artista"}}],"numberOfTracks":10,"duration":600}}}}"#,
+                5000 + index
+            )
+        })
+        .collect();
+    server.on(
+        "GET",
+        "/v1/users/12345678/favorites/albums",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"limit":200,"offset":0,"totalNumberOfItems":200,"items":[{}]}}"#,
+                items.join(",")
+            ),
+        ),
+    );
+    let app = launch(cx, &dirs, online(&server)).await;
+    app.open(cx, Route::Collection);
+    cx.update(|cx| collection::show_section(CollectionSection::Albums, cx));
+    app.until_shows(cx, "collection-albums-card-0").await;
+
+    assert!(!app.shows(cx, "collection-albums-card-199"));
+    let mut count = 0;
+    for index in 0..200 {
+        count += usize::from(app.shows(cx, &format!("collection-albums-card-{index}")));
+    }
+    assert!((4..=32).contains(&count), "cards montados: {count}");
+
+    app.shows(cx, "shell-root");
+    app.scroll_to_end(cx, Route::Collection);
+    app.until_shows(cx, "collection-albums-card-199").await;
+    assert!(!app.shows(cx, "collection-albums-card-0"));
 }
 
 // ------------------------------------------------------ Save for Later --

@@ -45,7 +45,7 @@ use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::shell::dialogs::{self, Request};
-use crate::shell::item_menu::{self, ItemMenu, Subject};
+use crate::shell::item_menu::Subject;
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -732,38 +732,7 @@ impl CollectionView {
             .text_color(tidal.text_30)
             .into_any_element()
         } else {
-            let elements: Vec<AnyElement> = cards
-                .iter()
-                .enumerate()
-                .map(|(index, card)| {
-                    let card_id = format!("{id}-card-{index}");
-                    let element = cards::collection_card(
-                        &card_id,
-                        card,
-                        &self.router,
-                        &self.player,
-                        tidal,
-                        cx,
-                    );
-                    match &card.subject {
-                        Some(subject) => item_menu::on_right_click(
-                            element,
-                            ItemMenu::new(subject.clone(), &self.player, &self.router),
-                        )
-                        .into_any_element(),
-                        None => element.into_any_element(),
-                    }
-                })
-                .collect();
-            h_flex()
-                .id(id)
-                .test_support()
-                .w_full()
-                .flex_wrap()
-                .items_start()
-                .gap(px(cards::CARD_GAP))
-                .children(elements)
-                .into_any_element()
+            cards::collection_grid(&id, cards, &self.router, &self.player, tidal)
         };
         column.child(body).into_any_element()
     }
