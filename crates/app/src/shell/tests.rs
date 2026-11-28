@@ -594,6 +594,7 @@ async fn sidebar_playlists_cache_first(cx: &mut TestAppContext) {
         square_image: None,
         number_of_tracks: 3,
         duration_secs: 900,
+        last_updated: None,
     }]);
     until(cx, Duration::from_secs(2), || {
         cache.load_library().is_some()

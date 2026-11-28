@@ -242,6 +242,7 @@ pub(crate) struct PlaylistDto {
     pub number_of_tracks: Option<u32>,
     /// Segundos.
     pub duration: Option<u32>,
+    pub last_updated: Option<String>,
 }
 
 /// O criador da playlist (`{id, name}`); playlists de usuário nem sempre
@@ -265,6 +266,7 @@ impl PlaylistDto {
             square_image: text(&self.square_image).map(|uuid| model::Image(uuid.to_string())),
             number_of_tracks: self.number_of_tracks.unwrap_or(0),
             duration_secs: self.duration.unwrap_or(0),
+            last_updated: text(&self.last_updated).map(str::to_string),
         }
     }
 }

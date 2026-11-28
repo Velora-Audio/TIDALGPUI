@@ -914,6 +914,7 @@ mod tests {
                 square_image: Some(model::Image("a9e0c3fa-a1d4-4d17-94d7-a0d1ec1f6e3d".into())),
                 number_of_tracks: 3,
                 duration_secs: 900,
+                last_updated: Some("2026-09-01T10:00:00.000+0000".into()),
             }
         );
         assert_eq!(

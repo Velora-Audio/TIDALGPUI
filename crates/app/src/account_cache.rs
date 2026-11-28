@@ -247,6 +247,7 @@ mod tests {
             square_image: None,
             number_of_tracks: 1,
             duration_secs: 200,
+            last_updated: None,
         }
     }
 

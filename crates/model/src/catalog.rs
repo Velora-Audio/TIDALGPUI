@@ -76,6 +76,9 @@ pub struct Playlist {
     pub square_image: Option<Image>,
     pub number_of_tracks: u32,
     pub duration_secs: u32,
+    /// Quando ela mudou pela última vez, como o TIDAL escreve (ISO 8601).
+    #[serde(default)]
+    pub last_updated: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -933,6 +933,7 @@ mod tests {
                     square_image: Some(model::Image("cccc1111-2222-3333-4444-555566667780".into())),
                     number_of_tracks: 30,
                     duration_secs: 1800,
+                    last_updated: None,
                 }),
                 marks: Vec::new(),
             }],

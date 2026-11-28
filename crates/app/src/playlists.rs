@@ -576,6 +576,7 @@ impl Playlists {
             square_image: None,
             number_of_tracks: draft.tracks.len() as u32,
             duration_secs: 0,
+            last_updated: None,
         };
         self.visibility.insert(id.clone(), draft.public);
         self.revision += 1;
