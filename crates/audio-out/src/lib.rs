@@ -4,7 +4,10 @@
 //! (intercalado, little-endian); as implementações reais ficam atrás das
 //! traits [`Output`] e [`OutputFactory`].
 
+mod fallback;
 mod output;
+
+pub use fallback::{FallbackFactory, OutputReport, SharedReport, refusal_reason};
 
 pub use output::{
     FallbackReason, Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams,

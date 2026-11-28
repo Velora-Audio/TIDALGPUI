@@ -765,8 +765,11 @@ impl<B: Backend> ExclusiveAlsaOutput<B> {
     }
 
     /// Move o controle próprio de hardware da placa, quando há um.
-    /// (Fiado pelo seletor de dispositivo da Task 6; até lá, o volume do
-    /// jogador segue em software no motor.)
+    /// Decisão da Task 6: NÃO fiado. O volume do jogador segue em software
+    /// no motor, então volume < 100% sai da faixa do bit-perfect e o status
+    /// diz isso (um volume de hardware manteria o fluxo intacto, mas mexe no
+    /// mixer do usuário e pede um método novo no contrato `Output` e no
+    /// motor — fica para a F7 com a UI de volume por dispositivo).
     #[allow(dead_code)]
     pub(crate) fn set_volume(&mut self, gain: f64) {
         self.gain = Some(gain);
