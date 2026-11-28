@@ -20,23 +20,26 @@
 //! desenha nada; [`fill`] a transforma em `PopupMenu`. Save for later e
 //! Download (F6) ainda não entram.
 
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{
     ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem,
 };
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    App, ClipboardItem, Context, Entity, InteractiveElement, ParentElement, SharedString, Styled,
-    Window, px,
+    App, ClipboardItem, Context, Entity, InteractiveElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, PlaylistId, TrackId};
 
-use super::{icon, like, now_playing, playlist_picker, toast};
+use super::{icon, like, now_playing, playlist_picker, toast, with_text_style};
 use crate::player::Player;
 use crate::playlists;
 use crate::router::{RadioSeed, Route, Router};
+use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
+use crate::theme::tokens::typography;
 
 #[cfg(test)]
 mod tests;
@@ -312,6 +315,201 @@ impl TrackMenu {
     }
 }
 
+/// O que o menu da seleção sabe do mundo.
+#[derive(Clone, Debug)]
+pub(super) struct PickedFacts {
+    /// Alguma faixa escolhida pode entrar na fila (nem bloqueada, nem
+    /// barrada pelo filtro).
+    pub queueable: bool,
+    /// As linhas são de uma playlist da conta.
+    pub removable: bool,
+    /// Todas as faixas escolhidas estão na coleção.
+    pub all_liked: bool,
+}
+
+/// As entradas do menu de várias faixas (menus.rs:1229-1310): Play next,
+/// Add to playlist, Remove from playlist (só playlist da conta) e a coleção
+/// para todas. Download (F6) e plugins ficam de fora.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PickedEntry {
+    PlayNext,
+    AddToPlaylist,
+    RemoveFromPlaylist,
+    /// Tira todas da coleção (`all_liked`) ou põe as que faltam.
+    Collection {
+        all_liked: bool,
+    },
+}
+
+pub(super) fn picked_entries(facts: &PickedFacts) -> Vec<PickedEntry> {
+    let mut list = Vec::new();
+    if facts.queueable {
+        list.push(PickedEntry::PlayNext);
+    }
+    list.push(PickedEntry::AddToPlaylist);
+    if facts.removable {
+        list.push(PickedEntry::RemoveFromPlaylist);
+    }
+    list.push(PickedEntry::Collection {
+        all_liked: facts.all_liked,
+    });
+    list
+}
+
+/// O título do menu da seleção: `1 track`, `3 tracks`.
+pub(super) fn picked_label(count: usize) -> String {
+    super::pages::selection::picked_label(count)
+}
+
+/// O menu das faixas escolhidas.
+#[derive(Clone)]
+pub(super) struct PickedMenu {
+    /// As faixas escolhidas, na ordem exibida.
+    pub tracks: Vec<model::Track>,
+    pub player: Entity<Player>,
+    /// A playlist da página e as linhas escolhidas nela (as posições da
+    /// lista da fonte).
+    pub playlist: Option<(PlaylistId, Vec<usize>)>,
+}
+
+impl PickedMenu {
+    fn fill(&self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        let player = self.player.read(cx);
+        let queueable: Vec<model::Track> = self
+            .tracks
+            .iter()
+            .filter(|track| !player.row_greyed(track) && !player.is_blocked(track))
+            .cloned()
+            .collect();
+        let items: Vec<FavoriteItem> = self
+            .tracks
+            .iter()
+            .map(|track| FavoriteItem::Track(track.id))
+            .collect();
+        let all_liked = items.iter().all(|item| like::is_liked(item, cx));
+        let removable = self.playlist.as_ref().is_some_and(|(playlist, _)| {
+            playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(playlist))
+        });
+        let list = picked_entries(&PickedFacts {
+            queueable: !queueable.is_empty(),
+            removable,
+            all_liked,
+        });
+        let label = picked_label(self.tracks.len());
+        let mut menu = menu
+            .min_w(px(MENU_WIDTH))
+            .max_w(px(MENU_WIDTH))
+            .item(
+                PopupMenuItem::element(move |_, cx| {
+                    let tidal = cx.tidal().clone();
+                    with_text_style(
+                        div()
+                            .id("picked-menu-head")
+                            .aria_label(label.clone())
+                            .test_support()
+                            .h(px(42.0))
+                            .flex()
+                            .items_center()
+                            .child(label.clone()),
+                        HEAD_TITLE,
+                    )
+                    .text_color(tidal.text_10)
+                })
+                .disabled(true),
+            )
+            .separator();
+        let mut previous = None;
+        for entry in list {
+            let group = match entry {
+                PickedEntry::PlayNext => 0,
+                PickedEntry::AddToPlaylist
+                | PickedEntry::RemoveFromPlaylist
+                | PickedEntry::Collection { .. } => 1,
+            };
+            if previous.is_some_and(|previous| previous != group) {
+                menu = menu.separator();
+            }
+            previous = Some(group);
+            menu = match entry {
+                PickedEntry::PlayNext => {
+                    let player = self.player.clone();
+                    let tracks = queueable.clone();
+                    menu.item(
+                        PopupMenuItem::new("Play next")
+                            .icon(icon("list-start", 16.0))
+                            .on_click(move |_, _, cx| {
+                                // Cada uma entra na cabeça: de trás para a
+                                // frente, para a ordem da seleção valer.
+                                player.update(cx, |player, cx| {
+                                    for track in tracks.iter().rev() {
+                                        player.play_next(track, cx);
+                                    }
+                                });
+                                toast::info("Added to queue", cx);
+                            }),
+                    )
+                }
+                PickedEntry::AddToPlaylist => {
+                    let tracks = self.tracks.clone();
+                    menu.submenu_with_icon(
+                        Some(icon("list-plus", 16.0)),
+                        "Add to playlist",
+                        window,
+                        cx,
+                        move |sub, _, cx| playlist_picker::submenu(sub, &tracks, cx),
+                    )
+                }
+                PickedEntry::RemoveFromPlaylist => {
+                    let target = self.playlist.clone();
+                    menu.item(
+                        PopupMenuItem::new("Remove from playlist")
+                            .icon(icon("list-x", 16.0))
+                            .on_click(move |_, _, cx| {
+                                let (Some((playlist, rows)), Some(playlists)) =
+                                    (&target, playlists::shared(cx))
+                                else {
+                                    return;
+                                };
+                                playlists.update(cx, |playlists, cx| {
+                                    playlists.remove_many(playlist.clone(), rows.clone(), cx)
+                                });
+                            }),
+                    )
+                }
+                PickedEntry::Collection { all_liked } => {
+                    let items = items.clone();
+                    menu.item(
+                        PopupMenuItem::new(if all_liked {
+                            "Remove from My Collection"
+                        } else {
+                            "Add to My Collection"
+                        })
+                        .icon(like::heart_icon(all_liked, 16.0))
+                        .on_click(move |_, _, cx| {
+                            // Só as que estão no estado errado mudam.
+                            for item in &items {
+                                if like::is_liked(item, cx) == all_liked {
+                                    like::toggle(item.clone(), cx);
+                                }
+                            }
+                        }),
+                    )
+                }
+            };
+        }
+        menu
+    }
+}
+
+/// O título do cabeçalho do menu da seleção: 14 semibold.
+const HEAD_TITLE: typography::TextStyle = typography::TextStyle {
+    size: 14.0,
+    line_height: 20.0,
+    weight: 600,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+
 /// O grupo de uma entrada: entre grupos vai um separador.
 fn group_of(entry: &Entry) -> u8 {
     match entry {
@@ -344,6 +542,23 @@ where
     E: InteractiveElement + ParentElement + Styled,
 {
     element.context_menu(move |popup, window, cx| menu.fill(popup, window, cx))
+}
+
+/// O clique direito de uma linha de tabela: o menu da seleção quando a
+/// linha faz parte de uma seleção de várias (`picked` decide na hora de
+/// abrir), senão o da faixa.
+pub(super) fn on_right_click_picked<E>(
+    element: E,
+    menu: TrackMenu,
+    picked: impl Fn(&App) -> Option<PickedMenu> + 'static,
+) -> ContextMenu<E>
+where
+    E: InteractiveElement + ParentElement + Styled,
+{
+    element.context_menu(move |popup, window, cx| match picked(cx) {
+        Some(picked) => picked.fill(popup, window, cx),
+        None => menu.fill(popup, window, cx),
+    })
 }
 
 /// O `…` ("More"): o MESMO menu, ancorado no botão `trigger` (que traz o

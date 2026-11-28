@@ -234,7 +234,7 @@ const KEYCAP_MIN_WIDTH: f32 = 24.0;
 const FADE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// As linhas do cartão: as teclas e o que elas fazem.
-fn rows() -> [(&'static str, &'static str); 18] {
+fn rows() -> [(&'static str, &'static str); 21] {
     let mac = cfg!(target_os = "macos");
     let on = |ctrl: &'static str, cmd: &'static str| if mac { cmd } else { ctrl };
     [
@@ -254,6 +254,12 @@ fn rows() -> [(&'static str, &'static str); 18] {
         ("R", "Cycle repeat"),
         ("Q", "Show the queue"),
         ("L", "Show the lyrics"),
+        (
+            "Shift+↑  /  Shift+↓",
+            "Track list: extend or shrink the selection",
+        ),
+        ("Delete", "Remove from this playlist"),
+        (on("Ctrl+A", "Cmd+A"), "Track list: select all"),
         (on("Ctrl+F  or  /", "Cmd+F  or  /"), "Search"),
         (on("Ctrl+B", "Cmd+B"), "Show or hide the sidebar"),
         ("Alt+←  /  Alt+→", "Back or forward"),

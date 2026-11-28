@@ -15,5 +15,6 @@ mod page_list;
 pub mod playlist;
 pub mod radio;
 pub mod search;
+pub mod selection;
 pub mod shelf;
 pub mod track_table;

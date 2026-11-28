@@ -49,23 +49,64 @@ use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, px,
+    KeyBinding, KeyContext, Modifiers, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, actions, div, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::WindowedList;
 
 use super::cards::cover_image;
 use super::page_list::page_list;
+use super::selection::Selection;
 use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages};
 use crate::player::{PlayContext, Player, PlayerState, StartAt};
+use crate::playlists;
 use crate::router::{Route, Router};
-use crate::shell::track_menu::{self, PlaylistRow, TrackMenu};
+use crate::shell::track_menu::{self, PickedMenu, PlaylistRow, TrackMenu};
 use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
+
+/// O contexto de teclado da lista: só vale com o foco nela (um campo de
+/// texto fora dela não a atravessa).
+const LIST_CONTEXT: &str = "TrackList";
+/// Acrescentado ao contexto enquanto há linhas escolhidas: Delete e Esc só
+/// agem então (sem escolha, o Esc segue para a shell).
+const PICKED_CONTEXT: &str = "Picked";
+
+actions!(
+    track_list,
+    [
+        SelectAll,
+        RemovePicked,
+        ClearPicked,
+        PickUp,
+        PickDown,
+        ExtendUp,
+        ExtendDown
+    ]
+);
+
+/// As teclas da lista (a1 §22): setas, Shift+setas, Ctrl+A, Delete e Esc.
+pub(crate) fn init(cx: &mut App) {
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let picked = format!("{LIST_CONTEXT} && {PICKED_CONTEXT}");
+    cx.bind_keys([
+        KeyBinding::new("up", PickUp, Some(LIST_CONTEXT)),
+        KeyBinding::new("down", PickDown, Some(LIST_CONTEXT)),
+        KeyBinding::new("shift-up", ExtendUp, Some(LIST_CONTEXT)),
+        KeyBinding::new("shift-down", ExtendDown, Some(LIST_CONTEXT)),
+        KeyBinding::new(select_all, SelectAll, Some(LIST_CONTEXT)),
+        KeyBinding::new("delete", RemovePicked, Some(picked.as_str())),
+        KeyBinding::new("escape", ClearPicked, Some(picked.as_str())),
+    ]);
+}
 
 /// A altura da linha da tabela.
 const ROW_HEIGHT: f32 = 48.0;
@@ -311,6 +352,10 @@ pub struct TrackTable {
     view_route: Option<Route>,
     /// O texto do campo precisa voltar a vazio no próximo quadro.
     clear_input: bool,
+    /// As linhas escolhidas (posições da lista da fonte).
+    selection: Selection,
+    /// O foco da lista: com ele as teclas da lista valem.
+    list_focus: FocusHandle,
     handle: WeakEntity<Self>,
     _pages: Subscription,
     _player: Subscription,
@@ -346,6 +391,8 @@ impl TrackTable {
             filter_input: None,
             view_route: None,
             clear_input: false,
+            selection: Selection::default(),
+            list_focus: cx.focus_handle(),
             _filter: None,
             pages,
             player,
@@ -382,6 +429,18 @@ impl TrackTable {
     /// Liga o campo de filtro (título, artista ou álbum) acima da tabela.
     pub fn enable_filter(&mut self, placeholder: &'static str) {
         self.view.filter_placeholder = Some(placeholder);
+    }
+
+    #[cfg(test)]
+    /// As linhas exibidas escolhidas.
+    pub fn picked_rows(&self, cx: &App) -> Vec<usize> {
+        self.picked_displayed(cx)
+    }
+
+    #[cfg(test)]
+    /// As posições da lista escolhidas.
+    pub fn picked_sources(&self) -> Vec<usize> {
+        self.selection.sources()
     }
 
     #[cfg(test)]
@@ -861,6 +920,149 @@ impl TrackTable {
         }
     }
 
+    /// As posições da lista das linhas exibidas, na ordem da vista (sem os
+    /// títulos de volume): por onde o Shift, o Ctrl+A e as setas andam.
+    fn order(&self, cx: &App) -> Vec<usize> {
+        (0..self.total(cx))
+            .filter_map(|index| self.source_index(index))
+            .collect()
+    }
+
+    /// As linhas EXIBIDAS que estão escolhidas (uma escolha filtrada fora
+    /// da vista não conta: nada age sobre o que não se vê).
+    fn picked_displayed(&self, cx: &App) -> Vec<usize> {
+        (0..self.total(cx))
+            .filter(|index| {
+                self.source_index(*index)
+                    .is_some_and(|source| self.selection.contains(source))
+            })
+            .collect()
+    }
+
+    /// O clique no corpo da linha `index`: escolhe só ela, Shift estende
+    /// do âncora, Ctrl (Cmd no macOS) alterna. A lista toma o foco, para as
+    /// teclas dela valerem.
+    pub fn click_row(
+        &mut self,
+        index: usize,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.source_index(index) else {
+            return;
+        };
+        window.focus(&self.list_focus, cx);
+        if modifiers.shift {
+            let order = self.order(cx);
+            self.selection.range(&order, source);
+        } else if modifiers.secondary(cx) {
+            self.selection.toggle(source);
+        } else {
+            self.selection.only(source);
+        }
+        cx.notify();
+    }
+
+    /// O botão direito numa linha fora da seleção a escolhe sozinha (o
+    /// menu é o dela); dentro da seleção, a mantém.
+    fn right_click_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.source_index(index) else {
+            return;
+        };
+        window.focus(&self.list_focus, cx);
+        if !self.selection.contains(source) {
+            self.selection.only(source);
+            cx.notify();
+        }
+    }
+
+    /// Ctrl+A.
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let order = self.order(cx);
+        self.selection.all(&order);
+        cx.notify();
+    }
+
+    /// ↑/↓ (com `extend`, Shift+↑/↓).
+    fn step_selection(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        let order = self.order(cx);
+        self.selection.step(&order, delta, extend);
+        cx.notify();
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selection.is_empty() {
+            self.selection.clear();
+            cx.notify();
+        }
+    }
+
+    /// A playlist da página, quando é da conta (a única de onde Delete
+    /// tira linhas).
+    fn editable_playlist(&self, cx: &App) -> Option<model::PlaylistId> {
+        if self.source != TableSource::CurrentRoute {
+            return None;
+        }
+        let Route::Playlist(id) = self.router.read(cx).current() else {
+            return None;
+        };
+        playlists::shared(cx)
+            .is_some_and(|playlists| playlists.read(cx).owns(id))
+            .then(|| id.clone())
+    }
+
+    /// Delete: tira da playlist da conta as linhas escolhidas que se veem;
+    /// em qualquer outra tabela, nada acontece.
+    fn remove_picked(&mut self, cx: &mut Context<Self>) {
+        let Some(playlist) = self.editable_playlist(cx) else {
+            return;
+        };
+        let rows: Vec<usize> = self
+            .picked_displayed(cx)
+            .into_iter()
+            .filter_map(|index| self.source_index(index))
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let Some(playlists) = playlists::shared(cx) else {
+            return;
+        };
+        playlists.update(cx, |playlists, cx| {
+            playlists.remove_many(playlist, rows, cx)
+        });
+        self.selection.clear();
+        cx.notify();
+    }
+
+    /// O menu da seleção para o clique direito na linha `index`: só quando
+    /// a linha é uma de várias escolhidas.
+    fn picked_menu(&self, index: usize, cx: &App) -> Option<PickedMenu> {
+        let source = self.source_index(index)?;
+        if self.selection.len() < 2 || !self.selection.contains(source) {
+            return None;
+        }
+        let rows = self.picked_displayed(cx);
+        let sources: Vec<usize> = rows
+            .iter()
+            .filter_map(|row| self.source_index(*row))
+            .collect();
+        let tracks: Vec<model::Track> = rows
+            .iter()
+            .filter_map(|row| self.track_at(*row, cx))
+            .collect();
+        if tracks.len() < 2 {
+            return None;
+        }
+        let playlist = self.editable_playlist(cx).map(|id| (id, sources));
+        Some(PickedMenu {
+            tracks,
+            player: self.player.clone(),
+            playlist,
+        })
+    }
+
     /// Uma linha da tabela.
     fn row(
         &mut self,
@@ -916,6 +1118,10 @@ impl TrackTable {
             .handle
             .upgrade()
             .expect("a tabela vive enquanto a página");
+        let picked = self.selection.contains(source);
+        let click_table = table.clone();
+        let right_table = table.clone();
+        let menu_table = self.handle.clone();
         // O grupo do hover: o coração aparece com o ponteiro na linha.
         let group = SharedString::from(id.clone());
         let mut row = h_flex()
@@ -925,6 +1131,17 @@ impl TrackTable {
             // dela ao fim do carregado (ver play_from). Antes do
             // `test_support()` (o `Observed` não é stateful).
             .on_double_click(move |_, _, cx| table.update(cx, |this, cx| this.play_from(index, cx)))
+            // O clique simples escolhe (o duplo já escolheu no 1º clique).
+            .on_click(move |event, window, cx| {
+                if event.click_count() < 2 {
+                    click_table.update(cx, |this, cx| {
+                        this.click_row(index, event.modifiers(), window, cx)
+                    });
+                }
+            })
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                right_table.update(cx, |this, cx| this.right_click_row(index, window, cx));
+            })
             .test_support()
             .w_full()
             .h(px(ROW_HEIGHT))
@@ -933,6 +1150,10 @@ impl TrackTable {
             .gap(px(space::SCALE[4]))
             .cursor_pointer()
             .hover(|style| style.bg(tidal.fill_30));
+        // Escolhida: o mesmo preenchimento do hover, fixo (a1 §14).
+        if picked {
+            row = row.bg(tidal.fill_30);
+        }
         if greyed {
             row = row.opacity(0.5);
         }
@@ -1033,7 +1254,12 @@ impl TrackTable {
             playlist_row: self.playlist_row(source, cx),
         };
         row = row.child(self.row_more(&id, index, group, menu.clone(), tidal, window, cx));
-        track_menu::on_right_click(row, menu).into_any_element()
+        track_menu::on_right_click_picked(row, menu, move |cx| {
+            menu_table
+                .upgrade()
+                .and_then(|table| table.read(cx).picked_menu(index, cx))
+        })
+        .into_any_element()
     }
 
     /// A linha na playlist que a página mostra (para o "Remove from
@@ -1280,6 +1506,7 @@ impl Render for TrackTable {
         self.sync_filter_input(window, cx);
         let tidal = cx.tidal().clone();
         let list = self.list(&tidal, window, cx);
+        let list = self.keyed(list, cx);
         let field = self.filter_field(&tidal);
         if field.is_none() && !self.view.header {
             return list;
@@ -1311,6 +1538,31 @@ impl Render for TrackTable {
 }
 
 impl TrackTable {
+    /// A lista com o foco e as teclas dela: setas, Shift+setas, Ctrl+A,
+    /// Delete e Esc, só com o foco na lista (o campo de filtro, que fica
+    /// fora, guarda as teclas dele).
+    fn keyed(&self, list: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let mut context = KeyContext::default();
+        context.add(LIST_CONTEXT);
+        if !self.selection.is_empty() {
+            context.add(PICKED_CONTEXT);
+        }
+        div()
+            .id(format!("{}-keys", self.config.prefix))
+            .w_full()
+            .key_context(context)
+            .track_focus(&self.list_focus)
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &PickUp, _, cx| this.step_selection(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &PickDown, _, cx| this.step_selection(1, false, cx)))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.step_selection(-1, true, cx)))
+            .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.step_selection(1, true, cx)))
+            .on_action(cx.listener(|this, _: &RemovePicked, _, cx| this.remove_picked(cx)))
+            .on_action(cx.listener(|this, _: &ClearPicked, _, cx| this.clear_selection(cx)))
+            .child(list)
+            .into_any_element()
+    }
+
     /// As linhas da tabela, virtualizadas ou no fluxo.
     fn list(&mut self, tidal: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tidal = tidal.clone();

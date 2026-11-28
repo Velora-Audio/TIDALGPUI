@@ -627,6 +627,92 @@ impl Playlists {
         );
     }
 
+    /// Tira da playlist as linhas `indices` da página dela (a seleção
+    /// múltipla): a página muda na hora, uma única chamada `remove_tracks`
+    /// leva as posições (com o ETag) e a recusa devolve as linhas.
+    pub fn remove_many(&mut self, id: PlaylistId, mut indices: Vec<usize>, cx: &mut Context<Self>) {
+        indices.sort_unstable();
+        indices.dedup();
+        if let [only] = indices.as_slice() {
+            return self.remove(id, *only, cx);
+        }
+        let Some(api) = self.api(cx) else {
+            return;
+        };
+        let (rows, local) = {
+            let pages = self.pages.read(cx);
+            let rows: Vec<(usize, model::Track, usize)> = indices
+                .iter()
+                .filter_map(|index| {
+                    pages
+                        .playlist_row(&id, *index)
+                        .map(|(track, occurrence)| (*index, track, occurrence))
+                })
+                .collect();
+            (rows, pages.playlist_track_ids(&id))
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let count = rows.len() as u32;
+        let secs: u32 = rows.iter().map(|(_, track, _)| track.duration_secs).sum();
+        self.pages.update(cx, |pages, cx| {
+            for (index, _, _) in rows.iter().rev() {
+                pages.remove_from_playlist(&id, *index, cx);
+            }
+        });
+        self.change(&id, cx, |playlist| {
+            playlist.number_of_tracks = playlist.number_of_tracks.saturating_sub(count);
+            playlist.duration_secs = playlist.duration_secs.saturating_sub(secs);
+        });
+        toast::info(
+            if count == 1 {
+                "Removed from playlist".to_string()
+            } else {
+                format!("Removed {count} tracks from playlist")
+            },
+            cx,
+        );
+        self.begin(&id);
+        let playlist = id.clone();
+        let wanted: Vec<(TrackId, usize)> = rows
+            .iter()
+            .map(|(_, track, occurrence)| (track.id, *occurrence))
+            .collect();
+        let work = async move {
+            let positions = chosen_positions(&api, &playlist, &wanted, local.as_deref()).await?;
+            if positions.is_empty() {
+                // Já não estavam lá.
+                return Ok(None);
+            }
+            api.remove_tracks(&playlist, &positions)
+                .await
+                .map(|version| Some(version.length))
+        };
+        self.run(
+            queue_of(&id),
+            work,
+            move |this, result, cx| {
+                if result.is_none() {
+                    this.change(&id, cx, |playlist| {
+                        playlist.number_of_tracks += count;
+                        playlist.duration_secs += secs;
+                    });
+                    // Do menor índice para o maior: cada volta devolve a
+                    // linha à posição em que estava.
+                    this.pages.update(cx, |pages, cx| {
+                        for (index, track, _) in rows {
+                            pages.insert_into_playlist(&id, index, track, cx);
+                        }
+                    });
+                    toast::error("Couldn't remove from playlist", cx);
+                }
+                this.end(&id, result.flatten(), cx);
+            },
+            cx,
+        );
+    }
+
     /// Cria a playlist e abre a página dela; as faixas e a capa vão em
     /// seguida. Devolve o número do pedido ([`Event::Saved`]).
     pub fn create(&mut self, draft: Draft, cx: &mut Context<Self>) -> Option<u64> {
@@ -1483,6 +1569,67 @@ impl Playlists {
 
 fn queue_of(id: &PlaylistId) -> String {
     format!("playlist:{}", id.0)
+}
+
+/// Casa cada ocorrência `(faixa, n-ésima vez)` das faixas `wanted` na
+/// página (`local`, completa) com a posição que o servidor deu (`union`:
+/// as posições de TODAS as ocorrências dessas faixas, em ordem). Só vale se
+/// as contagens batem — senão a lista mudou lá fora e o casamento seria
+/// um chute (`None`).
+pub(crate) fn pair_positions(
+    local: &[TrackId],
+    wanted: &[TrackId],
+    union: &[u32],
+) -> Option<HashMap<(TrackId, usize), u32>> {
+    let wanted: HashSet<TrackId> = wanted.iter().copied().collect();
+    let mut seen: HashMap<TrackId, usize> = HashMap::new();
+    let mut hits = Vec::new();
+    for id in local.iter().filter(|id| wanted.contains(id)) {
+        let occurrence = seen.entry(*id).or_default();
+        hits.push((*id, *occurrence));
+        *occurrence += 1;
+    }
+    if hits.len() != union.len() {
+        return None;
+    }
+    let mut positions = union.to_vec();
+    positions.sort_unstable();
+    Some(hits.into_iter().zip(positions).collect())
+}
+
+/// As posições das ocorrências `wanted` no servidor. Com a página toda
+/// carregada, uma varredura só; senão (ou se a lista mudou) uma por faixa.
+async fn chosen_positions(
+    api: &TidalApi,
+    playlist: &PlaylistId,
+    wanted: &[(TrackId, usize)],
+    local: Option<&[TrackId]>,
+) -> Result<Vec<u32>, ApiError> {
+    let mut ids: Vec<TrackId> = Vec::new();
+    for (id, _) in wanted {
+        if !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    if let Some(local) = local {
+        let union = api.positions_of(playlist, &ids).await?;
+        if let Some(paired) = pair_positions(local, &ids, &union) {
+            return Ok(wanted
+                .iter()
+                .filter_map(|key| paired.get(key).copied())
+                .collect());
+        }
+    }
+    let mut chosen = Vec::new();
+    for id in &ids {
+        let positions = api.positions_of(playlist, &[*id]).await?;
+        for (_, occurrence) in wanted.iter().filter(|(wanted, _)| wanted == id) {
+            if let Some(position) = positions.get(*occurrence).or(positions.last()) {
+                chosen.push(*position);
+            }
+        }
+    }
+    Ok(chosen)
 }
 
 /// Sobe a capa e relê a playlist, que traz o endereço da imagem nova.

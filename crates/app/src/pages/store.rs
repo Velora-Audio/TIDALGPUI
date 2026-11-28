@@ -439,6 +439,15 @@ impl Pages {
         Some((track, before))
     }
 
+    /// Os ids de TODAS as linhas da playlist, na ordem da página, quando
+    /// estão todas carregadas (`None` com janela faltando).
+    pub fn playlist_track_ids(&self, id: &model::PlaylistId) -> Option<Vec<model::TrackId>> {
+        let list = &self.ready_playlist(id)?.tracks;
+        (0..list.total() as usize)
+            .map(|index| list.item_at(index).map(|track| track.id))
+            .collect()
+    }
+
     /// Mexe na página da playlist pronta. A releitura que estava em voo é
     /// descartada: ela saiu antes desta mudança.
     fn edit_playlist(

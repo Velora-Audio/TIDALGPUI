@@ -89,6 +89,7 @@ const SCROLL_HANDLES_CAP: usize = 60;
 /// `gpui_kit::init` e antes de abrir janelas — como `router::init`.
 pub fn init(cx: &mut App) {
     keys::init(cx);
+    pages::track_table::init(cx);
     dialogs::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
