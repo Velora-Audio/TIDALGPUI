@@ -18,10 +18,11 @@ use tidalgpui_engine::{Fetch, FetchError, Origin, RepeatMode, Track as EngineTra
 use tidalgpui_model::{AudioQuality, TrackId};
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
-use crate::player::{Player, PlayerState};
+use crate::player::{PlayContext, Player, PlayerState};
 use crate::queue_session::{Saved, file};
 use crate::session::tests::{endpoints, local_server, new_session, until};
 use crate::session::{AuthState, VAULT_KEY};
+use crate::shell::toast::Toasts;
 use audio_out::fake::FakeStats;
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
@@ -634,4 +635,295 @@ async fn session_keeps_the_queue_history(_cx: &mut TestAppContext) {
     .expect("grava a sessão");
     let saved = crate::queue_session::read(dir.path(), ACCOUNT).expect("lê a sessão");
     assert_eq!(saved.history, history, "o History volta com a sessão");
+}
+
+/// O catálogo de uma faixa tocável e o manifesto dela.
+fn script_playable(server: &TestServer, id: u64) {
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{id}"),
+        ScriptedResponse::json(200, &playable_json(id)),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+        ScriptedResponse::json(200, &bts_playbackinfo(id, STREAM_URL)),
+    );
+}
+
+fn playable_json(id: u64) -> String {
+    format!(
+        r#"{{"id":{id},"title":"Faixa {id}","duration":369,"allowStreaming":true,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+    )
+}
+
+/// Uma página das curtidas (`{item}`) ou de um álbum (a faixa direta).
+fn page_json(offset: u32, limit: u32, total: u32, ids: &[u64], favorites: bool) -> String {
+    let items = ids
+        .iter()
+        .map(|&id| match favorites {
+            true => format!(r#"{{"item":{}}}"#, playable_json(id)),
+            false => playable_json(id),
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"limit":{limit},"offset":{offset},"totalNumberOfItems":{total},"items":[{items}]}}"#
+    )
+}
+
+const FAVORITE_TRACKS: &str = "/v1/users/12345678/favorites/tracks";
+
+fn next_up(cx: &TestAppContext, player: &Entity<Player>) -> Vec<u64> {
+    player.read_with(cx, |player, _| {
+        player
+            .queue_view()
+            .next_up
+            .iter()
+            .map(|track| track.id)
+            .collect()
+    })
+}
+
+/// (regra 9) As curtidas voltam com TODAS as páginas, depois de reiniciar o
+/// app e depois de trocar o dispositivo de saída, e a barra anuncia as
+/// faixas que o restore trouxe.
+#[gpui_kit::test]
+async fn restored_liked_songs_context_has_every_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    for id in 1..=5 {
+        script_playable(&server, id);
+    }
+    // Uma leitura do play, uma do restart do app e uma da troca de saída.
+    for _ in 0..3 {
+        for (offset, ids) in [(0, &[1, 2, 3][..]), (3, &[4, 5][..])] {
+            server.on(
+                "GET",
+                FAVORITE_TRACKS,
+                ScriptedResponse::json(200, &page_json(offset, 3, 5, ids, true)),
+            );
+        }
+    }
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+    let session = signed_in_session(cx, &server).await;
+    let (player, _stats) = player_with_dir(cx, session.clone(), dir.path().to_path_buf());
+    player.update(cx, |player, cx| {
+        player.play_whole_context(PlayContext::Liked, "Liked Songs".into(), cx)
+    });
+    until_real(cx, Duration::from_secs(30), || {
+        next_up(cx, &player) == [2, 3, 4, 5]
+    })
+    .await;
+    player.update(cx, |player, cx| player.pause(cx));
+    until_real(cx, Duration::from_secs(30), || {
+        player.read_with(cx, |player, _| {
+            matches!(player.state(), PlayerState::Playing { paused: true, .. })
+        })
+    })
+    .await;
+    player.update(cx, |player, _| player.save_queue_session());
+
+    let (restored, _stats) = player_with_dir(cx, session, dir.path().to_path_buf());
+    until_real(cx, Duration::from_secs(15), || {
+        next_up(cx, &restored) == [2, 3, 4, 5]
+    })
+    .await;
+
+    restored.update(cx, |player, cx| {
+        player.with_output_maker(Arc::new(|_, _| Box::new(pacing_factory().0)));
+        player.set_output_device(Some("hw:1,0".to_string()), cx);
+    });
+    until_real(cx, Duration::from_secs(15), || {
+        // o caminho gravado leva a query
+        server
+            .requests()
+            .iter()
+            .filter(|request| request.path.starts_with(FAVORITE_TRACKS))
+            .count()
+            == 6
+            && restored.read_with(cx, |player, _| !player.context_loading())
+    })
+    .await;
+    until_real(cx, Duration::from_secs(15), || {
+        next_up(cx, &restored) == [2, 3, 4, 5]
+    })
+    .await;
+
+    // A faixa de uma página seguinte tem título na barra.
+    restored.update(cx, |player, cx| {
+        player.skip_to_next_up(5, 0, cx);
+        player.resume(cx);
+    });
+    until_real(cx, Duration::from_secs(15), || {
+        restored.read_with(
+            cx,
+            |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if id.0 == 5),
+        )
+    })
+    .await;
+}
+
+/// (regra 9) Uma página que falha na restauração é avisada; o que veio
+/// antes dela fica na fila.
+#[gpui_kit::test]
+async fn restore_reports_a_failed_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    script_playable(&server, 1);
+    server.on(
+        "GET",
+        "/v1/albums/9/tracks",
+        ScriptedResponse::json(200, &page_json(0, 100, 150, &[1, 2], false)),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/9/tracks",
+        ScriptedResponse::json(404, r#"{"status":404,"subStatus":2001}"#),
+    );
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+    write_session(
+        dir.path(),
+        ACCOUNT,
+        EngineSnapshot {
+            context_uri: "tidal:album:9".into(),
+            order: vec![0, 1],
+            pos: Some(0),
+            queued: Vec::new(),
+            current: Some((
+                EngineTrack {
+                    id: 1,
+                    title: "Faixa 1".into(),
+                    artist: "Artista".into(),
+                    duration_secs: 369,
+                    isrc: None,
+                    artist_ids: Vec::new(),
+                },
+                Origin::Context,
+            )),
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            position_secs: Some(0.0),
+        },
+    );
+    let session = signed_in_session(cx, &server).await;
+    let toasts = cx.new(|_| Toasts::default());
+    cx.update(|cx| crate::shell::toast::install(&toasts, cx));
+    let (restored, _stats) = player_with_dir(cx, session, dir.path().to_path_buf());
+
+    until_real(cx, Duration::from_secs(15), || {
+        toasts.read_with(cx, |toasts, _| {
+            toasts
+                .messages()
+                .iter()
+                .any(|message| message == "Couldn't load the rest of this list")
+        })
+    })
+    .await;
+    until_real(cx, Duration::from_secs(15), || {
+        next_up(cx, &restored) == [2]
+    })
+    .await;
+}
+
+/// Uma curtida feita depois da gravação desloca as linhas: a ordem salva
+/// segue a faixa da barra, e a página além do retrato junta no fim.
+#[gpui_kit::test]
+async fn restored_liked_songs_follows_a_new_like(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    script_playable(&server, 2);
+    for (offset, ids) in [(0, &[9, 1, 2][..]), (3, &[3][..])] {
+        server.on(
+            "GET",
+            FAVORITE_TRACKS,
+            ScriptedResponse::json(200, &page_json(offset, 3, 4, ids, true)),
+        );
+    }
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+    write_session(
+        dir.path(),
+        ACCOUNT,
+        EngineSnapshot {
+            context_uri: "tidal:collection".into(),
+            order: vec![0, 1, 2],
+            pos: Some(1),
+            queued: Vec::new(),
+            current: Some((
+                EngineTrack {
+                    id: 2,
+                    title: "Faixa 2".into(),
+                    artist: "Artista".into(),
+                    duration_secs: 369,
+                    isrc: None,
+                    artist_ids: Vec::new(),
+                },
+                Origin::Context,
+            )),
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            position_secs: Some(0.0),
+        },
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (restored, _stats) = player_with_dir(cx, session, dir.path().to_path_buf());
+
+    until_real(cx, Duration::from_secs(15), || {
+        next_up(cx, &restored) == [3]
+            && restored.read_with(cx, |player, _| !player.context_loading())
+    })
+    .await;
+}
+
+/// O retrato gravado enquanto o contexto ainda vinha (sem ordem) não
+/// perde a faixa da barra: a linha desconhecida não é uma faixa morta.
+#[gpui_kit::test]
+async fn restore_without_a_saved_line_keeps_the_bar_track(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    script_playable(&server, 2);
+    server.on(
+        "GET",
+        "/v1/albums/9/tracks",
+        ScriptedResponse::json(200, &page_json(0, 100, 3, &[1, 2, 3], false)),
+    );
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+    write_session(
+        dir.path(),
+        ACCOUNT,
+        EngineSnapshot {
+            context_uri: "tidal:album:9".into(),
+            order: Vec::new(),
+            pos: None,
+            queued: Vec::new(),
+            current: Some((
+                EngineTrack {
+                    id: 2,
+                    title: "Faixa 2".into(),
+                    artist: "Artista".into(),
+                    duration_secs: 369,
+                    isrc: None,
+                    artist_ids: Vec::new(),
+                },
+                Origin::Context,
+            )),
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            position_secs: Some(0.0),
+        },
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (restored, _stats) = player_with_dir(cx, session, dir.path().to_path_buf());
+
+    until_real(cx, Duration::from_secs(15), || {
+        restored.read_with(cx, |player, _| !player.context_loading())
+            && !next_up(cx, &restored).is_empty()
+    })
+    .await;
+    restored.read_with(cx, |player, _| {
+        assert_eq!(
+            player.snapshot().current.map(|(track, _)| track.id),
+            Some(2)
+        );
+    });
 }

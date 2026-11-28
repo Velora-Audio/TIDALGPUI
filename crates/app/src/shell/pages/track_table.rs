@@ -791,6 +791,12 @@ impl TrackTable {
         };
         let ids: Vec<model::TrackId> = playable.iter().map(|(_, id)| *id).collect();
         let (context, name) = self.play_context_for(cx);
+        // Uma vista das curtidas são só os ids dela: a sessão salva não
+        // pode relê-las todas.
+        let context = match context {
+            PlayContext::Liked => PlayContext::List,
+            context => context,
+        };
         // Uma vista só sabe ordenar o que chegou: se falta janela, avisa.
         if self
             .with_list(cx, |list| !all_windows_arrived(list))
@@ -857,8 +863,8 @@ impl TrackTable {
         });
     }
 
-    /// O contexto real da rota corrente (álbum, playlist, artista, mix);
-    /// listas sem página (Home, busca, rádio, Liked Songs) ficam `List`.
+    /// O contexto real da rota corrente (álbum, playlist, artista, mix,
+    /// curtidas); listas sem página (Home, busca, rádio) ficam `List`.
     /// O nome humano vem dos dados já carregados da página.
     fn play_context_for(&self, cx: &App) -> (PlayContext, Option<String>) {
         let Some(route) = self.route(cx) else {
@@ -869,6 +875,7 @@ impl TrackTable {
             Route::Playlist(id) => PlayContext::Playlist(id.clone()),
             Route::Artist(id) | Route::ArtistTopTracks(id) => PlayContext::Artist(*id),
             Route::Mix(id) => PlayContext::Mix(id.clone()),
+            Route::LikedSongs => PlayContext::Liked,
             _ => PlayContext::List,
         };
         let name = {

@@ -71,9 +71,9 @@ impl ContextPlay {
     pub fn new(player: &Entity<Player>, context: PlayContext, name: String, cx: &App) -> Self {
         let bar = player.read(cx);
         let current = match &context {
-            PlayContext::List => {
-                bar.context_uri().starts_with("list:")
-                    && bar.playing_from_name() == Some(name.as_str())
+            // Uma vista das curtidas toca como lista, com o nome delas.
+            PlayContext::Liked if bar.context_uri().starts_with("list:") => {
+                bar.playing_from_name() == Some(name.as_str())
             }
             context => bar.context_uri() == context.uri(&[]),
         };
@@ -86,9 +86,9 @@ impl ContextPlay {
         }
     }
 
-    /// As curtidas, que não têm uri próprio.
+    /// As curtidas.
     pub fn liked(player: &Entity<Player>, cx: &App) -> Self {
-        Self::new(player, PlayContext::List, LIKED_NAME.into(), cx)
+        Self::new(player, PlayContext::Liked, LIKED_NAME.into(), cx)
     }
 
     pub fn start(&self, cx: &mut App) {

@@ -1337,7 +1337,7 @@ async fn restore_fetch_applies_the_content_filter(cx: &mut TestAppContext) {
         ScriptedResponse::json(200, &track_json_flags(2, false, false)),
     );
     let api = test_api(&server);
-    let tracks = crate::runtime::spawn(async move {
+    let fetched = crate::runtime::spawn(async move {
         super::fetch_context(
             &api,
             ContentFilter {
@@ -1345,12 +1345,13 @@ async fn restore_fetch_applies_the_content_filter(cx: &mut TestAppContext) {
                 ai: true,
             },
             "list:1,2",
+            super::Needed::default(),
         )
         .await
     })
     .await
     .expect("fetch do contexto");
-    let ids: Vec<u64> = tracks.iter().map(|track| track.id).collect();
+    let ids: Vec<u64> = fetched.tracks.iter().map(|track| track.id.0).collect();
     assert_eq!(ids, vec![2], "a explícita salva não volta no restore");
 }
 
@@ -2067,4 +2068,79 @@ async fn read_context_takes_every_page_or_nothing(cx: &mut TestAppContext) {
         read(cx).await.is_none(),
         "a falha não devolve lista parcial"
     );
+}
+
+/// Uma faixa enfileirada à mão não perde título, artista e capa quando um
+/// contexto novo (play de página, rádio ou play direto) assume: a barra a
+/// anuncia na vez dela. O que não está mais em lugar nenhum sai.
+#[gpui_kit::test]
+async fn queued_track_metadata_survives_new_context(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    for id in [301, 302, 303, 900] {
+        serve_context_track(&server, id, None);
+    }
+    let player = catalog_player(cx, &server).await;
+    player.update(cx, |player, cx| {
+        player.queue_track(&model_track(900, false, false), cx)
+    });
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| !player.queue_view().queued.is_empty())
+    })
+    .await;
+    let kept = |cx: &mut TestAppContext, after: &str| {
+        player.read_with(cx, |player, _| {
+            assert!(player.meta.contains_key(&900), "a fila manual, {after}");
+        })
+    };
+
+    player.update(cx, |player, cx| {
+        player.play_context(
+            PlayContext::Album(AlbumId(7)),
+            None,
+            &[TrackId(301), TrackId(302)],
+            StartAt::Beginning,
+            cx,
+        )
+    });
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| !player.context_loading())
+    })
+    .await;
+    kept(cx, "depois do play de página");
+
+    player.update(cx, |player, cx| {
+        player.play_station(
+            "tidal:station:track:303".into(),
+            &[model_track(303, false, false)],
+            cx,
+        )
+    });
+    kept(cx, "depois da rádio");
+    player.read_with(cx, |player, _| {
+        assert!(
+            !player.meta.contains_key(&302),
+            "o contexto velho não fica guardado"
+        );
+    });
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(301)], cx));
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(301)),
+    )
+    .await;
+    kept(cx, "depois do play direto");
+
+    player.update(cx, |player, cx| player.next(cx));
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(
+            cx,
+            |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(900)),
+        )
+    })
+    .await;
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.now_playing(), Some(("Faixa 900", "Artista")));
+    });
 }
