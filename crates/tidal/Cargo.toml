@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 tidalgpui-model = { workspace = true }
+async-channel = { workspace = true } # o corpo em fluxo do upload de áudio
 base64 = { workspace = true }
 image = { workspace = true }
 log = { workspace = true }
@@ -20,6 +21,7 @@ tokio = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] } # tokio::time::pause nos testes de polling
 
 [features]

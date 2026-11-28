@@ -340,7 +340,15 @@ impl TidalApi {
         let mut attempt = 1u32;
         loop {
             let reply = self
-                .send_raw(reqwest::Method::GET, base, path, query, &[], None)
+                .send_raw(
+                    reqwest::Method::GET,
+                    base,
+                    path,
+                    query,
+                    &[],
+                    None,
+                    MAX_ATTEMPTS,
+                )
                 .await?;
             // Corpo truncado ou embaralhado: como se nada tivesse chegado.
             match serde_json::from_str::<T>(&reply.body) {
@@ -371,12 +379,27 @@ impl TidalApi {
         headers: &[(&str, String)],
         body: Option<WriteBody>,
     ) -> Result<RawReply, ApiError> {
-        self.send_raw(method, base, path, query, headers, body)
+        self.send_raw(method, base, path, query, headers, body, MAX_ATTEMPTS)
+            .await
+    }
+
+    /// Um `POST` de criação: o mesmo pipeline, mas sem reenviar por rede ou
+    /// 5xx — o TIDAL pode ter criado antes de a resposta se perder, e quem
+    /// chama é que confere. O 401 de token e o 429 (nada foi feito) seguem
+    /// como nas outras.
+    pub(crate) async fn send_create(
+        &self,
+        base: Base,
+        path: &str,
+        body: WriteBody,
+    ) -> Result<RawReply, ApiError> {
+        self.send_raw(reqwest::Method::POST, base, path, &[], &[], Some(body), 1)
             .await
     }
 
     /// O pipeline das chamadas com corpo (e do GET que devolve o ETag):
     /// igual ao do `get_json`, só que devolve a resposta 2xx crua.
+    #[allow(clippy::too_many_arguments)]
     async fn send_raw(
         &self,
         method: reqwest::Method,
@@ -385,6 +408,8 @@ impl TidalApi {
         query: &[(&str, String)],
         headers: &[(&str, String)],
         body: Option<WriteBody>,
+        // Tentativas em erro de rede ou 5xx.
+        resends: u32,
     ) -> Result<RawReply, ApiError> {
         if let Some(refused) = self.refuse_if_offline() {
             return Err(refused);
@@ -427,7 +452,7 @@ impl TidalApi {
                 Ok(response) => response,
                 Err(error) => {
                     drop(permit);
-                    if attempt < MAX_ATTEMPTS {
+                    if attempt < resends {
                         attempt += 1;
                         log::debug!("TIDAL {method} {bare} sem resposta; tentativa {attempt}");
                         tokio::time::sleep(backoff(attempt - 1)).await;
@@ -442,7 +467,7 @@ impl TidalApi {
                 Ok(body) => body,
                 Err(error) => {
                     drop(permit);
-                    if attempt < MAX_ATTEMPTS {
+                    if attempt < resends {
                         attempt += 1;
                         log::debug!("TIDAL {method} {bare} resposta cortada; tentativa {attempt}");
                         tokio::time::sleep(backoff(attempt - 1)).await;
@@ -501,7 +526,7 @@ impl TidalApi {
                 }
                 500..=599 => {
                     drop(permit);
-                    if attempt < MAX_ATTEMPTS {
+                    if attempt < resends {
                         attempt += 1;
                         tokio::time::sleep(backoff(attempt - 1)).await;
                         continue;

@@ -21,3 +21,4 @@ pub mod search;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_server;
 pub mod tokens;
+pub mod upload;

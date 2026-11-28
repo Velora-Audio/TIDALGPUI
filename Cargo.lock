@@ -6238,6 +6238,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "h2",
  "http",
  "http-body",
@@ -6259,12 +6260,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams",
  "web-sys",
 ]
 
@@ -7611,6 +7614,7 @@ dependencies = [
 name = "tidalgpui-tidal"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "base64 0.22.1",
  "image",
  "log",
@@ -7620,6 +7624,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
  "tidalgpui-model",
  "tokio",

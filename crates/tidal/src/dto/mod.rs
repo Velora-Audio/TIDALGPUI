@@ -10,6 +10,7 @@ pub(crate) mod pages;
 pub(crate) mod playback;
 pub(crate) mod playlist_edit;
 pub(crate) mod search;
+pub(crate) mod upload;
 
 /// Texto presente e não vazio (aparado): ausente, `null` e em branco
 /// valem ausente, para nada vazio vazar para o `model`.
