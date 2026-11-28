@@ -147,3 +147,4 @@
 | 2026-11-28 | F6/épico FECHADO | — | — | BOM | 11 tarefas (T0-T10) + varredura de flakes + 4 IMPORTANT; 846 testes; check.sh/build/smoke verdes; pendente do autor: baixar álbum, cortar rede, reiniciar, tocar (roteiro no plano F6) |
 | 2026-11-28 | F7/T0 pendências de áudio | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | buffer/release/hardware fiados; mixer pode persistir após crash; HDMI/S/PDIF software |
 | 2026-11-28 | F7/T1 tela de Ajustes | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | seções, tema claro por tokens, layout estreito; mínimo 960→800; paleta/copy pedem ok |
+| 2026-11-28 | F7/T2 EQ e AutoEq | meta/muse-spark-1.3-contributor#xhigh | 1 | BOM c/ ressalvas | EQ antes do limiter, bypass bit-exato; AutoEq starters aproximados |
