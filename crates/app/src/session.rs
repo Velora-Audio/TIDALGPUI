@@ -814,4 +814,6 @@ async fn vault_delete(
 }
 
 #[cfg(test)]
+mod live;
+#[cfg(test)]
 pub(crate) mod tests;
