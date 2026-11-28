@@ -137,3 +137,4 @@
 | 2026-11-28 | F6/T4 salvar p/ depois + buscas recentes | claude2/claude-haiku-5-5#medium | 1 | BOM c/ ressalvas | API save-for-later (não verificada ao vivo), fila por item, 12 recentes; itens de menu na posição do inventário |
 | 2026-11-28 | F6/T5 loja de downloads | claude1/claude-sonnet-5-5#medium | 1 | BOM | .part→fsync→rename→linha; reconciliação; pasta 0700 por conta; espaço livre pelo ancestral existente |
 | 2026-11-28 | F6/T6 baixador | meta/muse-spark-1.3-contributor#xhigh | 1 | BOM | streaming com Range e timeout de ociosidade; DASH montado decodifica; cancelar sem sobras; URL assinada nunca exposta |
+| 2026-11-28 | F6/T7 fila de downloads | claude2/sonnet-5-5#medium + fixes claude1/haiku-5-5#medium | 1 (+2 fixes) | BOM | fila persistida, limites, cooldown, disco cheio, coleções mantidas; fixes contra apagar downloads (total ausente; vídeos; laço) |
