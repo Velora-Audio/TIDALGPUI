@@ -42,6 +42,7 @@ use crate::router::Route;
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::shared_library::{self, SharedLibrary};
+use tidalgpui_library::{DownloadEntry, DownloadStore};
 
 /// Intervalo do tique que atualiza a posição ouvida da faixa em curso.
 const POSITION_TICK: Duration = Duration::from_millis(250);
@@ -53,6 +54,10 @@ pub(crate) const QUEUE_SAVE_DEBOUNCE: Duration = Duration::from_secs(3);
 /// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem
 /// ecoar a mensagem do pânico.
 const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
+
+/// A pasta das faixas guardadas dentro do dir de state (a mesma dos
+/// downloads: `state/offline`).
+const LOCAL_OFFLINE_DIR: &str = "offline";
 
 /// A janela do autoplay (`tracks/{id}/radio?limit=`): quantas faixas a
 /// rádio da semente traz quando o contexto exaure (queue.md §76-77).
@@ -529,6 +534,10 @@ pub struct Player {
     /// motor na troca de dispositivo subir o novo com os mesmos.
     fetch: Arc<dyn Fetch>,
     resolver: Arc<dyn Resolver>,
+    /// A loja de downloads da conta (para o resolver local): `None` sem
+    /// banco aberto. Partilhada com o resolver (que corre na thread do
+    /// motor e só a lê por clone).
+    local: Arc<Mutex<Option<DownloadStore>>>,
     /// A bomba de eventos do motor corrente (trocada no restart; a antiga
     /// cai e leva os eventos que sobraram do motor velho).
     drain: Task<()>,
@@ -785,12 +794,14 @@ impl Player {
         let ids = ids.to_vec();
         let feed = self.feed_era;
         self.context_pending = Some((era, feed));
+        let local = self.local_store();
         let task = cx.spawn(async move |this, cx| {
             // Fase 1: SÓ a linha pedida — o som começa sem esperar as
             // outras faixas do contexto chegarem.
             let early = match crate::runtime::spawn({
                 let api = api.clone();
-                async move { resolve_one(&api, quality, content, clicked).await }
+                let local = local.clone();
+                async move { resolve_one(&api, quality, content, clicked, local).await }
             })
             .await
             {
@@ -831,6 +842,7 @@ impl Player {
             let phase2 = crate::runtime::spawn({
                 let api = api.clone();
                 let ids = ids.clone();
+                let local = local.clone();
                 async move {
                     let mut slots: Vec<Option<(EngineTrack, TrackMeta)>> =
                         std::iter::repeat_with(|| None).take(ids.len()).collect();
@@ -839,7 +851,7 @@ impl Player {
                         if index == start_index {
                             continue;
                         }
-                        match resolve_one(&api, quality, content, id).await {
+                        match resolve_one(&api, quality, content, id, local.clone()).await {
                             Ok(item) => slots[index] = Some(item),
                             Err(reason) => skipped.push((id, reason)),
                         }
@@ -1047,10 +1059,14 @@ impl Player {
         // no FIM de cada faixa, ANTES de resolver a seguinte.
         let adaptive = Arc::new(Mutex::new(AdaptiveQuality::new(quality)));
         let resolver_restoring = Arc::new(AtomicBool::new(false));
-        let resolver: Arc<dyn Resolver> = Arc::new(TidalResolver {
+        // (F6/T8) A loja local da conta: o resolver prefere o arquivo
+        // baixado (sem rede) e só então cai no online.
+        let local: Arc<Mutex<Option<DownloadStore>>> = Arc::new(Mutex::new(None));
+        let resolver: Arc<dyn Resolver> = Arc::new(LibraryResolver {
             slot: Arc::clone(&api),
             adaptive: Arc::clone(&adaptive),
             restoring: Arc::clone(&resolver_restoring),
+            local: Arc::clone(&local),
         });
         let (events_tx, events) = async_channel::unbounded();
         // O dir de state alimenta também o play report (fila em disco); o
@@ -1147,6 +1163,7 @@ impl Player {
             repeat: RepeatMode::Off,
             fetch,
             resolver,
+            local,
             drain,
             outputs: output.maker,
             output_report: output.report,
@@ -1167,6 +1184,14 @@ impl Player {
         // `session_changed`).
         player.queue_account = user.map(|id| id.to_string());
         player.restore_queue_session(cx);
+        // (F6/T8) Biblioteca já aberta ao nascer: a loja local abre agora;
+        // senão o observe (`library_changed`) a abre quando chegar.
+        if let Some(library) = shared_library::shared(cx) {
+            let handle = library.read(cx).handle();
+            if handle.is_some() {
+                player.refresh_local_store(handle, cx);
+            }
+        }
         player
     }
 
@@ -1201,11 +1226,14 @@ impl Player {
     ) {
         let quality = self.quality;
         let content = self.content;
+        let local = self.local_store();
         let task = cx.spawn(async move |this, cx| {
             let resolved: Result<Resolved, String> =
-                crate::runtime::spawn(async move { resolve(&api, quality, content, &ids).await })
-                    .await
-                    .map_err(|_| CRASH_NOTICE.to_string());
+                crate::runtime::spawn(
+                    async move { resolve(&api, quality, content, &ids, local).await },
+                )
+                .await
+                .map_err(|_| CRASH_NOTICE.to_string());
             // A entidade pode ter sumido; a resolução morre com ela.
             let _ = this.update(cx, |player, cx| player.apply_resolved(era, resolved, cx));
         });
@@ -1520,8 +1548,48 @@ impl Player {
             if handle.is_none() {
                 reporter.finish_listen();
             }
-            reporter.set_library(handle);
+            reporter.set_library(handle.clone());
         }
+        self.refresh_local_store(handle, cx);
+    }
+
+    /// A loja local da conta para o resolver: aberta do banco da conta +
+    /// `state/offline`. Sem banco ou sem dir, o resolver é só online.
+    fn refresh_local_store(
+        &mut self,
+        handle: Option<tidalgpui_library::LibraryHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handle) = handle else {
+            *self.local.lock().expect("loja local") = None;
+            return;
+        };
+        let Some(state_dir) = self.state_dir.clone() else {
+            return;
+        };
+        let local = Arc::clone(&self.local);
+        cx.spawn(async move |_, _| {
+            let root = state_dir.join(LOCAL_OFFLINE_DIR);
+            let opened =
+                crate::runtime::spawn(async move { DownloadStore::open(&handle, &root).await })
+                    .await;
+            let Ok(Ok(store)) = opened else {
+                return;
+            };
+            *local.lock().expect("loja local") = Some(store);
+        })
+        .detach();
+    }
+
+    /// A loja local corrente (clone barato), se a conta a abriu.
+    fn local_store(&self) -> Option<DownloadStore> {
+        self.local.lock().expect("loja local").clone()
+    }
+
+    /// Fixa a loja local (só testes: fora deles ela abre do banco da conta).
+    #[cfg(test)]
+    pub(crate) fn set_local_store(&mut self, store: Option<DownloadStore>) {
+        *self.local.lock().expect("loja local") = store;
     }
 
     /// A sessão mudou: sincroniza a API do slot, desata o play pendente
@@ -2893,7 +2961,49 @@ fn signed_in_user(session: &Session) -> Option<u64> {
     }
 }
 
-/// Resolve UMA faixa: catálogo (metadados) + `playbackinfo` (a qualidade
+/// A faixa leve do motor e os metadados da UI a partir de uma cópia
+/// guardada: sem catálogo nem `playbackinfo` (ZERO rede). A qualidade é
+/// a guardada (a pílula mostra ela) e o play report a usa.
+fn engine_track_of_entry(id: TrackId, entry: &DownloadEntry) -> EngineTrack {
+    EngineTrack {
+        id: id.0,
+        title: entry.meta.title.clone(),
+        artist: entry.meta.artists.join(", "),
+        duration_secs: u32::try_from(entry.meta.duration_ms / 1000).unwrap_or(u32::MAX),
+        isrc: None,
+        artist_ids: Vec::new(),
+    }
+}
+
+/// Os metadados da barra/MPRIS a partir da cópia guardada (título,
+/// artistas, álbum, capa, duração e a qualidade guardada).
+fn meta_of_entry(entry: &DownloadEntry) -> TrackMeta {
+    TrackMeta {
+        title: entry.meta.title.clone(),
+        artist: entry.meta.artists.join(", "),
+        artists: entry.meta.artists.clone(),
+        album: (!entry.meta.album_title.is_empty()).then(|| entry.meta.album_title.clone()),
+        cover: entry.meta.cover.clone().map(model::Image),
+        duration_secs: u32::try_from(entry.meta.duration_ms / 1000).unwrap_or(u32::MAX),
+        actual_quality: entry.quality,
+        catalog: None,
+    }
+}
+
+/// A cópia guardada que atende `wanted` (com perdas nunca vale sem
+/// perdas — a regra mora no `best_for`): sem ela, `None` e o chamador
+/// cai no online.
+async fn resolve_local(
+    store: &DownloadStore,
+    id: TrackId,
+    wanted: AudioQuality,
+) -> Option<(EngineTrack, TrackMeta)> {
+    let entry = store.best_for(&id.0.to_string(), wanted).await.ok()??;
+    Some((engine_track_of_entry(id, &entry), meta_of_entry(&entry)))
+}
+
+/// Resolve UMA faixa: primeiro a cópia guardada (sem rede, metadados da
+/// loja), senão catálogo (metadados) + `playbackinfo` (a qualidade
 /// REAL) — o manifesto em si o motor pede na hora de tocar, pela costura
 /// [`Resolver`]. O filtro de conteúdo (regra 14) é aplicado aqui: E/IA
 /// desligados não entram na fila nem tocam. A recusa é a razão legível.
@@ -2902,7 +3012,13 @@ async fn resolve_one(
     quality: AudioQuality,
     content: ContentFilter,
     id: TrackId,
+    local: Option<DownloadStore>,
 ) -> Result<(EngineTrack, TrackMeta), String> {
+    if let Some(store) = &local
+        && let Some(found) = resolve_local(store, id, quality).await
+    {
+        return Ok(found);
+    }
     let track = api.track(id).await.map_err(|error| error.to_string())?;
     if let Some(reason) = content.refusal(&track) {
         return Err(reason.to_string());
@@ -2928,19 +3044,21 @@ async fn resolve_one(
 
 /// Resolve os metadados de cada id (a fila leve para o motor) e o que a
 /// UI precisa: título/artista/duração do catálogo e a qualidade REAL do
-/// `playbackinfo`. Política da fase (pular e continuar): o id que falhou
+/// `playbackinfo` — ou, quando baixada, tudo da loja sem rede.
+/// Política da fase (pular e continuar): o id que falhou
 /// é pulado com o aviso legível dele — o resto da fila toca.
 async fn resolve(
     api: &TidalApi,
     quality: AudioQuality,
     content: ContentFilter,
     ids: &[TrackId],
+    local: Option<DownloadStore>,
 ) -> Resolved {
     let mut tracks = Vec::with_capacity(ids.len());
     let mut meta = HashMap::with_capacity(ids.len());
     let mut skipped = Vec::new();
     for &id in ids {
-        match resolve_one(api, quality, content, id).await {
+        match resolve_one(api, quality, content, id, local.clone()).await {
             Ok((track, track_meta)) => {
                 meta.insert(id.0, track_meta);
                 tracks.push(track);
@@ -2982,11 +3100,13 @@ pub(crate) fn container_of(codec: &str) -> Container {
     }
 }
 
-/// A costura `Resolver` do motor: o manifesto de uma faixa, na hora de
-/// tocá-la, sai do `playback_info` no runtime tokio da F1 — a thread do
-/// motor só bloqueia até a resposta. A URL assinada carrega token:
-/// nunca logada (o `TidalApi` garante).
-struct TidalResolver {
+/// A costura `Resolver` do motor: primeiro a cópia guardada da biblioteca
+/// (sem rede nenhuma), senão o manifesto na hora de tocá-la, que sai do
+/// `playback_info` no runtime tokio da F1 — a thread do motor só bloqueia
+/// até a resposta. A URL assinada carrega token: nunca logada (o
+/// `TidalApi` garante). O engine segue TIDAL-free e `library`-free: só
+/// recebe caminho + container.
+struct LibraryResolver {
     /// O slot da API corrente; o login/logout o troca.
     slot: Arc<Mutex<Option<Arc<TidalApi>>>>,
     /// O degrau escolhido para a PRÓXIMA resolução (o callback do motor
@@ -2997,9 +3117,11 @@ struct TidalResolver {
     /// pular para uma fila sem contexto — o retry decide com o contexto
     /// no lugar (a faixa morta vai para a próxima do contexto dela).
     restoring: Arc<AtomicBool>,
+    /// A loja local da conta; `None` sem banco aberto (só online).
+    local: Arc<Mutex<Option<DownloadStore>>>,
 }
 
-impl Resolver for TidalResolver {
+impl Resolver for LibraryResolver {
     fn apply_quality(&self, direction: SuggestedQuality) -> bool {
         self.adaptive
             .lock()
@@ -3008,15 +3130,31 @@ impl Resolver for TidalResolver {
     }
 
     fn resolve(&self, track: &EngineTrack) -> Result<ManifestSpec, FetchError> {
+        // (adaptativo) uma resolução = uma faixa: o degrau vale para ela
+        // e NUNCA acima da qualidade pedida (o estado já segura o teto).
+        let quality = self.adaptive.lock().expect("qualidade adaptativa").next();
+        // (F6/T8) Cópia guardada primeiro: ZERO rede quando há arquivo
+        // válido para a qualidade pedida (com perdas nunca vale sem
+        // perdas — a regra mora no `best_for`).
+        if let Some(store) = self.local.lock().expect("loja local").clone()
+            && let Ok(Some(entry)) =
+                crate::runtime::runtime().block_on(store.best_for(&track.id.to_string(), quality))
+        {
+            let container = match entry.container {
+                tidalgpui_library::Container::Flac => Container::Flac,
+                tidalgpui_library::Container::Mp4 => Container::Mp4,
+            };
+            return Ok(ManifestSpec::LocalFile {
+                path: store.path_of(&entry),
+                container,
+            });
+        }
         // Clone curto dentro do lock; a resolução corre fora dele.
         let Some(api) = self.slot.lock().expect("slot da api").clone() else {
             return Err(FetchError::Permanent(
                 "sem sessão do TIDAL; faça login".into(),
             ));
         };
-        // (adaptativo) uma resolução = uma faixa: o degrau vale para ela
-        // e NUNCA acima da qualidade pedida (o estado já segura o teto).
-        let quality = self.adaptive.lock().expect("qualidade adaptativa").next();
         let manifest = crate::runtime::runtime().block_on(async {
             let info = api.playback_info(TrackId(track.id), quality).await?;
             Ok(match info.source {

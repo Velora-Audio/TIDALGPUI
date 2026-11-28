@@ -2244,3 +2244,239 @@ async fn queued_track_metadata_survives_new_context(cx: &mut TestAppContext) {
         assert_eq!(player.now_playing(), Some(("Faixa 900", "Artista")));
     });
 }
+
+// ==================== Task 8: reprodução local ====================
+
+/// Guarda o fixture no disco via a loja e devolve a loja aberta.
+async fn local_store_with(
+    state: &std::path::Path,
+    track: u64,
+    bytes: &[u8],
+    quality: AudioQuality,
+    title: &str,
+) -> tidalgpui_library::DownloadStore {
+    use tidalgpui_library::{CollectionKind, CollectionRef, DownloadMeta, DownloadStore, Library};
+    use tidalgpui_library::{LibraryHandle, NewDownload};
+    let title = title.to_owned();
+    let library: LibraryHandle =
+        Library::open(&state.join("library"), "12345678").expect("banco da conta");
+    let root = state.join("offline");
+    let store = crate::runtime::spawn(async move { DownloadStore::open(&library, &root).await })
+        .await
+        .expect("tarefa do runtime")
+        .expect("loja local");
+    let mut part = store.begin(&track.to_string()).expect("parte local");
+    use std::io::Write as _;
+    part.write_all(bytes).expect("bytes locais");
+    let entry = crate::runtime::spawn(async move {
+        store
+            .commit(
+                part,
+                NewDownload {
+                    track_id: track.to_string(),
+                    container: tidalgpui_library::Container::Mp4,
+                    codec: "mp4a.40.2".into(),
+                    quality,
+                    meta: DownloadMeta {
+                        title,
+                        artists: vec!["Local Artist".into()],
+                        album_id: String::new(),
+                        album_title: "Local Album".into(),
+                        cover: None,
+                        duration_ms: 369_000,
+                    },
+                    contexts: vec![CollectionRef::new(CollectionKind::Track, track.to_string())],
+                },
+            )
+            .await
+    })
+    .await
+    .expect("tarefa do runtime")
+    .expect("cópia guardada");
+    assert!(entry.size > 0);
+    // Reabre a loja pelo mesmo banco (o que o player usa): a linha persiste.
+    let library: LibraryHandle =
+        Library::open(&state.join("library"), "12345678").expect("banco da conta");
+    let root = state.join("offline");
+    crate::runtime::spawn(async move { DownloadStore::open(&library, &root).await })
+        .await
+        .expect("tarefa do runtime")
+        .expect("loja local")
+}
+
+/// A faixa baixada resolve sem nenhuma requisição: sem `api.track` nem
+/// `playbackinfo`, com os metadados e a qualidade da loja — e toca o arquivo.
+#[gpui_kit::test]
+async fn a_downloaded_track_resolves_without_any_request(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // Sem rota de catálogo nem de playbackinfo: qualquer rede vira 404 e o
+    // play falharia — o verde prova ZERO requisição para a faixa.
+    let state = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let store = local_store_with(
+        state.path(),
+        1,
+        &bytes,
+        AudioQuality::Lossless,
+        "Local Title",
+    )
+    .await;
+    let fetch = Arc::new(FakeFetch {
+        bytes,
+        calls: AtomicUsize::new(0),
+    });
+    let calls = Arc::clone(&fetch);
+    let (factory, stats) = pacing_factory();
+    let player = signed_in_player(cx, &server, Box::new(factory), fetch as Arc<dyn Fetch>).await;
+    player.update(cx, |player, _| {
+        player.set_local_store(Some(store));
+    });
+
+    let before = server
+        .requests()
+        .iter()
+        .filter(|request| {
+            request.path == "/v1/tracks/1" || request.path.starts_with("/v1/tracks/1/playbackinfo")
+        })
+        .count();
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(1)], cx));
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(1)),
+    )
+    .await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Playing {
+            id,
+            duration_secs,
+            actual_quality,
+            ..
+        } => {
+            assert_eq!(*id, TrackId(1));
+            assert_eq!(*duration_secs, 369, "a duração vem da loja");
+            assert_eq!(
+                *actual_quality,
+                AudioQuality::Lossless,
+                "a qualidade é a guardada (o online daria HIGH)"
+            );
+        }
+        other => panic!("estado: {other:?}"),
+    });
+    // Barra/MPRIS/título vêm da loja, sem `api.track`.
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.now_playing(),
+            Some(("Local Title", "Local Artist")),
+            "o título vem da loja"
+        );
+        let current = player.mpris_track().expect("faixa corrente");
+        assert_eq!(current.title, "Local Title");
+        assert_eq!(current.artists, vec!["Local Artist".to_string()]);
+        assert_eq!(current.album.as_deref(), Some("Local Album"));
+    });
+    until(cx, Duration::from_secs(3), || stats.played_frames() > 0).await;
+    assert_eq!(
+        calls.calls.load(Ordering::SeqCst),
+        0,
+        "o arquivo local não sai do fetch de rede"
+    );
+    let after = server
+        .requests()
+        .iter()
+        .filter(|request| {
+            request.path == "/v1/tracks/1" || request.path.starts_with("/v1/tracks/1/playbackinfo")
+        })
+        .count();
+    assert_eq!(after, before, "nenhuma requisição para a faixa baixada");
+}
+
+/// O arquivo local sumiu: pula (Notice) em vez de segurar como rede — e
+/// sem vazar o caminho no aviso.
+#[gpui_kit::test]
+async fn a_missing_local_file_skips_instead_of_holding(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let state = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let store = local_store_with(
+        state.path(),
+        1,
+        &bytes,
+        AudioQuality::Lossless,
+        "Local Title",
+    )
+    .await;
+    let entry = crate::runtime::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .list()
+                .await
+                .expect("lista")
+                .into_iter()
+                .find(|entry| entry.track_id == "1")
+                .expect("entrada")
+        }
+    })
+    .await
+    .expect("tarefa do runtime");
+    std::fs::remove_file(store.path_of(&entry)).expect("arquivo some");
+    let fetch = Arc::new(FakeFetch {
+        bytes,
+        calls: AtomicUsize::new(0),
+    });
+    let calls = Arc::clone(&fetch);
+    let (factory, _stats) = pacing_factory();
+    let player = signed_in_player(cx, &server, Box::new(factory), fetch as Arc<dyn Fetch>).await;
+    player.update(cx, |player, _| {
+        player.set_local_store(Some(store));
+    });
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(1)], cx));
+    // Pula: Notice rápido. Segurar (Transient/hold) ficaria em Loading.
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Notice(_))
+    })
+    .await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Notice(notice) => {
+            assert!(!notice.contains(".bin"), "caminho no aviso: {notice}");
+            assert!(!notice.contains("offline"), "pasta no aviso: {notice}");
+            assert!(!notice.contains("http"), "URL no aviso: {notice}");
+        }
+        other => panic!("estado: {other:?}"),
+    });
+    // E continua sem segurar: nada toca depois.
+    cx.executor().timer(Duration::from_millis(500)).await;
+    player.read_with(cx, |player, _| {
+        assert!(
+            matches!(player.state(), PlayerState::Notice(_)),
+            "sumiu e não segurou: {:?}",
+            player.state()
+        );
+    });
+    assert_eq!(calls.calls.load(Ordering::SeqCst), 0, "sem busca de rede");
+    let tracks: Vec<String> = server
+        .requests()
+        .iter()
+        .filter(|request| {
+            request.path == "/v1/tracks/1" || request.path.starts_with("/v1/tracks/1/playbackinfo")
+        })
+        .map(|request| format!("{} {}", request.method, request.path))
+        .collect();
+    assert!(
+        tracks.is_empty(),
+        "a cópia quebrada nem tenta o online: {tracks:?}"
+    );
+}
