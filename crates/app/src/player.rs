@@ -39,6 +39,7 @@ use audio_out::{
 };
 
 use crate::blocks::{BLOCK_RETRY, BlockTarget, Blocks, ContentFilter};
+use crate::messages;
 use crate::play_report::{ListenMeta, PlayReporter, Playback, Report, ReportTrack};
 use crate::queue_session::{self, Saved};
 use crate::router::Route;
@@ -501,12 +502,16 @@ pub struct Player {
     /// (regra 13) Os bloqueios da conta: listas do TIDAL + desejos
     /// otimistas, uma leitura por sessão com retry de 30 s.
     blocks: Blocks,
+    /// Sobe a cada troca de conta: a resposta de bloqueio da anterior morre.
+    block_era: u64,
     /// O último `BlockedSet` enviado ao motor (não reenvia à toa).
     blocked_sent: BlockedSet,
     /// A conta dona das listas lidas: trocar de conta limpa e relê.
     blocked_user: Option<u64>,
     /// (regra 14) O que a conta permite tocar (explícito/IA).
     content: ContentFilter,
+    /// (regra 14) O mesmo filtro, no slot que o resolver lê.
+    resolver_content: Arc<Mutex<ContentFilter>>,
     /// A bomba de eventos do motor e o relógio da posição.
     _tasks: Vec<Task<()>>,
     /// Observa a sessão: api nova e o logout que para a reprodução.
@@ -882,6 +887,7 @@ impl Player {
                     }
                     if let Ok((track, meta)) = &early {
                         player.meta.insert(track.id, meta.clone());
+                        player.sync_blocked();
                         player.state = PlayerState::Loading { id: clicked };
                         player.handle.send(Command::Load {
                             context_uri: context_uri.clone(),
@@ -961,6 +967,8 @@ impl Player {
                     return false;
                 }
                 player.adopt_meta(meta);
+                // O filtro pode ter mudado enquanto o resto resolvia.
+                player.sync_blocked();
                 if early_ok {
                     // A clicada já está tocando: o contexto assume em
                     // volta dela (a janela `partial` do motor fecha).
@@ -1142,11 +1150,14 @@ impl Player {
         // (I2) A era/conta esperada da loja: a abertura atrasada de outra
         // conta nunca assume (v. `refresh_local_store`).
         let local_want: Arc<Mutex<(u64, Option<String>)>> = Arc::new(Mutex::new((0, None)));
+        // (regra 14) O resolver lê o filtro vigente deste slot.
+        let resolver_content = Arc::new(Mutex::new(content));
         let resolver: Arc<dyn Resolver> = Arc::new(LibraryResolver {
             slot: Arc::clone(&api),
             adaptive: Arc::clone(&adaptive),
             restoring: Arc::clone(&resolver_restoring),
             local: Arc::clone(&local),
+            content: Arc::clone(&resolver_content),
         });
         let (events_tx, events) = async_channel::unbounded();
         // O dir de state alimenta também o play report (fila em disco); o
@@ -1232,9 +1243,11 @@ impl Player {
             queue_view: QueueView::default(),
             history: QueueHistory::default(),
             blocks: Blocks::default(),
+            block_era: 0,
             blocked_sent: BlockedSet::default(),
             blocked_user: None,
             content,
+            resolver_content,
             _tasks: vec![position],
             _observe: observe,
             _on_quit: on_quit,
@@ -1388,6 +1401,7 @@ impl Player {
                     self.state = PlayerState::Notice(skip_notice(&skipped));
                 } else {
                     self.adopt_meta(meta);
+                    self.sync_blocked();
                     // Com recusas na resolução, o aviso delas é o estado
                     // até a faixa que tocou anunciar o `Started`.
                     self.state = if skipped.is_empty() {
@@ -1557,7 +1571,6 @@ impl Player {
             return;
         };
         let era = self.generation;
-        let content = self.content;
         let quality = self.quality;
         let task = cx.spawn(async move |this, cx| {
             let result = crate::runtime::spawn(async move {
@@ -1576,7 +1589,7 @@ impl Player {
                 for track in &tracks {
                     // (regra 14) O filtro de conteúdo vale no autoplay como
                     // no resto; bloqueadas o motor passa na vez (regra 13).
-                    if !content.allows(track) {
+                    if !player.content.allows(track) {
                         continue;
                     }
                     engine_tracks.push(engine_track(track));
@@ -1756,6 +1769,7 @@ impl Player {
                 self.cancel_queueing();
             }
             self.blocked_user = user;
+            self.block_era += 1;
             self.blocks.clear();
             self.sync_blocked();
             if user.is_some() {
@@ -1967,7 +1981,14 @@ impl Player {
 
     /// (regra 9) O contexto salvo voltou do catálogo: o motor completa a
     /// ordem em volta da faixa da barra.
-    fn place_restored(&mut self, snapshot: EngineSnapshot, read: Fetched, cx: &mut Context<Self>) {
+    fn place_restored(
+        &mut self,
+        snapshot: EngineSnapshot,
+        mut read: Fetched,
+        cx: &mut Context<Self>,
+    ) {
+        // O filtro pode ter mudado durante a leitura.
+        read.tracks.retain(|track| self.content.allows(track));
         // Sem contexto vivo nenhum (rede fora, tudo removido): o retrato
         // segue como o Restore o pôs — o motor segura a faixa na posição.
         if read.tracks.is_empty() {
@@ -2876,19 +2897,33 @@ impl Player {
     }
 
     /// (regra 14) O filtro de conteúdo vigente.
-    #[allow(dead_code)] // as configurações da F7 o leem
+    #[cfg(test)]
     pub fn content_filter(&self) -> ContentFilter {
         self.content
     }
 
-    /// (regra 14) Troca o filtro de conteúdo (as configurações da F7 o
-    /// chamam; os testes o usam para o caso desligado).
-    #[allow(dead_code)] // as configurações da F7 o chamam
+    /// (regra 14) Troca o filtro de conteúdo, valendo na hora: o motor
+    /// passa as barradas que já estão na fila (e a que toca), e o resolver
+    /// recusa o que chegar a ele sem rótulo. Levantar o filtro as devolve.
     pub fn set_content_filter(&mut self, content: ContentFilter, cx: &mut Context<Self>) {
-        if self.content != content {
-            self.content = content;
-            cx.notify();
+        if self.content == content {
+            return;
         }
+        self.content = content;
+        *self.resolver_content.lock().expect("filtro do resolver") = content;
+        self.sync_blocked();
+        if self.current_track().is_some_and(|id| self.filtered(id)) {
+            self.next(cx);
+        }
+        cx.notify();
+    }
+
+    /// O filtro barra a faixa conhecida por este id.
+    fn filtered(&self, id: TrackId) -> bool {
+        self.meta
+            .get(&id.0)
+            .and_then(|meta| meta.catalog.as_ref())
+            .is_some_and(|track| !self.content.allows(track))
     }
 
     /// A linha fica cinza e não toca? Pelo filtro de conteúdo (regra 14) ou,
@@ -2922,8 +2957,9 @@ impl Player {
         self.blocks.is_blocked(BlockTarget::Artist(id))
     }
 
-    /// (regra 13) O último `BlockedSet` sincronizado no motor.
-    #[allow(dead_code)] // os testes e o diálogo da F7 conferem
+    /// (regras 13 e 14) O último `BlockedSet` sincronizado no motor: os
+    /// bloqueios e as faixas conhecidas que o filtro barra.
+    #[cfg(test)]
     pub fn blocked(&self) -> &BlockedSet {
         &self.blocked_sent
     }
@@ -3179,6 +3215,29 @@ impl Player {
         self.handle.snapshot()
     }
 
+    /// (regra 13) Os bloqueados que a UI lista (otimista).
+    pub fn block_lists(&self) -> model::BlockLists {
+        self.blocks.listed()
+    }
+
+    /// As listas do TIDAL já chegaram nesta sessão.
+    pub fn block_lists_loaded(&self) -> bool {
+        self.blocks.list_loaded()
+    }
+
+    /// Uma leitura das listas está em voo.
+    pub fn block_lists_loading(&self) -> bool {
+        self.blocks.is_loading()
+    }
+
+    /// Relê as listas agora (a página dos bloqueados).
+    pub fn refresh_block_lists(&mut self, cx: &mut Context<Self>) {
+        if self.blocks.start_refresh() {
+            self.read_block_lists(cx);
+            cx.notify();
+        }
+    }
+
     /// Aplica um desejo de bloqueio: otimista no estado e no motor; a
     /// escrita vai uma por alvo (uma nova espera a resposta da primeira).
     fn set_blocked(&mut self, target: BlockTarget, blocked: bool, cx: &mut Context<Self>) {
@@ -3201,7 +3260,13 @@ impl Player {
     /// Manda ao motor o conjunto de bloqueios quando ele mudou (nada de um
     /// `SetBlocked` por quadro).
     fn sync_blocked(&mut self) {
-        let blocked = self.blocks.for_queue();
+        let mut blocked = self.blocks.for_queue();
+        if !self.content.allows_all() {
+            let barred = self.meta.keys().copied();
+            blocked
+                .tracks
+                .extend(barred.filter(|id| self.filtered(TrackId(*id))));
+        }
         if self.blocked_sent != blocked {
             self.handle.send(Command::SetBlocked(blocked.clone()));
             self.blocked_sent = blocked;
@@ -3211,18 +3276,26 @@ impl Player {
     /// (regra 13) Lê as listas de bloqueio UMA vez por sessão; uma falha
     /// agenda o retry de 30 s.
     fn start_block_read(&mut self, cx: &mut Context<Self>) {
-        if !self.blocks.start_loading(Instant::now()) {
-            return;
+        if self.blocks.start_loading(Instant::now()) {
+            self.read_block_lists(cx);
         }
+    }
+
+    /// A leitura já marcada em [`Blocks`], no runtime.
+    fn read_block_lists(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api() else {
             self.blocks.loaded(None, Instant::now());
             self.schedule_block_retry(cx);
             return;
         };
+        let era = self.block_era;
         let task = cx.spawn(async move |this, cx| {
             let result = crate::runtime::spawn(async move { api.blocked_lists().await }).await;
             let retry = this
                 .update(cx, |player, cx| {
+                    if player.block_era != era {
+                        return false;
+                    }
                     let lists = result.ok().and_then(|lists| lists.ok());
                     player.apply_block_lists(lists, cx)
                 })
@@ -3268,6 +3341,7 @@ impl Player {
             self.block_write_finished(target, blocked, false, cx);
             return;
         };
+        let era = self.block_era;
         let task = cx.spawn(async move |this, cx| {
             let result = crate::runtime::spawn(async move {
                 match target {
@@ -3290,7 +3364,9 @@ impl Player {
             .await;
             let ok = matches!(result, Ok(Ok(())));
             let _ = this.update(cx, |player, cx| {
-                player.block_write_finished(target, blocked, ok, cx)
+                if player.block_era == era {
+                    player.block_write_finished(target, blocked, ok, cx)
+                }
             });
         });
         self._tasks.push(task);
@@ -3307,6 +3383,13 @@ impl Player {
     ) {
         if !ok {
             log::warn!("o TIDAL recusou a mudança de bloqueio; o estado anterior voltou");
+            let message = match (target, blocked) {
+                (BlockTarget::Artist(_), true) => messages::BLOCK_ARTIST_FAILED,
+                (BlockTarget::Artist(_), false) => messages::UNBLOCK_ARTIST_FAILED,
+                (BlockTarget::Track(_), true) => messages::BLOCK_TRACK_FAILED,
+                (BlockTarget::Track(_), false) => messages::UNBLOCK_TRACK_FAILED,
+            };
+            crate::shell::toast::error(message.text(), cx);
         }
         let next = self.blocks.written(target, blocked, ok);
         self.sync_blocked();
@@ -3424,11 +3507,8 @@ async fn resolve_local(
         Ok(None) => return Ok(None),
         Err(_) => return Ok(None),
     };
-    if !content.explicit && entry.meta.explicit {
-        return Err("explicit content is turned off".into());
-    }
-    if !content.ai && entry.meta.ai {
-        return Err("AI content is turned off".into());
+    if let Some(reason) = content.refusal_of(entry.meta.explicit, entry.meta.ai) {
+        return Err(reason.into());
     }
     Ok(Some((
         engine_track_of_entry(id, &entry),
@@ -3642,23 +3722,44 @@ struct LibraryResolver {
     restoring: Arc<AtomicBool>,
     /// A loja local da conta; `None` sem banco aberto (só online).
     local: Arc<Mutex<Option<DownloadStore>>>,
+    /// (regra 14) O filtro de conteúdo vigente.
+    content: Arc<Mutex<ContentFilter>>,
 }
 
 impl LibraryResolver {
-    /// O arquivo guardado da faixa que atende `wanted`, se há.
-    fn local_file(&self, track: &EngineTrack, wanted: AudioQuality) -> Option<ManifestSpec> {
+    /// O arquivo guardado da faixa que atende `wanted`, se há; `Err` com a
+    /// razão quando o filtro de conteúdo barra a cópia.
+    fn local_file(
+        &self,
+        track: &EngineTrack,
+        wanted: AudioQuality,
+        content: ContentFilter,
+    ) -> Option<Result<ManifestSpec, &'static str>> {
         let store = self.local.lock().expect("loja local").clone()?;
         let entry = crate::runtime::runtime()
             .block_on(store.best_for(&track.id.to_string(), wanted))
             .ok()??;
+        if let Some(reason) = content.refusal_of(entry.meta.explicit, entry.meta.ai) {
+            return Some(Err(reason));
+        }
         let container = match entry.container {
             tidalgpui_library::Container::Flac => Container::Flac,
             tidalgpui_library::Container::Mp4 => Container::Mp4,
         };
-        Some(ManifestSpec::LocalFile {
+        Some(Ok(ManifestSpec::LocalFile {
             path: store.path_of(&entry),
             container,
-        })
+        }))
+    }
+
+    /// A recusa do filtro: definitiva (o motor pula), salvo na janela da
+    /// restauração, que segura a faixa até o contexto chegar (regra 9).
+    fn refused(&self, reason: &str) -> FetchError {
+        if self.restoring.load(Ordering::SeqCst) {
+            FetchError::Transient
+        } else {
+            FetchError::Permanent(reason.into())
+        }
     }
 }
 
@@ -3674,11 +3775,14 @@ impl Resolver for LibraryResolver {
         // (adaptativo) uma resolução = uma faixa: o degrau vale para ela
         // e NUNCA acima da qualidade pedida (o estado já segura o teto).
         let quality = self.adaptive.lock().expect("qualidade adaptativa").next();
+        // (regra 14) O filtro vale ANTES de qualquer manifesto: o que entrou
+        // na fila sem rótulo (restauração, arraste) é conferido aqui.
+        let content = *self.content.lock().expect("filtro do resolver");
         // (F6/T8) Cópia guardada primeiro: ZERO rede quando há arquivo
         // válido para a qualidade pedida (com perdas nunca vale sem
         // perdas — a regra mora no `best_for`).
-        if let Some(file) = self.local_file(track, quality) {
-            return Ok(file);
+        if let Some(file) = self.local_file(track, quality, content) {
+            return file.map_err(|reason| self.refused(reason));
         }
         // Clone curto dentro do lock; a resolução corre fora dele.
         let Some(api) = self.slot.lock().expect("slot da api").clone() else {
@@ -3687,22 +3791,28 @@ impl Resolver for LibraryResolver {
             ));
         };
         let manifest = crate::runtime::runtime().block_on(async {
+            if !content.allows_all() {
+                let catalog = api.track(TrackId(track.id)).await?;
+                if let Some(reason) = content.refusal(&catalog) {
+                    return Ok(Err(reason));
+                }
+            }
             let info = api.playback_info(TrackId(track.id), quality).await?;
-            Ok(match info.source {
+            Ok(Ok(match info.source {
                 model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
                     url,
                     container: container_of(&info.codec),
                 },
                 model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
-            })
+            }))
         });
         // Sem rede, a cópia que houver toca, mesmo abaixo do pedido.
         if matches!(manifest, Err(ApiError::Network(_) | ApiError::Offline))
-            && let Some(file) = self.local_file(track, ANY_COPY)
+            && let Some(file) = self.local_file(track, ANY_COPY, content)
         {
-            return Ok(file);
+            return file.map_err(|reason| self.refused(reason));
         }
-        manifest.map_err(|error: ApiError| match error {
+        let answer = manifest.map_err(|error: ApiError| match error {
             // 5xx e 429 são transitórios: o motor segura a faixa e
             // retenta com backoff (a mesma política do fetch de bytes).
             ApiError::Status { status, .. } if status == 429 || (500..600).contains(&status) => {
@@ -3716,7 +3826,8 @@ impl Resolver for LibraryResolver {
             _error if self.restoring.load(Ordering::SeqCst) => FetchError::Transient,
             // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
             error => FetchError::Permanent(error.to_string()),
-        })
+        })?;
+        answer.map_err(|reason| self.refused(reason))
     }
 }
 

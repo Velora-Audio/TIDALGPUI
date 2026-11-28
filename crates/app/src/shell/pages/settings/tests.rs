@@ -151,3 +151,44 @@ async fn saved_theme_applies_on_open(cx: &mut TestAppContext) {
     cx.update(|cx| assert_eq!(cx.tidal().window_bg, Palette::light().window_bg));
     cx.update(|cx| assert!(!gpui_kit::component::ActiveTheme::theme(cx).mode.is_dark()));
 }
+
+/// (regra 14) Os filtros de conteúdo valem no instante do clique: gravam e
+/// chegam ao player.
+#[gpui_kit::test]
+async fn content_switches_apply_at_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs.clone(),
+        (1200., 2400.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    assert!(shown(cx, window, "settings-explicit"), "falta o explícito");
+    click(cx, window, "settings-explicit");
+    player.read_with(cx, |player, _| {
+        assert!(!player.content_filter().explicit);
+        assert!(player.content_filter().ai);
+    });
+    assert!(!Settings::load(&dirs).allow_explicit, "gravado");
+    click(cx, window, "settings-ai");
+    player.read_with(cx, |player, _| assert!(!player.content_filter().ai));
+    assert!(!Settings::load(&dirs).allow_ai, "gravado");
+    click(cx, window, "settings-explicit");
+    player.read_with(cx, |player, _| assert!(player.content_filter().explicit));
+    assert!(Settings::load(&dirs).allow_explicit);
+}

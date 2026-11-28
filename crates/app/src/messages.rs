@@ -62,6 +62,29 @@ messages! {
         "TidalGPUI is not affiliated with TIDAL.";
     KEYBOARD_SHORTCUTS = "settings.about.shortcuts" => "Keyboard shortcuts";
     SIDEBAR_NEEDS_ROOM = "sidebar.needs-room" => "Widen the window to show the sidebar";
+    ALLOW_EXPLICIT = "settings.playback.explicit" => "Allow explicit content";
+    ALLOW_EXPLICIT_HELP = "settings.playback.explicit.help" =>
+        "When off, explicit songs are greyed out and left out of playback and the queue.";
+    ALLOW_AI = "settings.playback.ai" => "Allow AI content";
+    ALLOW_AI_HELP = "settings.playback.ai.help" =>
+        "When off, songs labeled as AI-made are greyed out and left out of playback and the queue.";
+    BLOCKED = "blocked.title" => "Blocked";
+    BLOCKED_HELP = "blocked.help" => "View and edit your blocked content.";
+    BLOCKED_OPEN = "settings.playback.blocked.open" => "View";
+    BLOCKED_ARTISTS = "blocked.artists" => "Artists";
+    BLOCKED_SONGS = "blocked.songs" => "Songs";
+    BLOCKED_NO_ARTISTS = "blocked.artists.empty" => "No blocked artists";
+    BLOCKED_NO_SONGS = "blocked.songs.empty" => "No blocked songs";
+    BLOCKED_LOADING = "blocked.loading" => "Loading…";
+    BLOCKED_FAILED = "blocked.failed" => "Couldn't load your blocked content.";
+    BLOCKED_RETRY = "blocked.retry" => "Retry";
+    BLOCKED_UNKNOWN_ARTIST = "blocked.artists.unknown" => "Unknown artist";
+    BLOCKED_UNKNOWN_SONG = "blocked.songs.unknown" => "Unknown song";
+    UNBLOCK = "blocked.unblock" => "Unblock";
+    BLOCK_ARTIST_FAILED = "blocked.toast.block-artist" => "Couldn't block the artist";
+    UNBLOCK_ARTIST_FAILED = "blocked.toast.unblock-artist" => "Couldn't unblock the artist";
+    BLOCK_TRACK_FAILED = "blocked.toast.block-song" => "Couldn't block the song";
+    UNBLOCK_TRACK_FAILED = "blocked.toast.unblock-song" => "Couldn't unblock the song";
     EQUALIZER = "equalizer.title" => "Equalizer";
     EQUALIZER_OPEN = "settings.audio.equalizer.open" => "Open equalizer";
     EQUALIZER_HELP = "settings.audio.equalizer.help" =>

@@ -6,6 +6,7 @@
 
 pub mod album;
 pub mod artist;
+pub mod blocked;
 pub mod cards;
 pub mod collection;
 pub mod downloads;

@@ -15,9 +15,9 @@
 //! bloqueados (o TIDAL não os lista; a fila desta fase só toca faixas).
 //!
 //! A porta é a do TidalFast (`src/artist_blocks.rs` e
-//! `src/content_filter.rs`), adaptada aos ids numéricos do `model`; o
-//! diálogo Settings > Blocked completo é da F7 — nesta fase só o menu
-//! "Don't play this"/"Allow this track" da barra do player.
+//! `src/content_filter.rs`), adaptada aos ids numéricos do `model`. As
+//! listas se veem e se editam em Settings > Blocked
+//! ([`crate::shell::BlockedView`]).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -59,6 +59,10 @@ pub struct Blocks {
     /// Escritas confirmadas antes de a lista ser lida (a lista manda
     /// quando chegar).
     confirmed: HashMap<BlockTarget, bool>,
+    /// Quantas escritas já foram pedidas, e quantas havia quando a leitura
+    /// em voo saiu: com diferença, a resposta pode ser anterior a uma delas.
+    writes: u64,
+    writes_at_read: u64,
 }
 
 impl Blocks {
@@ -75,8 +79,24 @@ impl Blocks {
         {
             return false;
         }
-        self.loading = true;
+        self.begin_read();
         true
+    }
+
+    /// Pede a lista de novo, já lida ou à espera do retry (a página dos
+    /// bloqueados, ao abrir ou no *Retry*) — e marca o pedido. O que se
+    /// sabe continua valendo enquanto a resposta não chega.
+    pub fn start_refresh(&mut self) -> bool {
+        if self.loading || !self.wanted.is_empty() || !self.in_flight.is_empty() {
+            return false;
+        }
+        self.begin_read();
+        true
+    }
+
+    fn begin_read(&mut self) {
+        self.loading = true;
+        self.writes_at_read = self.writes;
     }
 
     /// A resposta da leitura: `Some` guarda a lista (se nenhuma escrita
@@ -87,7 +107,8 @@ impl Blocks {
             self.retry_at = Some(now + BLOCK_RETRY);
             return;
         };
-        if self.wanted.is_empty() && self.in_flight.is_empty() {
+        if self.writes == self.writes_at_read && self.wanted.is_empty() && self.in_flight.is_empty()
+        {
             self.lists = Some(lists);
             self.confirmed.clear();
         }
@@ -101,14 +122,12 @@ impl Blocks {
         self.lists.is_some()
     }
 
-    /// Uma leitura está em voo (para a UI/teste não pedirem outra).
-    #[allow(dead_code)] // o diálogo da F7 e os testes usam
+    /// Uma leitura está em voo.
     pub fn is_loading(&self) -> bool {
         self.loading
     }
 
     /// Quando a leitura falhou e pode ser pedida de novo.
-    #[allow(dead_code)] // o diálogo da F7 e os testes usam
     pub fn retry_at(&self) -> Option<Instant> {
         self.retry_at
     }
@@ -147,6 +166,7 @@ impl Blocks {
     /// quando a escrita deve sair agora; `false` quando uma já está em voo
     /// (a mais nova espera a resposta).
     pub fn want(&mut self, target: BlockTarget, blocked: bool) -> bool {
+        self.writes += 1;
         self.wanted.insert(target, blocked);
         self.in_flight.insert(target)
     }
@@ -224,6 +244,38 @@ impl Blocks {
         BlockedSet { tracks, artists }
     }
 
+    /// O que a UI mostra como bloqueado (otimista): a ordem das listas do
+    /// TIDAL, com o que foi pedido aqui no fim. Um desbloqueio em voo já
+    /// não aparece; recusado, volta ao lugar.
+    pub fn listed(&self) -> model::BlockLists {
+        let mut skipped = self.for_queue();
+        let mut listed = model::BlockLists {
+            artists: Vec::new(),
+            tracks: Vec::new(),
+        };
+        if let Some(lists) = &self.lists {
+            listed.artists.extend(
+                lists
+                    .artists
+                    .iter()
+                    .filter(|id| skipped.artists.remove(&id.0)),
+            );
+            listed.tracks.extend(
+                lists
+                    .tracks
+                    .iter()
+                    .filter(|id| skipped.tracks.remove(&id.0)),
+            );
+        }
+        let mut artists: Vec<u64> = skipped.artists.into_iter().collect();
+        let mut tracks: Vec<u64> = skipped.tracks.into_iter().collect();
+        artists.sort_unstable();
+        tracks.sort_unstable();
+        listed.artists.extend(artists.into_iter().map(ArtistId));
+        listed.tracks.extend(tracks.into_iter().map(TrackId));
+        listed
+    }
+
     /// Outra conta (ou logout): nada aqui é dela.
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -282,16 +334,27 @@ impl ContentFilter {
         }
     }
 
+    /// Nada é barrado.
+    pub fn allows_all(self) -> bool {
+        self == Self::default()
+    }
+
     /// A conta deixa esta faixa tocar?
     pub fn allows(self, track: &model::Track) -> bool {
-        (self.explicit || !track.explicit) && (self.ai || !track.ai)
+        self.refusal(track).is_none()
     }
 
     /// A razão legível da recusa (a linha de aviso do player), quando há.
     pub fn refusal(self, track: &model::Track) -> Option<&'static str> {
-        if !self.explicit && track.explicit {
+        self.refusal_of(track.explicit, track.ai)
+    }
+
+    /// [`Self::refusal`] pelos rótulos (a cópia guardada não é uma faixa do
+    /// catálogo).
+    pub fn refusal_of(self, explicit: bool, ai: bool) -> Option<&'static str> {
+        if !self.explicit && explicit {
             Some("explicit content is turned off")
-        } else if !self.ai && track.ai {
+        } else if !self.ai && ai {
             Some("AI content is turned off")
         } else {
             None
@@ -355,6 +418,26 @@ mod tests {
         );
         assert_eq!(blocks.for_queue().tracks, [3].into_iter().collect());
         assert_eq!(blocks.for_queue().artists, [7].into_iter().collect());
+    }
+
+    /// A releitura mantém o que se sabe enquanto viaja, e a resposta que
+    /// cruzou com uma escrita é descartada (pode ser anterior a ela).
+    #[test]
+    fn a_refresh_that_crossed_a_write_is_discarded() {
+        let mut blocks = Blocks::default();
+        let now = Instant::now();
+        blocks.loaded(Some(lists(&[], &[5])), now);
+        assert!(blocks.start_refresh());
+        assert!(!blocks.start_refresh(), "uma de cada vez");
+        assert!(blocks.is_blocked(BlockTarget::Track(TrackId(5))));
+        blocks.want(BlockTarget::Track(TrackId(9)), true);
+        blocks.written(BlockTarget::Track(TrackId(9)), true, true);
+        blocks.loaded(Some(lists(&[], &[5])), now);
+        assert!(blocks.is_blocked(BlockTarget::Track(TrackId(9))));
+        assert!(blocks.start_refresh());
+        blocks.loaded(Some(lists(&[], &[7])), now);
+        assert!(!blocks.is_blocked(BlockTarget::Track(TrackId(9))));
+        assert!(blocks.is_blocked(BlockTarget::Track(TrackId(7))));
     }
 
     /// O desejo aparece na hora; a recusa restaura o estado e o rótulo.

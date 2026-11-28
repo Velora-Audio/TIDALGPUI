@@ -70,6 +70,8 @@ pub enum Route {
     /// A página do equalizador (F7/T2): bandas, presets e AutoEq por
     /// modelo, persistidos por conta. Como os Ajustes, sem catálogo.
     Equalizer,
+    /// Os artistas e as faixas bloqueados (Ajustes).
+    Blocked,
     /// A tela de ajustes do app.
     Settings,
 }
@@ -96,6 +98,7 @@ impl Route {
             Route::History => "history".into(),
             Route::SaveForLater => "save-for-later".into(),
             Route::Equalizer => "equalizer".into(),
+            Route::Blocked => "blocked".into(),
             Route::Settings => "settings".into(),
         }
     }

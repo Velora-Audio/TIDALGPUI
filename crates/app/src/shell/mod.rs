@@ -36,6 +36,7 @@ pub use login::LoginView;
 pub use now_playing::NowPlaying;
 pub use pages::album::AlbumView;
 pub use pages::artist::ArtistView;
+pub use pages::blocked::BlockedView;
 pub use pages::collection::{CollectionView, LikedSongsView};
 pub use pages::downloads::DownloadsView;
 pub use pages::equalizer::EqualizerView;
@@ -73,6 +74,7 @@ use gpui_kit::{
     Styled, Subscription, Task, Window, WindowBounds, actions, div, point, px,
 };
 
+use crate::blocks::ContentFilter;
 use crate::favorites::{self, Favorites};
 use crate::handoff::{self, Handoff};
 use crate::pages::store::{Loadable, Pages};
@@ -181,6 +183,8 @@ pub struct Shell {
     save_later: Entity<SaveLaterView>,
     /// Os Ajustes, despachados em `Route::Settings`.
     settings_page: Entity<SettingsView>,
+    /// Os bloqueados, despachados em `Route::Blocked`.
+    blocked_page: Entity<BlockedView>,
     /// O equalizador, despachado em `Route::Equalizer`.
     equalizer: Entity<EqualizerView>,
     /// O tema aplicado (o das configurações, no último aviso delas).
@@ -531,6 +535,8 @@ impl Shell {
                 cx,
             )
         });
+        let blocked_page =
+            cx.new(|cx| BlockedView::new(router.clone(), player.clone(), session.clone(), cx));
         let equalizer = cx.new(|cx| {
             EqualizerView::new(
                 player.clone(),
@@ -596,6 +602,7 @@ impl Shell {
             downloads,
             save_later,
             settings_page,
+            blocked_page,
             equalizer,
             theme,
             offline,
@@ -696,6 +703,9 @@ impl Shell {
             self.theme = theme;
             theme::apply(theme, cx);
         }
+        let content = ContentFilter::from_settings(self.settings.read(cx));
+        self.player
+            .update(cx, |player, cx| player.set_content_filter(content, cx));
         cx.notify();
     }
 
@@ -790,6 +800,7 @@ impl Shell {
             Route::Downloads => self.downloads.clone().into_any_element(),
             Route::History => self.history.clone().into_any_element(),
             Route::Equalizer => self.equalizer.clone().into_any_element(),
+            Route::Blocked => self.blocked_page.clone().into_any_element(),
             Route::SaveForLater => self.save_later.clone().into_any_element(),
             Route::Settings => self.settings_page.clone().into_any_element(),
         };

@@ -4,14 +4,14 @@
 //! fixture do engine, numa saída falsa com passinho — o motor toca em
 //! tempo observável e o teste vê os frames escritos e a posição avançar.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{App, AppContext, Entity, TestAppContext};
-use tidalgpui_engine::{Fetch, FetchError, SuggestedQuality};
+use tidalgpui_engine::{Fetch, FetchError, ManifestSpec, Resolver, SuggestedQuality};
 use tidalgpui_library::{CollectionKind, CollectionRef, CollectionSlot, Library, LibraryHandle};
 use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId};
 use tidalgpui_tidal::api::TidalApi;
@@ -1513,6 +1513,276 @@ async fn explicit_filter_greys_and_skips(cx: &mut TestAppContext) {
     assert!(
         infos.is_empty(),
         "a faixa barrada nem pede o manifesto: {infos:?}"
+    );
+
+    // Efeito imediato: com tudo permitido a explícita entra na fila manual;
+    // desligar a tira dela na hora, e religar a devolve.
+    player.update(cx, |player, cx| {
+        player.pause(cx);
+        player.set_content_filter(ContentFilter::default(), cx);
+        player.queue_track(&explicit, cx);
+    });
+    let waiting = |cx: &mut TestAppContext| -> Vec<u64> {
+        player.read_with(cx, |player, _| {
+            let queued = player.whole_queue().queued;
+            queued.iter().map(|track| track.id).collect()
+        })
+    };
+    assert!(waiting(cx).contains(&1), "{:?}", waiting(cx));
+    player.update(cx, |player, cx| player.set_content_filter(NO_EXPLICIT, cx));
+    assert!(!waiting(cx).contains(&1), "barrada fora da fila");
+    player.update(cx, |player, cx| {
+        player.set_content_filter(ContentFilter::default(), cx)
+    });
+    assert!(waiting(cx).contains(&1), "religar devolve");
+}
+
+const NO_EXPLICIT: ContentFilter = ContentFilter {
+    explicit: false,
+    ai: true,
+};
+
+/// (regra 14) Desligar o filtro com um contexto já carregado: a faixa
+/// barrada que toca passa na hora, e as barradas saem do *Next up* — com e
+/// sem shuffle; religar as devolve.
+#[gpui_kit::test]
+async fn explicit_grey_and_skipped_everywhere(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_empty_block_lists(&server);
+    serve_two_tracks(
+        &server,
+        &track_json_flags(1, true, false),
+        &track_json_flags(2, false, false),
+    );
+    serve_flagged(&server, 3, true);
+    serve_flagged(&server, 4, false);
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(1), TrackId(2), TrackId(3), TrackId(4)], cx)
+    });
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(1)),
+    )
+    .await;
+    player.update(cx, |player, cx| {
+        player.pause(cx);
+        player.set_content_filter(NO_EXPLICIT, cx);
+    });
+    // A barrada que tocava passa na hora (pausado, a seguinte nasce
+    // pausada, como num Next).
+    player.read_with(cx, |player, _| {
+        let current = player.whole_queue().current.map(|track| track.id);
+        assert_eq!(current, Some(2));
+    });
+    let next_up = |cx: &mut TestAppContext| -> Vec<u64> {
+        player.read_with(cx, |player, _| {
+            let next = player.whole_queue().next_up;
+            next.iter().map(|track| track.id).collect()
+        })
+    };
+    assert_eq!(next_up(cx), vec![4]);
+    player.update(cx, |player, cx| player.set_shuffle(true, cx));
+    assert!(!next_up(cx).contains(&3), "{:?}", next_up(cx));
+    assert!(!next_up(cx).contains(&1), "{:?}", next_up(cx));
+    player.update(cx, |player, cx| {
+        player.set_shuffle(false, cx);
+        player.set_content_filter(ContentFilter::default(), cx);
+    });
+    assert_eq!(next_up(cx), vec![3, 4]);
+}
+
+/// (regra 14) O filtro trocado enquanto o contexto resolve vale para o que
+/// ainda chega.
+#[gpui_kit::test]
+async fn a_filter_change_during_resolution_still_holds(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_empty_block_lists(&server);
+    server.on(
+        "GET",
+        "/v1/tracks/3",
+        ScriptedResponse::json(200, &track_json_flags(3, true, false))
+            .with_delay(Duration::from_millis(400)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/3/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(3, "https://cdn-teste/3.mp4?token=t1~3"),
+        ),
+    );
+    serve_two_tracks(&server, &track_json(1), &track_json(2));
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(2), TrackId(3), TrackId(1)], cx)
+    });
+    until(cx, Duration::from_secs(3), || {
+        !hits(&server, "GET", "/v1/tracks/3").is_empty()
+    })
+    .await;
+    player.update(cx, |player, cx| player.set_content_filter(NO_EXPLICIT, cx));
+    cx.condition(
+        &player,
+        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
+    )
+    .await;
+    player.read_with(cx, |player, _| {
+        let next: Vec<u64> = player
+            .whole_queue()
+            .next_up
+            .iter()
+            .map(|track| track.id)
+            .collect();
+        assert_eq!(next, vec![1]);
+    });
+}
+
+/// (regra 14) O caminho online do motor (a resolução na hora de tocar)
+/// aplica o filtro ANTES de pedir o manifesto — vale para o que entrou na
+/// fila sem rótulo (sessão restaurada, arraste); a cópia guardada idem.
+#[gpui_kit::test]
+async fn the_engine_resolver_applies_the_content_filter(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_two_tracks(
+        &server,
+        &track_json_flags(1, true, false),
+        &track_json_flags(2, false, false),
+    );
+    let state = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let store = local_store_with(
+        state.path(),
+        5,
+        &bytes,
+        AudioQuality::Lossless,
+        "Explicit Local",
+        true,
+        false,
+        CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "5"), 0),
+        8847,
+        "",
+    )
+    .await;
+    let restoring = Arc::new(AtomicBool::new(false));
+    let resolver = Arc::new(super::LibraryResolver {
+        slot: Arc::new(Mutex::new(Some(test_api(&server)))),
+        adaptive: Arc::new(Mutex::new(AdaptiveQuality::new(AudioQuality::Lossless))),
+        restoring: Arc::clone(&restoring),
+        local: Arc::new(Mutex::new(Some(store))),
+        content: Arc::new(Mutex::new(NO_EXPLICIT)),
+    });
+    // O resolve bloqueia a thread do motor: aqui, uma thread à parte.
+    let resolve = {
+        let resolver = Arc::clone(&resolver);
+        move |id: u64| {
+            let resolver = Arc::clone(&resolver);
+            thread::spawn(move || {
+                resolver.resolve(&tidalgpui_engine::Track {
+                    id,
+                    title: String::new(),
+                    artist: String::new(),
+                    duration_secs: 369,
+                    isrc: None,
+                    artist_ids: Vec::new(),
+                })
+            })
+            .join()
+            .expect("thread do resolve")
+        }
+    };
+    let refused = |result: Result<ManifestSpec, FetchError>| match result {
+        Err(FetchError::Permanent(reason)) => reason,
+        Err(other) => panic!("esperava a recusa: {other:?}"),
+        Ok(_) => panic!("a faixa barrada resolveu"),
+    };
+    assert_eq!(refused(resolve(1)), "explicit content is turned off");
+    assert!(hits(&server, "GET", "/v1/tracks/1/playbackinfopostpaywall").is_empty());
+    assert!(resolve(2).is_ok(), "a limpa resolve");
+    assert_eq!(refused(resolve(5)), "explicit content is turned off");
+    assert!(
+        hits(&server, "GET", "/v1/tracks/5").is_empty(),
+        "a cópia se recusa sem rede"
+    );
+    // Na janela da restauração a recusa segura (o contexto ainda vem).
+    restoring.store(true, Ordering::SeqCst);
+    assert!(matches!(resolve(1), Err(FetchError::Transient)));
+}
+
+/// Uma escrita da conta que saiu não mexe no que vem depois.
+#[gpui_kit::test]
+async fn a_stale_block_answer_never_touches_the_next_account(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_empty_block_lists(&server);
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "POST",
+        BLOCK_TRACKS,
+        ScriptedResponse::json(201, "{}").with_delay(Duration::from_millis(300)),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = cx.new(|cx| {
+        Player::with_parts(
+            Box::new(pacing_factory().0),
+            Arc::new(RejectingFetch),
+            session.clone(),
+            AudioQuality::Lossless,
+            cx,
+        )
+    });
+    player.update(cx, |player, cx| player.block_track(TrackId(9), cx));
+    until(cx, Duration::from_secs(3), || {
+        !hits(&server, "POST", BLOCK_TRACKS).is_empty()
+    })
+    .await;
+    session.update(cx, |session, cx| session.sign_out(cx));
+    cx.run_until_parked();
+    for _ in 0..50 {
+        cx.run_until_parked();
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    player.read_with(cx, |player, _| {
+        assert!(
+            !player.blocked().tracks.contains(&9),
+            "{:?}",
+            player.blocked()
+        );
+    });
+}
+
+/// Os pedidos de um método ao caminho exato (sem a query).
+fn hits(server: &TestServer, method: &str, path: &str) -> Vec<String> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == method && request.path.split('?').next() == Some(path))
+        .map(|request| request.path)
+        .collect()
+}
+
+fn serve_flagged(server: &TestServer, id: u64, explicit: bool) {
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{id}"),
+        ScriptedResponse::json(200, &track_json_flags(id, explicit, false)),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(id, &format!("https://cdn-teste/{id}.mp4?token=t1~{id}")),
+        ),
     );
 }
 

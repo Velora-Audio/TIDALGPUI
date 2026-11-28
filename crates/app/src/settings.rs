@@ -367,6 +367,21 @@ impl Settings {
         }
     }
 
+    /// Os filtros de conteúdo (explícito e IA) e grava o arquivo.
+    pub fn set_content_filter(
+        &mut self,
+        allow_explicit: bool,
+        allow_ai: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.allow_explicit = allow_explicit;
+        self.allow_ai = allow_ai;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
     /// Escolhe o tema e grava o arquivo.
     pub fn set_theme(&mut self, theme: ThemeChoice, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.theme = theme;

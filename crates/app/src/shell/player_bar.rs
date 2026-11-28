@@ -293,7 +293,7 @@ impl PlayerBar {
     /// (regra 13) O menu `...` é o menu de contexto da faixa
     /// ([`super::track_menu`]) com **Don't play this** (bloqueia e passa
     /// na hora) — ou **Allow this track**, quando ela já está bloqueada. O
-    /// diálogo Settings > Blocked completo é da F7.
+    /// que está bloqueado se vê e se levanta em Settings > Blocked.
     fn track_info(
         &self,
         tidal: &Palette,

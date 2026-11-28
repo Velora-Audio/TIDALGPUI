@@ -20,6 +20,7 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
+use crate::blocks::ContentFilter;
 use crate::messages::{self, Message};
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -37,7 +38,7 @@ use crate::theme::tokens::{radius, space, typography};
 mod tests;
 
 /// A largura máxima da coluna (d-conta §10).
-const COLUMN_WIDTH: f32 = 816.0;
+pub(super) const COLUMN_WIDTH: f32 = 816.0;
 /// O que o nome e a explicação de um ajuste pedem antes de o controle descer.
 const LABEL_MIN_WIDTH: f32 = 240.0;
 /// A largura da lista de saídas.
@@ -122,17 +123,74 @@ impl SettingsView {
         )
     }
 
+    /// Grava os filtros de conteúdo; a shell os leva ao player.
+    fn set_content(&mut self, content: ContentFilter, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) =
+                settings.set_content_filter(content.explicit, content.ai, dirs.as_ref())
+            {
+                log::warn!("não foi possível gravar o filtro de conteúdo: {error}");
+            }
+            cx.notify();
+        });
+    }
+
     fn playback(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let switch = self.offline.clone();
-        setting(
-            messages::OFFLINE_MODE.text(),
-            Some(messages::OFFLINE_MODE_HELP),
-            Switch::new("settings-offline")
-                .accessibility_label(messages::OFFLINE_MODE.text())
-                .checked(self.offline.manual(cx))
-                .on_click(move |on, _, cx| switch.set(*on, cx)),
-            tidal,
-        )
+        let content = ContentFilter::from_settings(self.offline.settings.read(cx));
+        let router = self.router.clone();
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(setting(
+                messages::OFFLINE_MODE.text(),
+                Some(messages::OFFLINE_MODE_HELP),
+                Switch::new("settings-offline")
+                    .accessibility_label(messages::OFFLINE_MODE.text())
+                    .checked(self.offline.manual(cx))
+                    .on_click(move |on, _, cx| switch.set(*on, cx)),
+                tidal,
+            ))
+            .child(setting(
+                messages::ALLOW_EXPLICIT.text(),
+                Some(messages::ALLOW_EXPLICIT_HELP),
+                Switch::new("settings-explicit")
+                    .accessibility_label(messages::ALLOW_EXPLICIT.text())
+                    .checked(content.explicit)
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.set_content(
+                            ContentFilter {
+                                explicit: *on,
+                                ..content
+                            },
+                            cx,
+                        )
+                    })),
+                tidal,
+            ))
+            .child(setting(
+                messages::ALLOW_AI.text(),
+                Some(messages::ALLOW_AI_HELP),
+                Switch::new("settings-ai")
+                    .accessibility_label(messages::ALLOW_AI.text())
+                    .checked(content.ai)
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.set_content(ContentFilter { ai: *on, ..content }, cx)
+                    })),
+                tidal,
+            ))
+            .child(setting(
+                messages::BLOCKED.text(),
+                Some(messages::BLOCKED_HELP),
+                Button::new("settings-open-blocked")
+                    .label(messages::BLOCKED_OPEN.text())
+                    .on_click(move |_, _, cx| {
+                        router.update(cx, |router, cx| router.open(Route::Blocked, cx))
+                    }),
+                tidal,
+            ))
+            .into_any_element()
     }
 
     fn audio(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -273,7 +331,7 @@ fn label(name: &str, help: Option<Message>, tidal: &Palette) -> AnyElement {
     )
 }
 
-fn label_owned(name: String, help: Option<String>, tidal: &Palette) -> AnyElement {
+pub(super) fn label_owned(name: String, help: Option<String>, tidal: &Palette) -> AnyElement {
     v_flex()
         .min_w_0()
         .child(with_text_style(div().child(name), typography::HEADING_10).text_color(tidal.text_10))
@@ -281,7 +339,7 @@ fn label_owned(name: String, help: Option<String>, tidal: &Palette) -> AnyElemen
         .into_any_element()
 }
 
-fn note(text: impl Into<gpui_kit::SharedString>, tidal: &Palette) -> AnyElement {
+pub(super) fn note(text: impl Into<gpui_kit::SharedString>, tidal: &Palette) -> AnyElement {
     with_text_style(div().child(text.into()), typography::PARAGRAPH_20)
         .text_color(tidal.text_20)
         .into_any_element()
@@ -289,7 +347,7 @@ fn note(text: impl Into<gpui_kit::SharedString>, tidal: &Palette) -> AnyElement 
 
 /// Uma linha: o nome à esquerda e o controle à direita; sem largura, o
 /// controle desce.
-fn setting(
+pub(super) fn setting(
     name: impl Into<String>,
     help: Option<Message>,
     control: impl IntoElement,
@@ -332,7 +390,12 @@ fn preview(colors: &Palette) -> impl IntoElement {
 }
 
 /// Uma seção: o título e o cartão com o conteúdo.
-fn section(slug: &'static str, title: Message, body: AnyElement, tidal: &Palette) -> AnyElement {
+pub(super) fn section(
+    slug: &'static str,
+    title: Message,
+    body: AnyElement,
+    tidal: &Palette,
+) -> AnyElement {
     v_flex()
         .id(format!("settings-section-{slug}"))
         .test_support()
