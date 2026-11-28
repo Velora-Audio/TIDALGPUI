@@ -108,3 +108,4 @@
 | 2026-11-27 | F5/T4 bandeja + exit | claude1/claude-sonnet-5-5#medium | 1 | BOM | SNI+dbusmenu em zbus visto no Plasma; fix do pânico no quit; risco de logout anotado p/ revisão final |
 | 2026-11-27 | F5/T5 ALSA exclusivo + reserva | meta/muse-spark-1.3-contributor#xhigh | 1 | BOM | ao vivo no hw:0,0 com reserva tomada e devolvida ao WirePlumber; pause libera |
 | 2026-11-27 | F5/T6 seletor de saída + status | claude1/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | status bit-perfect/fallback com motivo; restart limpo mantendo fila; volume de hardware → F7 |
+| 2026-11-27 | RULING conta claude2 | autor | — | — | claude2 disponível com os mesmos modelos; despacho vai na conta com menos uso de sessão (claude-usage mostra as duas) |
