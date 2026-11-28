@@ -1,7 +1,7 @@
 //! Os controles do cabeçalho que as páginas de álbum, playlist, mix,
 //! Liked Songs e artista compartilham (b-paginas §4–§5, §12): o Play
 //! (desligado numa vista sem faixa tocável), o Shuffle, o Share (copia o
-//! link) e o More (Refresh + o menu do item).
+//! link) e o More (Refresh + o menu do item, o mesmo dos cards).
 //!
 //! **Desvios do inventário** (tamanhos e legenda): os botões são os
 //! `ghost` com ícone e legenda lado a lado do kit, como o coração e o
@@ -11,12 +11,12 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{AnyElement, App, ClipboardItem, Entity, IntoElement, px};
-use tidalgpui_model::PlaylistId;
 
 use super::track_table::TrackTable;
 use crate::pages::store::Pages;
 use crate::router::Route;
-use crate::shell::{icon, playlist_menu, toast};
+use crate::shell::item_menu::ItemMenu;
+use crate::shell::{icon, toast};
 
 /// O pill Play: toca o começo da vista; sem faixa tocável fica desligado.
 pub fn play_button(id: &'static str, table: &Entity<TrackTable>, cx: &App) -> Button {
@@ -91,30 +91,21 @@ pub fn refresh_page(pages: &Entity<Pages>, route: &Route, cx: &mut App) {
     });
 }
 
-/// O More: *Refresh* e, numa playlist da conta, o menu dela (editar,
-/// apagar, pasta).
-pub fn more_button(
+/// O More: *Refresh* e, abaixo dele, o menu do item da página (o mesmo do
+/// card: álbum, playlist, artista ou mix).
+pub(crate) fn more_button(
     id: &'static str,
     route: Route,
     pages: Entity<Pages>,
-    playlist: Option<PlaylistId>,
+    menu: ItemMenu,
 ) -> AnyElement {
-    use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+    use gpui_kit::component::menu::DropdownMenu;
+    let menu = menu.with_refresh(move |cx| refresh_page(&pages, &route, cx));
     Button::new(id)
         .ghost()
         .icon(Icon::new(IconName::Ellipsis).with_size(px(20.0)))
         .tooltip("More")
-        .dropdown_menu(move |menu, window, cx| {
-            let pages = pages.clone();
-            let route = route.clone();
-            let menu = menu.item(PopupMenuItem::new("Refresh").on_click(move |_, _, cx| {
-                refresh_page(&pages, &route, cx);
-            }));
-            match &playlist {
-                Some(playlist) => playlist_menu::fill(menu.separator(), playlist, window, cx),
-                None => menu,
-            }
-        })
+        .dropdown_menu(move |popup, window, cx| menu.fill(popup, window, cx))
         .into_any_element()
 }
 

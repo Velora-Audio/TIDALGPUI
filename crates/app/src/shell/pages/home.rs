@@ -37,6 +37,7 @@ use crate::pages::store::{HomeData, Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
+use crate::shell::item_menu::Subject;
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -591,6 +592,7 @@ impl HomeView {
                     .or(playlist.image.as_ref())
                     .map(cards::cover_url),
                 round: false,
+                subject: Some(Subject::playlist(&playlist)),
                 title: playlist.title,
                 subtitle: playlist.creator_name.unwrap_or_else(|| "Playlist".into()),
                 route: Some(Route::Playlist(playlist.id)),

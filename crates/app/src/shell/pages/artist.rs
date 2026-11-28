@@ -32,6 +32,7 @@ use crate::favorites;
 use crate::pages::store::{ArtistData, ArtistTopTracksData, Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
+use crate::shell::item_menu::{ItemMenu, Subject};
 use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -228,7 +229,7 @@ impl ArtistView {
                 "artist-more",
                 route,
                 self.pages.clone(),
-                None,
+                ItemMenu::new(Subject::artist(artist), &self.player, &self.router),
             ));
         let mut column = v_flex()
             .w_full()

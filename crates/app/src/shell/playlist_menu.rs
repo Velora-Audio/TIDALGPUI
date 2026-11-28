@@ -1,5 +1,5 @@
-//! O menu de uma playlist da conta (clique direito na sidebar e o `…` da
-//! página): *Move to folder*, *Edit playlist*, *Make private*/*Make public*
+//! O menu de uma playlist da conta (clique direito na sidebar e o menu do
+//! item da playlist, [`super::item_menu`]): *Move to folder*, *Edit playlist*, *Make private*/*Make public*
 //! e *Delete playlist*, na ordem do TidalFast (`menus.rs:1625-1720`).
 //!
 //! *Make private*/*Make public* só aparece quando se sabe o que a playlist é;
@@ -7,8 +7,8 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::menu::{ContextMenu, ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::{App, Context, Entity, InteractiveElement, ParentElement, Styled, Window, px};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::{App, Context, Entity, Window, px};
 use tidalgpui_model::PlaylistId;
 
 use super::dialogs::{self, Request};
@@ -24,14 +24,9 @@ const RECENT_FOLDERS: usize = 4;
 /// As entradas que quem abre o menu acrescenta ao fim dele.
 pub(super) type Extra = Rc<dyn Fn(PopupMenu, &mut App) -> PopupMenu>;
 
-pub(super) fn fill(
-    menu: PopupMenu,
-    id: &PlaylistId,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    fill_with(menu, id, Rc::new(|menu, _| menu), window, cx)
-}
+/// As entradas que quem abre o menu põe antes das da playlist (o menu do
+/// item: cabeçalho, Play now, Add to playlist…); refeitas junto com elas.
+pub(super) type Lead = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 pub(super) fn fill_with(
     menu: PopupMenu,
@@ -40,8 +35,21 @@ pub(super) fn fill_with(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    fill_around(menu, id, Rc::new(|menu, _, _| menu), extra, window, cx)
+}
+
+/// As entradas da playlist entre `lead` (antes) e `extra` (depois).
+pub(super) fn fill_around(
+    menu: PopupMenu,
+    id: &PlaylistId,
+    lead: Lead,
+    extra: Extra,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let Some(playlists) = playlists::shared(cx) else {
-        return menu;
+        let menu = lead(menu, window, cx);
+        return extra(menu, cx);
     };
     playlists.update(cx, |playlists, cx| {
         playlists.ensure_visibility(id, cx);
@@ -49,6 +57,7 @@ pub(super) fn fill_with(
     });
     // A visibilidade e as pastas que ainda vêm refazem o menu aberto.
     let watched = id.clone();
+    let prepended = lead.clone();
     let appended = extra.clone();
     let mut shown = known(&playlists, id, cx);
     cx.observe_in(&playlists, window, move |menu, playlists, window, cx| {
@@ -58,11 +67,13 @@ pub(super) fn fill_with(
         }
         shown = now;
         menu.rebuild(window, cx, |menu, window, cx| {
+            let menu = prepended(menu, window, cx);
             let menu = entries(menu, &watched, window, cx);
             appended(menu, cx)
         });
     })
     .detach();
+    let menu = lead(menu, window, cx);
     let menu = entries(menu, id, window, cx);
     extra(menu, cx)
 }
@@ -197,12 +208,4 @@ fn folder_items(
         }));
     }
     menu
-}
-
-/// O clique direito: o menu abre no ponteiro. `element` precisa de id.
-pub(super) fn on_right_click<E>(element: E, id: PlaylistId) -> ContextMenu<E>
-where
-    E: InteractiveElement + ParentElement + Styled,
-{
-    element.context_menu(move |menu, window, cx| fill(menu, &id, window, cx))
 }

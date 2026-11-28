@@ -45,7 +45,8 @@ use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::shell::dialogs::{self, Request};
-use crate::shell::{icon, playlist_menu, with_text_style};
+use crate::shell::item_menu::{self, ItemMenu, Subject};
+use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -742,12 +743,13 @@ impl CollectionView {
                         tidal,
                         cx,
                     );
-                    match &card.route {
-                        Route::Playlist(playlist) if shelf == Shelf::Playlists => {
-                            playlist_menu::on_right_click(element, playlist.clone())
-                                .into_any_element()
-                        }
-                        _ => element.into_any_element(),
+                    match &card.subject {
+                        Some(subject) => item_menu::on_right_click(
+                            element,
+                            ItemMenu::new(subject.clone(), &self.player, &self.router),
+                        )
+                        .into_any_element(),
+                        None => element.into_any_element(),
                     }
                 })
                 .collect();
@@ -803,6 +805,7 @@ fn album_card(album: &model::Album) -> CollectionCard {
         text_height: 102.0,
         route: Route::Album(album.id),
         play: PlayContext::Album(album.id),
+        subject: Some(Subject::album(album)),
     }
 }
 
@@ -818,6 +821,7 @@ fn artist_card(artist: &model::Artist) -> CollectionCard {
         text_height: 74.0,
         route: Route::Artist(artist.id),
         play: PlayContext::Artist(artist.id),
+        subject: Some(Subject::artist(artist)),
     }
 }
 
@@ -845,6 +849,7 @@ fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionCard {
         text_height: 102.0,
         route: Route::Playlist(playlist.id.clone()),
         play: PlayContext::Playlist(playlist.id.clone()),
+        subject: Some(Subject::playlist(playlist)),
     }
 }
 
@@ -860,6 +865,7 @@ fn mix_card(mix: &model::Mix) -> CollectionCard {
         text_height: 111.0,
         route: Route::Mix(mix.id.clone()),
         play: PlayContext::Mix(mix.id.clone()),
+        subject: Some(Subject::mix(mix)),
     }
 }
 

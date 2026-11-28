@@ -27,6 +27,7 @@ use crate::favorites;
 use crate::pages::store::{Loadable, MixData, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
+use crate::shell::item_menu::{ItemMenu, Subject};
 use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -129,7 +130,7 @@ impl MixView {
                             .text_color(tidal.text_30),
                     )
                     .child(
-                        with_text_style(div().child(title), typography::PAGE_TITLE)
+                        with_text_style(div().child(title.clone()), typography::PAGE_TITLE)
                             .text_color(tidal.text_10),
                     )
                     .child(
@@ -157,14 +158,22 @@ impl MixView {
             }
             _ => actions,
         };
+        let subject = match (&data.mix, &route) {
+            (Some(mix), _) => Some(Subject::mix(mix)),
+            (None, Route::Mix(id)) => Some(Subject::Mix {
+                id: id.clone(),
+                title: title.clone(),
+                subtitle: None,
+            }),
+            _ => None,
+        };
+        let menu = subject
+            .map(|subject| ItemMenu::new(subject, self.table.read(cx).player(), &self.router));
         let actions = actions
             .children(header::share_button("mix-share", &route))
-            .child(header::more_button(
-                "mix-more",
-                route,
-                self.pages.clone(),
-                None,
-            ));
+            .children(menu.map(|menu| {
+                header::more_button("mix-more", route.clone(), self.pages.clone(), menu)
+            }));
         v_flex()
             .id("mix-page-body")
             .w_full()

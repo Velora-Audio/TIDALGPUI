@@ -10,6 +10,7 @@
 mod audio_output;
 mod compact;
 mod dialogs;
+mod item_menu;
 mod keys;
 mod like;
 mod login;

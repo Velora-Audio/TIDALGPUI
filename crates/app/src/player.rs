@@ -2007,35 +2007,74 @@ impl Player {
         let content = self.content;
         let asked = self.next_page_play();
         let wanted = context.clone();
-        let read = crate::runtime::spawn(async move {
-            match wanted {
-                PlayContext::Playlist(id) => api.playlist_items(&id, 0, FIRST_PAGE).await,
-                PlayContext::Album(id) => api.album_tracks(id, 0, FIRST_PAGE).await,
-                PlayContext::Artist(id) => api.artist_top_tracks(id, 0, FIRST_PAGE).await,
-                PlayContext::Mix(id) => api.mix_items(&id, 0, FIRST_PAGE).await,
-                PlayContext::List => api.favorite_tracks(0, FIRST_PAGE).await,
-            }
-        });
+        let read = crate::runtime::spawn(async move { first_page(&api, content, wanted).await });
         let task = cx.spawn(async move |this, cx| {
             let page = read.await;
             let _ = this.update(cx, |player, cx| {
                 if !player.is_latest_play(asked) {
                     return;
                 }
-                let ids: Vec<TrackId> = match page {
-                    Ok(Ok(page)) => page
-                        .items
-                        .iter()
-                        .filter(|track| content.allows(track))
-                        .map(|track| track.id)
-                        .collect(),
-                    _ => Vec::new(),
-                };
+                let ids: Vec<TrackId> = page
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|track| track.id)
+                    .collect();
                 if ids.is_empty() {
                     crate::shell::toast::error(format!("Couldn't play {name}"), cx);
                     return;
                 }
                 player.play_context(context, Some(name), &ids, StartAt::Beginning, cx);
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// A primeira página (até 100 faixas, já sem o que o filtro de conteúdo
+    /// barra) de um contexto, lida fora do thread da UI; `None` sem sessão.
+    /// O menu de item a usa para o "Add to playlist" de um álbum, playlist
+    /// ou mix inteiro.
+    pub(crate) fn read_context(
+        &self,
+        context: PlayContext,
+    ) -> Option<impl Future<Output = Vec<model::Track>> + use<>> {
+        let api = self.api()?;
+        let content = self.content;
+        let read = crate::runtime::spawn(async move { first_page(&api, content, context).await });
+        Some(async move { read.await.unwrap_or_default() })
+    }
+
+    /// "Play next" / "Add to queue" de um contexto inteiro (álbum, playlist
+    /// ou mix): lê a primeira página e enfileira as faixas NA ORDEM do
+    /// contexto — o motor só tem `InsertNext` de faixa avulsa, então o
+    /// "Play next" insere de trás para frente, e cada uma cai na cabeça de
+    /// *Playing next*. Faixas bloqueadas ficam de fora, como na fila de
+    /// uma faixa só. Só a primeira página (100 faixas) entra.
+    pub fn queue_context(&mut self, context: PlayContext, front: bool, cx: &mut Context<Self>) {
+        let Some(read) = self.read_context(context) else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let tracks = read.await;
+            let _ = this.update(cx, |player, cx| {
+                let mut tracks: Vec<model::Track> = tracks
+                    .into_iter()
+                    .filter(|track| !player.is_blocked(track))
+                    .collect();
+                if tracks.is_empty() {
+                    crate::shell::toast::error("Couldn't add to the queue", cx);
+                    return;
+                }
+                if front {
+                    tracks.reverse();
+                }
+                for track in &tracks {
+                    if front {
+                        player.play_next(track, cx);
+                    } else {
+                        player.queue_track(track, cx);
+                    }
+                }
+                crate::shell::toast::info("Added to queue", cx);
             });
         });
         self._tasks.push(task);
@@ -2127,6 +2166,12 @@ impl Player {
         self.blocks.is_blocked(BlockTarget::Track(id))
     }
 
+    /// (regra 13) O artista está bloqueado (o rótulo "Block"/"Unblock" do
+    /// menu do artista).
+    pub fn artist_blocked(&self, id: ArtistId) -> bool {
+        self.blocks.is_blocked(BlockTarget::Artist(id))
+    }
+
     /// (regra 13) O último `BlockedSet` sincronizado no motor.
     #[allow(dead_code)] // os testes e o diálogo da F7 conferem
     pub fn blocked(&self) -> &BlockedSet {
@@ -2201,13 +2246,11 @@ impl Player {
 
     /// (regra 13) Bloqueia um artista; uma escrita por artista viaja de
     /// cada vez e um desejo mais novo espera a resposta.
-    #[allow(dead_code)] // o diálogo Settings > Blocked é da F7
     pub fn block_artist(&mut self, id: ArtistId, cx: &mut Context<Self>) {
         self.set_blocked(BlockTarget::Artist(id), true, cx);
     }
 
     /// (regra 13) Levanta o bloqueio de um artista (otimista).
-    #[allow(dead_code)] // o diálogo Settings > Blocked é da F7
     pub fn unblock_artist(&mut self, id: ArtistId, cx: &mut Context<Self>) {
         self.set_blocked(BlockTarget::Artist(id), false, cx);
     }
@@ -2750,6 +2793,29 @@ where
         offset = offset.saturating_add(100);
     }
     tracks
+}
+
+/// A primeira página de um contexto, sem o que o filtro de conteúdo barra;
+/// uma falha de leitura vira lista vazia.
+async fn first_page(
+    api: &TidalApi,
+    content: ContentFilter,
+    context: PlayContext,
+) -> Vec<model::Track> {
+    let page = match context {
+        PlayContext::Playlist(id) => api.playlist_items(&id, 0, FIRST_PAGE).await,
+        PlayContext::Album(id) => api.album_tracks(id, 0, FIRST_PAGE).await,
+        PlayContext::Artist(id) => api.artist_top_tracks(id, 0, FIRST_PAGE).await,
+        PlayContext::Mix(id) => api.mix_items(&id, 0, FIRST_PAGE).await,
+        PlayContext::List => api.favorite_tracks(0, FIRST_PAGE).await,
+    };
+    page.map(|page| {
+        page.items
+            .into_iter()
+            .filter(|track| content.allows(track))
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// As faixas do contexto, do catálogo, na ordem do uri — a sessão

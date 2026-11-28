@@ -484,3 +484,40 @@ async fn playing_row_survives_filter(cx: &mut TestAppContext) {
     })
     .await;
 }
+
+/// O More do cabeçalho de um álbum: o Refresh e, abaixo dele, o MESMO menu
+/// do card do álbum.
+#[gpui_kit::test]
+async fn header_more_shows_item_menu(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("album-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let labels = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            let menu = window.within("popup-menu");
+            (0..40)
+                .filter_map(|index| menu.try_find(index))
+                .filter_map(|item| item.label().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(
+        labels,
+        [
+            "Refresh",
+            "Play now",
+            "Play next",
+            "Add to queue",
+            "Add to playlist",
+            "Add to My Collection",
+            "Go to artist",
+            "Copy link",
+            "Credits",
+        ]
+    );
+}

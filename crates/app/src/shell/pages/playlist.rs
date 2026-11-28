@@ -32,6 +32,7 @@ use crate::player::Player;
 use crate::playlists;
 use crate::router::{Route, Router};
 use crate::session::Session;
+use crate::shell::item_menu::{ItemMenu, Subject};
 use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -276,15 +277,17 @@ impl PlaylistView {
                 cx,
             ))
         });
-        let editable =
-            playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(&playlist.id));
         let actions = actions
             .children(header::share_button("playlist-share", &route))
             .child(header::more_button(
                 "playlist-more",
                 route,
                 self.pages.clone(),
-                editable.then(|| playlist.id.clone()),
+                ItemMenu::new(
+                    Subject::playlist(playlist),
+                    self.table.read(cx).player(),
+                    &self.router,
+                ),
             ));
         let mut column = v_flex()
             .w_full()

@@ -29,6 +29,7 @@ use tidalgpui_model as model;
 
 use crate::player::{PlayContext, Player};
 use crate::router::{self, Route, Router};
+use crate::shell::item_menu::{self, ItemMenu, Subject};
 use crate::shell::{icon, with_text_style};
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -205,6 +206,8 @@ pub(crate) struct CollectionCard {
     pub text_height: f32,
     pub route: Route,
     pub play: PlayContext,
+    /// O menu do item (`…` e clique direito).
+    pub subject: Option<Subject>,
 }
 
 /// O card de 232 da Coleção: a capa que escurece e mostra o play com o
@@ -234,6 +237,10 @@ pub(crate) fn collection_card(
     };
     let secondary = rgb(COLLECTION_SECONDARY);
     let title_id = format!("{id}-title");
+    let item = card
+        .subject
+        .clone()
+        .map(|subject| ItemMenu::new(subject, player, router));
     let router = router.clone();
     let route = card.route.clone();
     let line = |text: String| with_text_style(div().w_full().child(text), COLLECTION_LINE);
@@ -280,7 +287,26 @@ pub(crate) fn collection_card(
                     play.button(format!("{id}-play"), id)
                         .left(px(left))
                         .top(px(top))
-                }),
+                })
+                .children(item.map(|menu| {
+                    // No canto de baixo à direita; no retrato redondo, sob
+                    // o play.
+                    let (left, top) = if card.round {
+                        ((width - 28.0) / 2.0, (width - 40.0) / 2.0 + 48.0)
+                    } else {
+                        (width - 12.0 - 28.0, width - 16.0 - 34.0)
+                    };
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .invisible()
+                        .group_hover(id.to_string(), |style| style.visible())
+                        .child(item_menu::more_button(
+                            more_trigger(format!("{id}-menu-button"), tidal, white()),
+                            menu,
+                        ))
+                })),
         )
         .child(
             h_flex()
@@ -328,6 +354,8 @@ pub(crate) struct CardView {
     pub subtitle: String,
     pub route: Option<Route>,
     pub play: Option<model::TrackId>,
+    /// O menu do item (álbum, playlist, artista, mix).
+    pub subject: Option<Subject>,
 }
 
 /// O card de um álbum (capa 320, clique → a rota do álbum).
@@ -339,6 +367,7 @@ pub(crate) fn album_card(album: &model::Album) -> CardView {
         subtitle: artists_names(&album.artists),
         route: Some(Route::Album(album.id)),
         play: None,
+        subject: Some(Subject::album(album)),
     }
 }
 
@@ -351,6 +380,7 @@ pub(crate) fn artist_card(artist: &model::Artist) -> CardView {
         subtitle: "Artist".into(),
         route: Some(Route::Artist(artist.id)),
         play: None,
+        subject: Some(Subject::artist(artist)),
     }
 }
 
@@ -370,6 +400,7 @@ pub(crate) fn playlist_card(playlist: &model::Playlist) -> CardView {
             .unwrap_or_else(|| "Playlist".into()),
         route: Some(Route::Playlist(playlist.id.clone())),
         play: None,
+        subject: Some(Subject::playlist(playlist)),
     }
 }
 
@@ -382,6 +413,7 @@ pub(crate) fn mix_card(mix: &model::Mix) -> CardView {
         subtitle: mix.subtitle.clone().unwrap_or_default(),
         route: Some(Route::Mix(mix.id.clone())),
         play: None,
+        subject: Some(Subject::mix(mix)),
     }
 }
 
@@ -395,6 +427,7 @@ pub(crate) fn video_card(video: &model::Video) -> CardView {
         subtitle: artists_names(&video.artists),
         route: None,
         play: None,
+        subject: None,
     }
 }
 
@@ -412,6 +445,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             subtitle: artists_names(&track.artists),
             route: track.album.as_ref().map(|album| Route::Album(album.id)),
             play: Some(track.id),
+            subject: None,
         }),
         model::ShelfItem::Album(album) => Some(album_card(album)),
         model::ShelfItem::Artist(artist) => Some(artist_card(artist)),
@@ -426,6 +460,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             subtitle: String::new(),
             route: path.as_deref().and_then(promo_route),
             play: None,
+            subject: None,
         }),
         model::ShelfItem::Shortcut { title, image, path } => Some(CardView {
             cover: image.as_ref().map(cover_url),
@@ -434,6 +469,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             subtitle: String::new(),
             route: router::parse_tidal_uri(path),
             play: None,
+            subject: None,
         }),
         model::ShelfItem::Unknown => None,
     }
@@ -510,6 +546,10 @@ pub(crate) fn card_element(
     tidal: &Palette,
 ) -> AnyElement {
     let has_menu = card.play.is_some() || card.route.is_some();
+    let item = card
+        .subject
+        .clone()
+        .map(|subject| ItemMenu::new(subject, player, router));
     let mut el = v_flex()
         .id(id.to_string())
         .test_support()
@@ -529,7 +569,13 @@ pub(crate) fn card_element(
                         .text_ellipsis(),
                 )
                 .when(has_menu, |row| {
-                    row.child(card_menu(id, card, router, player, tidal))
+                    row.child(match &item {
+                        Some(menu) => item_menu::more_button(
+                            more_trigger(format!("{id}-menu-button"), tidal, tidal.text_30),
+                            menu.clone(),
+                        ),
+                        None => card_menu(id, card, router, player, tidal),
+                    })
                 }),
         )
         .child(
@@ -545,7 +591,26 @@ pub(crate) fn card_element(
             .cursor_pointer()
             .on_click(move |_, _, cx| router.update(cx, |r, cx| r.open(route.clone(), cx)));
     }
-    el.into_any_element()
+    match item {
+        Some(menu) => item_menu::on_right_click(el, menu).into_any_element(),
+        None => el.into_any_element(),
+    }
+}
+
+/// O botão `…` dos cards: ghost 28×28, redondo.
+fn more_trigger(id: String, tidal: &Palette, color: gpui_kit::Hsla) -> Button {
+    let _ = tidal;
+    Button::new(id)
+        .ghost()
+        .icon(
+            Icon::new(IconName::Ellipsis)
+                .with_size(px(16.0))
+                .text_color(color),
+        )
+        .h(px(28.0))
+        .w(px(28.0))
+        .p_0()
+        .rounded_full()
 }
 
 /// O menu `…` do card: Play (faixa) e/ou Go to (rota).

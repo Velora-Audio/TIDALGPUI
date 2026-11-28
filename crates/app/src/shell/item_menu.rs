@@ -1,0 +1,703 @@
+//! O menu de contexto dos itens de catálogo — álbum, playlist, artista e
+//! mix —, irmão do [`super::track_menu`]: UM construtor só, aberto pelo
+//! clique direito do card (no ponteiro), pelo `…` do card (ancorado nele) e
+//! pelo More do cabeçalho da página.
+//!
+//! A ordem e as condições são as de `menus.rs:1582-1795` do TidalFast
+//! (inventário c-reproducao §14):
+//!
+//! - **Álbum**: *Play now*, *Play next*, *Add to queue*, *Add to playlist*,
+//!   o coração da coleção, *Go to artist*, *Copy link*, *Credits*.
+//! - **Playlist**: *Play now*, *Shuffle*, *Play next*, *Add to playlist* e,
+//!   da conta, o bloco de [`super::playlist_menu`] (*Move to folder*, *Edit
+//!   playlist*, *Make private*/*Make public*, *Delete playlist*); de outra
+//!   conta, *Follow*/*Unfollow*; e *Copy link*.
+//! - **Artista**: *Go to artist radio*, *Block*/*Unblock*,
+//!   *Follow*/*Unfollow*, *Copy link*.
+//! - **Mix**: *Play next*, *Add to playlist*, o coração da coleção,
+//!   *Copy link*.
+//!
+//! Fora (ainda): Save for Later e Download (F6), o diálogo da bio, os
+//! colaboradores, o embed e os plugins. *Credits* de um álbum abre a página
+//! dele, que já lista os créditos.
+//!
+//! Um contexto inteiro entra na fila faixa a faixa
+//! ([`Player::queue_context`]) e o submenu *Add to playlist* lê a primeira
+//! página do contexto ao abrir o menu: enquanto ela não chega, mostra
+//! "Loading…".
+//!
+//! [`entries`] decide a lista a partir de fatos já lidos ([`Facts`]) e não
+//! desenha nada; [`ItemMenu::fill`] a transforma em `PopupMenu`.
+
+use std::rc::Rc;
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{
+    ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem,
+};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Styled, Window, div, px, rgb,
+};
+use tidalgpui_model as model;
+use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, MixId, PlaylistId};
+
+use super::pages::header::share_link;
+use super::pages::track_table::format_duration;
+use super::{icon, like, playlist_menu, playlist_picker, toast, with_text_style};
+use crate::player::{PlayContext, Player};
+use crate::playlists;
+use crate::router::{RadioSeed, Route, Router};
+use crate::theme::ActiveTidalTheme;
+use crate::theme::tokens::typography;
+
+/// A largura do menu (`menus.rs:1-11`).
+const MENU_WIDTH: f32 = 240.0;
+/// O cinza da segunda linha do cabeçalho.
+const HEAD_SECONDARY: u32 = 0x00AF_AFB6;
+/// O lado do ícone do cabeçalho.
+const HEAD_ICON: f32 = 38.0;
+
+/// Sobre o que o menu fala: o mínimo que o cabeçalho e as entradas usam.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Subject {
+    Album {
+        id: AlbumId,
+        title: String,
+        artists: Vec<(ArtistId, String)>,
+    },
+    Playlist {
+        id: PlaylistId,
+        title: String,
+        tracks: u32,
+        duration_secs: u32,
+    },
+    Artist {
+        id: ArtistId,
+        name: String,
+    },
+    Mix {
+        id: MixId,
+        title: String,
+        subtitle: Option<String>,
+    },
+}
+
+impl Subject {
+    pub(crate) fn album(album: &model::Album) -> Self {
+        Self::Album {
+            id: album.id,
+            title: album.title.clone(),
+            artists: album
+                .artists
+                .iter()
+                .map(|artist| (artist.id, artist.name.clone()))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn playlist(playlist: &model::Playlist) -> Self {
+        Self::Playlist {
+            id: playlist.id.clone(),
+            title: playlist.title.clone(),
+            tracks: playlist.number_of_tracks,
+            duration_secs: playlist.duration_secs,
+        }
+    }
+
+    pub(crate) fn artist(artist: &model::Artist) -> Self {
+        Self::Artist {
+            id: artist.id,
+            name: artist.name.clone(),
+        }
+    }
+
+    pub(crate) fn mix(mix: &model::Mix) -> Self {
+        Self::Mix {
+            id: mix.id.clone(),
+            title: mix.title.clone(),
+            subtitle: mix.subtitle.clone(),
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            Self::Album { title, .. } | Self::Playlist { title, .. } | Self::Mix { title, .. } => {
+                title
+            }
+            Self::Artist { name, .. } => name,
+        }
+    }
+
+    /// O que a segunda linha do cabeçalho diz.
+    fn subtitle(&self) -> String {
+        match self {
+            Self::Album { artists, .. } => artists
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            Self::Playlist {
+                tracks,
+                duration_secs,
+                ..
+            } => format!(
+                "{tracks} {} ({})",
+                if *tracks == 1 { "Item" } else { "Items" },
+                format_duration(*duration_secs)
+            ),
+            Self::Artist { .. } => "Artist".into(),
+            Self::Mix { subtitle, .. } => subtitle.clone().unwrap_or_default(),
+        }
+    }
+
+    fn head_icon(&self) -> &'static str {
+        match self {
+            Self::Album { .. } => "disc-3",
+            Self::Playlist { .. } => "list-music",
+            Self::Artist { .. } => "mic",
+            Self::Mix { .. } => "radio",
+        }
+    }
+
+    pub(crate) fn route(&self) -> Route {
+        match self {
+            Self::Album { id, .. } => Route::Album(*id),
+            Self::Playlist { id, .. } => Route::Playlist(id.clone()),
+            Self::Artist { id, .. } => Route::Artist(*id),
+            Self::Mix { id, .. } => Route::Mix(id.clone()),
+        }
+    }
+
+    /// O contexto que toca e enfileira (o artista não tem).
+    fn context(&self) -> Option<PlayContext> {
+        match self {
+            Self::Album { id, .. } => Some(PlayContext::Album(*id)),
+            Self::Playlist { id, .. } => Some(PlayContext::Playlist(id.clone())),
+            Self::Mix { id, .. } => Some(PlayContext::Mix(id.clone())),
+            Self::Artist { .. } => None,
+        }
+    }
+
+    fn favorite(&self) -> FavoriteItem {
+        match self {
+            Self::Album { id, .. } => FavoriteItem::Album(*id),
+            Self::Playlist { id, .. } => FavoriteItem::Playlist(id.clone()),
+            Self::Artist { id, .. } => FavoriteItem::Artist(*id),
+            Self::Mix { id, .. } => FavoriteItem::Mix(id.clone()),
+        }
+    }
+}
+
+/// Uma entrada do menu, na ordem em que aparece.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Entry {
+    PlayNow,
+    Shuffle,
+    PlayNext,
+    AddToQueue,
+    /// O submenu "Add to playlist".
+    AddToPlaylist,
+    /// O coração da coleção (álbum, mix); `liked` decide o rótulo.
+    Collection {
+        liked: bool,
+    },
+    /// "Follow" / "Unfollow" (artista, playlist de outra conta).
+    Follow {
+        following: bool,
+    },
+    /// O bloco da playlist da conta ([`playlist_menu`]).
+    OwnPlaylist,
+    /// Um artista: o item direto; vários: um submenu.
+    GoToArtist(Vec<(ArtistId, String)>),
+    ArtistRadio,
+    /// "Block" / "Unblock"; `blocked` é o estado atual.
+    Block {
+        blocked: bool,
+    },
+    CopyLink,
+    Credits,
+}
+
+/// O que o menu precisa saber do mundo para decidir as entradas.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Facts {
+    /// O item está na coleção da conta (curtido/seguido).
+    pub liked: bool,
+    /// A playlist é da conta.
+    pub owned: bool,
+    /// O artista está bloqueado.
+    pub blocked: bool,
+}
+
+/// As entradas do menu do item.
+pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
+    match subject {
+        Subject::Album { artists, .. } => {
+            let mut list = vec![
+                Entry::PlayNow,
+                Entry::PlayNext,
+                Entry::AddToQueue,
+                Entry::AddToPlaylist,
+                Entry::Collection { liked: facts.liked },
+            ];
+            if !artists.is_empty() {
+                list.push(Entry::GoToArtist(artists.clone()));
+            }
+            list.push(Entry::CopyLink);
+            list.push(Entry::Credits);
+            list
+        }
+        Subject::Playlist { .. } => {
+            let mut list = vec![
+                Entry::PlayNow,
+                Entry::Shuffle,
+                Entry::PlayNext,
+                Entry::AddToPlaylist,
+            ];
+            list.push(if facts.owned {
+                Entry::OwnPlaylist
+            } else {
+                Entry::Follow {
+                    following: facts.liked,
+                }
+            });
+            list.push(Entry::CopyLink);
+            list
+        }
+        Subject::Artist { .. } => vec![
+            Entry::ArtistRadio,
+            Entry::Block {
+                blocked: facts.blocked,
+            },
+            Entry::Follow {
+                following: facts.liked,
+            },
+            Entry::CopyLink,
+        ],
+        Subject::Mix { .. } => vec![
+            Entry::PlayNext,
+            Entry::AddToPlaylist,
+            Entry::Collection { liked: facts.liked },
+            Entry::CopyLink,
+        ],
+    }
+}
+
+/// O grupo de uma entrada: entre grupos vai um separador.
+fn group_of(entry: &Entry) -> u8 {
+    match entry {
+        Entry::PlayNow | Entry::Shuffle | Entry::PlayNext | Entry::AddToQueue => 0,
+        Entry::AddToPlaylist
+        | Entry::Collection { .. }
+        | Entry::Follow { .. }
+        | Entry::Block { .. }
+        | Entry::OwnPlaylist => 1,
+        Entry::GoToArtist(_) | Entry::ArtistRadio => 2,
+        Entry::CopyLink | Entry::Credits => 3,
+    }
+}
+
+/// As faixas do contexto, lidas ao abrir o menu (o submenu *Add to
+/// playlist* as usa).
+struct Tracks {
+    read: Option<Vec<model::Track>>,
+}
+
+/// O que o *Refresh* do More faz.
+type Refresh = Rc<dyn Fn(&mut App)>;
+
+/// Um menu de item: sobre o que fala e o que o abre.
+#[derive(Clone)]
+pub(crate) struct ItemMenu {
+    pub subject: Subject,
+    pub player: Entity<Player>,
+    pub router: Entity<Router>,
+    /// O More do cabeçalho de uma página abre o menu com *Refresh* na frente.
+    refresh: Option<Refresh>,
+}
+
+impl ItemMenu {
+    pub(crate) fn new(subject: Subject, player: &Entity<Player>, router: &Entity<Router>) -> Self {
+        Self {
+            subject,
+            player: player.clone(),
+            router: router.clone(),
+            refresh: None,
+        }
+    }
+
+    /// Põe *Refresh* (e um separador) antes do cabeçalho do menu.
+    pub(crate) fn with_refresh(mut self, refresh: impl Fn(&mut App) + 'static) -> Self {
+        self.refresh = Some(Rc::new(refresh));
+        self
+    }
+
+    fn facts(&self, cx: &App) -> Facts {
+        let liked = like::is_liked(&self.subject.favorite(), cx);
+        match &self.subject {
+            Subject::Playlist { id, .. } => Facts {
+                liked,
+                owned: playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(id)),
+                blocked: false,
+            },
+            Subject::Artist { id, .. } => Facts {
+                liked,
+                owned: false,
+                blocked: self.player.read(cx).artist_blocked(*id),
+            },
+            _ => Facts {
+                liked,
+                ..Facts::default()
+            },
+        }
+    }
+
+    /// Monta o `PopupMenu` com as entradas deste instante (o estado é lido
+    /// ao abrir).
+    pub(crate) fn fill(
+        &self,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let list = entries(&self.subject, &self.facts(cx));
+        let tracks = list
+            .contains(&Entry::AddToPlaylist)
+            .then(|| self.read_tracks(cx));
+        let Subject::Playlist { id, .. } = &self.subject else {
+            return self.render(menu, &list, true, tracks.as_ref(), window, cx);
+        };
+        let Some(split) = list.iter().position(|entry| *entry == Entry::OwnPlaylist) else {
+            return self.render(menu, &list, true, tracks.as_ref(), window, cx);
+        };
+        // A playlist da conta: o bloco dela se refaz sozinho (visibilidade,
+        // pastas), então o que vem antes e depois vai como funções.
+        let (before, after) = (list[..split].to_vec(), list[split + 1..].to_vec());
+        let lead = {
+            let (this, tracks) = (self.clone(), tracks.clone());
+            Rc::new(
+                move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+                    this.render(menu, &before, true, tracks.as_ref(), window, cx)
+                        .separator()
+                },
+            )
+        };
+        let extra = {
+            let this = self.clone();
+            Rc::new(move |menu: PopupMenu, _: &mut App| this.tail(menu.separator(), &after))
+        };
+        playlist_menu::fill_around(menu, id, lead, extra, window, cx)
+    }
+
+    /// As entradas que não precisam de janela (o fim do menu da playlist).
+    fn tail(&self, mut menu: PopupMenu, list: &[Entry]) -> PopupMenu {
+        for entry in list {
+            menu = menu.item(self.item(entry.clone()));
+        }
+        menu
+    }
+
+    /// Começa a ler as faixas do contexto para o *Add to playlist*.
+    fn read_tracks(&self, cx: &mut Context<PopupMenu>) -> Entity<Tracks> {
+        let tracks = cx.new(|_| Tracks { read: None });
+        let read = self
+            .subject
+            .context()
+            .and_then(|context| self.player.read(cx).read_context(context));
+        let target = tracks.clone();
+        match read {
+            Some(read) => cx
+                .spawn(async move |_, cx| {
+                    let loaded = read.await;
+                    target.update(cx, |tracks, cx| {
+                        tracks.read = Some(loaded);
+                        cx.notify();
+                    });
+                })
+                .detach(),
+            None => tracks.update(cx, |tracks, _| tracks.read = Some(Vec::new())),
+        }
+        tracks
+    }
+
+    fn render(
+        &self,
+        menu: PopupMenu,
+        list: &[Entry],
+        lead: bool,
+        tracks: Option<&Entity<Tracks>>,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let mut menu = menu.min_w(px(MENU_WIDTH)).max_w(px(MENU_WIDTH));
+        if lead {
+            if let Some(refresh) = self.refresh.clone() {
+                menu = menu
+                    .item(PopupMenuItem::new("Refresh").on_click(move |_, _, cx| refresh(cx)))
+                    .separator();
+            }
+            menu = menu.item(self.head()).separator();
+        }
+        let mut previous = None;
+        for entry in list {
+            let group = group_of(entry);
+            if previous.is_some_and(|previous| previous != group) {
+                menu = menu.separator();
+            }
+            previous = Some(group);
+            menu = match entry {
+                Entry::AddToPlaylist => {
+                    let Some(tracks) = tracks.cloned() else {
+                        continue;
+                    };
+                    menu.submenu_with_icon(
+                        Some(icon("list-plus", 16.0)),
+                        "Add to playlist",
+                        window,
+                        cx,
+                        move |sub, window, cx| add_to_playlist(sub, &tracks, window, cx),
+                    )
+                }
+                Entry::GoToArtist(artists) if artists.len() > 1 => {
+                    let router = self.router.clone();
+                    let artists = artists.clone();
+                    menu.submenu_with_icon(
+                        Some(icon("mic", 16.0)),
+                        "Go to artist",
+                        window,
+                        cx,
+                        move |mut sub, _, _| {
+                            for (id, name) in &artists {
+                                let router = router.clone();
+                                let route = Route::Artist(*id);
+                                sub = sub
+                                    .item(PopupMenuItem::new(name.clone()).on_click(
+                                        move |_, _, cx| open(&router, route.clone(), cx),
+                                    ));
+                            }
+                            sub
+                        },
+                    )
+                }
+                entry => menu.item(self.item(entry.clone())),
+            };
+        }
+        menu
+    }
+
+    /// O cabeçalho: o ícone (redondo no artista), o título e a segunda
+    /// linha. Não é clicável.
+    fn head(&self) -> PopupMenuItem {
+        let (icon_name, title, subtitle) = (
+            self.subject.head_icon(),
+            self.subject.title().to_string(),
+            self.subject.subtitle(),
+        );
+        let round = matches!(self.subject, Subject::Artist { .. });
+        PopupMenuItem::element(move |_, cx| {
+            let tidal = cx.tidal().clone();
+            h_flex()
+                .id("item-menu-head")
+                .test_support()
+                .w_full()
+                .h(px(54.0))
+                .gap(px(12.0))
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(HEAD_ICON))
+                        .flex_shrink_0()
+                        .bg(tidal.surface_10)
+                        .when(round, |icon| icon.rounded_full())
+                        .when(!round, |icon| icon.rounded(px(2.0)))
+                        .child(icon(icon_name, 20.0).text_color(tidal.text_10)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            with_text_style(div().child(title.clone()), HEAD_TITLE)
+                                .text_color(tidal.text_10)
+                                .truncate(),
+                        )
+                        .child(
+                            with_text_style(div().child(subtitle.clone()), HEAD_SUBTITLE)
+                                .text_color(rgb(HEAD_SECONDARY))
+                                .truncate(),
+                        ),
+                )
+        })
+        .disabled(true)
+    }
+
+    fn item(&self, entry: Entry) -> PopupMenuItem {
+        let subject = self.subject.clone();
+        let player = self.player.clone();
+        let router = self.router.clone();
+        let name = subject.title().to_string();
+        let context = subject.context();
+        match entry {
+            Entry::PlayNow => PopupMenuItem::new("Play now")
+                .icon(icon("play-filled", 16.0))
+                .on_click(move |_, _, cx| {
+                    if let Some(context) = context.clone() {
+                        player.update(cx, |player, cx| {
+                            player.play_first_page(context, name.clone(), cx)
+                        });
+                    }
+                }),
+            Entry::Shuffle => PopupMenuItem::new("Shuffle")
+                .icon(icon("shuffle", 16.0))
+                .on_click(move |_, _, cx| {
+                    if let Some(context) = context.clone() {
+                        player.update(cx, |player, cx| {
+                            player.set_shuffle(true, cx);
+                            player.play_first_page(context, name.clone(), cx)
+                        });
+                    }
+                }),
+            Entry::PlayNext => PopupMenuItem::new("Play next")
+                .icon(icon("list-start", 16.0))
+                .on_click(move |_, _, cx| {
+                    if let Some(context) = context.clone() {
+                        player.update(cx, |player, cx| player.queue_context(context, true, cx));
+                    }
+                }),
+            Entry::AddToQueue => PopupMenuItem::new("Add to queue")
+                .icon(icon("list-end", 16.0))
+                .on_click(move |_, _, cx| {
+                    if let Some(context) = context.clone() {
+                        player.update(cx, |player, cx| player.queue_context(context, false, cx));
+                    }
+                }),
+            // O submenu é montado no `render`.
+            Entry::AddToPlaylist => PopupMenuItem::new("Add to playlist"),
+            // O bloco da playlist é montado no `fill`.
+            Entry::OwnPlaylist => PopupMenuItem::new("Edit playlist"),
+            Entry::Collection { liked } => PopupMenuItem::new(like::heart_hint(liked))
+                .icon(like::heart_icon(liked, 16.0))
+                .on_click(move |_, _, cx| like::toggle(subject.favorite(), cx)),
+            Entry::Follow { following } => {
+                PopupMenuItem::new(if following { "Unfollow" } else { "Follow" })
+                    .icon(like::heart_icon(following, 16.0))
+                    .on_click(move |_, _, cx| like::toggle(subject.favorite(), cx))
+            }
+            Entry::ArtistRadio => PopupMenuItem::new("Go to artist radio")
+                .icon(icon("radio", 16.0))
+                .on_click(move |_, _, cx| {
+                    if let Subject::Artist { id, .. } = &subject {
+                        open(&router, Route::Radio(RadioSeed::Artist(*id)), cx);
+                    }
+                }),
+            Entry::Block { blocked } => {
+                PopupMenuItem::new(if blocked { "Unblock" } else { "Block" })
+                    .icon(icon("ban", 16.0))
+                    .on_click(move |_, _, cx| {
+                        let Subject::Artist { id, .. } = &subject else {
+                            return;
+                        };
+                        player.update(cx, |player, cx| {
+                            if blocked {
+                                player.unblock_artist(*id, cx)
+                            } else {
+                                player.block_artist(*id, cx)
+                            }
+                        });
+                    })
+            }
+            Entry::GoToArtist(artists) => {
+                let route = Route::Artist(artists[0].0);
+                PopupMenuItem::new("Go to artist")
+                    .icon(icon("mic", 16.0))
+                    .on_click(move |_, _, cx| open(&router, route.clone(), cx))
+            }
+            Entry::CopyLink => PopupMenuItem::new("Copy link")
+                .icon(icon("link", 16.0))
+                .on_click(move |_, _, cx| {
+                    if let Some(link) = share_link(&subject.route()) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(link));
+                        toast::info("Link copied", cx);
+                    }
+                }),
+            Entry::Credits => PopupMenuItem::new("Credits")
+                .icon(icon("music", 16.0))
+                .on_click(move |_, _, cx| open(&router, subject.route(), cx)),
+        }
+    }
+}
+
+/// O submenu *Add to playlist* de um contexto: o seletor das faixas assim
+/// que a leitura chega.
+fn add_to_playlist(
+    sub: PopupMenu,
+    tracks: &Entity<Tracks>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    match tracks.read(cx).read.clone() {
+        Some(read) => loaded(sub, &read, cx),
+        None => {
+            cx.observe_in(tracks, window, |sub, tracks, window, cx| {
+                let read = tracks.read(cx).read.clone().unwrap_or_default();
+                sub.rebuild(window, cx, |sub, _, cx| loaded(sub, &read, cx));
+            })
+            .detach();
+            sub.item(PopupMenuItem::new("Loading…").disabled(true))
+        }
+    }
+}
+
+fn loaded(sub: PopupMenu, tracks: &[model::Track], cx: &App) -> PopupMenu {
+    if tracks.is_empty() {
+        return sub.item(PopupMenuItem::new("Nothing to add").disabled(true));
+    }
+    playlist_picker::submenu(sub, tracks, cx)
+}
+
+fn open(router: &Entity<Router>, route: Route, cx: &mut App) {
+    router.update(cx, |router, cx| router.open(route, cx));
+}
+
+/// O clique direito: o menu abre no ponteiro. `element` precisa de id (a
+/// chave do estado do menu).
+pub(crate) fn on_right_click<E>(element: E, menu: ItemMenu) -> ContextMenu<E>
+where
+    E: InteractiveElement + ParentElement + Styled,
+{
+    element.context_menu(move |popup, window, cx| menu.fill(popup, window, cx))
+}
+
+/// O `…`: o MESMO menu, ancorado no botão `trigger` (que traz o id e o
+/// visual do dono).
+pub(crate) fn more_button(trigger: Button, menu: ItemMenu) -> gpui_kit::AnyElement {
+    trigger
+        .tooltip("More")
+        .dropdown_menu(move |popup, window, cx| menu.fill(popup, window, cx))
+        .into_any_element()
+}
+
+/// O título do cabeçalho: 14 semibold.
+const HEAD_TITLE: typography::TextStyle = typography::TextStyle {
+    size: 14.0,
+    line_height: 20.0,
+    weight: 600,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+
+/// A segunda linha do cabeçalho: 12 semibold.
+const HEAD_SUBTITLE: typography::TextStyle = typography::TextStyle {
+    size: 12.0,
+    line_height: 16.0,
+    weight: 600,
+    uppercase: false,
+    letter_spacing: 0.0,
+};

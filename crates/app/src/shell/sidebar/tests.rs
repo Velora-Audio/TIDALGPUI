@@ -1152,3 +1152,294 @@ async fn collection_flyout_follows_the_rail(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+// ---- Menus de item (álbum, artista, playlist, mix) nos cards ----
+
+/// Os rótulos do menu aberto, na ordem.
+fn menu_labels(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        if window.try_find("popup-menu").is_none() {
+            return Vec::new();
+        }
+        let menu = window.within("popup-menu");
+        (0..40)
+            .filter_map(|index| menu.try_find(index))
+            .filter_map(|item| item.label().map(str::to_string))
+            .collect()
+    })
+    .unwrap()
+}
+
+fn tracks_page(ids: &[u64]) -> String {
+    let items: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            format!(
+                r#"{{"id":{id},"title":"Faixa {id}","duration":100,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}"#
+            )
+        })
+        .collect();
+    page_json(&items)
+}
+
+fn queued(cx: &mut TestAppContext, app: &App) -> Vec<u64> {
+    app.shell.read_with(cx, |shell, cx| {
+        shell
+            .player
+            .read(cx)
+            .queue_view()
+            .queued
+            .iter()
+            .map(|track| track.id)
+            .collect()
+    })
+}
+
+fn written() -> ScriptedResponse {
+    ScriptedResponse::json(200, "{}")
+}
+
+/// O clique direito no card de um álbum abre o menu do álbum, na ordem do
+/// inventário (§14), com o rótulo da coleção e o link.
+#[gpui_kit::test]
+async fn card_right_click_opens_item_menu(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    albums(&server);
+    let app = start(cx, server).await;
+    open_section(cx, &app, "albums").await;
+    until_label(cx, app.window, &card_title("albums", 0), "Zeta").await;
+    assert!(menu_labels(cx, app.window).is_empty());
+
+    right_click(cx, app.window, "collection-albums-card-0");
+    wait(cx, "o menu do álbum", |cx| {
+        !menu_labels(cx, app.window).is_empty()
+    })
+    .await;
+    assert_eq!(
+        menu_labels(cx, app.window),
+        [
+            "Play now",
+            "Play next",
+            "Add to queue",
+            "Add to playlist",
+            "Add to My Collection",
+            "Go to artist",
+            "Copy link",
+            "Credits",
+        ]
+    );
+}
+
+/// "Add to queue" e "Play next" de um card de álbum enfileiram as faixas
+/// do álbum, na ordem do álbum (o "Play next" no começo da fila manual).
+#[gpui_kit::test]
+async fn album_card_menu_plays_next_and_queues(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    albums(&server);
+    for (album, ids) in [(1, [11, 12]), (2, [21, 22])] {
+        server.on(
+            "GET",
+            &format!("/v1/albums/{album}/tracks"),
+            ScriptedResponse::json(200, &tracks_page(&ids)),
+        );
+    }
+    let app = start(cx, server).await;
+    open_section(cx, &app, "albums").await;
+    until_label(cx, app.window, &card_title("albums", 0), "Zeta").await;
+
+    right_click(cx, app.window, "collection-albums-card-0");
+    pick(cx, app.window, "Add to queue").await;
+    wait(cx, "o álbum na fila", |cx| queued(cx, &app) == [11, 12]).await;
+    until_toast(cx, &app, "Added to queue").await;
+
+    right_click(cx, app.window, "collection-albums-card-1");
+    pick(cx, app.window, "Play next").await;
+    wait(cx, "o álbum à frente da fila", |cx| {
+        queued(cx, &app) == [21, 22, 11, 12]
+    })
+    .await;
+}
+
+/// O menu do artista: rádio, Block/Unblock (o estado volta no rótulo),
+/// Follow/Unfollow e o link.
+#[gpui_kit::test]
+async fn artist_menu_block_toggles(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    albums(&server);
+    server.on(
+        "POST",
+        &format!("/v1/users/{ADA}/blocks/artists"),
+        written(),
+    );
+    server.on(
+        "DELETE",
+        &format!("/v1/users/{ADA}/blocks/artists/1"),
+        written(),
+    );
+    let app = start(cx, server).await;
+    open_section(cx, &app, "artists").await;
+    until_visible(cx, app.window, "collection-artists-card-0").await;
+
+    right_click(cx, app.window, "collection-artists-card-0");
+    wait(cx, "o menu do artista", |cx| {
+        !menu_labels(cx, app.window).is_empty()
+    })
+    .await;
+    assert_eq!(
+        menu_labels(cx, app.window),
+        ["Go to artist radio", "Block", "Follow", "Copy link"]
+    );
+    pick(cx, app.window, "Block").await;
+    until_sent(cx, &app, "POST", &format!("/v1/users/{ADA}/blocks/artists")).await;
+
+    right_click(cx, app.window, "collection-artists-card-0");
+    wait(cx, "o menu com Unblock", |cx| {
+        menu_index(cx, app.window, "Unblock").is_some()
+    })
+    .await;
+    assert!(menu_index(cx, app.window, "Block").is_none());
+    pick(cx, app.window, "Unblock").await;
+    until_sent(
+        cx,
+        &app,
+        "DELETE",
+        &format!("/v1/users/{ADA}/blocks/artists/1"),
+    )
+    .await;
+}
+
+/// Uma playlist da conta: o menu dela, com Edit/Delete e sem Follow.
+#[gpui_kit::test]
+async fn playlist_menu_owned_has_edit_and_delete(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    open_section(cx, &app, "playlists").await;
+    until_visible(cx, app.window, &card_title("playlists", 0)).await;
+
+    right_click(cx, app.window, "collection-playlists-card-0");
+    wait(cx, "o menu da playlist", |cx| {
+        menu_index(cx, app.window, "Delete playlist").is_some()
+    })
+    .await;
+    let labels = menu_labels(cx, app.window);
+    for wanted in [
+        "Play now",
+        "Shuffle",
+        "Play next",
+        "Add to playlist",
+        "Move to folder",
+        "Edit playlist",
+        "Delete playlist",
+        "Copy link",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == wanted),
+            "{wanted}: {labels:?}"
+        );
+    }
+    for hidden in ["Follow", "Unfollow"] {
+        assert!(!labels.iter().any(|label| label == hidden), "{hidden}");
+    }
+}
+
+const FOREIGN: &str = "dddddddd-1111-4222-8333-444444444444";
+
+/// Uma playlist de outra conta (pelo More da página): Follow no lugar de
+/// Edit/Delete; seguir escreve na coleção.
+#[gpui_kit::test]
+async fn playlist_menu_foreign_has_follow(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{FOREIGN}"),
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"uuid":"{FOREIGN}","title":"Alheia","numberOfTracks":0,"duration":0,"creator":{{"id":99,"name":"Grace"}}}}"#
+            ),
+        ),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{FOREIGN}/items"),
+        ScriptedResponse::json(200, &page_json(&[])),
+    );
+    server.on(
+        "PUT",
+        "/v2/my-collection/playlists/folders/add-favorites",
+        written(),
+    );
+    let app = start(cx, server).await;
+    go(cx, &app, Route::Playlist(model::PlaylistId(FOREIGN.into())));
+    until_visible(cx, app.window, "playlist-more").await;
+    click(cx, app.window, "playlist-more");
+    wait(cx, "o menu da playlist", |cx| {
+        menu_index(cx, app.window, "Follow").is_some()
+    })
+    .await;
+    let labels = menu_labels(cx, app.window);
+    assert_eq!(labels[0], "Refresh");
+    for hidden in [
+        "Edit playlist",
+        "Delete playlist",
+        "Make public",
+        "Make private",
+    ] {
+        assert!(!labels.iter().any(|label| label == hidden), "{hidden}");
+    }
+    for wanted in [
+        "Play now",
+        "Shuffle",
+        "Play next",
+        "Add to playlist",
+        "Copy link",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == wanted),
+            "{wanted}: {labels:?}"
+        );
+    }
+    pick(cx, app.window, "Follow").await;
+    until_sent(
+        cx,
+        &app,
+        "PUT",
+        "/v2/my-collection/playlists/folders/add-favorites",
+    )
+    .await;
+}
+
+/// Um mix fora da coleção: o menu o adiciona.
+#[gpui_kit::test]
+async fn mix_menu_adds_to_collection(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    server.on("PUT", "/v2/favorites/mixes/add", written());
+    let app = start(cx, server).await;
+    open_section(cx, &app, "mixes").await;
+    until_label(cx, app.window, &card_title("mixes", 0), "My Mix 1").await;
+
+    right_click(cx, app.window, "collection-mixes-card-0");
+    wait(cx, "o menu do mix", |cx| {
+        !menu_labels(cx, app.window).is_empty()
+    })
+    .await;
+    assert_eq!(
+        menu_labels(cx, app.window),
+        [
+            "Play next",
+            "Add to playlist",
+            "Add to My Collection",
+            "Copy link"
+        ]
+    );
+    pick(cx, app.window, "Add to My Collection").await;
+    until_sent(cx, &app, "PUT", "/v2/favorites/mixes/add").await;
+}

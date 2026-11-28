@@ -561,6 +561,11 @@ impl TrackTable {
         self.play_all(cx);
     }
 
+    /// O player da tabela (os menus de item das páginas tocam por ele).
+    pub(crate) fn player(&self) -> &Entity<Player> {
+        &self.player
+    }
+
     /// As faixas próprias da tabela (os testes das seções conferem por
     /// aqui o que cada conta carregou).
     #[cfg(test)]
