@@ -334,6 +334,27 @@ pub(crate) enum Command {
     SetShuffle(bool),
 }
 
+impl Command {
+    /// O nome da variante, sem o que o cliente mandou: o que vai ao log.
+    fn name(&self) -> &'static str {
+        match self {
+            Command::Raise => "Raise",
+            Command::Quit => "Quit",
+            Command::Play => "Play",
+            Command::Pause => "Pause",
+            Command::PlayPause => "PlayPause",
+            Command::Stop => "Stop",
+            Command::Next => "Next",
+            Command::Previous => "Previous",
+            Command::Seek(_) => "Seek",
+            Command::SetPosition { .. } => "SetPosition",
+            Command::SetVolume(_) => "SetVolume",
+            Command::SetLoop(_) => "SetLoop",
+            Command::SetShuffle(_) => "SetShuffle",
+        }
+    }
+}
+
 /// O comando e a época da faixa que o cliente via quando o pediu.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Stamped {
@@ -785,7 +806,8 @@ pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: WindowSlot) 
             cx.update(|cx| {
                 // Retrato fresco: a época de agora, não a do último tique.
                 let now = refresh(cx);
-                log::debug!("comando MPRIS: {:?}", stamped.command);
+                // Só o nome: o `trackid` do `SetPosition` é texto do cliente.
+                log::debug!("comando MPRIS: {}", stamped.command.name());
                 if let Some(action) = resolve(&stamped, &now, Instant::now()) {
                     perform(action, &player, window.get(), cx);
                 }

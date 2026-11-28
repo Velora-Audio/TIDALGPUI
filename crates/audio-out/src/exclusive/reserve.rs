@@ -26,6 +26,9 @@ use zbus::fdo::{RequestNameFlags, RequestNameReply};
 const PRIORITY: i32 = 10;
 /// Quanto a troca toda pode durar.
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// Quanto o drop espera o barramento confirmar a devolução do nome. Pause,
+/// stop e quit passam por ele; sem resposta, o nome sai junto com a conexão.
+const RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// No que a reserva resultou.
 #[derive(Debug)]
@@ -121,7 +124,15 @@ pub(super) fn acquire(card: i32, device: &str) -> Outcome {
                         let _ = answer.send(Ok(()));
                         // Segurada até a reserva ser dropada.
                         let _ = released.await;
-                        let _ = connection.release_name(bus_name(card)).await;
+                        // Espera a devolução para o resume seguinte achar o
+                        // nome livre.
+                        let release = connection.release_name(bus_name(card));
+                        if tokio::time::timeout(RELEASE_TIMEOUT, release)
+                            .await
+                            .is_err()
+                        {
+                            log::debug!("reserva da placa {card}: o barramento não respondeu");
+                        }
                     }
                     Err(refusal) => {
                         let _ = answer.send(Err(refusal));
@@ -339,6 +350,46 @@ mod tests {
             Outcome::Refused(holder) => assert_eq!(holder, "Fake sound server"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Um barramento travado (o fim da sessão) não prende quem solta a
+    /// reserva: pause, stop e quit passam por esse drop.
+    #[test]
+    fn reserve_drop_returns_on_a_stuck_bus() {
+        if run_on_private_bus("exclusive::reserve::tests::reserve_drop_returns_on_a_stuck_bus")
+            .is_none()
+        {
+            return;
+        }
+        // #given: a placa reservada e o daemon do barramento privado parado
+        let held = acquire(95, "Placa de teste");
+        assert!(matches!(held, Outcome::Held(_)), "{held:?}");
+        let bus = zbus::blocking::Connection::session().expect("barramento privado");
+        let daemon: u32 = zbus::blocking::fdo::DBusProxy::new(&bus)
+            .expect("proxy do daemon")
+            .get_connection_unix_process_id("org.freedesktop.DBus".try_into().expect("nome"))
+            .expect("pid do daemon");
+        assert_ne!(daemon, std::process::id());
+        let signal = |signal: &str| {
+            let status = std::process::Command::new("kill")
+                .args([signal, &daemon.to_string()])
+                .status()
+                .expect("kill");
+            assert!(status.success(), "kill {signal}");
+        };
+        signal("-STOP");
+
+        // #when: o drop, numa thread à parte para o teste não travar junto
+        let (done, dropped) = mpsc::channel();
+        thread::spawn(move || {
+            drop(held);
+            let _ = done.send(());
+        });
+        let returned = dropped.recv_timeout(Duration::from_secs(2));
+        signal("-CONT");
+
+        // #then
+        assert!(returned.is_ok(), "o drop ficou preso no barramento");
     }
 
     /// A reserva solta no drop — e o ciclo de pause (largar) + resume

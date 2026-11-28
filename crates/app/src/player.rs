@@ -1651,6 +1651,12 @@ impl Player {
         }
     }
 
+    /// As faixas que esperam o login para tocar.
+    #[cfg(test)]
+    pub(crate) fn pending_for_test(&self) -> Option<Vec<TrackId>> {
+        self.pending.clone()
+    }
+
     /// Alimenta o play report com um retrato (o que o motor mandaria).
     #[cfg(test)]
     pub(crate) fn report_for_test(&self, report: &Report) {

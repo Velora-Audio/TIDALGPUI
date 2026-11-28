@@ -93,6 +93,9 @@ pub enum ControlCommand {
     ToggleSaved,
     /// Toca uma URI `tidal:`: faixa, álbum, playlist, artista ou mix.
     PlayUri(String),
+    /// Toca uma lista de faixas, na ordem (o `--play a,b` de outra
+    /// execução): `play-tracks <id,id,…>`.
+    PlayTracks(Vec<u64>),
     /// Busca na TIDAL e toca o melhor resultado: `<tipo> <palavras>`, com
     /// tipo `track`, `album`, `artist` ou `playlist`.
     PlaySearch(String),
@@ -123,6 +126,7 @@ impl std::fmt::Debug for ControlCommand {
             Self::SeekTo(ms) => write!(f, "SeekTo({ms})"),
             Self::ToggleSaved => f.write_str("ToggleSaved"),
             Self::PlayUri(_) => f.write_str("PlayUri(..)"),
+            Self::PlayTracks(_) => f.write_str("PlayTracks(..)"),
             Self::PlaySearch(_) => f.write_str("PlaySearch(..)"),
             Self::OpenLink(_) => f.write_str("OpenLink(..)"),
         }
@@ -538,6 +542,11 @@ fn parse(line: &str) -> Option<Request> {
         ("repeat-set", Some("track")) => ControlCommand::SetRepeat("track".to_owned()),
         ("save-toggle", None) => ControlCommand::ToggleSaved,
         ("play-uri", Some(uri)) => ControlCommand::PlayUri(tidal_uri(uri)?),
+        ("play-tracks", Some(ids)) => ControlCommand::PlayTracks(
+            ids.split(',')
+                .map(|id| id.parse().ok())
+                .collect::<Option<Vec<u64>>>()?,
+        ),
         ("play-search", Some(argument)) => {
             let (kind, query) = argument.split_once(' ')?;
             if !matches!(kind, "track" | "album" | "artist" | "playlist") {
@@ -876,6 +885,10 @@ mod tests {
             ))
         );
         assert_eq!(
+            command("play-tracks 77646168,1"),
+            Some(ControlCommand::PlayTracks(vec![77_646_168, 1]))
+        );
+        assert_eq!(
             command("play-search track danza rota soda stereo"),
             Some(ControlCommand::PlaySearch(
                 "track danza rota soda stereo".to_owned()
@@ -912,6 +925,9 @@ mod tests {
         assert!(command("play-uri other:track:abc").is_none());
         assert!(command("play-uri ../../etc/passwd").is_none());
         assert!(command("play-uri").is_none());
+        assert!(command("play-tracks").is_none());
+        assert!(command("play-tracks 1,x").is_none());
+        assert!(command("play-tracks 1,,2").is_none());
         assert!(command(&format!("play-uri tidal:{}", "x".repeat(200))).is_none());
         assert!(command(&format!("play-uri tidal:track:{}", "x".repeat(65))).is_none());
         assert!(command("play-search track").is_none());

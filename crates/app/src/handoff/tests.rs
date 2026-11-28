@@ -126,7 +126,7 @@ fn send(fixture: &Fixture, request: &str) -> Reply {
 async fn second_instance_play_uri_reaches_player(cx: &mut TestAppContext) {
     // #given
     let fixture = fixture(cx);
-    let request = request_from_args(&["--play".into(), "77646168,1".into()]).expect("verbo");
+    let request = request_from_args(&["--play".into(), "77646168".into()]).expect("verbo");
     assert_eq!(request, "play-uri tidal:track:77646168");
 
     // #when
@@ -146,6 +146,35 @@ async fn second_instance_play_uri_reaches_player(cx: &mut TestAppContext) {
             .await;
     }
     panic!("o play-uri não chegou ao player");
+}
+
+/// `--play a,b` na segunda instância toca o mesmo que na primeira: a lista
+/// inteira, num play só (um `play-uri` por faixa substituiria a anterior e
+/// sobraria a última).
+#[gpui_kit::test]
+async fn second_instance_play_list_reaches_player_whole(cx: &mut TestAppContext) {
+    // #given
+    let fixture = fixture(cx);
+    let request = request_from_args(&["--play".into(), "77646168,1".into(), "--play=2".into()])
+        .expect("verbo");
+
+    // #when
+    assert_eq!(send(&fixture, &request), Reply::Ok);
+
+    // #then: sem sessão a lista fica pendente, inteira e em ordem
+    let expected = vec![TrackId(77_646_168), TrackId(1), TrackId(2)];
+    for _ in 0..200 {
+        let pending = fixture
+            .player
+            .read_with(cx, |player, _| player.pending_for_test());
+        if pending.as_ref() == Some(&expected) {
+            return;
+        }
+        cx.executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+    }
+    panic!("a lista do --play não chegou ao player");
 }
 
 /// Um link `tidal:` abre a página da rota; busca abre a rota de busca com o

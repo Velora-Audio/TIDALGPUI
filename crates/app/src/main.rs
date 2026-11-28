@@ -29,35 +29,10 @@ use player::Player;
 use session::{Session, SessionDeps};
 use shell::Shell;
 use theme::AppAssets;
-use tidalgpui_model::TrackId;
 use tidalgpui_tidal::config::Endpoints;
 
 /// Como o app se apresenta ao TIDAL nos cabeçalhos.
 const USER_AGENT: &str = "TidalGPUI/0.1";
-
-/// `--play <id[,id...]>`: os ids de faixa para tocar ao abrir — argumento
-/// de desenvolvimento, lido direto de `std::env::args` (sem clap), sem
-/// validação além do parse; o que não parseia é ignorado.
-fn play_ids_from_args() -> Option<Vec<TrackId>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut ids = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        let value = if arg == "--play" {
-            rest.next().map(String::as_str)
-        } else {
-            arg.strip_prefix("--play=")
-        };
-        if let Some(value) = value {
-            for part in value.split(',') {
-                if let Ok(id) = part.trim().parse::<u64>() {
-                    ids.push(TrackId(id));
-                }
-            }
-        }
-    }
-    (!ids.is_empty()).then_some(ids)
-}
 
 /// O nome da instância única (e do `.desktop`): um slot por usuário.
 const INSTANCE_NAME: &str = "tidalgpui";
@@ -71,7 +46,6 @@ fn main() {
     // `tracing`, sem logger para ela). Filtro padrão `warn`; `RUST_LOG`
     // detalha. Tokens nunca aparecem: o `tidal` garante nos próprios logs.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    let play_ids = play_ids_from_args();
     // `--minimized`: um início pelo login (a entrada de autostart carrega a
     // flag) abre com a janela MINIMIZADA — o mais perto de "escondida" que o
     // GPUI oferece; a bandeja (`tray`) a mostra de volta e, sem bandeja, o
@@ -93,6 +67,7 @@ fn main() {
         return;
     };
     let startup_link = handoff::startup_link(&args);
+    let play_ids = handoff::play_ids_from_args(&args);
     // O desktop passa a entregar `tidal://` a este executável (refeito a cada
     // início, para seguir o executável quando ele muda de lugar).
     #[cfg(target_os = "linux")]
@@ -166,9 +141,7 @@ fn main() {
                     cx,
                 )
             });
-            if let Some(ids) = play_ids {
-                player.update(cx, |player, cx| player.play_ids(&ids, cx));
-            }
+            player.update(cx, |player, cx| player.play_ids(&play_ids, cx));
 
             // Abre a janela que o app deixou (principal ou compacta) com um
             // `Root` envolvendo a view, para diálogos, sheets, notificações e

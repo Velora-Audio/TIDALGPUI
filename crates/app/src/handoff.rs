@@ -150,6 +150,10 @@ impl Remote {
             // aceito pelo canal e nada acontece.
             ControlCommand::ToggleSaved => {}
             ControlCommand::PlayUri(uri) => self.play_uri(&uri, cx),
+            ControlCommand::PlayTracks(ids) => {
+                let ids: Vec<TrackId> = ids.into_iter().map(TrackId).collect();
+                self.player.update(cx, |p, cx| p.play_ids(&ids, cx));
+            }
             ControlCommand::PlaySearch(argument) => self.play_search(&argument, cx),
             ControlCommand::OpenLink(link) => self.open_link(&link, cx),
         }
@@ -240,11 +244,11 @@ pub(crate) fn raise(window: AnyWindowHandle, cx: &mut App) {
     let _ = window.update(cx, |_, window, _| window.activate_window());
 }
 
-/// O pedido que uma segunda execução entrega à primeira, derivado dos
-/// argumentos: `--play <ids>` toca a primeira faixa; um link `tidal:`,
-/// `tidal://`, `tidaluna://` ou do site do TIDAL abre a página. `None` quando
-/// só há o pedido de foco, que a própria instância única já enviou.
-pub fn request_from_args(args: &[String]) -> Option<String> {
+/// `--play <id[,id...]>`: os ids de faixa para tocar — argumento de
+/// desenvolvimento, lido sem clap, sem validação além do parse; o que não
+/// parseia é ignorado. A primeira execução e a segunda leem por aqui.
+pub fn play_ids_from_args(args: &[String]) -> Vec<TrackId> {
+    let mut ids = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let value = if arg == "--play" {
@@ -253,17 +257,31 @@ pub fn request_from_args(args: &[String]) -> Option<String> {
             arg.strip_prefix("--play=")
         };
         if let Some(value) = value {
-            let first = value
-                .split(',')
-                .find_map(|part| part.trim().parse::<u64>().ok());
-            if let Some(id) = first {
-                return Some(format!("play-uri tidal:track:{id}"));
-            }
-        } else if let Some(link) = link_from_arg(arg) {
-            return Some(format!("open-link {link}"));
+            ids.extend(
+                value
+                    .split(',')
+                    .filter_map(|part| part.trim().parse().ok())
+                    .map(TrackId),
+            );
         }
     }
-    None
+    ids
+}
+
+/// O pedido que uma segunda execução entrega à primeira, derivado dos
+/// argumentos: `--play <ids>` toca as faixas (um verbo só: cada `play-uri`
+/// substituiria a anterior); um link `tidal:`, `tidal://`, `tidaluna://` ou do
+/// site do TIDAL abre a página. `None` quando só há o pedido de foco, que a
+/// própria instância única já enviou.
+pub fn request_from_args(args: &[String]) -> Option<String> {
+    match play_ids_from_args(args).as_slice() {
+        [] => startup_link(args).map(|link| format!("open-link {link}")),
+        [id] => Some(format!("play-uri tidal:track:{}", id.0)),
+        ids => {
+            let ids: Vec<String> = ids.iter().map(|id| id.0.to_string()).collect();
+            Some(format!("play-tracks {}", ids.join(",")))
+        }
+    }
 }
 
 /// O primeiro argumento posicional que é um link para o app, para a primeira
