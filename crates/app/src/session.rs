@@ -29,20 +29,14 @@ use tidalgpui_tidal::error::ApiError;
 use tidalgpui_tidal::http::{build_client, build_download_client};
 use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
 
+use crate::error_text::{api_error_text, auth_error_text};
+use crate::messages;
 use crate::settings::Settings;
 
 /// Chave do grant no cofre do sistema.
 pub(crate) const VAULT_KEY: &str = "tidal-grant";
 /// Versão do envelope do grant no cofre.
 const STORE_VERSION: u32 = 1;
-/// Rede fora ao estabelecer a sessão: o grant fica onde está.
-pub(crate) const OFFLINE_NOTICE: &str = "Sem conexão com o TIDAL";
-/// Cofre indisponível ao guardar o login: a sessão vale até fechar o app.
-pub(crate) const VAULT_SAVE_NOTICE: &str =
-    "Não foi possível guardar o login no cofre do sistema; ele vale até fechar o app";
-/// Uma tarefa do runtime morreu (pânico): aviso genérico, sem ecoar a
-/// mensagem do pânico.
-const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
 /// Falhas de rede seguidas até a sessão cair no offline automático.
 const AUTO_OFFLINE_AFTER: u32 = 3;
 /// De quanto em quanto tempo a sessão sem rede (não a do modo ligado à mão)
@@ -225,7 +219,7 @@ impl Session {
                 // Proxy inválido nas configurações: sem cliente HTTP nada
                 // funciona — e nunca uma conexão direta que ninguém pediu.
                 log::warn!("cliente HTTP não montou (confira o proxy): {error}");
-                (None, Some(error.to_string()))
+                (None, Some(messages::PROXY_INVALID.text().to_string()))
             }
         };
         // Mesmo proxy: se este não montar, os downloads usam o da API.
@@ -242,7 +236,7 @@ impl Session {
                     }
                     session.notice = match status {
                         VaultStatus::Saved => None,
-                        VaultStatus::Failed => Some(VAULT_SAVE_NOTICE.to_string()),
+                        VaultStatus::Failed => Some(messages::VAULT_SAVE_FAILED.text().to_string()),
                     };
                     cx.notify();
                 });
@@ -635,7 +629,7 @@ impl Session {
             Ok(code) => code,
             Err(error) => {
                 self.state = AuthState::SignedOut {
-                    notice: Some(error.to_string()),
+                    notice: Some(auth_error_text(&error)),
                 };
                 cx.notify();
                 return;
@@ -762,7 +756,8 @@ impl Session {
             } => {
                 self.api = Some(api);
                 self.access_token = Some(token);
-                self.notice = vault_save_failed.then(|| VAULT_SAVE_NOTICE.to_string());
+                self.notice =
+                    vault_save_failed.then(|| messages::VAULT_SAVE_FAILED.text().to_string());
                 self.cancel = None;
                 self.login = None;
                 self.auto_offline = false;
@@ -944,7 +939,7 @@ async fn establish_error(
             }
         }
         error => Outcome::SignedOut {
-            notice: Some(error.to_string()),
+            notice: Some(api_error_text(&error)),
         },
     }
 }
@@ -957,18 +952,21 @@ fn auth_error_outcome(error: AuthError) -> Outcome {
             Outcome::SignedOut { notice: None }
         }
         AuthError::Unreachable(_) => Outcome::SignedOut {
-            notice: Some(OFFLINE_NOTICE.to_string()),
+            notice: Some(messages::NO_CONNECTION.text().to_string()),
         },
-        error => Outcome::SignedOut {
-            notice: Some(error.to_string()),
-        },
+        error => {
+            log::warn!("login recusado: {error}");
+            Outcome::SignedOut {
+                notice: Some(auth_error_text(&error)),
+            }
+        }
     }
 }
 
 /// Uma tarefa do runtime morreu (pânico): aviso genérico.
 fn crashed() -> Outcome {
     Outcome::SignedOut {
-        notice: Some(CRASH_NOTICE.to_string()),
+        notice: Some(messages::SOMETHING_WRONG.text().to_string()),
     }
 }
 

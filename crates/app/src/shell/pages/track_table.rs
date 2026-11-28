@@ -61,6 +61,7 @@ use super::cards::cover_image;
 use super::page_list::page_list;
 use super::selection::Selection;
 use crate::favorites;
+use crate::messages::{self, Message};
 use crate::pages::store::{Loadable, PageData, Pages, all_windows_arrived};
 use crate::player::{PlayContext, Player, PlayerState, StartAt};
 use crate::playlists;
@@ -326,7 +327,7 @@ struct ViewState {
     /// A tabela não tem a coluna "Album" (a página do próprio álbum).
     no_album: bool,
     /// O texto do placeholder do campo de filtro, quando a tabela tem um.
-    filter_placeholder: Option<&'static str>,
+    filter_placeholder: Option<Message>,
     filter: String,
     sort: Option<Sort>,
 }
@@ -357,6 +358,8 @@ pub struct TrackTable {
     shown: Option<Rc<Vec<Item>>>,
     /// O campo de filtro (criado no 1º quadro: precisa de janela).
     filter_input: Option<Entity<InputState>>,
+    /// O texto de ajuda que o campo guarda.
+    filter_hint: &'static str,
     /// A rota para a qual `view` vale: outra rota zera filtro e ordem.
     view_route: Option<Route>,
     /// A conta dona da seleção, do filtro e da ordem.
@@ -414,6 +417,7 @@ impl TrackTable {
             view: ViewState::default(),
             shown: None,
             filter_input: None,
+            filter_hint: "",
             view_route: None,
             account: pages.read(cx).account_id().map(str::to_owned),
             clear_input: false,
@@ -467,7 +471,7 @@ impl TrackTable {
     }
 
     /// Liga o campo de filtro (título, artista ou álbum) acima da tabela.
-    pub fn enable_filter(&mut self, placeholder: &'static str) {
+    pub fn enable_filter(&mut self, placeholder: Message) {
         self.view.filter_placeholder = Some(placeholder);
     }
 
@@ -841,7 +845,7 @@ impl TrackTable {
             .with_list(cx, |list| !all_windows_arrived(list))
             .unwrap_or(false)
         {
-            toast::info("Only the songs loaded so far are playing", cx);
+            toast::info(messages::ONLY_LOADED_PLAYING.text(), cx);
         }
         self.play_context_with(context, name, &ids, StartAt::Index(position), None, cx);
     }
@@ -935,7 +939,7 @@ impl TrackTable {
             }
         }
         .or_else(|| match route {
-            Route::LikedSongs => Some("Liked Songs".into()),
+            Route::LikedSongs => Some(messages::LIKED_SONGS.text().into()),
             _ => None,
         });
         (context, name)
@@ -1103,7 +1107,7 @@ impl TrackTable {
         // Uma linha só sai direto; várias esperam a lista inteira.
         if rows.len() > 1 && self.waits_for_playlist(cx) {
             self.request_all_windows(cx);
-            toast::info(track_menu::REMOVE_LOADING, cx);
+            toast::info(messages::STILL_LOADING_REMOVE.text(), cx);
             return;
         }
         let Some(playlists) = playlists::shared(cx) else {
@@ -1167,7 +1171,7 @@ impl TrackTable {
                 .pb(px(space::SCALE[1]))
                 .child(
                     with_text_style(
-                        div().child(format!("Volume {volume}")),
+                        div().child(messages::DISC_VOLUME.fill(&[("number", &volume)])),
                         typography::HEADING_20,
                     )
                     .text_color(tidal.text_10),
@@ -1243,7 +1247,7 @@ impl TrackTable {
             row = row.child(
                 div()
                     .id(format!("{id}-unavailable"))
-                    .aria_label("Not downloaded")
+                    .aria_label(messages::NOT_DOWNLOADED.text())
                     .absolute()
                     .size(px(1.0))
                     .test_support(),
@@ -1514,7 +1518,9 @@ impl TrackTable {
             return;
         };
         if self.filter_input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            self.filter_hint = placeholder.text();
+            let hint = self.filter_hint;
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
             self._filter = Some(cx.subscribe(&input, |table, input, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = input.read(cx).value().to_string();
@@ -1524,6 +1530,14 @@ impl TrackTable {
                 }
             }));
             self.filter_input = Some(input);
+        }
+        // O idioma trocou: o campo guarda o texto de ajuda.
+        let hint = placeholder.text();
+        if self.filter_hint != hint
+            && let Some(input) = &self.filter_input
+        {
+            self.filter_hint = hint;
+            input.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
         }
         if self.clear_input
             && let Some(input) = &self.filter_input
@@ -1617,14 +1631,14 @@ impl TrackTable {
             )))
             .child(div().flex_1().min_w_0().child(cell(
                 "title",
-                "Title",
+                messages::TITLE_LABEL.text(),
                 SortColumn::Title,
                 handle.clone(),
             )))
             .when(!tight, |header| {
                 header.child(div().w(px(ARTIST_COL)).flex_shrink_0().child(cell(
                     "artist",
-                    "Artist",
+                    messages::ARTIST.text(),
                     SortColumn::Artist,
                     handle.clone(),
                 )))
@@ -1632,7 +1646,7 @@ impl TrackTable {
             .when(!self.view.no_album && !tight, |header| {
                 header.child(div().flex_1().min_w_0().child(cell(
                     "album",
-                    "Album",
+                    messages::ALBUM.text(),
                     SortColumn::Album,
                     handle.clone(),
                 )))
@@ -1643,7 +1657,12 @@ impl TrackTable {
                     .w(px(56.0))
                     .flex_shrink_0()
                     .justify_end()
-                    .child(cell("duration", "Time", SortColumn::Duration, handle)),
+                    .child(cell(
+                        "duration",
+                        messages::COLUMN_TIME.text(),
+                        SortColumn::Duration,
+                        handle,
+                    )),
             )
             .child(div().w(px(28.0)).flex_shrink_0())
             .into_any_element()
@@ -1674,7 +1693,7 @@ impl Render for TrackTable {
                         .id(format!("{}-no-match", self.config.prefix))
                         .test_support()
                         .py(px(space::SCALE[6]))
-                        .child("No tracks match your filter"),
+                        .child(messages::NO_FILTER_MATCH.text()),
                     typography::PARAGRAPH_20,
                 )
                 .text_color(tidal.text_30)

@@ -17,6 +17,7 @@ use tidalgpui_model::PlaylistId;
 
 use super::dialogs::{self, Request};
 use super::{icon, with_text_style};
+use crate::messages;
 use crate::playlists::{self, Playlists};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::tokens::{space, typography};
@@ -37,7 +38,7 @@ pub(super) fn submenu(menu: PopupMenu, tracks: &[model::Track], cx: &App) -> Pop
         .min_w(px(SUBMENU_WIDTH))
         .max_w(px(SUBMENU_WIDTH))
         .item(
-            PopupMenuItem::new("Create new playlist")
+            PopupMenuItem::new(messages::CREATE_NEW_PLAYLIST.text())
                 .icon(icon("note-plus", 16.0))
                 .on_click(move |_, window, cx| {
                     let tracks = create.iter().map(|track| track.id).collect();
@@ -52,9 +53,11 @@ pub(super) fn submenu(menu: PopupMenu, tracks: &[model::Track], cx: &App) -> Pop
                 }),
         )
         .item(
-            PopupMenuItem::new("Show all playlists").on_click(move |_, window, cx| {
-                dialogs::show(Request::Picker(all.clone()), window, cx);
-            }),
+            PopupMenuItem::new(messages::SHOW_ALL_PLAYLISTS.text()).on_click(
+                move |_, window, cx| {
+                    dialogs::show(Request::Picker(all.clone()), window, cx);
+                },
+            ),
         );
     let Some(playlists) = playlists::shared(cx) else {
         return menu;
@@ -63,7 +66,7 @@ pub(super) fn submenu(menu: PopupMenu, tracks: &[model::Track], cx: &App) -> Pop
     if recent.is_empty() {
         return menu;
     }
-    menu = menu.separator().label("Recent");
+    menu = menu.separator().label(messages::RECENT.text());
     for (id, name) in recent {
         let tracks = tracks.to_vec();
         let playlists = playlists.clone();
@@ -108,7 +111,8 @@ impl PlaylistPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter playlists"));
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(messages::FILTER_PLAYLISTS.text()));
         let _input = cx.subscribe(&input, |this, input, event, cx| match event {
             InputEvent::Change => {
                 let typed = !input.read(cx).value().trim().is_empty();
@@ -183,9 +187,9 @@ impl Render for PlaylistPicker {
         let tidal = cx.tidal().clone();
         let matches = self.matches(cx);
         let empty = if self.input.read(cx).value().trim().is_empty() {
-            "No editable playlists"
+            messages::NO_EDITABLE_PLAYLISTS.text()
         } else {
-            "No matching playlists"
+            messages::NO_MATCHING_PLAYLISTS.text()
         };
         let mut list = v_flex()
             .id("playlist-picker-list")

@@ -77,6 +77,7 @@ use gpui_kit::{
 use crate::blocks::ContentFilter;
 use crate::favorites::{self, Favorites};
 use crate::handoff::{self, Handoff};
+use crate::i18n::{self, Locale};
 use crate::pages::store::{Loadable, Pages};
 use crate::player::Player;
 use crate::playlists;
@@ -189,6 +190,9 @@ pub struct Shell {
     equalizer: Entity<EqualizerView>,
     /// O tema aplicado (o das configurações, no último aviso delas).
     theme: ThemeChoice,
+    /// O idioma aplicado: trocado, as janelas se redesenham e a bandeja
+    /// refaz o menu.
+    locale: Locale,
     /// O modo offline: o aviso, o estado vazio e a saída dele.
     offline: offline::OfflineSwitch,
     /// A página de artista (T12), despachada em `Route::Artist` e
@@ -387,6 +391,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Antes das telas: o que elas guardam já nasce no idioma gravado.
+        let locale = settings.read(cx).locale();
+        i18n::set_current(locale);
         let login = cx.new(|cx| LoginView::new(session.clone(), window, cx));
         // Antes das telas: elas o pegam ao nascer.
         let favorites = favorites::install(session.clone(), cx);
@@ -605,6 +612,7 @@ impl Shell {
             blocked_page,
             equalizer,
             theme,
+            locale,
             offline,
             artist,
             mix,
@@ -696,8 +704,19 @@ impl Shell {
         cx.notify();
     }
 
-    /// As configurações mudaram: o tema novo vale na hora.
+    /// As configurações mudaram: o tema e o idioma novos valem na hora.
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let locale = self.settings.read(cx).locale();
+        if locale != self.locale {
+            self.locale = locale;
+            i18n::set_current(locale);
+            #[cfg(target_os = "linux")]
+            if let Some(tray) = &self.tray {
+                tray.relabel();
+            }
+            // Nem toda tela observa as configurações: redesenha todas.
+            cx.refresh_windows();
+        }
         let theme = self.settings.read(cx).theme;
         if theme != self.theme {
             self.theme = theme;

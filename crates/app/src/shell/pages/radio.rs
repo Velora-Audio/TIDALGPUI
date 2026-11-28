@@ -27,6 +27,8 @@ use tidalgpui_model as model;
 use super::cards::hero_image;
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
+use crate::error_text::api_error_text;
+use crate::messages;
 use crate::player::Player;
 use crate::router::{RadioSeed, Route, Router};
 use crate::session::Session;
@@ -50,7 +52,7 @@ pub fn station_uri(seed: &RadioSeed) -> String {
 
 /// O nome da estação: "{nome da semente} Radio".
 pub fn station_title(seed_name: &str) -> String {
-    format!("{seed_name} Radio")
+    messages::STATION_TITLE.fill(&[("name", &seed_name)])
 }
 
 /// O estado puro da página (o seam dos testes): guarda as faixas que mostra
@@ -167,7 +169,7 @@ fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
         .child(
             Button::new(ids.play)
                 .primary()
-                .label("Play")
+                .label(messages::PLAY.text())
                 .icon(icon("play-filled", 14.0))
                 .disabled(!loaded)
                 .on_click(move |_, _, cx| play.update(cx, |view, cx| view.play(cx))),
@@ -175,7 +177,7 @@ fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
         .child(
             Button::new(ids.reload)
                 .ghost()
-                .label("Reload")
+                .label(messages::RELOAD.text())
                 .icon(icon("refresh", 14.0))
                 .on_click(move |_, _, cx| reload.update(cx, |view, cx| view.reload(cx))),
         )
@@ -183,7 +185,7 @@ fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
             actions.child(
                 Button::new(ids.save)
                     .ghost()
-                    .label("Save as playlist")
+                    .label(messages::SAVE_AS_PLAYLIST.text())
                     .icon(icon("circle-plus", 14.0))
                     .on_click(move |_, window, cx| {
                         save.update(cx, |view, cx| view.save(window, cx))
@@ -326,10 +328,10 @@ impl RadioView {
                     }
                     Ok(Err(error)) => RadioData::Failed {
                         offline: matches!(error, tidalgpui_tidal::error::ApiError::Network(_)),
-                        notice: error.to_string(),
+                        notice: api_error_text(&error),
                     },
                     Err(_) => RadioData::Failed {
-                        notice: "the radio request crashed".into(),
+                        notice: messages::RADIO_CRASHED.text().into(),
                         offline: false,
                     },
                 };
@@ -399,7 +401,7 @@ impl RadioView {
                         } = &mut view.state
                         {
                             page.apply_failed(era);
-                            *refresh_error = Some(error.to_string());
+                            *refresh_error = Some(api_error_text(&error));
                         }
                     }
                     Err(_) => {
@@ -410,7 +412,7 @@ impl RadioView {
                         } = &mut view.state
                         {
                             page.apply_failed(era);
-                            *refresh_error = Some("the radio request crashed".into());
+                            *refresh_error = Some(messages::RADIO_CRASHED.text().into());
                         }
                     }
                 }
@@ -469,15 +471,16 @@ impl RadioView {
     ) -> AnyElement {
         let title = seed_name
             .map(station_title)
-            .unwrap_or_else(|| "Radio".to_string());
+            .unwrap_or_else(|| messages::RADIO.text().to_string());
         let seed = self.route_seed(cx);
         let mut byline = h_flex().items_center().gap(px(space::SCALE[1]));
         if let Some(seed) = seed {
             let (label, route) = match &seed {
-                RadioSeed::Track(_) => ("Based on this track".to_string(), None),
-                RadioSeed::Artist(id) => {
-                    ("Based on this artist".to_string(), Some(Route::Artist(*id)))
-                }
+                RadioSeed::Track(_) => (messages::BASED_ON_TRACK.text().to_string(), None),
+                RadioSeed::Artist(id) => (
+                    messages::BASED_ON_ARTIST.text().to_string(),
+                    Some(Route::Artist(*id)),
+                ),
             };
             if let Some(route) = route {
                 let router = self.router.clone();
@@ -527,8 +530,11 @@ impl RadioView {
                     .min_w_0()
                     .gap(px(space::SCALE[2]))
                     .child(
-                        with_text_style(div().child("Radio"), typography::PARAGRAPH_20)
-                            .text_color(tidal.text_30),
+                        with_text_style(
+                            div().child(messages::RADIO.text()),
+                            typography::PARAGRAPH_20,
+                        )
+                        .text_color(tidal.text_30),
                     )
                     .child(
                         with_text_style(div().child(title), typography::PAGE_TITLE)
@@ -537,10 +543,9 @@ impl RadioView {
                     .child(byline)
                     .child(
                         with_text_style(
-                            div().child(format!(
-                                "{} tracks · {}",
-                                count,
-                                format_duration(duration_secs)
+                            div().child(messages::TRACKS_DURATION.fill(
+                                count as u64,
+                                &[("duration", &format_duration(duration_secs))],
                             )),
                             typography::PARAGRAPH_20,
                         )
@@ -573,8 +578,11 @@ impl Render for RadioView {
                 .child(self.hero(None, None, 0, 0, &tidal, cx))
                 .child(self.actions(false, cx))
                 .child(
-                    with_text_style(div().child("Loading station…"), typography::PARAGRAPH_20)
-                        .text_color(tidal.text_30),
+                    with_text_style(
+                        div().child(messages::LOADING_STATION.text()),
+                        typography::PARAGRAPH_20,
+                    )
+                    .text_color(tidal.text_30),
                 )
                 .into_any_element(),
             RadioData::Failed { notice, offline } => {
@@ -588,12 +596,15 @@ impl Render for RadioView {
                         .py(px(space::SCALE[11]))
                         .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
                         .child(
-                            with_text_style(div().child("You're offline"), typography::HEADING_20)
-                                .text_color(tidal.text_10),
+                            with_text_style(
+                                div().child(messages::OFFLINE_TITLE.text()),
+                                typography::HEADING_20,
+                            )
+                            .text_color(tidal.text_10),
                         )
                         .child(
                             with_text_style(
-                                div().child("This station will be here when you're back online."),
+                                div().child(messages::STATION_OFFLINE.text()),
                                 typography::PARAGRAPH_20,
                             )
                             .text_color(tidal.text_30),
@@ -614,7 +625,7 @@ impl Render for RadioView {
                         .child(
                             Button::new("radio-retry")
                                 .ghost()
-                                .label("Try again")
+                                .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         )
                         .into_any_element()
@@ -646,7 +657,7 @@ impl Render for RadioView {
                             div()
                                 .id("radio-refreshing")
                                 .test_support()
-                                .child("Refreshing station…"),
+                                .child(messages::REFRESHING_STATION.text()),
                             typography::PARAGRAPH_20,
                         )
                         .text_color(tidal.text_30),

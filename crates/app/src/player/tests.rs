@@ -893,7 +893,7 @@ async fn resolution_failure_skips_to_next(cx: &mut TestAppContext) {
     player.read_with(cx, |player, _| match player.state() {
         PlayerState::Notice(notice) => {
             assert_eq!(
-                notice, "1 track couldn't be played: o TIDAL não encontrou isso",
+                notice, "1 track couldn't be played: TIDAL couldn't find this",
                 "{notice}"
             );
             assert!(!notice.contains("http"), "URL vazou: {notice}");
@@ -949,7 +949,7 @@ async fn all_failed_shows_notice(cx: &mut TestAppContext) {
                 notice.contains("2 tracks couldn't be played"),
                 "uma linha com a contagem: {notice}"
             );
-            assert!(notice.contains("não encontrou"), "a razão: {notice}");
+            assert!(notice.contains("couldn't find this"), "a razão: {notice}");
             assert!(!notice.contains("http"), "URL vazou: {notice}");
         }
         other => panic!("estado: {other:?}"),
@@ -999,7 +999,7 @@ fn stream_429_is_transient_not_permanent() {
     // …e o 4xx pula.
     assert_eq!(
         fetcher.get_bytes(&url),
-        Err(FetchError::Permanent("o stream respondeu HTTP 403".into()))
+        Err(FetchError::Permanent("TIDAL answered with HTTP 403".into()))
     );
 }
 
@@ -1062,7 +1062,7 @@ async fn all_failed_play_stops_the_old_queue(cx: &mut TestAppContext) {
     player.read_with(cx, |player, _| match player.state() {
         PlayerState::Notice(notice) => {
             assert_eq!(
-                notice, "1 track couldn't be played: o TIDAL não encontrou isso",
+                notice, "1 track couldn't be played: TIDAL couldn't find this",
                 "{notice}"
             );
         }

@@ -38,6 +38,7 @@ use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::error::ApiError;
 
 use crate::blocks::ContentFilter;
+use crate::messages;
 use crate::player::{PlayContext, fetch_whole};
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
@@ -255,10 +256,10 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
 /// Por que uma coleção não pôde ser lida, em palavras de aviso.
 fn read_failure(error: Option<&ApiError>) -> &'static str {
     match error.map(job::job_error) {
-        Some(JobError::SignedOut) => "sign in to TIDAL again and retry",
-        Some(JobError::RateLimited) => "TIDAL is limiting requests, try again in a minute",
-        Some(JobError::Unavailable) => "TIDAL has no song list for this",
-        _ => "TIDAL could not be reached, check the connection",
+        Some(JobError::SignedOut) => messages::READ_SIGNED_OUT.text(),
+        Some(JobError::RateLimited) => messages::READ_RATE_LIMITED.text(),
+        Some(JobError::Unavailable) => messages::READ_UNAVAILABLE.text(),
+        _ => messages::READ_NETWORK.text(),
     }
 }
 
@@ -631,10 +632,13 @@ impl Downloads {
             self.request(track, &slot, wanted, true, &mut index, &mut changes);
         }
         if changes.added > 0 {
-            toast::info("Download started", cx);
+            toast::info(messages::DOWNLOAD_STARTED.text(), cx);
         }
         if unavailable > 0 {
-            toast::info(format!("Songs not available: {unavailable}"), cx);
+            toast::info(
+                messages::SONGS_UNAVAILABLE.fill(&[("count", &unavailable)]),
+                cx,
+            );
         }
         self.record(changes);
         self.pump(cx);
@@ -684,7 +688,7 @@ impl Downloads {
             warn_on_error(store.remove(ids).await);
             forget_copies(tracks)
         });
-        toast::info("Download removed", cx);
+        toast::info(messages::DOWNLOAD_REMOVED.text(), cx);
         self.settle(cx);
         self.pump(cx);
         cx.notify();
@@ -709,7 +713,7 @@ impl Downloads {
                 }
             }
         });
-        toast::info("Download removed", cx);
+        toast::info(messages::DOWNLOAD_REMOVED.text(), cx);
         self.settle(cx);
         self.pump(cx);
         cx.notify();
@@ -758,7 +762,7 @@ impl Downloads {
                 }
             }
         });
-        toast::info("Download removed", cx);
+        toast::info(messages::DOWNLOAD_REMOVED.text(), cx);
         cx.notify();
     }
 
@@ -832,7 +836,7 @@ impl Downloads {
     fn accepting(&self, cx: &mut Context<Self>) -> bool {
         let open = self.store.is_some();
         if !open {
-            toast::error("Downloads aren't ready yet", cx);
+            toast::error(messages::DOWNLOADS_NOT_READY.text(), cx);
         }
         open
     }
@@ -1054,10 +1058,7 @@ impl Downloads {
         let told = self.paused == Some(PauseReason::DiskFull);
         self.halt(PauseReason::DiskFull);
         if !told {
-            toast::error(
-                "The disk is full. Free up space, then resume the downloads.",
-                cx,
-            );
+            toast::error(messages::DISK_FULL_HELP.text(), cx);
         }
     }
 
@@ -1370,7 +1371,7 @@ impl Downloads {
                 self.failed_run += 1;
                 // Um aviso por leva de falhas, não um por faixa.
                 if self.failed_run == 1 {
-                    toast::error("A download failed", cx);
+                    toast::error(messages::DOWNLOAD_FAILED.text(), cx);
                 }
             }
         }
@@ -1398,10 +1399,13 @@ impl Downloads {
         let unavailable = std::mem::take(&mut self.unavailable_run);
         self.failed_run = 0;
         if unavailable > 0 {
-            toast::info(format!("Songs not available: {unavailable}"), cx);
+            toast::info(
+                messages::SONGS_UNAVAILABLE.fill(&[("count", &unavailable)]),
+                cx,
+            );
         }
         if done > 0 {
-            toast::info("Downloaded", cx);
+            toast::info(messages::DOWNLOAD_DONE.text(), cx);
         }
     }
 
@@ -1522,11 +1526,10 @@ impl Downloads {
                     // Sem casca vazia: ela impediria pedir de novo.
                     self.forget(&collection);
                     toast::error(
-                        format!(
-                            "Couldn't download {}: {}",
-                            kept.title,
-                            read_failure(error.as_ref())
-                        ),
+                        messages::COULDNT_DOWNLOAD.fill(&[
+                            ("name", &kept.title),
+                            ("reason", &read_failure(error.as_ref())),
+                        ]),
                         cx,
                     );
                 }
@@ -1572,12 +1575,11 @@ impl Downloads {
         let free = self.free();
         if missing > 0 && free.is_some_and(|free| needed.saturating_add(RESERVE) > free) {
             toast::error(
-                format!(
-                    "There isn't enough disk space for {}. It needs about {}, and {} is free.",
-                    kept.title,
-                    format_bytes(needed),
-                    format_bytes(free.unwrap_or_default())
-                ),
+                messages::NOT_ENOUGH_SPACE.fill(&[
+                    ("name", &kept.title),
+                    ("needed", &format_bytes(needed)),
+                    ("free", &format_bytes(free.unwrap_or_default())),
+                ]),
                 cx,
             );
             if fresh {
@@ -1591,7 +1593,7 @@ impl Downloads {
             self.request(track, &slot, wanted, false, &mut index, &mut changes);
         }
         if kept.synced_ms == 0 && changes.added > 0 {
-            toast::info("Download started", cx);
+            toast::info(messages::DOWNLOAD_STARTED.text(), cx);
         }
         self.record(changes);
         let synced = KeptCollection {

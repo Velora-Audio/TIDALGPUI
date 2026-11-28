@@ -19,6 +19,7 @@ use gpui_kit::{
     div, px,
 };
 
+use crate::messages;
 use crate::session::{AuthState, Session};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -121,10 +122,10 @@ impl Render for LoginView {
 /// O título da coluna: o estado do fluxo manda no texto (como no TidalFast).
 fn heading(screen: &Screen, tidal: &Palette) -> impl IntoElement {
     let title = match screen {
-        Screen::SignedOut | Screen::SignedIn => "Log in to TidalGPUI",
-        Screen::Device { .. } => "Waiting for you to approve in your browser",
-        Screen::Redirect { .. } => "Paste the address from your browser",
-        Screen::Restoring | Screen::Connecting => "Log in to TidalGPUI",
+        Screen::SignedOut | Screen::SignedIn => messages::LOGIN_TITLE.text(),
+        Screen::Device { .. } => messages::LOGIN_WAITING.text(),
+        Screen::Redirect { .. } => messages::LOGIN_PASTE.text(),
+        Screen::Restoring | Screen::Connecting => messages::LOGIN_TITLE.text(),
     };
     with_text_style(div().child(title), typography::HEADING_30)
         .text_color(tidal.text_10)
@@ -163,7 +164,7 @@ fn signed_out_buttons(cx: &mut Context<LoginView>) -> impl IntoElement {
         .child(
             Button::new("login-device")
                 .primary()
-                .label("Log in")
+                .label(messages::LOG_IN.text())
                 .h(px(PILL_HEIGHT))
                 .w_full()
                 .rounded_full()
@@ -175,7 +176,7 @@ fn signed_out_buttons(cx: &mut Context<LoginView>) -> impl IntoElement {
         .child(
             Button::new("login-pkce")
                 .secondary()
-                .label("Log in with Max (hi-res)")
+                .label(messages::LOG_IN_MAX.text())
                 .h(px(PILL_HEIGHT))
                 .w_full()
                 .rounded_full()
@@ -233,7 +234,7 @@ fn redirect_paste(
         .child(
             Button::new("login-continue")
                 .primary()
-                .label("Continue")
+                .label(messages::CONTINUE.text())
                 .h(px(PILL_HEIGHT))
                 .w_full()
                 .rounded_full()
@@ -248,7 +249,7 @@ fn redirect_paste(
         .child(
             Button::new("login-reopen")
                 .link()
-                .label("Didn't open? Open the sign-in page again")
+                .label(messages::LOGIN_REOPEN.text())
                 .on_click({
                     let url = url.to_string();
                     move |_, _, cx| cx.open_url(&url)
@@ -265,7 +266,7 @@ fn connecting(tidal: &Palette) -> impl IntoElement {
         .child(Spinner::new().with_size(Size::Large).color(tidal.text_10))
         .child(
             with_text_style(
-                div().child("Connecting to TIDAL…"),
+                div().child(messages::CONNECTING.text()),
                 typography::PARAGRAPH_30,
             )
             .text_color(tidal.text_20)
@@ -278,7 +279,7 @@ fn cancel_button(view: &LoginView) -> impl IntoElement {
     let session = view.session.clone();
     Button::new("login-cancel")
         .ghost()
-        .label("Cancel")
+        .label(messages::CANCEL.text())
         .h(px(40.0))
         .rounded_full()
         .on_click(move |_, _, cx| {

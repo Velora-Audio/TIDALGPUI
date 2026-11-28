@@ -31,6 +31,7 @@ use tidalgpui_model as model;
 
 use super::grid::page_grid;
 use crate::downloads;
+use crate::messages;
 use crate::shell::track_menu::{self, TrackMenu};
 
 use crate::player::{PlayContext, Player};
@@ -73,9 +74,6 @@ pub(crate) struct ContextPlay {
     pub playing: bool,
 }
 
-/// O nome com que as curtidas tocam.
-const LIKED_NAME: &str = "Liked Songs";
-
 impl ContextPlay {
     pub fn new(player: &Entity<Player>, context: PlayContext, name: String, cx: &App) -> Self {
         let bar = player.read(cx);
@@ -112,7 +110,12 @@ impl ContextPlay {
 
     /// As curtidas.
     pub fn liked(player: &Entity<Player>, cx: &App) -> Self {
-        Self::new(player, PlayContext::Liked, LIKED_NAME.into(), cx)
+        Self::new(
+            player,
+            PlayContext::Liked,
+            messages::LIKED_SONGS.text().into(),
+            cx,
+        )
     }
 
     pub fn start(&self, cx: &mut App) {
@@ -460,13 +463,15 @@ pub(crate) fn grid_card(
                 .context_menu(move |menu, _, _| {
                     let collection = collection.clone();
                     menu.item(
-                        PopupMenuItem::new("Remove download").on_click(move |_, _, cx| {
-                            if let Some(downloads) = downloads::shared(cx) {
-                                downloads.update(cx, |downloads, cx| {
-                                    downloads.remove_collection(collection.clone(), cx)
-                                });
-                            }
-                        }),
+                        PopupMenuItem::new(messages::REMOVE_DOWNLOAD.text()).on_click(
+                            move |_, _, cx| {
+                                if let Some(downloads) = downloads::shared(cx) {
+                                    downloads.update(cx, |downloads, cx| {
+                                        downloads.remove_collection(collection.clone(), cx)
+                                    });
+                                }
+                            },
+                        ),
                     )
                 })
                 .into_any_element()
@@ -510,7 +515,7 @@ pub(crate) fn artist_card(artist: &model::Artist) -> CardView {
         cover: artist.picture.as_ref().map(cover_url),
         round: true,
         title: artist.name.clone(),
-        subtitle: "Artist".into(),
+        subtitle: messages::ARTIST.text().into(),
         route: Some(Route::Artist(artist.id)),
         play: None,
         subject: Some(Subject::artist(artist)),
@@ -530,7 +535,7 @@ pub(crate) fn playlist_card(playlist: &model::Playlist) -> CardView {
         subtitle: playlist
             .creator_name
             .clone()
-            .unwrap_or_else(|| "Playlist".into()),
+            .unwrap_or_else(|| messages::PLAYLIST.text().into()),
         route: Some(Route::Playlist(playlist.id.clone())),
         play: None,
         subject: Some(Subject::playlist(playlist)),
@@ -813,7 +818,7 @@ fn card_menu(
             column = column.child(
                 Button::new(format!("{menu_id}-play"))
                     .ghost()
-                    .label("Play")
+                    .label(messages::PLAY.text())
                     .w_full()
                     .on_click(move |_, _, cx| {
                         player.update(cx, |player, cx| player.play_ids(&[track_id], cx))
@@ -826,7 +831,7 @@ fn card_menu(
             column = column.child(
                 Button::new(format!("{menu_id}-go-to"))
                     .ghost()
-                    .label("Go to")
+                    .label(messages::GO_TO.text())
                     .w_full()
                     .on_click(move |_, _, cx| {
                         router.update(cx, |router, cx| router.open(route.clone(), cx))
@@ -877,7 +882,7 @@ pub(crate) fn shelf_section(
         header = header.child(
             Button::new(format!("view-all-{index}-{slug}"))
                 .ghost()
-                .label("View all")
+                .label(messages::VIEW_ALL.text())
                 .on_click(move |_, _, cx| {
                     router.update(cx, |router, cx| {
                         router.open(

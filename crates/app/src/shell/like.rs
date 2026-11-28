@@ -14,6 +14,7 @@ use tidalgpui_tidal::save_later::SaveKind;
 
 use super::icon;
 use crate::favorites;
+use crate::messages;
 use crate::save_later::{self, SaveKey};
 use crate::theme::ActiveTidalTheme;
 
@@ -58,27 +59,27 @@ pub(super) fn toggle_saved(key: SaveKey, cx: &mut App) {
 /// O rótulo do item de Salvar para depois, conforme o estado.
 pub(super) fn save_later_hint(saved: bool) -> &'static str {
     if saved {
-        "Remove from Save for Later"
+        messages::REMOVE_SAVE_FOR_LATER.text()
     } else {
-        "Save for Later"
+        messages::SAVE_FOR_LATER.text()
     }
 }
 
 /// O rótulo do item de download, conforme a faixa ou a coleção.
 pub(super) fn download_label(requested: bool) -> &'static str {
     if requested {
-        "Remove download"
+        messages::REMOVE_DOWNLOAD.text()
     } else {
-        "Download"
+        messages::DOWNLOAD.text()
     }
 }
 
 /// A dica do coração, que também é o rótulo acessível dele.
 pub(super) fn heart_hint(liked: bool) -> &'static str {
     if liked {
-        "Remove from My Collection"
+        messages::REMOVE_FROM_COLLECTION.text()
     } else {
-        "Add to My Collection"
+        messages::ADD_TO_COLLECTION.text()
     }
 }
 
@@ -113,7 +114,11 @@ pub(super) fn header_heart(id: &'static str, item: FavoriteItem, cx: &App) -> An
     let button = Button::new(id)
         .ghost()
         .icon(icon)
-        .label(if liked { "Added" } else { "Add" })
+        .label(if liked {
+            messages::ADDED.text()
+        } else {
+            messages::ADD.text()
+        })
         .tooltip(heart_hint(liked))
         .on_click(move |_, _, cx| toggle(item.clone(), cx));
     labelled(id, heart_hint(liked), button).into_any_element()
@@ -124,9 +129,9 @@ pub(super) fn follow_button(element: &'static str, id: ArtistId, cx: &App) -> An
     let item = FavoriteItem::Artist(id);
     let following = is_liked(&item, cx);
     let (name, caption) = if following {
-        (IconName::Check, "Following")
+        (IconName::Check, messages::FOLLOWING.text())
     } else {
-        (IconName::Plus, "Follow")
+        (IconName::Plus, messages::FOLLOW.text())
     };
     let mut icon = Icon::new(name).with_size(gpui_kit::px(16.0));
     if following {

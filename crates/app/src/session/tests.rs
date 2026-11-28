@@ -19,7 +19,7 @@ use tidalgpui_model as model;
 use tidalgpui_tidal::config::Endpoints;
 use tidalgpui_tidal::test_server::{RecordedRequest, ScriptedResponse, TestServer};
 
-use super::{AuthState, Session, SessionDeps, StoredGrant, VAULT_KEY, VAULT_SAVE_NOTICE};
+use super::{AuthState, Session, SessionDeps, StoredGrant, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
 
 /// Resposta do `/token`: access novo, usuário e país presentes.
@@ -538,7 +538,10 @@ async fn sign_in_without_keyring_keeps_session_in_memory(cx: &mut TestAppContext
             }
         );
         assert!(session.api().is_some(), "sessão viva na memória");
-        assert_eq!(session.notice(), Some(VAULT_SAVE_NOTICE));
+        assert_eq!(
+            session.notice(),
+            Some(crate::messages::VAULT_SAVE_FAILED.en)
+        );
     });
 }
 

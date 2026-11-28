@@ -24,6 +24,7 @@ use super::cards::hero_image;
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
+use crate::messages;
 use crate::pages::store::{Loadable, MixData, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -93,7 +94,7 @@ impl MixView {
         });
         table.update(cx, |table, _| {
             table.enable_sorting();
-            table.enable_filter("Filter tracks");
+            table.enable_filter(messages::FILTER_TRACKS);
         });
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
         let _router = cx.observe(&router, |_, _, cx| cx.notify());
@@ -177,7 +178,7 @@ impl MixView {
         let title = data
             .mix
             .as_ref()
-            .map_or_else(|| "Mix".to_string(), |mix| mix.title.clone());
+            .map_or_else(|| messages::MIX.text().to_string(), |mix| mix.title.clone());
         Some(header::Sticky {
             actions: self
                 .actions(data, &title, STICKY_IDS, cx)
@@ -197,7 +198,7 @@ impl MixView {
                 mix.subtitle.clone().unwrap_or_default(),
                 mix.image_url.clone(),
             ),
-            None => ("Mix".into(), String::new(), None),
+            None => (messages::MIX.text().into(), String::new(), None),
         };
         let count = data.tracks.total();
         let hero = h_flex()
@@ -222,7 +223,7 @@ impl MixView {
                     )
                     .child(
                         with_text_style(
-                            div().child(format!("{count} tracks")),
+                            div().child(messages::TRACKS.fill(count as u64, &[])),
                             typography::PARAGRAPH_20,
                         )
                         .text_color(tidal.text_30),
@@ -273,7 +274,7 @@ impl Render for MixView {
                         .child(
                             Button::new("mix-retry")
                                 .ghost()
-                                .label("Try again")
+                                .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         )
                         .into_any_element()
@@ -334,12 +335,15 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
         .py(px(space::SCALE[11]))
         .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
         .child(
-            with_text_style(div().child("You're offline"), typography::HEADING_20)
-                .text_color(tidal.text_10),
+            with_text_style(
+                div().child(messages::OFFLINE_TITLE.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
         )
         .child(
             with_text_style(
-                div().child("This mix will be here when you're back online."),
+                div().child(messages::MIX_OFFLINE.text()),
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),

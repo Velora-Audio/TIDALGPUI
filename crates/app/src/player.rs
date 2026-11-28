@@ -39,6 +39,7 @@ use audio_out::{
 };
 
 use crate::blocks::{BLOCK_RETRY, BlockTarget, Blocks, ContentFilter};
+use crate::error_text::api_error_text;
 use crate::messages;
 use crate::play_report::{ListenMeta, PlayReporter, Playback, Report, ReportTrack};
 use crate::queue_session::{self, Saved};
@@ -54,10 +55,6 @@ const POSITION_TICK: Duration = Duration::from_millis(250);
 /// (regra 9) A janela do debounce da sessão de fila: a gravação espera
 /// 3 s de silêncio — uma troca de faixa em cima da outra grava UMA vez.
 pub(crate) const QUEUE_SAVE_DEBOUNCE: Duration = Duration::from_secs(3);
-
-/// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem
-/// ecoar a mensagem do pânico.
-const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
 
 /// A pasta das faixas guardadas dentro do dir de state (a mesma dos
 /// downloads: `state/offline`).
@@ -877,7 +874,7 @@ impl Player {
             .await
             {
                 Ok(result) => result,
-                Err(_) => Err(CRASH_NOTICE.to_string()),
+                Err(_) => Err(messages::SOMETHING_WRONG.text().to_string()),
             };
             let early_ok = early.is_ok();
             let current = this
@@ -1003,7 +1000,7 @@ impl Player {
             });
             // Fase 3: as páginas que o pedido não trazia.
             if let Some(offset) = rest.filter(|_| placed.unwrap_or(false)) {
-                let name = name.as_deref().unwrap_or("this list");
+                let name = name.as_deref().unwrap_or(messages::THIS_LIST.text());
                 Self::feed_pages(&this, cx, api, context, name, offset, (era, feed)).await;
             }
             let _ = this.update(cx, |player, _| {
@@ -1361,7 +1358,7 @@ impl Player {
                     async move { resolve(&api, quality, content, &ids, local).await },
                 )
                 .await
-                .map_err(|_| CRASH_NOTICE.to_string());
+                .map_err(|_| messages::SOMETHING_WRONG.text().to_string());
             // A entidade pode ter sumido; a resolução morre com ela.
             let _ = this.update(cx, |player, cx| player.apply_resolved(era, resolved, cx));
         });
@@ -1949,8 +1946,8 @@ impl Player {
             };
             let source = context_source(&snapshot.context_uri);
             let name = match source {
-                ContextSource::Pages(PlayContext::Liked) => "Liked Songs",
-                _ => "this list",
+                ContextSource::Pages(PlayContext::Liked) => messages::LIKED_SONGS.text(),
+                _ => messages::THIS_LIST.text(),
             };
             let rest = this.update(cx, |player, cx| {
                 if player.restore_era == restore {
@@ -2273,7 +2270,7 @@ impl Player {
             meta.insert(track.id.0, TrackMeta::catalog(track, self.quality));
         }
         if engine_tracks.is_empty() {
-            self.state = PlayerState::Notice("nothing playable on this station".into());
+            self.state = PlayerState::Notice(messages::STATION_EMPTY.text().into());
             cx.notify();
             return;
         }
@@ -2571,8 +2568,11 @@ impl Player {
                         player.play_from_local(context, name, cx);
                     }
                     _ => {
-                        let name = name.as_deref().unwrap_or("this list");
-                        crate::shell::toast::error(format!("Couldn't play {name}"), cx);
+                        let name = name.as_deref().unwrap_or(messages::THIS_LIST.text());
+                        crate::shell::toast::error(
+                            messages::COULDNT_PLAY.fill(&[("name", &name)]),
+                            cx,
+                        );
                     }
                 }
             });
@@ -2637,8 +2637,8 @@ impl Player {
                     return;
                 }
                 if ids.is_empty() {
-                    let name = name.as_deref().unwrap_or("this list");
-                    crate::shell::toast::error(format!("Couldn't play {name}"), cx);
+                    let name = name.as_deref().unwrap_or(messages::THIS_LIST.text());
+                    crate::shell::toast::error(messages::COULDNT_PLAY.fill(&[("name", &name)]), cx);
                 } else {
                     player.play_context_from(context, name, &ids, StartAt::Beginning, None, cx);
                 }
@@ -2721,7 +2721,7 @@ impl Player {
             return;
         };
         self.queueing.insert(key.clone());
-        crate::shell::toast::info(format!("Loading {name} to queue…"), cx);
+        crate::shell::toast::info(messages::LOADING_TO_QUEUE.fill(&[("name", &name)]), cx);
         let era = self.queue_era;
         let loaded = loaded_context(&context, cx);
         let read = crate::runtime::spawn(async move { fetch_whole(&api, &context).await });
@@ -2740,7 +2740,7 @@ impl Player {
                         match loaded {
                             Some(tracks) => player.queue_downloaded(name, tracks, front, cx),
                             None => crate::shell::toast::error(
-                                format!("Couldn't add {name} to queue"),
+                                messages::QUEUE_FAILED.fill(&[("name", &name)]),
                                 cx,
                             ),
                         }
@@ -2758,7 +2758,7 @@ impl Player {
                                 player.queue_many(&name, tracks, front, cx);
                             }
                             _ => crate::shell::toast::error(
-                                format!("Couldn't add {name} to queue"),
+                                messages::QUEUE_FAILED.fill(&[("name", &name)]),
                                 cx,
                             ),
                         }
@@ -2791,7 +2791,7 @@ impl Player {
             .unwrap_or_default();
             let _ = this.update(cx, |player, cx| {
                 if kept.is_empty() {
-                    crate::shell::toast::error(format!("Couldn't add {name} to queue"), cx);
+                    crate::shell::toast::error(messages::QUEUE_FAILED.fill(&[("name", &name)]), cx);
                 } else {
                     player.queue_many(&name, kept, front, cx);
                 }
@@ -2815,7 +2815,7 @@ impl Player {
             })
             .collect();
         if tracks.is_empty() {
-            crate::shell::toast::error(format!("{name} has no playable tracks to queue"), cx);
+            crate::shell::toast::error(messages::NOTHING_TO_QUEUE.fill(&[("name", &name)]), cx);
             return;
         }
         for track in &tracks {
@@ -2833,8 +2833,8 @@ impl Player {
             tracks: tracks.iter().map(engine_track).collect(),
             front,
         });
-        let noun = if count == 1 { "track" } else { "tracks" };
-        crate::shell::toast::info(format!("{count} {noun} from {name} added to queue"), cx);
+        let notice = messages::QUEUED_FROM.fill(count as u64, &[("name", &name)]);
+        crate::shell::toast::info(notice, cx);
         cx.notify();
     }
 
@@ -3627,9 +3627,9 @@ async fn resolve_one(
             {
                 return Ok(found);
             }
-            return Err(error.to_string());
+            return Err(api_error_text(&error));
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(api_error_text(&error)),
     };
     let engine = EngineTrack {
         id: id.0,
@@ -3681,14 +3681,9 @@ async fn resolve(
 /// Uma linha só, mesmo com várias recusas.
 fn skip_notice(skipped: &[(TrackId, String)]) -> String {
     let Some((_, reason)) = skipped.first() else {
-        return "nada para tocar".into();
+        return messages::NOTHING_TO_PLAY.text().into();
     };
-    let noun = if skipped.len() == 1 {
-        "track"
-    } else {
-        "tracks"
-    };
-    format!("{} {noun} couldn't be played: {reason}", skipped.len())
+    messages::SKIPPED.fill(skipped.len() as u64, &[("reason", reason)])
 }
 
 /// O container dos bytes de um stream BTS: FLAC vem cru (`.flac`) e o
@@ -3786,9 +3781,9 @@ impl Resolver for LibraryResolver {
         }
         // Clone curto dentro do lock; a resolução corre fora dele.
         let Some(api) = self.slot.lock().expect("slot da api").clone() else {
-            return Err(FetchError::Permanent(
-                "sem sessão do TIDAL; faça login".into(),
-            ));
+            return Err(FetchError::Permanent(api_error_text(
+                &ApiError::NotSignedIn,
+            )));
         };
         let manifest = crate::runtime::runtime().block_on(async {
             if !content.allows_all() {
@@ -3825,7 +3820,7 @@ impl Resolver for LibraryResolver {
             // contexto no lugar.
             _error if self.restoring.load(Ordering::SeqCst) => FetchError::Transient,
             // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
-            error => FetchError::Permanent(error.to_string()),
+            error => FetchError::Permanent(api_error_text(&error)),
         })?;
         answer.map_err(|reason| self.refused(reason))
     }
@@ -4218,7 +4213,7 @@ fn download_collection(context: &PlayContext) -> Option<tidalgpui_library::Colle
 
 /// O aviso de um contexto que não chegou inteiro.
 fn report_cut_context(name: &str, cx: &mut App) {
-    crate::shell::toast::error(format!("Couldn't load the rest of {name}"), cx);
+    crate::shell::toast::error(messages::COULDNT_LOAD_REST.fill(&[("name", &name)]), cx);
 }
 
 /// As curtidas vêm da mais nova à mais antiga: um like (ou unlike) depois
@@ -4360,7 +4355,7 @@ impl TidalFetcher {
             .lock()
             .expect("slot da api")
             .clone()
-            .ok_or_else(|| FetchError::Permanent("sem sessão do TIDAL; faça login".into()))
+            .ok_or_else(|| FetchError::Permanent(api_error_text(&ApiError::NotSignedIn)))
     }
 }
 
@@ -4379,7 +4374,7 @@ impl Fetch for TidalFetcher {
             }
             Err(ApiError::RateLimited | ApiError::Network(_)) => Err(FetchError::Transient),
             // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
-            Err(error) => Err(FetchError::Permanent(error.to_string())),
+            Err(error) => Err(FetchError::Permanent(api_error_text(&error))),
         }
     }
 
@@ -4415,7 +4410,7 @@ impl Fetch for TidalFetcher {
                 Err(FetchError::Transient)
             }
             Err(ApiError::Network(_)) => Err(FetchError::Transient),
-            Err(error) => Err(FetchError::Permanent(error.to_string())),
+            Err(error) => Err(FetchError::Permanent(api_error_text(&error))),
         }
     }
 }
@@ -4428,7 +4423,7 @@ struct NoAudio;
 impl OutputFactory for NoAudio {
     fn open(&self) -> Result<Box<dyn Output>, OutputError> {
         Err(OutputError::Unavailable(
-            "sem saída de áudio nesta plataforma".into(),
+            messages::NO_AUDIO_OUTPUT.text().into(),
         ))
     }
 

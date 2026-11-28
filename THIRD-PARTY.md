@@ -99,6 +99,8 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
 - A tela de login (`crates/app/src/shell/login.rs`) segue a estrutura da
   tela de login do TidalFast (`src/ui/login.rs`): mesmos estados, textos e
   ordem; o código egui foi reescrito para GPUI.
+- Parte das frases em `crates/app/assets/i18n/pt-BR.po` segue a tradução
+  `assets/i18n/pt-BR.po` do TidalFast, e a lista de idiomas é a de lá.
 - Comportamentos da API (mapeamento de erros, regras de requisição) foram
   reimplementados a partir da documentação e do código do TidalFast.
 - Aviso exigido pela licença MIT: o código acima é fornecido "AS IS", sem

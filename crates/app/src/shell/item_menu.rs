@@ -55,6 +55,7 @@ use super::pages::header::share_link;
 use super::pages::track_table::format_duration;
 use super::{icon, like, playlist_menu, playlist_picker, toast, with_text_style};
 use crate::downloads;
+use crate::messages;
 use crate::player::{PlayContext, Player};
 use crate::playlists;
 use crate::router::{RadioSeed, Route, Router};
@@ -149,12 +150,11 @@ impl Subject {
                 tracks,
                 duration_secs,
                 ..
-            } => format!(
-                "{tracks} {} ({})",
-                if *tracks == 1 { "Item" } else { "Items" },
-                format_duration(*duration_secs)
+            } => messages::PLAYLIST_ITEMS.fill(
+                u64::from(*tracks),
+                &[("duration", &format_duration(*duration_secs))],
             ),
-            Self::Artist { .. } => "Artist".into(),
+            Self::Artist { .. } => messages::ARTIST.text().into(),
             Self::Mix { subtitle, .. } => subtitle.clone().unwrap_or_default(),
         }
     }
@@ -505,7 +505,10 @@ impl ItemMenu {
         if lead {
             if let Some(refresh) = self.refresh.clone() {
                 menu = menu
-                    .item(PopupMenuItem::new("Refresh").on_click(move |_, _, cx| refresh(cx)))
+                    .item(
+                        PopupMenuItem::new(messages::REFRESH.text())
+                            .on_click(move |_, _, cx| refresh(cx)),
+                    )
                     .separator();
             }
             menu = menu.item(self.head()).separator();
@@ -528,7 +531,7 @@ impl ItemMenu {
                     };
                     menu.submenu_with_icon(
                         Some(icon("list-plus", 16.0)),
-                        "Add to playlist",
+                        messages::ADD_TO_PLAYLIST.text(),
                         window,
                         cx,
                         move |sub, window, cx| add_to_playlist(sub, &tracks, window, cx),
@@ -539,7 +542,7 @@ impl ItemMenu {
                     let artists = artists.clone();
                     menu.submenu_with_icon(
                         Some(icon("mic", 16.0)),
-                        "Go to artist",
+                        messages::GO_TO_ARTIST.text(),
                         window,
                         cx,
                         move |mut sub, _, _| {
@@ -617,7 +620,7 @@ impl ItemMenu {
         let name = subject.title().to_string();
         let context = subject.context();
         match entry {
-            Entry::PlayNow => PopupMenuItem::new("Play now")
+            Entry::PlayNow => PopupMenuItem::new(messages::PLAY_NOW.text())
                 .icon(icon("play-filled", 16.0))
                 .on_click(move |_, _, cx| {
                     if let Some(context) = context.clone() {
@@ -626,7 +629,7 @@ impl ItemMenu {
                         });
                     }
                 }),
-            Entry::Shuffle => PopupMenuItem::new("Shuffle")
+            Entry::Shuffle => PopupMenuItem::new(messages::SHUFFLE.text())
                 .icon(icon("shuffle", 16.0))
                 .on_click(move |_, _, cx| {
                     if let Some(context) = context.clone() {
@@ -636,7 +639,7 @@ impl ItemMenu {
                         });
                     }
                 }),
-            Entry::PlayNext => PopupMenuItem::new("Play next")
+            Entry::PlayNext => PopupMenuItem::new(messages::PLAY_NEXT.text())
                 .icon(icon("list-start", 16.0))
                 .on_click(move |_, _, cx| {
                     if let Some(context) = context.clone() {
@@ -645,7 +648,7 @@ impl ItemMenu {
                         });
                     }
                 }),
-            Entry::AddToQueue => PopupMenuItem::new("Add to queue")
+            Entry::AddToQueue => PopupMenuItem::new(messages::ADD_TO_QUEUE.text())
                 .icon(icon("list-end", 16.0))
                 .on_click(move |_, _, cx| {
                     if let Some(context) = context.clone() {
@@ -655,9 +658,9 @@ impl ItemMenu {
                     }
                 }),
             // O submenu é montado no `render`.
-            Entry::AddToPlaylist => PopupMenuItem::new("Add to playlist"),
+            Entry::AddToPlaylist => PopupMenuItem::new(messages::ADD_TO_PLAYLIST.text()),
             // O bloco da playlist é montado no `fill`.
-            Entry::OwnPlaylist => PopupMenuItem::new("Edit playlist"),
+            Entry::OwnPlaylist => PopupMenuItem::new(messages::EDIT_PLAYLIST.text()),
             Entry::Collection { liked } => PopupMenuItem::new(like::heart_hint(liked))
                 .icon(like::heart_icon(liked, 16.0))
                 .on_click(move |_, _, cx| like::toggle(subject.favorite(), cx)),
@@ -668,46 +671,50 @@ impl ItemMenu {
                         like::toggle_saved(key, cx);
                     }
                 }),
-            Entry::Follow { following } => {
-                PopupMenuItem::new(if following { "Unfollow" } else { "Follow" })
-                    .icon(like::heart_icon(following, 16.0))
-                    .on_click(move |_, _, cx| like::toggle(subject.favorite(), cx))
-            }
-            Entry::ArtistRadio => PopupMenuItem::new("Go to artist radio")
+            Entry::Follow { following } => PopupMenuItem::new(if following {
+                messages::UNFOLLOW.text()
+            } else {
+                messages::FOLLOW.text()
+            })
+            .icon(like::heart_icon(following, 16.0))
+            .on_click(move |_, _, cx| like::toggle(subject.favorite(), cx)),
+            Entry::ArtistRadio => PopupMenuItem::new(messages::GO_TO_ARTIST_RADIO.text())
                 .icon(icon("radio", 16.0))
                 .on_click(move |_, _, cx| {
                     if let Subject::Artist { id, .. } = &subject {
                         open(&router, Route::Radio(RadioSeed::Artist(*id)), cx);
                     }
                 }),
-            Entry::Block { blocked } => {
-                PopupMenuItem::new(if blocked { "Unblock" } else { "Block" })
-                    .icon(icon("ban", 16.0))
-                    .on_click(move |_, _, cx| {
-                        let Subject::Artist { id, .. } = &subject else {
-                            return;
-                        };
-                        player.update(cx, |player, cx| {
-                            if blocked {
-                                player.unblock_artist(*id, cx)
-                            } else {
-                                player.block_artist(*id, cx)
-                            }
-                        });
-                    })
-            }
+            Entry::Block { blocked } => PopupMenuItem::new(if blocked {
+                messages::UNBLOCK.text()
+            } else {
+                messages::BLOCK.text()
+            })
+            .icon(icon("ban", 16.0))
+            .on_click(move |_, _, cx| {
+                let Subject::Artist { id, .. } = &subject else {
+                    return;
+                };
+                player.update(cx, |player, cx| {
+                    if blocked {
+                        player.unblock_artist(*id, cx)
+                    } else {
+                        player.block_artist(*id, cx)
+                    }
+                });
+            }),
             Entry::GoToArtist(artists) => {
                 let route = Route::Artist(artists[0].0);
-                PopupMenuItem::new("Go to artist")
+                PopupMenuItem::new(messages::GO_TO_ARTIST.text())
                     .icon(icon("mic", 16.0))
                     .on_click(move |_, _, cx| open(&router, route.clone(), cx))
             }
-            Entry::CopyLink => PopupMenuItem::new("Copy link")
+            Entry::CopyLink => PopupMenuItem::new(messages::COPY_LINK.text())
                 .icon(icon("link", 16.0))
                 .on_click(move |_, _, cx| {
                     if let Some(link) = share_link(&subject.route()) {
                         cx.write_to_clipboard(ClipboardItem::new_string(link));
-                        toast::info("Link copied", cx);
+                        toast::info(messages::LINK_COPIED.text(), cx);
                     }
                 }),
             Entry::Download { kept } => PopupMenuItem::new(like::download_label(kept))
@@ -727,19 +734,17 @@ impl ItemMenu {
                         }
                     });
                 }),
-            Entry::Credits => PopupMenuItem::new("Credits")
+            Entry::Credits => PopupMenuItem::new(messages::CREDITS.text())
                 .icon(icon("music", 16.0))
                 .on_click(move |_, _, cx| open(&router, subject.route(), cx)),
-            Entry::Bio => {
-                PopupMenuItem::new("Bio")
-                    .icon(icon("mic", 16.0))
-                    .on_click(move |_, _, cx| {
-                        if let Subject::Artist { id, .. } = &subject {
-                            open(&router, subject.route(), cx);
-                            artist::show_about(*id, cx);
-                        }
-                    })
-            }
+            Entry::Bio => PopupMenuItem::new(messages::BIO.text())
+                .icon(icon("mic", 16.0))
+                .on_click(move |_, _, cx| {
+                    if let Subject::Artist { id, .. } = &subject {
+                        open(&router, subject.route(), cx);
+                        artist::show_about(*id, cx);
+                    }
+                }),
         }
     }
 }
@@ -768,7 +773,7 @@ fn add_to_playlist(
                     // O submenu apareceu: só agora a leitura começa.
                     let tracks = tracks.clone();
                     cx.defer(move |cx| tracks.update(cx, |tracks, cx| tracks.load(cx)));
-                    div().child("Loading…")
+                    div().child(messages::LOADING.text())
                 })
                 .disabled(true),
             )
@@ -778,10 +783,10 @@ fn add_to_playlist(
 
 fn loaded(sub: PopupMenu, tracks: Option<Vec<model::Track>>, cx: &App) -> PopupMenu {
     let Some(tracks) = tracks else {
-        return sub.item(PopupMenuItem::new("Couldn't load the tracks").disabled(true));
+        return sub.item(PopupMenuItem::new(messages::LOAD_TRACKS_FAILED.text()).disabled(true));
     };
     if tracks.is_empty() {
-        return sub.item(PopupMenuItem::new("Nothing to add").disabled(true));
+        return sub.item(PopupMenuItem::new(messages::NOTHING_TO_ADD.text()).disabled(true));
     }
     playlist_picker::submenu(sub, &tracks, cx)
 }
@@ -803,7 +808,7 @@ where
 /// visual do dono).
 pub(crate) fn more_button(trigger: Button, menu: ItemMenu) -> gpui_kit::AnyElement {
     trigger
-        .tooltip("More")
+        .tooltip(messages::MORE.text())
         .dropdown_menu(move |popup, window, cx| menu.fill(popup, window, cx))
         .into_any_element()
 }

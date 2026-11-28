@@ -30,6 +30,7 @@ use tidalgpui_model as model;
 use tidalgpui_model::FavoriteItem;
 use tidalgpui_tidal::api::TidalApi;
 
+use crate::messages;
 use crate::session::{AuthState, Session};
 use crate::shared_library;
 
@@ -589,7 +590,7 @@ fn or_fallback(known: String, fallback: &str) -> String {
 
 fn refusal(item: &FavoriteItem) -> &'static str {
     match item {
-        FavoriteItem::Playlist(_) => "Couldn't update the playlist",
-        _ => "Couldn't update My Collection",
+        FavoriteItem::Playlist(_) => messages::UPDATE_FAILED.text(),
+        _ => messages::COLLECTION_UPDATE_FAILED.text(),
     }
 }

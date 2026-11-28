@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use tidalgpui_model as model;
 
+use crate::messages;
 use crate::router::Route;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -261,38 +262,44 @@ fn rows() -> [(&'static str, &'static str); 23] {
     let mac = cfg!(target_os = "macos");
     let on = |ctrl: &'static str, cmd: &'static str| if mac { cmd } else { ctrl };
     [
-        ("Space", "Play or pause"),
+        (
+            messages::KEY_SPACE.text(),
+            messages::SHORTCUT_PLAY_PAUSE.text(),
+        ),
         (
             on("Ctrl+←  /  Ctrl+→", "Cmd+←  /  Cmd+→"),
-            "Previous or next",
+            messages::SHORTCUT_PREVIOUS_NEXT.text(),
         ),
-        ("Shift+←  /  Shift+→", "Seek 10 seconds"),
+        ("Shift+←  /  Shift+→", messages::SHORTCUT_SEEK.text()),
         (
             on("Ctrl+↑  /  Ctrl+↓", "Cmd+↑  /  Cmd+↓"),
-            "Volume up or down",
+            messages::SHORTCUT_VOLUME.text(),
         ),
-        ("M", "Mute or unmute"),
-        ("B", "Add or remove the playing track from My Collection"),
-        ("S", "Toggle shuffle"),
-        ("R", "Cycle repeat"),
-        ("Q", "Show the queue"),
-        ("L", "Show the lyrics"),
-        ("Esc", "Lyrics: leave full screen"),
+        ("M", messages::SHORTCUT_MUTE.text()),
+        ("B", messages::SHORTCUT_LIKE.text()),
+        ("S", messages::SHORTCUT_SHUFFLE.text()),
+        ("R", messages::SHORTCUT_REPEAT.text()),
+        ("Q", messages::SHORTCUT_QUEUE.text()),
+        ("L", messages::SHORTCUT_LYRICS.text()),
+        ("Esc", messages::SHORTCUT_LEAVE_LYRICS.text()),
+        ("Shift+↑  /  Shift+↓", messages::SHORTCUT_EXTEND.text()),
+        ("Delete", messages::SHORTCUT_REMOVE.text()),
+        (on("Ctrl+A", "Cmd+A"), messages::SHORTCUT_SELECT_ALL.text()),
+        (on("Ctrl+F  or  /", "Cmd+F  or  /"), messages::SEARCH.text()),
+        (on("Ctrl+B", "Cmd+B"), messages::SHORTCUT_SIDEBAR.text()),
+        ("Alt+←  /  Alt+→", messages::SHORTCUT_BACK_FORWARD.text()),
+        (on("Ctrl+H", "Cmd+Shift+H"), messages::HOME.text()),
+        (on("Ctrl+L", "Cmd+L"), messages::TRACKS_TITLE.text()),
         (
-            "Shift+↑  /  Shift+↓",
-            "Track list: extend or shrink the selection",
+            on("Ctrl+/ or ?", "Cmd+/ or ?"),
+            messages::KEYBOARD_SHORTCUTS.text(),
         ),
-        ("Delete", "Remove from this playlist"),
-        (on("Ctrl+A", "Cmd+A"), "Track list: select all"),
-        (on("Ctrl+F  or  /", "Cmd+F  or  /"), "Search"),
-        (on("Ctrl+B", "Cmd+B"), "Show or hide the sidebar"),
-        ("Alt+←  /  Alt+→", "Back or forward"),
-        (on("Ctrl+H", "Cmd+Shift+H"), "Home"),
-        (on("Ctrl+L", "Cmd+L"), "Tracks"),
-        (on("Ctrl+/ or ?", "Cmd+/ or ?"), "Keyboard shortcuts"),
-        (on("Ctrl+,", "Cmd+,"), "Settings"),
-        (on("Ctrl+W", "Cmd+W"), "Close the window"),
-        (on("Ctrl+Q", "Cmd+Q"), "Quit"),
+        (on("Ctrl+,", "Cmd+,"), messages::SETTINGS.text()),
+        (
+            on("Ctrl+W", "Cmd+W"),
+            messages::SHORTCUT_CLOSE_WINDOW.text(),
+        ),
+        (on("Ctrl+Q", "Cmd+Q"), messages::QUIT.text()),
     ]
 }
 
@@ -365,7 +372,10 @@ fn shortcut_row(keys: &str, what: &'static str, tidal: &Palette) -> impl IntoEle
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tidal.card_description)
-                    .child(text)
+                    .child(match text {
+                        "or" => messages::KEY_OR.text(),
+                        other => other,
+                    })
                     .into_any_element(),
             }
         }))
@@ -413,14 +423,14 @@ impl Shell {
                         div()
                             .text_size(px(20.0))
                             .font_weight(FontWeight::BOLD)
-                            .child("Keyboard shortcuts"),
+                            .child(messages::KEYBOARD_SHORTCUTS.text()),
                     )
                     .child(keycap("?", &tidal))
                     .child(div().flex_1())
                     .child(
                         Button::new("shortcuts-close")
                             .ghost()
-                            .tooltip("Close")
+                            .tooltip(messages::CLOSE.text())
                             .icon(Icon::new(IconName::Close).with_size(px(18.0)))
                             .on_click(cx.listener(|this, _, _, cx| this.show_shortcuts(false, cx))),
                     ),

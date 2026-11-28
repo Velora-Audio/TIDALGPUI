@@ -11,6 +11,8 @@
 //! configurações e reinicia o motor com a fila preservada
 //! ([`Player::set_output_device`]).
 
+use std::fmt::Display;
+
 use audio_out::{FallbackReason, StreamParams};
 use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt;
@@ -22,6 +24,7 @@ use gpui_kit::{
     Window, div, px,
 };
 
+use crate::messages;
 use crate::player::{OutputState, Player};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
@@ -69,9 +72,20 @@ pub fn list_devices() -> Vec<DeviceRow> {
     {
         vec![DeviceRow {
             id: DEFAULT_ID.to_string(),
-            name: "System default (shared)".to_string(),
+            name: messages::SYSTEM_DEFAULT_OUTPUT.text().to_string(),
             exclusive: false,
         }]
+    }
+}
+
+/// O nome mostrado: o padrão do sistema e a placa sem nome chegam do
+/// `audio-out` em português.
+fn device_name(row: &DeviceRow) -> String {
+    if row.id == DEFAULT_ID {
+        messages::SYSTEM_DEFAULT_OUTPUT.text().to_string()
+    } else {
+        row.name
+            .replacen("Placa de som", messages::SOUND_CARD.text(), 1)
     }
 }
 
@@ -93,10 +107,13 @@ impl Picker {
                 0,
                 DeviceRow {
                     id: DEFAULT_ID.to_string(),
-                    name: "System default (shared)".to_string(),
+                    name: messages::SYSTEM_DEFAULT_OUTPUT.text().to_string(),
                     exclusive: false,
                 },
             );
+        }
+        for row in &mut rows {
+            row.name = device_name(row);
         }
         Self {
             rows,
@@ -142,10 +159,10 @@ impl Picker {
 /// O que a UI diz de um motivo de fallback.
 fn fallback_text(reason: FallbackReason) -> &'static str {
     match reason {
-        FallbackReason::InUse => "device in use by another app",
-        FallbackReason::NotAllowed => "no permission (add your user to the audio group)",
-        FallbackReason::NoDevice => "device not found",
-        FallbackReason::Unsupported => "device doesn't support this format",
+        FallbackReason::InUse => messages::FALLBACK_IN_USE.text(),
+        FallbackReason::NotAllowed => messages::FALLBACK_NOT_ALLOWED.text(),
+        FallbackReason::NoDevice => messages::FALLBACK_NO_DEVICE.text(),
+        FallbackReason::Unsupported => messages::FALLBACK_UNSUPPORTED.text(),
     }
 }
 
@@ -167,38 +184,40 @@ fn format_text(params: &StreamParams) -> String {
 pub fn status_line(device: &str, state: &OutputState) -> String {
     let mut blockers: Vec<&str> = Vec::new();
     if !state.report.hardware_volume && (state.volume - 1.0).abs() > f32::EPSILON {
-        blockers.push("volume below 100%");
+        blockers.push(messages::BLOCKER_VOLUME.text());
     }
     if state.crossfade_secs > 0 {
-        blockers.push("crossfade on");
+        blockers.push(messages::BLOCKER_CROSSFADE.text());
     }
     if state.lossy {
-        blockers.push("lossy source, nothing to preserve");
+        blockers.push(messages::BLOCKER_LOSSY.text());
     }
     let format = state.report.params.as_ref().map(format_text);
+    let reasons = blockers.join(", ");
     if !state.requested_exclusive {
-        blockers.insert(0, "shared mode");
-        return format!(
-            "Shared output → {device} · not bit-perfect: {}",
-            blockers.join(", ")
-        );
+        let shared = messages::BLOCKER_SHARED.text();
+        let reasons = if reasons.is_empty() {
+            shared.to_string()
+        } else {
+            format!("{shared}, {reasons}")
+        };
+        return messages::OUTPUT_SHARED.fill(&[("device", &device), ("reasons", &reasons)]);
     }
     if let Some(reason) = state.report.fallback {
-        return format!(
-            "Fell back to shared output → default · not bit-perfect: {}",
-            fallback_text(reason)
-        );
+        return messages::OUTPUT_FELL_BACK.fill(&[("reasons", &fallback_text(reason))]);
     }
     let Some(format) = format.filter(|_| state.report.exclusive) else {
-        return format!("Exclusive output → {device} · format known once the device plays");
+        return messages::OUTPUT_WAITING.fill(&[("device", &device)]);
     };
+    let args: [(&str, &dyn Display); 3] = [
+        ("format", &format),
+        ("device", &device),
+        ("reasons", &reasons),
+    ];
     if blockers.is_empty() {
-        format!("Bit-perfect · {format} → {device} (exclusive)")
+        messages::OUTPUT_BIT_PERFECT.fill(&args)
     } else {
-        format!(
-            "Exclusive · {format} → {device} · not bit-perfect: {}",
-            blockers.join(", ")
-        )
+        messages::OUTPUT_EXCLUSIVE.fill(&args)
     }
 }
 

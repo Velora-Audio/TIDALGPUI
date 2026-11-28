@@ -30,6 +30,7 @@ use super::cards::hero_image;
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::favorites;
+use crate::messages;
 use crate::pages::store::{AlbumData, Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -116,7 +117,7 @@ impl AlbumView {
         table.update(cx, |table, _| {
             table.hide_album_column();
             table.enable_sorting();
-            table.enable_filter("Filter tracks");
+            table.enable_filter(messages::FILTER_TRACKS);
         });
         // O Play liga e desliga com a vista da tabela (filtro, ordem).
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
@@ -284,10 +285,9 @@ impl AlbumView {
                 }),
             );
         }
-        let meta = format!(
-            "{} tracks · {}",
-            album.number_of_tracks,
-            format_duration(album.duration_secs)
+        let meta = messages::TRACKS_DURATION.fill(
+            u64::from(album.number_of_tracks),
+            &[("duration", &format_duration(album.duration_secs))],
         );
         let hero = h_flex()
             .id("album-hero")
@@ -327,7 +327,7 @@ impl AlbumView {
             if let Some(review) = &extras.review {
                 column = column.child(section(
                     "album-review",
-                    "Review",
+                    messages::REVIEW.text(),
                     with_text_style(div().child(review.clone()), typography::PARAGRAPH_20)
                         .text_color(tidal.text_20)
                         .w_full(),
@@ -362,7 +362,12 @@ impl AlbumView {
                             ),
                     );
                 }
-                column = column.child(section("album-credits-section", "Credits", list, tidal));
+                column = column.child(section(
+                    "album-credits-section",
+                    messages::CREDITS.text(),
+                    list,
+                    tidal,
+                ));
             }
         }
         column.child(self.table.clone()).into_any_element()
@@ -396,7 +401,7 @@ impl Render for AlbumView {
                         .child(
                             Button::new("album-retry")
                                 .ghost()
-                                .label("Try again")
+                                .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         )
                         .into_any_element()
@@ -476,12 +481,15 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
         .py(px(space::SCALE[11]))
         .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
         .child(
-            with_text_style(div().child("You're offline"), typography::HEADING_20)
-                .text_color(tidal.text_10),
+            with_text_style(
+                div().child(messages::OFFLINE_TITLE.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
         )
         .child(
             with_text_style(
-                div().child("This album will be here when you're back online."),
+                div().child(messages::ALBUM_OFFLINE.text()),
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),

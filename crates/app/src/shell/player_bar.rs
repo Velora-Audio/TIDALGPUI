@@ -39,6 +39,7 @@ use tidalgpui_model::{AudioQuality, FavoriteItem, TrackId};
 use desktop_platform::paths::AppDirs;
 
 use crate::favorites;
+use crate::messages;
 use crate::player::{Player, PlayerState};
 use crate::router::Router;
 use crate::settings::Settings;
@@ -222,8 +223,8 @@ impl Render for PlayerBar {
             .or(now_playing)
             .unwrap_or_else(|| {
                 (
-                    "Nothing playing".to_owned(),
-                    "Pick a track, album, or playlist".to_owned(),
+                    messages::NOTHING_PLAYING.text().to_owned(),
+                    messages::PICK_SOMETHING.text().to_owned(),
                 )
             });
 
@@ -389,7 +390,7 @@ impl PlayerBar {
             Icon::new(IconName::Ellipsis)
                 .with_size(px(20.0))
                 .text_color(tidal.text_20),
-            "More",
+            messages::MORE.text(),
             !enabled,
         );
         let Some(track) = track.filter(|_| enabled) else {
@@ -440,14 +441,14 @@ impl PlayerBar {
                     .child(player_button(
                         "shuffle",
                         icon("player-shuffle", 24.0).text_color(tidal.text_20),
-                        "Shuffle",
+                        messages::SHUFFLE.text(),
                         true,
                     ))
                     .child(
                         player_button(
                             "previous",
                             icon("player-previous", 24.0).text_color(tidal.text_20),
-                            "Previous",
+                            messages::PREVIOUS.text(),
                             !enabled,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -459,7 +460,7 @@ impl PlayerBar {
                         player_button(
                             "next",
                             icon("player-next", 24.0).text_color(tidal.text_20),
-                            "Next",
+                            messages::NEXT.text(),
                             !enabled,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -469,7 +470,7 @@ impl PlayerBar {
                     .child(player_button(
                         "repeat",
                         icon("player-repeat", 24.0).text_color(tidal.text_20),
-                        "Repeat",
+                        messages::REPEAT.text(),
                         true,
                     )),
             )
@@ -496,8 +497,8 @@ impl PlayerBar {
                 .into_any_element()
         } else {
             let (name, tooltip) = match playing {
-                Some(p) if !p.paused => ("player-pause", "Pause"),
-                _ => ("player-play", "Play"),
+                Some(p) if !p.paused => ("player-pause", messages::PAUSE.text()),
+                _ => ("player-play", messages::PLAY.text()),
             };
             player_button("play-toggle", icon(name, 32.0), tooltip, playing.is_none())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -678,7 +679,7 @@ impl PlayerBar {
                             } else {
                                 tidal.text_20
                             }),
-                            "Queue",
+                            messages::QUEUE.text(),
                             false,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -691,7 +692,7 @@ impl PlayerBar {
                 player_button(
                     "output",
                     icon("player-output", 24.0).text_color(tidal.text_20),
-                    "Audio output",
+                    messages::AUDIO_OUTPUT.text(),
                     false,
                 ),
             ))
@@ -700,7 +701,7 @@ impl PlayerBar {
                 player_button(
                     "compact",
                     icon("player-compact", 24.0).text_color(tidal.text_20),
-                    "Compact mode",
+                    messages::COMPACT_MODE.text(),
                     false,
                 )
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleCompact), cx)),
@@ -710,7 +711,7 @@ impl PlayerBar {
                 row.child(player_button(
                     "picture-in-picture",
                     icon("picture-in-picture", 24.0).text_color(tidal.text_20),
-                    "Picture in picture",
+                    messages::PICTURE_IN_PICTURE.text(),
                     true,
                 ))
             })

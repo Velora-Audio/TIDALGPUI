@@ -46,7 +46,9 @@ use gpui_kit::{
 };
 use tidalgpui_model as model;
 
-use crate::lyrics::{FollowState, LyricsQuery, LyricsService, failure_detail};
+use crate::error_text::api_error_text;
+use crate::lyrics::{FollowState, LyricsQuery, LyricsService, failure_notice};
+use crate::messages;
 use crate::player::{Player, PlayerState};
 use crate::router::{RadioSeed, Route, Router};
 use crate::runtime;
@@ -187,9 +189,9 @@ impl NowPlayingTab {
 
     fn label(self) -> &'static str {
         match self {
-            NowPlayingTab::Similar => "Similar tracks",
-            NowPlayingTab::Credits => "Credits",
-            NowPlayingTab::Lyrics => "Lyrics",
+            NowPlayingTab::Similar => messages::SIMILAR_TRACKS.text(),
+            NowPlayingTab::Credits => messages::CREDITS.text(),
+            NowPlayingTab::Lyrics => messages::LYRICS.text(),
         }
     }
 }
@@ -464,8 +466,8 @@ impl NowPlaying {
         let task = cx.spawn(async move |this, cx| {
             let result = runtime::spawn(async move { api.track(id).await })
                 .await
-                .map_err(|_| "the track request crashed".to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()));
+                .map_err(|_| messages::TRACK_CRASHED.text().to_string())
+                .and_then(|result| result.map_err(|error| api_error_text(&error)));
             let _ = this.update(cx, |now, cx| now.apply_track(generation, id, result, cx));
         });
         self._tasks.push(task);
@@ -488,9 +490,9 @@ impl NowPlaying {
             }
             Err(notice) => {
                 self.track_error = Some(notice);
-                self.lyrics = DataState::Failed("the track did not load".into());
-                self.credits = DataState::Failed("the track did not load".into());
-                self.suggested = DataState::Failed("the track did not load".into());
+                self.lyrics = DataState::Failed(messages::TRACK_NOT_LOADED.text().into());
+                self.credits = DataState::Failed(messages::TRACK_NOT_LOADED.text().into());
+                self.suggested = DataState::Failed(messages::TRACK_NOT_LOADED.text().into());
             }
         }
         cx.notify();
@@ -539,12 +541,12 @@ impl NowPlaying {
                     (Some(query), Some(cache_dir)) => LyricsService::new(cache_dir)
                         .resolve(&lyrics_api, id, &query)
                         .await
-                        .map_err(|error| failure_detail(&error)),
+                        .map_err(|error| failure_notice(&error)),
                     // Sem dir de cache (só testes): o TIDAL sozinho.
                     _ => lyrics_api
                         .lyrics(id)
                         .await
-                        .map_err(|error| error.to_string()),
+                        .map_err(|error| api_error_text(&error)),
                 }
             })
             .await;
@@ -555,7 +557,7 @@ impl NowPlaying {
                 now.lyrics = match result {
                     Ok(Ok(found)) => DataState::Ready(found),
                     Ok(Err(notice)) => DataState::Failed(notice),
-                    Err(_) => DataState::Failed("the lyrics request crashed".into()),
+                    Err(_) => DataState::Failed(messages::LYRICS_CRASHED.text().into()),
                 };
                 cx.notify();
             });
@@ -572,8 +574,8 @@ impl NowPlaying {
                 }
                 now.credits = match result {
                     Ok(Ok(credits)) => DataState::Ready(credits),
-                    Ok(Err(error)) => DataState::Failed(error.to_string()),
-                    Err(_) => DataState::Failed("the credits request crashed".into()),
+                    Ok(Err(error)) => DataState::Failed(api_error_text(&error)),
+                    Err(_) => DataState::Failed(messages::CREDITS_CRASHED.text().into()),
                 };
                 cx.notify();
             });
@@ -608,8 +610,8 @@ impl NowPlaying {
                 }
                 now.suggested = match result {
                     Ok(Ok(tracks)) => DataState::Ready(tracks),
-                    Ok(Err(error)) => DataState::Failed(error.to_string()),
-                    Err(_) => DataState::Failed("the radio request crashed".into()),
+                    Ok(Err(error)) => DataState::Failed(api_error_text(&error)),
+                    Err(_) => DataState::Failed(messages::RADIO_CRASHED.text().into()),
                 };
                 cx.notify();
             });
@@ -893,8 +895,8 @@ impl NowPlaying {
             );
         }
         let background_label = match self.background(cx) {
-            PlayerBackground::Blur => "Blur",
-            PlayerBackground::Color => "Color",
+            PlayerBackground::Blur => messages::BACKGROUND_BLUR.text(),
+            PlayerBackground::Color => messages::BACKGROUND_COLOR.text(),
         };
         let settings = self.settings.clone();
         let dirs = self.dirs.clone();
@@ -909,7 +911,7 @@ impl NowPlaying {
             .child(
                 Button::new("np-close")
                     .ghost()
-                    .tooltip("Close now playing")
+                    .tooltip(messages::CLOSE_NOW_PLAYING.text())
                     .icon(icon("arrow-down-to-line", 20.0).text_color(tidal.text_20))
                     .h(px(30.0))
                     .w(px(30.0))
@@ -956,9 +958,9 @@ impl NowPlaying {
                             Button::new("np-lyrics-fullscreen")
                                 .ghost()
                                 .tooltip(if lyrics_full {
-                                    "Leave full screen (Esc)"
+                                    messages::LEAVE_FULL_SCREEN.text()
                                 } else {
-                                    "Full screen lyrics"
+                                    messages::FULL_SCREEN_LYRICS.text()
                                 })
                                 .icon(
                                     icon(if lyrics_full { "shrink" } else { "expand" }, 16.0)
@@ -978,9 +980,9 @@ impl NowPlaying {
                             Button::new("np-fullscreen")
                                 .ghost()
                                 .tooltip(if window_full {
-                                    "Leave full screen (Esc)"
+                                    messages::LEAVE_FULL_SCREEN.text()
                                 } else {
-                                    "Full screen"
+                                    messages::FULL_SCREEN.text()
                                 })
                                 .icon(
                                     icon(if window_full { "shrink" } else { "expand" }, 16.0)
@@ -1114,14 +1116,14 @@ impl NowPlaying {
             .gap(px(space::SCALE[6]))
             .pb(px(24.0))
             .child(
-                with_text_style(div().child("Mixes & Radio"), SECTION_TITLE)
+                with_text_style(div().child(messages::MIXES_AND_RADIO.text()), SECTION_TITLE)
                     .text_color(tidal.text_10),
             );
         let mut cards = h_flex().items_start().gap(px(space::SCALE[4]));
         if let Some(artist) = self.track.as_ref().and_then(|track| track.artists.first()) {
             cards = cards.child(radio_card(
                 "np-radio-artist",
-                "Artist Radio",
+                messages::ARTIST_RADIO_CARD.text(),
                 artist.name.clone(),
                 RadioSeed::Artist(artist.id),
                 self.router.clone(),
@@ -1136,7 +1138,7 @@ impl NowPlaying {
                 .unwrap_or_default();
             cards = cards.child(radio_card(
                 "np-radio-track",
-                "Track Radio",
+                messages::TRACK_RADIO_CARD.text(),
                 subtitle,
                 RadioSeed::Track(id),
                 self.router.clone(),
@@ -1144,8 +1146,11 @@ impl NowPlaying {
             ));
         }
         column = column.child(cards).child(
-            with_text_style(div().child("Suggested tracks"), SECTION_TITLE)
-                .text_color(tidal.text_10),
+            with_text_style(
+                div().child(messages::SUGGESTED_TRACKS.text()),
+                SECTION_TITLE,
+            )
+            .text_color(tidal.text_10),
         );
         match &self.suggested {
             DataState::Loading => {
@@ -1154,7 +1159,7 @@ impl NowPlaying {
                         div()
                             .id("np-similar-loading")
                             .test_support()
-                            .child("Loading suggested tracks…"),
+                            .child(messages::LOADING_SUGGESTED.text()),
                         typography::PARAGRAPH_10,
                     )
                     .text_color(tidal.text_30),
@@ -1176,7 +1181,7 @@ impl NowPlaying {
                 if tracks.is_empty() {
                     column = column.child(
                         with_text_style(
-                            div().child("No suggestions for this track."),
+                            div().child(messages::NO_SUGGESTIONS.text()),
                             typography::PARAGRAPH_10,
                         )
                         .text_color(tidal.text_30),
@@ -1274,7 +1279,7 @@ impl NowPlaying {
             .child(
                 Button::new(format!("np-suggested-add-{index}"))
                     .ghost()
-                    .tooltip("Add to queue")
+                    .tooltip(messages::ADD_TO_QUEUE.text())
                     .icon(icon("circle-plus", 20.0).text_color(tidal.text_20))
                     .h(px(32.0))
                     .w(px(32.0))
@@ -1313,7 +1318,7 @@ impl NowPlaying {
                     div()
                         .id("np-credits-loading")
                         .test_support()
-                        .child("Loading credits…"),
+                        .child(messages::LOADING_CREDITS.text()),
                     typography::PARAGRAPH_10,
                 )
                 .text_color(tidal.text_30)
@@ -1336,28 +1341,37 @@ impl NowPlaying {
         // "Credits" (o rótulo genérico da referência).
         let mut groups: Vec<(String, Vec<&model::Credit>)> = Vec::new();
         for credit in credits {
-            let role = credit.role.clone().unwrap_or_else(|| "Credits".to_string());
+            let role = credit
+                .role
+                .clone()
+                .unwrap_or_else(|| messages::CREDITS.text().to_string());
             match groups.iter_mut().find(|(name, _)| name == &role) {
                 Some((_, people)) => people.push(credit),
                 None => groups.push((role, vec![credit])),
             }
         }
         if let Some(year) = self.release_year() {
-            groups.push(("Released".into(), Vec::new()));
-            column = column.child(self.credit_group("Released", &[], Some(&year), tidal));
+            groups.push((messages::RELEASED.en.into(), Vec::new()));
+            column =
+                column.child(self.credit_group(messages::RELEASED.text(), &[], Some(&year), tidal));
         }
         if let Some(label) = self
             .album
             .as_ref()
             .and_then(|album| album.copyright.clone())
         {
-            column = column.child(self.credit_group("Label", &[], Some(&label), tidal));
+            column = column.child(self.credit_group(
+                messages::RECORD_LABEL.text(),
+                &[],
+                Some(&label),
+                tidal,
+            ));
         }
         // As linhas de papel que vieram da API (o Released/Label acima usa
         // o mesmo desenho).
         let mut ordered = v_flex().w_full().gap(px(space::SCALE[5]));
         for (role, people) in &groups {
-            if role == "Released" || role == "Label" {
+            if role == messages::RELEASED.en || role == messages::RECORD_LABEL.en {
                 continue;
             }
             ordered = ordered.child(self.credit_group(role, people, None, tidal));
@@ -1452,7 +1466,7 @@ impl NowPlaying {
                 div()
                     .id("np-lyrics-loading")
                     .test_support()
-                    .child("Loading lyrics…"),
+                    .child(messages::LOADING_LYRICS.text()),
                 typography::PARAGRAPH_10,
             )
             .text_color(tidal.text_30)
@@ -1470,7 +1484,7 @@ impl NowPlaying {
                 div()
                     .id("np-lyrics-empty")
                     .test_support()
-                    .child("No lyrics for this track."),
+                    .child(messages::NO_LYRICS.text()),
                 typography::PARAGRAPH_10,
             )
             .text_color(tidal.text_30)
@@ -1481,7 +1495,7 @@ impl NowPlaying {
                         div()
                             .id("np-lyrics-instrumental")
                             .test_support()
-                            .child("Instrumental"),
+                            .child(messages::INSTRUMENTAL.text()),
                         LYRIC_LINE,
                     )
                     .text_color(tidal.text_10)
@@ -1728,7 +1742,7 @@ impl NowPlaying {
                                 .hover(media::ink().opacity(0.85))
                                 .active(media::ink().opacity(0.7)),
                         )
-                        .label("Sync Lyrics")
+                        .label(messages::SYNC_LYRICS.text())
                         .icon(icon("audio-lines", 16.0))
                         .on_click(cx.listener(|now, _, _, cx| {
                             now.lyrics_follow.resume();
@@ -1914,12 +1928,12 @@ impl Render for NowPlaying {
                 .justify_center()
                 .gap(px(space::SCALE[2]))
                 .child(
-                    with_text_style(div().child("Nothing playing"), SECTION_TITLE)
+                    with_text_style(div().child(messages::NOTHING_PLAYING.text()), SECTION_TITLE)
                         .text_color(tidal.text_10),
                 )
                 .child(
                     with_text_style(
-                        div().child("Pick a track, album, or playlist"),
+                        div().child(messages::PICK_SOMETHING.text()),
                         typography::PARAGRAPH_10,
                     )
                     .text_color(tidal.text_30),

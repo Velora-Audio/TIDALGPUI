@@ -21,6 +21,7 @@ use tidalgpui_tidal::save_later::SaveKind;
 use super::cards::{self, CardExtra, CollectionCard};
 use super::collection::{album_card, artist_card, playlist_card};
 use super::grid::page_grid;
+use crate::messages;
 use crate::player::{PlayContext, Player};
 use crate::router::{Route, Router};
 use crate::save_later::{self, SaveKey, SaveLater};
@@ -65,11 +66,11 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Albums => "Albums",
-            Self::Tracks => "Tracks",
-            Self::Artists => "Artists",
-            Self::Playlists => "Playlists",
+            Self::All => messages::ALL_TAB.text(),
+            Self::Albums => messages::ALBUMS_TITLE.text(),
+            Self::Tracks => messages::TRACKS_TITLE.text(),
+            Self::Artists => messages::ARTISTS_TITLE.text(),
+            Self::Playlists => messages::PLAYLISTS_TITLE.text(),
         }
     }
 
@@ -86,21 +87,11 @@ impl Tab {
     /// O que uma aba vazia diz.
     fn empty(self) -> &'static str {
         match self {
-            Self::All => {
-                "You haven't saved anything for later yet. Choose Save for Later on an album, song, artist, playlist or video."
-            }
-            Self::Albums => {
-                "You haven't saved any albums for later yet. Choose Save for Later on an album."
-            }
-            Self::Tracks => {
-                "You haven't saved any tracks for later yet. Choose Save for Later on a song."
-            }
-            Self::Artists => {
-                "You haven't saved any artists for later yet. Choose Save for Later on an artist."
-            }
-            Self::Playlists => {
-                "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
-            }
+            Self::All => messages::SAVED_NOTHING.text(),
+            Self::Albums => messages::SAVED_NO_ALBUMS.text(),
+            Self::Tracks => messages::SAVED_NO_TRACKS.text(),
+            Self::Artists => messages::SAVED_NO_ARTISTS.text(),
+            Self::Playlists => messages::SAVED_NO_PLAYLISTS.text(),
         }
     }
 }
@@ -373,7 +364,7 @@ impl Render for SaveLaterView {
             offline::empty_state(
                 "save-later-empty",
                 "bookmark",
-                "Nothing saved for later",
+                messages::NOTHING_SAVED.text(),
                 self.tab.empty(),
                 None,
                 &tidal,
@@ -390,7 +381,7 @@ impl Render for SaveLaterView {
                 .py(px(space::SCALE[10]))
                 .child(
                     with_text_style(
-                        div().child("Couldn't load Save for Later"),
+                        div().child(messages::SAVE_LATER_LOAD_FAILED.text()),
                         typography::PARAGRAPH_20,
                     )
                     .text_color(tidal.text_20),
@@ -398,7 +389,7 @@ impl Render for SaveLaterView {
                 .child(
                     Button::new("save-later-retry")
                         .ghost()
-                        .label("Try again")
+                        .label(messages::TRY_AGAIN.text())
                         .on_click(cx.listener(|this, _, _, cx| this.try_again(cx))),
                 )
                 .into_any_element()
@@ -424,8 +415,11 @@ impl Render for SaveLaterView {
             .w_full()
             .pt(px(space::SCALE[6]))
             .child(
-                with_text_style(div().child("Save for Later"), typography::PAGE_TITLE)
-                    .text_color(tidal.text_10),
+                with_text_style(
+                    div().child(messages::SAVE_FOR_LATER.text()),
+                    typography::PAGE_TITLE,
+                )
+                .text_color(tidal.text_10),
             )
             .child(div().w_full().mt(px(24.0)).child(self.tabs(&tidal, cx)))
             .child(v_flex().w_full().mt(px(32.0)).child(body))

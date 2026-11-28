@@ -18,6 +18,7 @@ use tidalgpui_model as model;
 
 use super::page_list::page_list;
 use super::track_table::format_duration;
+use crate::messages;
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::shared_library;
@@ -34,9 +35,6 @@ const PAGE: usize = 100;
 const NEAR_END: usize = 20;
 /// A altura de uma linha.
 const ROW_HEIGHT: f32 = 48.0;
-/// O nome de uma escuta importada do registro antigo, que não o guardava.
-const UNKNOWN_TITLE: &str = "Unknown track";
-
 pub struct HistoryView {
     router: Entity<Router>,
     player: Entity<Player>,
@@ -144,7 +142,7 @@ impl HistoryView {
                     }
                     Ok(Err(error)) => {
                         log::warn!("o histórico não foi lido: {error}");
-                        this.failed = Some("Couldn't load your history".into());
+                        this.failed = Some(messages::HISTORY_LOAD_FAILED.text().into());
                         this.next = None;
                     }
                     Err(_) => this.next = None,
@@ -171,9 +169,9 @@ impl HistoryView {
             let cleared = matches!(clear.await, Ok(Ok(())));
             let _ = this.update(cx, |this, cx| {
                 if cleared {
-                    toast::info("Play history cleared", cx);
+                    toast::info(messages::HISTORY_CLEARED.text(), cx);
                 } else {
-                    toast::error("Couldn't clear your history", cx);
+                    toast::error(messages::HISTORY_CLEAR_FAILED.text(), cx);
                 }
                 if this.era == era {
                     this.loading = false;
@@ -187,10 +185,9 @@ impl HistoryView {
 
     fn ask_to_clear(view: Entity<Self>, window: &mut Window, cx: &mut App) {
         let confirm = Confirm {
-            title: "Clear history?",
-            body: "The listening history kept on this computer will be removed. \
-                   This can't be undone.",
-            action: "Clear history",
+            title: messages::HISTORY_CLEAR_TITLE.text(),
+            body: messages::HISTORY_CLEAR_BODY.text(),
+            action: messages::CLEAR_HISTORY.text(),
             run: Rc::new(move |cx| view.update(cx, |view, cx| view.clear(cx))),
         };
         dialogs::show(Request::Confirm(confirm), window, cx);
@@ -220,7 +217,7 @@ impl HistoryView {
             .collect::<Vec<_>>()
             .join(", ");
         let title = if listen.title.is_empty() {
-            UNKNOWN_TITLE.to_string()
+            messages::UNKNOWN_TRACK.text().to_string()
         } else {
             listen.title.clone()
         };
@@ -330,15 +327,18 @@ impl Render for HistoryView {
             .items_center()
             .justify_between()
             .child(
-                with_text_style(div().child("History"), typography::PAGE_TITLE)
-                    .text_color(tidal.text_10),
+                with_text_style(
+                    div().child(messages::HISTORY.text()),
+                    typography::PAGE_TITLE,
+                )
+                .text_color(tidal.text_10),
             )
             .when(!self.rows.is_empty(), |header| {
                 let view = view.clone();
                 header.child(
                     div().id("history-clear").test_support().child(
                         Button::new("history-clear-button")
-                            .label("Clear history")
+                            .label(messages::CLEAR_HISTORY.text())
                             .on_click(move |_, window, cx| {
                                 Self::ask_to_clear(view.clone(), window, cx)
                             }),
@@ -373,8 +373,8 @@ impl Render for HistoryView {
             offline::empty_state(
                 "history-empty",
                 "clock",
-                "No recent plays",
-                "Played tracks appear here.",
+                messages::NO_RECENT_PLAYS.text(),
+                messages::PLAYED_TRACKS_HERE.text(),
                 None,
                 &tidal,
             )

@@ -7,6 +7,7 @@
 //! ordem EXIBIDA, que a tabela entrega em `order` (as posições da lista na
 //! ordem da vista, sem os títulos de volume).
 
+use crate::messages;
 use std::collections::BTreeSet;
 
 #[cfg(test)]
@@ -107,9 +108,5 @@ impl Selection {
 
 /// O título do menu da seleção: `1 track`, `3 tracks` (menus.rs:1237-1256).
 pub fn picked_label(count: usize) -> String {
-    if count == 1 {
-        "1 track".into()
-    } else {
-        format!("{count} tracks")
-    }
+    messages::TRACKS.fill(count as u64, &[])
 }

@@ -5,6 +5,7 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext, Keystroke, TestAppContext};
 use tidalgpui_tidal::test_server::ScriptedResponse;
 
+use crate::i18n::{self, Locale};
 use crate::router::Route;
 use crate::session::tests::{USER_JSON, local_server};
 use crate::settings::{Settings, ThemeChoice};
@@ -191,4 +192,84 @@ async fn content_switches_apply_at_once(cx: &mut TestAppContext) {
     click(cx, window, "settings-explicit");
     player.read_with(cx, |player, _| assert!(player.content_filter().explicit));
     assert!(Settings::load(&dirs).allow_explicit);
+}
+
+fn label_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<String> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_string))
+    })
+    .unwrap()
+}
+
+/// O texto de ajuda do campo de busca do topo.
+fn search_hint(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find("search-input")
+            .and_then(|found| found.placeholder().map(str::to_string))
+    })
+    .unwrap()
+}
+
+/// O idioma troca no clique, sem reiniciar (inclusive o campo de busca, que
+/// guarda o texto de ajuda), e fica gravado para a próxima abertura.
+#[gpui_kit::test]
+async fn language_switch_applies_at_once_and_persists(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session.clone(),
+        player.clone(),
+        Settings::default(),
+        dirs.clone(),
+        (1200., 2400.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    let downloads = |cx: &mut TestAppContext| label_of(cx, window, "settings-open-downloads");
+    assert_eq!(downloads(cx).as_deref(), Some("Open Downloads"));
+    assert!(
+        shown(cx, window, "settings-language-pt-BR"),
+        "falta o idioma"
+    );
+    assert!(
+        !shown(cx, window, "settings-language-de-DE"),
+        "idioma sem tradução não é oferecido"
+    );
+
+    click(cx, window, "settings-language-pt-BR");
+    assert_eq!(i18n::current(), Locale::PortugueseBrazil);
+    assert_eq!(downloads(cx).as_deref(), Some("Abrir Downloads"));
+    assert_eq!(search_hint(cx, window).as_deref(), Some("Buscar"));
+    let saved = Settings::load(&dirs);
+    assert_eq!(saved.language.as_deref(), Some("pt-BR"), "gravado");
+
+    // A próxima abertura nasce no idioma gravado.
+    i18n::set_current(Locale::English);
+    open_shell_with(cx, session, player, saved, dirs.clone(), (1200., 800.));
+    assert_eq!(i18n::current(), Locale::PortugueseBrazil);
+
+    click(cx, window, "settings-language-en");
+    assert_eq!(downloads(cx).as_deref(), Some("Open Downloads"));
+    assert_eq!(search_hint(cx, window).as_deref(), Some("Search"));
+    // "Do sistema" volta a não fixar idioma (nos testes, o inglês).
+    click(cx, window, "settings-language-system");
+    assert_eq!(Settings::load(&dirs).language, None);
+    assert_eq!(i18n::current(), Locale::English);
 }

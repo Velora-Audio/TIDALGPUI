@@ -33,6 +33,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 
 use crate::account_cache::AccountCache;
+use crate::messages;
 use crate::pages::store::{HomeData, Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -385,7 +386,7 @@ impl HomeView {
         if recent_count > 0 {
             column = column.child(self.track_section(
                 "home-recently-section",
-                "Recently played",
+                messages::RECENTLY_PLAYED.text(),
                 &recent_table,
                 tidal,
             ));
@@ -393,7 +394,7 @@ impl HomeView {
         if top_count > 0 {
             column = column.child(self.track_section(
                 "home-top-section",
-                "Top tracks",
+                messages::TOP_TRACKS.text(),
                 &top_table,
                 tidal,
             ));
@@ -407,8 +408,11 @@ impl HomeView {
                     .w_full()
                     .gap(px(space::SCALE[3]))
                     .child(
-                        with_text_style(div().child("Top artists"), typography::HEADING_20)
-                            .text_color(tidal.text_10),
+                        with_text_style(
+                            div().child(messages::TOP_ARTISTS.text()),
+                            typography::HEADING_20,
+                        )
+                        .text_color(tidal.text_10),
                     )
                     .child(cards::card_grid(
                         "home-top-artists",
@@ -424,10 +428,13 @@ impl HomeView {
             .all(|shelf| shelf.layout == model::ShelfLayout::Shortcuts || shelf.items.is_empty())
         {
             column = column.child(
-                with_text_style(div().child("Nothing here yet"), typography::PARAGRAPH_20)
-                    .id("home-empty")
-                    .test_support()
-                    .text_color(tidal.text_30),
+                with_text_style(
+                    div().child(messages::NOTHING_HERE.text()),
+                    typography::PARAGRAPH_20,
+                )
+                .id("home-empty")
+                .test_support()
+                .text_color(tidal.text_30),
             );
         }
         column.into_any_element()
@@ -463,7 +470,7 @@ impl HomeView {
             .gap(px(space::SCALE[4]))
             .child(tab_button(
                 "home-tab-for-you",
-                "For you",
+                messages::FOR_YOU.text(),
                 active == HomeTab::ForYou,
                 HomeTab::ForYou,
                 tidal,
@@ -471,7 +478,7 @@ impl HomeView {
             ))
             .child(tab_button(
                 "home-tab-staff-picks",
-                "Staff Picks",
+                messages::STAFF_PICKS.text(),
                 active == HomeTab::StaffPicks,
                 HomeTab::StaffPicks,
                 tidal,
@@ -594,7 +601,9 @@ impl HomeView {
                 round: false,
                 subject: Some(Subject::playlist(&playlist)),
                 title: playlist.title,
-                subtitle: playlist.creator_name.unwrap_or_else(|| "Playlist".into()),
+                subtitle: playlist
+                    .creator_name
+                    .unwrap_or_else(|| messages::PLAYLIST.text().into()),
                 route: Some(Route::Playlist(playlist.id)),
                 play: None,
             })
@@ -641,7 +650,7 @@ impl Render for HomeView {
                         .child(
                             Button::new("home-retry")
                                 .ghost()
-                                .label("Try again")
+                                .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         )
                         .into_any_element()
@@ -734,12 +743,15 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
         .py(px(space::SCALE[11]))
         .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
         .child(
-            with_text_style(div().child("You're offline"), typography::HEADING_20)
-                .text_color(tidal.text_10),
+            with_text_style(
+                div().child(messages::OFFLINE_TITLE.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
         )
         .child(
             with_text_style(
-                div().child("Your Home will be here when you're back online."),
+                div().child(messages::HOME_OFFLINE.text()),
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),

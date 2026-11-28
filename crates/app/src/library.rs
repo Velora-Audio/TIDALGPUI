@@ -3,6 +3,7 @@
 //! ordem de cada página da Coleção) e as ordenações puras que a sidebar e a
 //! Coleção aplicam.
 
+use crate::messages;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
@@ -33,9 +34,9 @@ impl SidebarSort {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::RecentlyPlayed => "Recently played",
-            Self::Name => "Name",
-            Self::Tidal => "TIDAL order",
+            Self::RecentlyPlayed => messages::RECENTLY_PLAYED.text(),
+            Self::Name => messages::SORT_NAME.text(),
+            Self::Tidal => messages::SORT_TIDAL_ORDER.text(),
         }
     }
 }
@@ -78,14 +79,14 @@ impl PageSort {
     /// O nome que o TIDAL dá à escolha naquela página.
     pub fn label(self, shelf: Shelf) -> &'static str {
         match (shelf, self) {
-            (Shelf::Playlists, Self::Added) => "Created date",
-            (_, Self::Added) => "Date added",
-            (Shelf::Playlists, Self::Name) => "Alphabetical",
-            (_, Self::Name) => "A-Z",
-            (_, Self::Updated) => "Updated date",
-            (_, Self::Artist) => "Artist",
-            (_, Self::Released) => "Release date",
-            (_, Self::MixType) => "Mix type",
+            (Shelf::Playlists, Self::Added) => messages::SORT_CREATED.text(),
+            (_, Self::Added) => messages::SORT_ADDED.text(),
+            (Shelf::Playlists, Self::Name) => messages::SORT_ALPHABETICAL.text(),
+            (_, Self::Name) => messages::SORT_A_Z.text(),
+            (_, Self::Updated) => messages::SORT_UPDATED.text(),
+            (_, Self::Artist) => messages::ARTIST.text(),
+            (_, Self::Released) => messages::SORT_RELEASED.text(),
+            (_, Self::MixType) => messages::SORT_MIX_TYPE.text(),
         }
     }
 }

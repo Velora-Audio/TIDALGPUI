@@ -26,6 +26,7 @@ use tidalgpui_engine::BlockedSet;
 use tidalgpui_model as model;
 use tidalgpui_model::{ArtistId, TrackId};
 
+use crate::messages;
 use crate::settings::Settings;
 
 /// Quanto tempo depois de uma leitura falha a lista não é pedida de novo.
@@ -353,9 +354,9 @@ impl ContentFilter {
     /// catálogo).
     pub fn refusal_of(self, explicit: bool, ai: bool) -> Option<&'static str> {
         if !self.explicit && explicit {
-            Some("explicit content is turned off")
+            Some(messages::EXPLICIT_OFF.text())
         } else if !self.ai && ai {
-            Some("AI content is turned off")
+            Some(messages::AI_OFF.text())
         } else {
             None
         }

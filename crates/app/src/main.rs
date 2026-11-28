@@ -1,9 +1,11 @@
 mod account_cache;
 mod blocks;
 mod downloads;
+mod error_text;
 mod favorites;
 mod handoff;
 mod http;
+mod i18n;
 mod library;
 mod listen_library;
 mod lyrics;
@@ -112,6 +114,9 @@ fn main() {
                     settings::Settings::default()
                 }
             };
+            // O idioma vale antes de qualquer texto (o player e a bandeja
+            // também escrevem avisos).
+            i18n::set_current(settings.locale());
             // A entidade de configurações: a shell lê (e o toggle da
             // sidebar grava) por ela.
             let settings_entity = cx.new(|_| settings.clone());

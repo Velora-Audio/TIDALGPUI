@@ -36,8 +36,10 @@ use tidalgpui_tidal::error::ApiError;
 use super::cards::{self, CollectionCard};
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
+use crate::error_text::api_error_text;
 use crate::favorites;
 use crate::library::{self, PageSort, Shelf};
+use crate::messages;
 use crate::pages::store::{Loadable, PageData, Pages};
 use crate::player::{PlayContext, Player};
 use crate::playlists;
@@ -109,11 +111,11 @@ impl CollectionSection {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Mixes => "Mixes & Radio",
-            Self::Playlists => "Playlists",
-            Self::Albums => "Albums",
-            Self::Tracks => "Tracks",
-            Self::Artists => "Profiles",
+            Self::Mixes => messages::MIXES_AND_RADIO.text(),
+            Self::Playlists => messages::PLAYLISTS_TITLE.text(),
+            Self::Albums => messages::ALBUMS_TITLE.text(),
+            Self::Tracks => messages::TRACKS_TITLE.text(),
+            Self::Artists => messages::PROFILES.text(),
         }
     }
 
@@ -132,26 +134,42 @@ impl CollectionSection {
 /// O vazio de cada grid: o ícone, o título e a explicação.
 fn empty_words(shelf: Shelf) -> (&'static str, &'static str, &'static str) {
     match shelf {
-        Shelf::Albums => ("disc-3", "No saved albums", "Saved albums appear here."),
+        Shelf::Albums => (
+            "disc-3",
+            messages::NO_SAVED_ALBUMS.text(),
+            messages::SAVED_ALBUMS_HERE.text(),
+        ),
         Shelf::Artists => (
             "mic",
-            "No followed artists",
-            "Followed artists appear here.",
+            messages::NO_FOLLOWED_ARTISTS.text(),
+            messages::FOLLOWED_ARTISTS_HERE.text(),
         ),
-        Shelf::Playlists => ("list-music", "Playlists", "Create a playlist"),
+        Shelf::Playlists => (
+            "list-music",
+            messages::PLAYLISTS_TITLE.text(),
+            messages::CREATE_A_PLAYLIST.text(),
+        ),
         Shelf::Mixes => (
             "radio",
-            "No mixes yet",
-            "Mixes and radios you add to your collection appear here.",
+            messages::NO_MIXES.text(),
+            messages::MIXES_HERE.text(),
         ),
     }
 }
 
+/// O campo de filtro de um grid.
+struct Filter {
+    input: Entity<InputState>,
+    /// O texto de ajuda que o campo guarda.
+    hint: &'static str,
+    _changed: Subscription,
+}
+
 fn filter_placeholder(shelf: Shelf) -> Option<&'static str> {
     match shelf {
-        Shelf::Albums => Some("Filter albums"),
-        Shelf::Artists => Some("Filter profiles"),
-        Shelf::Playlists => Some("Filter playlists"),
+        Shelf::Albums => Some(messages::FILTER_ALBUMS.text()),
+        Shelf::Artists => Some(messages::FILTER_PROFILES.text()),
+        Shelf::Playlists => Some(messages::FILTER_PLAYLISTS.text()),
         Shelf::Mixes => None,
     }
 }
@@ -188,7 +206,7 @@ pub struct CollectionView {
     /// Os grids (uma busca por conta).
     grids: Option<CollectionGrids>,
     /// O campo de filtro de cada grid.
-    filters: BTreeMap<Shelf, (Entity<InputState>, Subscription)>,
+    filters: BTreeMap<Shelf, Filter>,
     /// A geração dos grids em voo.
     era: u64,
     /// Os grids já foram pedidos para a conta corrente?
@@ -255,7 +273,7 @@ fn kept<T>(
             shelf,
             Failure {
                 offline: matches!(error, ApiError::Network(_) | ApiError::Offline),
-                notice: error.to_string(),
+                notice: api_error_text(&error),
             },
         );
         Vec::new()
@@ -502,7 +520,7 @@ impl CollectionView {
         let view = cx.entity();
         Button::new("collection-options")
             .ghost()
-            .tooltip("More")
+            .tooltip(messages::MORE.text())
             .icon(
                 Icon::new(IconName::Ellipsis)
                     .with_size(px(24.0))
@@ -518,20 +536,22 @@ impl CollectionView {
                 }
                 menu.min_w(px(240.0))
                     .item(
-                        PopupMenuItem::new("Create playlist").on_click(|_, window, cx| {
-                            let request = Request::Create {
-                                name: String::new(),
-                                tracks: Vec::new(),
-                            };
-                            dialogs::show(request, window, cx);
-                        }),
+                        PopupMenuItem::new(messages::CREATE_PLAYLIST.text()).on_click(
+                            |_, window, cx| {
+                                let request = Request::Create {
+                                    name: String::new(),
+                                    tracks: Vec::new(),
+                                };
+                                dialogs::show(request, window, cx);
+                            },
+                        ),
                     )
-                    .item(
-                        PopupMenuItem::new("Create folder").on_click(|_, window, cx| {
+                    .item(PopupMenuItem::new(messages::CREATE_FOLDER.text()).on_click(
+                        |_, window, cx| {
                             dialogs::show(Request::NewFolder { playlist: None }, window, cx);
-                        }),
-                    )
-                    .submenu("Sorting", window, cx, move |menu, _, _| {
+                        },
+                    ))
+                    .submenu(messages::SORTING.text(), window, cx, move |menu, _, _| {
                         sort_choices(menu, view.clone(), shelf, current)
                     })
             })
@@ -569,16 +589,28 @@ impl CollectionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        let (input, _) = self.filters.entry(shelf).or_insert_with(|| {
+        let filter = self.filters.entry(shelf).or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
             let changed = cx.subscribe(&input, |_, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
                 }
             });
-            (input, changed)
+            Filter {
+                input,
+                hint: placeholder,
+                _changed: changed,
+            }
         });
-        input.clone()
+        let input = filter.input.clone();
+        if filter.hint != placeholder {
+            // O idioma trocou: o campo guarda o texto de ajuda.
+            filter.hint = placeholder;
+            input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx)
+            });
+        }
+        input
     }
 
     /// A seção de faixas: o estado é o da página das curtidas no
@@ -724,9 +756,9 @@ impl CollectionView {
             with_text_style(
                 div()
                     .id(format!("{id}-empty-title"))
-                    .aria_label("No matching playlists")
+                    .aria_label(messages::NO_MATCHING_PLAYLISTS.text())
                     .test_support()
-                    .child("No matching playlists"),
+                    .child(messages::NO_MATCHING_PLAYLISTS.text()),
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30)
@@ -813,11 +845,7 @@ pub(super) fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionC
             .clone()
             .unwrap_or_else(|| me.to_string()),
         subtitle_lines: 1,
-        meta: if tracks == 1 {
-            "1 track".into()
-        } else {
-            format!("{tracks} tracks")
-        },
+        meta: messages::TRACKS.fill(u64::from(tracks), &[]),
         explicit: false,
         text_height: 102.0,
         route: Route::Playlist(playlist.id.clone()),
@@ -895,7 +923,7 @@ impl LikedSongsView {
         });
         table.update(cx, |table, _| {
             table.enable_sorting();
-            table.enable_filter("Filter tracks");
+            table.enable_filter(messages::FILTER_TRACKS);
         });
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
@@ -917,7 +945,7 @@ impl LikedSongsView {
     /// só tem Play e Shuffle).
     pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
         Some(header::Sticky {
-            title: "Liked Songs".into(),
+            title: messages::LIKED_SONGS.text().into(),
             actions: h_flex()
                 .items_center()
                 .gap(px(space::SCALE[3]))
@@ -963,7 +991,7 @@ impl Render for LikedSongsView {
                         .child(
                             Button::new("liked-retry")
                                 .ghost()
-                                .label("Try again")
+                                .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         )
                         .into_any_element()
@@ -982,8 +1010,11 @@ impl Render for LikedSongsView {
                         .items_end()
                         .gap(px(space::SCALE[4]))
                         .child(
-                            with_text_style(div().child("Liked Songs"), typography::PAGE_TITLE)
-                                .text_color(tidal.text_10),
+                            with_text_style(
+                                div().child(messages::LIKED_SONGS.text()),
+                                typography::PAGE_TITLE,
+                            )
+                            .text_color(tidal.text_10),
                         )
                         .child(
                             with_text_style(
@@ -1024,11 +1055,7 @@ impl Render for LikedSongsView {
 
 /// A contagem como o desktop do TIDAL: "1 song", "12 songs".
 fn format_songs(count: u32) -> String {
-    if count == 1 {
-        "1 song".into()
-    } else {
-        format!("{count} songs")
-    }
+    messages::SONGS.fill(u64::from(count), &[])
 }
 
 /// O pill de seção da Coleção.
@@ -1113,7 +1140,7 @@ fn failed_blank(
             with_text_style(div().child(notice), typography::PARAGRAPH_20)
                 .text_color(tidal.text_20),
         )
-        .child(retry.ghost().label("Try again"))
+        .child(retry.ghost().label(messages::TRY_AGAIN.text()))
         .into_any_element()
 }
 
@@ -1165,12 +1192,15 @@ fn offline_blank(id: impl Into<gpui_kit::SharedString>, tidal: &Palette) -> AnyE
         .py(px(space::SCALE[11]))
         .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
         .child(
-            with_text_style(div().child("You're offline"), typography::HEADING_20)
-                .text_color(tidal.text_10),
+            with_text_style(
+                div().child(messages::OFFLINE_TITLE.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
         )
         .child(
             with_text_style(
-                div().child("Your collection will be here when you're back online."),
+                div().child(messages::COLLECTION_OFFLINE.text()),
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),

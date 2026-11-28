@@ -31,6 +31,7 @@ use gpui_kit::{
 use tidalgpui_engine::{QueueView, Track as EngineTrack};
 use tidalgpui_model as model;
 
+use crate::messages;
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::theme::ActiveTidalTheme;
@@ -477,7 +478,7 @@ impl QueuePanel {
         let unavailable = missing.then(|| {
             div()
                 .id(format!("{id}-unavailable"))
-                .aria_label("Not downloaded")
+                .aria_label(messages::NOT_DOWNLOADED.text())
                 .absolute()
                 .size(px(1.0))
                 .test_support()
@@ -598,9 +599,9 @@ impl QueuePanel {
             .child(
                 with_text_style(
                     div().child(if info.is_some() {
-                        "Playing from: "
+                        messages::PLAYING_FROM_COLON.text()
                     } else {
-                        "Playing from"
+                        messages::PLAYING_FROM.text()
                     }),
                     typography::HEADING_10,
                 )
@@ -644,8 +645,11 @@ impl QueuePanel {
                         this.apply(PanelAction::ClearQueue, cx);
                     }))
                     .child(
-                        with_text_style(div().child("Clear"), typography::HEADING_10)
-                            .text_color(tidal.text_20),
+                        with_text_style(
+                            div().child(messages::CLEAR.text()),
+                            typography::HEADING_10,
+                        )
+                        .text_color(tidal.text_20),
                     ),
             );
         }
@@ -667,10 +671,7 @@ impl QueuePanel {
             .filter(|_| station)
             .map_or_else(|| queue_name(SystemTime::now()), str::to_string);
         if player.context_loading() {
-            toast::info(
-                "The queue is still loading: the playlist gets the songs loaded so far",
-                cx,
-            );
+            toast::info(messages::QUEUE_STILL_LOADING.text(), cx);
         }
         dialogs::show(dialogs::Request::Create { name, tracks }, window, cx);
     }
@@ -741,7 +742,7 @@ impl Render for QueuePanel {
                 .flex_shrink_0()
                 .gap(px(space::SCALE[1]))
                 .child(Self::heading(
-                    "History".to_owned(),
+                    messages::HISTORY.text().to_owned(),
                     "queue-history-title",
                     &tidal,
                 ));
@@ -789,14 +790,17 @@ impl Render for QueuePanel {
                     .items_center()
                     .px(px(space::SCALE[2]))
                     .child(
-                        with_text_style(div().child("Playing next"), typography::HEADING_10)
-                            .text_color(tidal.text_10),
+                        with_text_style(
+                            div().child(messages::PLAYING_NEXT.text()),
+                            typography::HEADING_10,
+                        )
+                        .text_color(tidal.text_10),
                     )
                     .child(div().flex_1())
                     .child(
                         Button::new("queue-trash")
                             .ghost()
-                            .tooltip("Clear queue")
+                            .tooltip(messages::CLEAR_QUEUE.text())
                             .icon(
                                 Icon::new(IconName::Delete)
                                     .with_size(px(16.0))
@@ -852,8 +856,8 @@ impl Render for QueuePanel {
         // Next up: a continuação do contexto, nunca alvo de arraste.
         if !view.next_up.is_empty() {
             let label = match &context {
-                Some(info) => format!("Next up from {}", info.name),
-                None => "Next up".to_owned(),
+                Some(info) => messages::NEXT_UP_FROM.fill(&[("name", &info.name)]),
+                None => messages::NEXT_UP.text().to_owned(),
             };
             let mut section = v_flex().w_full().flex_shrink_0().gap(px(space::SCALE[1]));
             section = section.child(Self::heading(label, "queue-next-up-title", &tidal));
@@ -881,12 +885,15 @@ impl Render for QueuePanel {
                     .gap(px(space::SCALE[2]))
                     .py(px(space::SCALE[8]))
                     .child(
-                        with_text_style(div().child("Nothing queued"), typography::HEADING_10)
-                            .text_color(tidal.text_10),
+                        with_text_style(
+                            div().child(messages::NOTHING_QUEUED.text()),
+                            typography::HEADING_10,
+                        )
+                        .text_color(tidal.text_10),
                     )
                     .child(
                         with_text_style(
-                            div().child("Queued tracks appear here."),
+                            div().child(messages::QUEUED_HERE.text()),
                             typography::PARAGRAPH_10,
                         )
                         .text_color(tidal.text_20),
@@ -917,7 +924,7 @@ impl Render for QueuePanel {
                     .items_center()
                     .px(px(space::SCALE[3]))
                     .child(
-                        with_text_style(div().child("Play queue"), PANEL_TITLE)
+                        with_text_style(div().child(messages::PLAY_QUEUE.text()), PANEL_TITLE)
                             .text_color(tidal.text_10),
                     )
                     .child(div().flex_1())
@@ -925,7 +932,7 @@ impl Render for QueuePanel {
                         header.child(
                             Button::new("queue-save")
                                 .ghost()
-                                .tooltip("Save as a playlist")
+                                .tooltip(messages::SAVE_QUEUE.text())
                                 .icon(icon("list-plus", 18.0).text_color(tidal.text_20))
                                 .h(px(28.0))
                                 .w(px(28.0))
@@ -997,7 +1004,7 @@ fn context_info(uri: &str, loaded_name: Option<&str>) -> Option<ContextInfo> {
     let named = |fallback: &str| loaded_name.unwrap_or(fallback).to_owned();
     if uri.starts_with("tidal:station:") {
         return Some(ContextInfo {
-            name: named("Radio"),
+            name: named(messages::RADIO.text()),
             route: None,
         });
     }
@@ -1012,26 +1019,26 @@ fn context_info(uri: &str, loaded_name: Option<&str>) -> Option<ContextInfo> {
     let rest = uri.strip_prefix("tidal:")?;
     if rest == "collection" || rest == "liked" || rest.ends_with(":collection") {
         return Some(ContextInfo {
-            name: named("Liked Songs"),
+            name: named(messages::LIKED_SONGS.text()),
             route: Some(Route::LikedSongs),
         });
     }
     let (kind, id) = rest.split_once(':')?;
     match kind {
         "album" => id.parse().ok().map(|id| ContextInfo {
-            name: named("Album"),
+            name: named(messages::ALBUM.text()),
             route: Some(Route::Album(model::AlbumId(id))),
         }),
         "artist" => id.parse().ok().map(|id| ContextInfo {
-            name: named("Artist"),
+            name: named(messages::ARTIST.text()),
             route: Some(Route::Artist(model::ArtistId(id))),
         }),
         "playlist" => Some(ContextInfo {
-            name: named("Playlist"),
+            name: named(messages::PLAYLIST.text()),
             route: Some(Route::Playlist(model::PlaylistId(id.to_owned()))),
         }),
         "mix" => Some(ContextInfo {
-            name: named("Mix"),
+            name: named(messages::MIX.text()),
             route: Some(Route::Mix(model::MixId(id.to_owned()))),
         }),
         _ => None,
@@ -1071,7 +1078,7 @@ fn queue_name(now: SystemTime) -> String {
         shifted - 9
     };
     let year = year_of_era + era * 400 + u64::from(month <= 2);
-    format!("Queue {year:04}-{month:02}-{day:02}")
+    messages::QUEUE_NAME.fill(&[("date", &format!("{year:04}-{month:02}-{day:02}"))])
 }
 
 #[cfg(test)]

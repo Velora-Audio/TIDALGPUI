@@ -13,6 +13,7 @@ use tidalgpui_model::PlaylistId;
 
 use super::dialogs::{self, Request};
 use super::icon;
+use crate::messages;
 use crate::playlists::{self, Playlists};
 
 /// A largura do menu e a do submenu.
@@ -103,13 +104,13 @@ fn entries(
         .max_w(px(MENU_WIDTH))
         .submenu_with_icon(
             Some(icon("folder-plus", 16.0)),
-            "Move to folder",
+            messages::MOVE_TO_FOLDER.text(),
             window,
             cx,
             move |sub, window, cx| folders(sub, &moved, window, cx),
         )
         .item(
-            PopupMenuItem::new("Edit playlist").on_click(move |_, window, cx| {
+            PopupMenuItem::new(messages::EDIT_PLAYLIST.text()).on_click(move |_, window, cx| {
                 dialogs::show(Request::Edit(edit.clone()), window, cx);
             }),
         );
@@ -118,9 +119,9 @@ fn entries(
         let playlists = playlists.clone();
         menu = menu.item(
             PopupMenuItem::new(if public {
-                "Make private"
+                messages::MAKE_PRIVATE.text()
             } else {
-                "Make public"
+                messages::MAKE_PUBLIC.text()
             })
             .on_click(move |_, _, cx| {
                 playlists.update(cx, |playlists, cx| {
@@ -130,7 +131,7 @@ fn entries(
         );
     }
     menu.item(
-        PopupMenuItem::new("Delete playlist").on_click(move |_, window, cx| {
+        PopupMenuItem::new(messages::DELETE_PLAYLIST.text()).on_click(move |_, window, cx| {
             dialogs::show(Request::ConfirmDelete(delete.clone()), window, cx);
         }),
     )
@@ -158,7 +159,7 @@ fn folders(
         .min_w(px(SUBMENU_WIDTH))
         .max_w(px(SUBMENU_WIDTH))
         .item(
-            PopupMenuItem::new("Create folder")
+            PopupMenuItem::new(messages::CREATE_FOLDER.text())
                 .icon(icon("folder-plus", 16.0))
                 .on_click(move |_, window, cx| {
                     dialogs::show(
@@ -170,22 +171,27 @@ fn folders(
                     );
                 }),
         )
-        .item(PopupMenuItem::new("Playlists").on_click(move |_, _, cx| {
-            root_store.update(cx, |playlists, cx| {
-                playlists.move_to_folder(root.clone(), None, cx)
-            });
-        }));
+        .item(
+            PopupMenuItem::new(messages::PLAYLISTS_TITLE.text()).on_click(move |_, _, cx| {
+                root_store.update(cx, |playlists, cx| {
+                    playlists.move_to_folder(root.clone(), None, cx)
+                });
+            }),
+        );
     if all.is_empty() {
         return menu;
     }
     let every = all.clone();
     let id_of_all = id.clone();
     menu = menu
-        .submenu("Show all folders", window, cx, move |sub, _, cx| {
-            folder_items(sub.scrollable(true), &id_of_all, &every, cx)
-        })
+        .submenu(
+            messages::SHOW_ALL_FOLDERS.text(),
+            window,
+            cx,
+            move |sub, _, cx| folder_items(sub.scrollable(true), &id_of_all, &every, cx),
+        )
         .separator()
-        .label("Recent");
+        .label(messages::RECENT.text());
     let recent = &all[..all.len().min(RECENT_FOLDERS)];
     folder_items(menu, id, recent, cx)
 }

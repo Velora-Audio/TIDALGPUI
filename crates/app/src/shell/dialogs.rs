@@ -8,6 +8,7 @@
 //!
 //! Quem abre chama [`show`]; as escritas são de [`crate::playlists`].
 
+use std::fmt::Display;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -31,6 +32,7 @@ use tidalgpui_model::{PlaylistId, TrackId};
 
 use super::playlist_picker::{Chosen, PlaylistPicker};
 use super::{icon, like, toast, with_text_style};
+use crate::messages;
 use crate::playlists::{Changes, Draft, Event, Playlists};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -47,7 +49,6 @@ const CONTEXT: &str = "Dialog";
 const DESCRIPTION_LIMIT: usize = 500;
 /// A capa escolhida: no máximo 20 MB (o limite da preparação no `tidal`).
 const COVER_LIMIT: u64 = 20 * 1024 * 1024;
-const COVER_REFUSED: &str = "Choose a JPEG or PNG up to 20 MB";
 
 /// Os cartões do TIDAL e os demais.
 const WIDE: f32 = 570.0;
@@ -313,7 +314,7 @@ impl Dialogs {
         let title = cx.new(|cx| InputState::new(window, cx).default_value(title));
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Write a description")
+                .placeholder(messages::WRITE_DESCRIPTION.text())
                 .default_value(description)
         });
         let _title = cx.subscribe_in(&title, window, |this, _, event, _, cx| match event {
@@ -365,7 +366,7 @@ impl Dialogs {
     ) -> Open {
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Give your new folder a name")
+                .placeholder(messages::NAME_FOLDER.text())
                 .default_value(name)
         });
         let _name = cx.subscribe(&name, |this, _, event, cx| match event {
@@ -476,7 +477,7 @@ impl Dialogs {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(messages::CHOOSE.text().into()),
         });
         let serial = self.serial;
         cx.spawn(async move |this, cx| {
@@ -504,7 +505,7 @@ impl Dialogs {
                 };
                 match read {
                     Some(cover) => form.cover = Some(cover),
-                    None => toast::error(COVER_REFUSED, cx),
+                    None => toast::error(messages::CHOOSE_COVER_REFUSED.text(), cx),
                 }
                 cx.notify();
             });
@@ -515,15 +516,15 @@ impl Dialogs {
     fn form_body(&self, form: &Form, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let editing = form.edit.is_some();
         let heading = if editing {
-            "Edit playlist"
+            messages::EDIT_PLAYLIST.text()
         } else {
-            "Create playlist"
+            messages::CREATE_PLAYLIST.text()
         };
         let title_empty = form.title.read(cx).value().trim().is_empty();
-        let count = format!(
-            "{}/{DESCRIPTION_LIMIT} characters",
-            form.description.read(cx).value().chars().count()
-        );
+        let count = messages::DESCRIPTION_COUNT.fill(&[
+            ("count", &form.description.read(cx).value().chars().count()),
+            ("limit", &DESCRIPTION_LIMIT),
+        ]);
         let public = form.public.unwrap_or_else(|| {
             form.edit
                 .as_ref()
@@ -555,7 +556,7 @@ impl Dialogs {
                             .text_size(px(12.0))
                             .line_height(px(17.0))
                             .text_color(tidal.text_muted)
-                            .child("Title"),
+                            .child(messages::TITLE_LABEL.text()),
                     )
                     .child(
                         Input::new(&form.title)
@@ -600,16 +601,22 @@ impl Dialogs {
                     .flex_1()
                     .min_w_0()
                     .gap(px(4.0))
-                    .child(div().text_size(px(14.0)).child("Make it public"))
-                    .child(div().text_size(px(12.0)).text_color(tidal.text_30).child(
-                        "Your playlist will be visible on your Profile and accessible by \
-                                 anyone.",
-                    )),
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .child(messages::MAKE_IT_PUBLIC.text()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(tidal.text_30)
+                            .child(messages::PUBLIC_HELP.text()),
+                    ),
             )
             .child(
                 Switch::new("dialog-public")
                     .checked(public)
-                    .accessibility_label("Make it public")
+                    .accessibility_label(messages::MAKE_IT_PUBLIC.text())
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         if let Some(Open::Form(form)) = &mut this.open {
                             form.public = Some(*checked);
@@ -619,11 +626,7 @@ impl Dialogs {
             );
         let added = form.tracks.len();
         let note = (added > 0).then(|| {
-            let note = if added == 1 {
-                "1 track will be added.".to_string()
-            } else {
-                format!("{added} tracks will be added.")
-            };
+            let note = messages::TRACKS_WILL_BE_ADDED.fill(added as u64, &[]);
             text_line("dialog-tracks-note", note)
                 .text_size(px(13.0))
                 .text_color(tidal.text_30)
@@ -673,9 +676,9 @@ impl Dialogs {
                     .map(|image| image.url(320, 320))
             });
         let (label, picture) = match (&form.cover, current) {
-            (Some((path, _)), _) => ("Selected playlist cover", Some(img(path.clone()))),
-            (None, Some(url)) => ("Current playlist cover", Some(img(url))),
-            (None, None) => ("Playlist cover", None),
+            (Some((path, _)), _) => (messages::SELECTED_COVER.text(), Some(img(path.clone()))),
+            (None, Some(url)) => (messages::CURRENT_COVER.text(), Some(img(url))),
+            (None, None) => (messages::PLAYLIST_COVER.text(), None),
         };
         div()
             .id("dialog-cover")
@@ -713,15 +716,15 @@ impl Dialogs {
                     .items_center()
                     .justify_between()
                     .child(
-                        heading_text("Delete playlist", typography::HEADING_20).text_size(px(25.0)),
+                        heading_text(messages::DELETE_PLAYLIST.text(), typography::HEADING_20)
+                            .text_size(px(25.0)),
                     )
                     .child(close_button(40.0, cx)),
             )
             .child(
                 text_line(
                     "dialog-body",
-                    "Are you sure you want to delete this playlist? This action can't be undone."
-                        .to_string(),
+                    messages::DELETE_PLAYLIST_BODY.text().to_string(),
                 )
                 .mt(px(16.0))
                 .mb(px(24.0))
@@ -736,7 +739,7 @@ impl Dialogs {
                     .justify_end()
                     .child(pill(
                         "dialog-submit",
-                        "Delete",
+                        messages::DELETE.text(),
                         (tidal.delete, tidal.on_delete),
                         cx.listener(|this, _, _, cx| this.submit(cx)),
                         cx,
@@ -789,9 +792,9 @@ impl Dialogs {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let heading = if tracks == 1 {
-            "Track already in this playlist"
+            messages::DUPLICATE_ONE_TITLE.text()
         } else {
-            "Tracks already in this playlist"
+            messages::DUPLICATE_MANY_TITLE.text()
         };
         v_flex()
             .w_full()
@@ -810,7 +813,7 @@ impl Dialogs {
                     .justify_end()
                     .child(pill(
                         "dialog-submit",
-                        "Add anyway",
+                        messages::ADD_ANYWAY.text(),
                         (tidal.text_10, tidal.window_bg),
                         cx.listener(|this, _, _, cx| this.submit(cx)),
                         cx,
@@ -828,9 +831,9 @@ impl Dialogs {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let heading = if renaming {
-            "Rename folder"
+            messages::RENAME_FOLDER.text()
         } else {
-            "New folder"
+            messages::NEW_FOLDER.text()
         };
         let empty = name.read(cx).value().trim().is_empty();
         v_flex()
@@ -850,7 +853,7 @@ impl Dialogs {
                             .px(px(12.0))
                             .text_size(px(12.0))
                             .text_color(tidal.text_muted)
-                            .child("Title"),
+                            .child(messages::TITLE_LABEL.text()),
                     )
                     .child(Input::new(name).id("dialog-title-input").appearance(false)),
             )
@@ -873,7 +876,10 @@ impl Dialogs {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(heading_text("Add to playlist", typography::HEADING_10))
+                    .child(heading_text(
+                        messages::ADD_TO_PLAYLIST.text(),
+                        typography::HEADING_10,
+                    ))
                     .child(close_button(24.0, cx)),
             )
             .child(picker.clone())
@@ -1004,7 +1010,7 @@ fn heading_text(text: &'static str, style: typography::TextStyle) -> gpui_kit::D
 fn close_button(size: f32, cx: &mut Context<Dialogs>) -> Button {
     Button::new("dialog-close")
         .ghost()
-        .tooltip("Close")
+        .tooltip(messages::CLOSE.text())
         .icon(Icon::new(IconName::Close).with_size(px(18.0)))
         .h(px(size))
         .w(px(size))
@@ -1042,7 +1048,7 @@ fn pill_style((background, text): (Hsla, Hsla), cx: &App) -> ButtonCustomVariant
 fn cancel_pill(tidal: &Palette, cx: &mut Context<Dialogs>) -> gpui_kit::Div {
     pill(
         "dialog-cancel",
-        "Cancel",
+        messages::CANCEL.text(),
         (tidal.fill_30, tidal.text_10),
         cx.listener(|this, _, _, cx| this.close(cx)),
         cx,
@@ -1059,32 +1065,38 @@ fn save_pill(enabled: bool, cx: &mut Context<Dialogs>) -> AnyElement {
     };
     let button = Button::new("dialog-submit")
         .custom(pill_style(colors, cx))
-        .label("Save")
+        .label(messages::SAVE.text())
         .h(px(34.0))
         .px(px(20.0))
         .rounded(px(12.0))
         .when(!enabled, |button| button.disabled(true))
         .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
-    like::labelled("dialog-submit", "Save", button).into_any_element()
+    like::labelled("dialog-submit", messages::SAVE.text(), button).into_any_element()
 }
 
 /// O texto da pergunta de duplicata: `names` são as faixas que já estão lá,
 /// de `tracks` pedidas.
 fn duplicate_message(playlist: &str, names: &[String], tracks: usize) -> String {
     let question = if tracks == 1 {
-        "Add it again?"
+        messages::ADD_IT_AGAIN.text()
     } else {
-        "Add them anyway?"
+        messages::ADD_THEM_ANYWAY.text()
     };
+    let playlist = ("playlist", &playlist as &dyn Display);
     let subject = match names {
-        [] => "This track is".to_string(),
-        [name] => format!("“{name}” is"),
-        [first, second] => format!("“{first}” and “{second}” are"),
-        [first, second, rest @ ..] => {
-            format!("“{first}”, “{second}”, and {} more are", rest.len())
+        [] => messages::DUPLICATE_UNNAMED.fill(&[playlist]),
+        [first] => messages::DUPLICATE_ONE.fill(&[("first", first), playlist]),
+        [first, second] => {
+            messages::DUPLICATE_TWO.fill(&[("first", first), ("second", second), playlist])
         }
+        [first, second, rest @ ..] => messages::DUPLICATE_MORE.fill(&[
+            ("first", first),
+            ("second", second),
+            ("count", &rest.len()),
+            playlist,
+        ]),
     };
-    format!("{subject} already in “{playlist}”. {question}")
+    format!("{subject} {question}")
 }
 
 /// Os bytes de uma capa JPEG ou PNG de até [`COVER_LIMIT`]; `None` quando o

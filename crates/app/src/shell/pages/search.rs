@@ -27,6 +27,7 @@ use tidalgpui_model as model;
 
 use super::cards::{self, CardView};
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
+use crate::messages;
 use crate::pages::store::{Loadable, PageData, Pages, SearchData};
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -76,12 +77,12 @@ impl SearchFilter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Tracks => "Tracks",
-            Self::Albums => "Albums",
-            Self::Artists => "Artists",
-            Self::Playlists => "Playlists",
-            Self::Videos => "Videos",
+            Self::All => messages::ALL_TAB.text(),
+            Self::Tracks => messages::TRACKS_TITLE.text(),
+            Self::Albums => messages::ALBUMS_TITLE.text(),
+            Self::Artists => messages::ARTISTS_TITLE.text(),
+            Self::Playlists => messages::PLAYLISTS_TITLE.text(),
+            Self::Videos => messages::VIDEOS_TITLE.text(),
         }
     }
 }
@@ -230,8 +231,11 @@ impl SearchView {
                     .items_center()
                     .gap(px(space::SCALE[2]))
                     .child(
-                        with_text_style(div().child("Did you mean"), typography::PARAGRAPH_20)
-                            .text_color(tidal.text_30),
+                        with_text_style(
+                            div().child(messages::DID_YOU_MEAN.text()),
+                            typography::PARAGRAPH_20,
+                        )
+                        .text_color(tidal.text_30),
                     )
                     .child(
                         Button::new("search-did-you-mean")
@@ -268,7 +272,7 @@ impl SearchView {
                 SearchFilter::Albums,
                 self.cards_section(
                     "search-section-albums",
-                    "Albums",
+                    messages::ALBUMS_TITLE.text(),
                     results.albums.items.iter().map(cards::album_card).collect(),
                     tidal,
                 ),
@@ -277,7 +281,7 @@ impl SearchView {
                 SearchFilter::Artists,
                 self.cards_section(
                     "search-section-artists",
-                    "Artists",
+                    messages::ARTISTS_TITLE.text(),
                     results
                         .artists
                         .items
@@ -291,7 +295,7 @@ impl SearchView {
                 SearchFilter::Playlists,
                 self.cards_section(
                     "search-section-playlists",
-                    "Playlists",
+                    messages::PLAYLISTS_TITLE.text(),
                     results
                         .playlists
                         .items
@@ -305,7 +309,7 @@ impl SearchView {
                 SearchFilter::Videos,
                 self.cards_section(
                     "search-section-videos",
-                    "Videos",
+                    messages::VIDEOS_TITLE.text(),
                     results.videos.items.iter().map(cards::video_card).collect(),
                     tidal,
                 ),
@@ -332,7 +336,7 @@ impl SearchView {
                     .py(px(space::SCALE[10]))
                     .child(
                         with_text_style(
-                            div().child(format!("No results for “{query}”")),
+                            div().child(messages::NO_RESULTS.fill(&[("query", &query)])),
                             typography::PARAGRAPH_20,
                         )
                         .text_color(tidal.text_30),
@@ -347,7 +351,7 @@ impl SearchView {
     fn top_hit(&mut self, hit: &model::SearchTopHit, tidal: &Palette) -> Option<AnyElement> {
         let (kind, cover, title, subtitle, route) = match hit {
             model::SearchTopHit::Track(track) => (
-                "Track",
+                messages::TRACK.text(),
                 track
                     .album
                     .as_ref()
@@ -363,7 +367,7 @@ impl SearchView {
                 track.album.as_ref().map(|album| Route::Album(album.id)),
             ),
             model::SearchTopHit::Album(album) => (
-                "Album",
+                messages::ALBUM.text(),
                 album.cover.as_ref().map(cards::cover_url),
                 album.title.clone(),
                 album
@@ -375,14 +379,14 @@ impl SearchView {
                 Some(Route::Album(album.id)),
             ),
             model::SearchTopHit::Artist(artist) => (
-                "Artist",
+                messages::ARTIST.text(),
                 artist.picture.as_ref().map(cards::cover_url),
                 artist.name.clone(),
-                "Artist".into(),
+                messages::ARTIST.text().into(),
                 Some(Route::Artist(artist.id)),
             ),
             model::SearchTopHit::Playlist(playlist) => (
-                "Playlist",
+                messages::PLAYLIST.text(),
                 playlist
                     .square_image
                     .as_ref()
@@ -394,7 +398,7 @@ impl SearchView {
             ),
             // Tocar vídeo é F8: o card mostra, sem rota nem play.
             model::SearchTopHit::Video(video) => (
-                "Video",
+                messages::VIDEO.text(),
                 video.cover.as_ref().map(cards::cover_url),
                 video.title.clone(),
                 video
@@ -470,8 +474,11 @@ impl SearchView {
                 .w_full()
                 .gap(px(space::SCALE[3]))
                 .child(
-                    with_text_style(div().child("Tracks"), typography::HEADING_20)
-                        .text_color(tidal.text_10),
+                    with_text_style(
+                        div().child(messages::TRACKS_TITLE.text()),
+                        typography::HEADING_20,
+                    )
+                    .text_color(tidal.text_10),
                 )
                 .child(self.tracks.clone())
                 .into_any_element(),
@@ -544,7 +551,7 @@ impl Render for SearchView {
                                 .child(
                                     Button::new("search-retry")
                                         .ghost()
-                                        .label("Try again")
+                                        .label(messages::TRY_AGAIN.text())
                                         .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                                 )
                                 .into_any_element()
@@ -635,12 +642,15 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
         .py(px(space::SCALE[11]))
         .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
         .child(
-            with_text_style(div().child("You're offline"), typography::HEADING_20)
-                .text_color(tidal.text_10),
+            with_text_style(
+                div().child(messages::OFFLINE_TITLE.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
         )
         .child(
             with_text_style(
-                div().child("Search will work when you're back online."),
+                div().child(messages::SEARCH_OFFLINE.text()),
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),

@@ -273,7 +273,7 @@ impl Sidebar {
                     .child(
                         Button::new("collapse-sidebar")
                             .ghost()
-                            .tooltip("Hide sidebar (Ctrl+B)")
+                            .tooltip(messages::HIDE_SIDEBAR.text())
                             .icon(icon("arrow-left-to-line", 16.0).text_color(tidal.text_30))
                             .h(px(28.0))
                             .w(px(28.0))
@@ -290,7 +290,7 @@ impl Sidebar {
                     .child(nav_row(
                         "nav-music",
                         icon("music", 18.0),
-                        "Music",
+                        messages::NAV_MUSIC.text(),
                         Route::Home,
                         current == Route::Home,
                         &self.router,
@@ -299,7 +299,7 @@ impl Sidebar {
                     .child(nav_row(
                         "nav-search",
                         Icon::new(IconName::Search).with_size(px(18.0)),
-                        "Search",
+                        messages::SEARCH.text(),
                         Route::Search {
                             query: String::new(),
                         },
@@ -311,7 +311,7 @@ impl Sidebar {
                         nav_row(
                             "nav-collection",
                             icon("library", 18.0),
-                            "Collection",
+                            messages::NAV_COLLECTION.text(),
                             Route::Collection,
                             current == Route::Collection,
                             &self.router,
@@ -325,7 +325,7 @@ impl Sidebar {
                         nav_row(
                             "nav-liked-songs",
                             icon("heart", 18.0),
-                            "Liked Songs",
+                            messages::LIKED_SONGS.text(),
                             Route::LikedSongs,
                             current == Route::LikedSongs,
                             &self.router,
@@ -365,9 +365,9 @@ impl Sidebar {
                 with_text_style(
                     div()
                         .id("sidebar-list-title")
-                        .aria_label("All playlists")
+                        .aria_label(messages::ALL_PLAYLISTS.text())
                         .test_support()
-                        .child("All playlists"),
+                        .child(messages::ALL_PLAYLISTS.text()),
                     MEDIUM,
                 )
                 .absolute()
@@ -385,7 +385,7 @@ impl Sidebar {
             .child(
                 div().absolute().left(px(208.0)).top(px(23.0)).child(
                     header_button("sidebar-sort", icon("arrow-up-down", 16.0), tidal)
-                        .tooltip("Sort playlists")
+                        .tooltip(messages::SORT_PLAYLISTS.text())
                         .dropdown_menu(move |menu, _, _| {
                             SidebarSort::CHOICES.into_iter().fold(menu, |menu, choice| {
                                 let sidebar = sidebar.clone();
@@ -438,7 +438,7 @@ impl Sidebar {
                     .collect();
                 if rows.is_empty() {
                     return vec![
-                        with_text_style(div().child("Nothing here yet."), NOTICE)
+                        with_text_style(div().child(messages::SIDEBAR_EMPTY.text()), NOTICE)
                             .p(px(12.0))
                             .text_color(tidal.text_30)
                             .into_any_element(),
@@ -494,7 +494,7 @@ impl Sidebar {
                             with_text_style(div().child(notice), NOTICE).text_color(tidal.text_20),
                         )
                         .child(
-                            with_text_style(div().child("Click to retry"), NOTICE)
+                            with_text_style(div().child(messages::CLICK_TO_RETRY.text()), NOTICE)
                                 .text_color(tidal.text_30),
                         )
                         .into_any_element(),
@@ -585,8 +585,8 @@ impl Sidebar {
                 selected: *self.router.read(cx).current() == Route::LikedSongs,
                 playing: play.playing,
                 pinned,
-                title: "Liked Songs".into(),
-                subtitle: "Playlist".into(),
+                title: messages::LIKED_SONGS.text().into(),
+                subtitle: messages::PLAYLIST.text().into(),
                 art: cover_with_play(&id, art, play),
                 title_style: STRONG,
             },
@@ -659,7 +659,7 @@ impl Sidebar {
             let playlists = playlists.clone();
             menu.min_w(px(240.0))
                 .item(
-                    PopupMenuItem::new("Rename")
+                    PopupMenuItem::new(messages::RENAME.text())
                         .icon(lucide("pencil"))
                         .on_click(move |_, window, cx| {
                             let id = renamed.clone();
@@ -667,7 +667,7 @@ impl Sidebar {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Delete folder")
+                    PopupMenuItem::new(messages::DELETE_FOLDER.text())
                         .icon(lucide("trash"))
                         .on_click(move |_, _, cx| {
                             playlists.update(cx, |playlists, cx| {
@@ -712,7 +712,7 @@ impl Sidebar {
             let pinned = this.prefs(cx).is_pinned(LIKED_KEY);
             menu.min_w(px(240.0))
                 .item(
-                    PopupMenuItem::new("Play now")
+                    PopupMenuItem::new(messages::PLAY_NOW.text())
                         .icon(icon("play-filled", 16.0))
                         .on_click(move |_, _, cx| play.start(cx)),
                 )
@@ -781,14 +781,14 @@ impl Sidebar {
             (
                 "save-for-later",
                 "bookmark",
-                "Save for Later",
+                messages::SAVE_FOR_LATER.text(),
                 Route::SaveForLater,
             ),
-            ("history", "clock", "History", Route::History),
+            ("history", "clock", messages::HISTORY.text(), Route::History),
             (
                 "downloads",
                 "arrow-down-to-line",
-                "Downloads",
+                messages::DOWNLOADS.text(),
                 Route::Downloads,
             ),
         ]
@@ -856,7 +856,7 @@ impl Sidebar {
                             .tooltip(if narrow {
                                 messages::SIDEBAR_NEEDS_ROOM.text()
                             } else {
-                                "Show sidebar (Ctrl+B)"
+                                messages::SHOW_SIDEBAR.text()
                             })
                             .disabled(narrow)
                             .icon(icon("arrow-right-to-line", 20.0).text_color(tidal.text_30))
@@ -870,7 +870,7 @@ impl Sidebar {
             .child(rail_row(
                 "nav-music",
                 icon("music", 18.0),
-                "Music",
+                messages::NAV_MUSIC.text(),
                 Route::Home,
                 current == Route::Home,
                 &self.router,
@@ -879,7 +879,7 @@ impl Sidebar {
             .child(rail_row(
                 "nav-search",
                 Icon::new(IconName::Search).with_size(px(18.0)),
-                "Search",
+                messages::SEARCH.text(),
                 Route::Search {
                     query: String::new(),
                 },
@@ -891,7 +891,7 @@ impl Sidebar {
                 rail_row(
                     "nav-collection",
                     icon("library", 18.0),
-                    "Collection",
+                    messages::NAV_COLLECTION.text(),
                     Route::Collection,
                     current == Route::Collection,
                     &self.router,
@@ -906,7 +906,7 @@ impl Sidebar {
                 rail_row(
                     "nav-liked-songs",
                     icon("heart", 18.0),
-                    "Liked Songs",
+                    messages::LIKED_SONGS.text(),
                     Route::LikedSongs,
                     current == Route::LikedSongs,
                     &self.router,
@@ -1038,13 +1038,17 @@ fn lucide(name: &str) -> Icon {
 fn pin_item(sidebar: &Entity<Sidebar>, key: &str, pinned: bool) -> PopupMenuItem {
     let sidebar = sidebar.clone();
     let key = key.to_string();
-    PopupMenuItem::new(if pinned { "Unpin" } else { "Pin to top" })
-        .icon(lucide(if pinned { "pin-off" } else { "pin" }))
-        .on_click(move |_, _, cx| {
-            sidebar.update(cx, |sidebar, cx| {
-                sidebar.edit_prefs(cx, |prefs| prefs.toggle_pin(&key));
-            });
-        })
+    PopupMenuItem::new(if pinned {
+        messages::UNPIN.text()
+    } else {
+        messages::PIN_TO_TOP.text()
+    })
+    .icon(lucide(if pinned { "pin-off" } else { "pin" }))
+    .on_click(move |_, _, cx| {
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.edit_prefs(cx, |prefs| prefs.toggle_pin(&key));
+        });
+    })
 }
 
 fn header_button(id: &'static str, glyph: Icon, tidal: &Palette) -> Button {
@@ -1060,11 +1064,11 @@ fn header_button(id: &'static str, glyph: Icon, tidal: &Palette) -> Button {
 /// O "+" do TIDAL: uma playlist ou uma pasta.
 fn create_button(tidal: &Palette) -> impl IntoElement {
     header_button("sidebar-create", icon("circle-plus-filled", 16.0), tidal)
-        .tooltip("Create a playlist")
+        .tooltip(messages::CREATE_A_PLAYLIST.text())
         .dropdown_menu(|menu, _, _| {
             menu.min_w(px(240.0))
                 .item(
-                    PopupMenuItem::new("Playlist")
+                    PopupMenuItem::new(messages::PLAYLIST.text())
                         .icon(icon("note-plus", 16.0))
                         .on_click(|_, window, cx| {
                             let request = Request::Create {
@@ -1075,7 +1079,7 @@ fn create_button(tidal: &Palette) -> impl IntoElement {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Folder")
+                    PopupMenuItem::new(messages::FOLDER.text())
                         .icon(icon("folder-plus", 16.0))
                         .on_click(|_, window, cx| {
                             dialogs::show(Request::NewFolder { playlist: None }, window, cx);
@@ -1216,11 +1220,7 @@ fn playlist_cover(playlist: &model::Playlist, tidal: &Palette) -> AnyElement {
 
 /// "1 item", "3 items".
 fn items_count(count: usize) -> String {
-    if count == 1 {
-        "1 item".into()
-    } else {
-        format!("{count} items")
-    }
+    messages::ITEMS.fill(count as u64, &[])
 }
 
 /// Uma linha do submenu da Coleção.

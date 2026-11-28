@@ -27,6 +27,7 @@ use super::cards::hero_image;
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::favorites;
+use crate::messages;
 use crate::pages::store::{Loadable, PageData, Pages, PlaylistData};
 use crate::player::Player;
 use crate::playlists;
@@ -128,7 +129,7 @@ impl PlaylistView {
         });
         table.update(cx, |table, _| {
             table.enable_sorting();
-            table.enable_filter("Filter playlist on title, artist or album");
+            table.enable_filter(messages::FILTER_PLAYLIST);
         });
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
         let _router = cx.observe(&router, |this, _, cx| this.route_changed(cx));
@@ -288,11 +289,10 @@ impl PlaylistView {
         let creator = playlist
             .creator_name
             .clone()
-            .unwrap_or_else(|| "Playlist".into());
-        let meta = format!(
-            "{} tracks · {}",
-            playlist.number_of_tracks,
-            format_duration(playlist.duration_secs)
+            .unwrap_or_else(|| messages::PLAYLIST.text().into());
+        let meta = messages::TRACKS_DURATION.fill(
+            u64::from(playlist.number_of_tracks),
+            &[("duration", &format_duration(playlist.duration_secs))],
         );
         let mut hero_text = v_flex()
             .flex_1()
@@ -358,8 +358,11 @@ impl PlaylistView {
                     .w_full()
                     .gap(px(space::SCALE[2]))
                     .child(
-                        with_text_style(div().child("Recommended"), typography::HEADING_20)
-                            .text_color(tidal.text_10),
+                        with_text_style(
+                            div().child(messages::RECOMMENDED.text()),
+                            typography::HEADING_20,
+                        )
+                        .text_color(tidal.text_10),
                     )
                     .child(self.recs.clone()),
             );
@@ -395,7 +398,7 @@ impl Render for PlaylistView {
                         .child(
                             Button::new("playlist-retry")
                                 .ghost()
-                                .label("Try again")
+                                .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         )
                         .into_any_element()
@@ -455,12 +458,15 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
         .py(px(space::SCALE[11]))
         .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
         .child(
-            with_text_style(div().child("You're offline"), typography::HEADING_20)
-                .text_color(tidal.text_10),
+            with_text_style(
+                div().child(messages::OFFLINE_TITLE.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
         )
         .child(
             with_text_style(
-                div().child("This playlist will be here when you're back online."),
+                div().child(messages::PLAYLIST_OFFLINE.text()),
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),

@@ -21,6 +21,7 @@ use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::config::ClientIds;
 use tidalgpui_tidal::http::{HttpConfig, ProxyConfig};
 
+use crate::i18n::{self, Locale};
 use crate::library::LibraryPrefs;
 
 /// Estratégia de proxy do cliente HTTP, como o usuário a vê.
@@ -170,6 +171,10 @@ pub struct Settings {
     /// O tema do app. Arquivos antigos, sem o campo, carregam o escuro.
     #[serde(default)]
     pub theme: ThemeChoice,
+    /// A etiqueta do idioma escolhido (`pt-BR`, `en`); `None` = o do
+    /// sistema. Etiqueta desconhecida também segue o sistema.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -229,6 +234,7 @@ impl Default for Settings {
             download_concurrency: default_download_concurrency(),
             offline_mode: false,
             theme: ThemeChoice::Dark,
+            language: None,
         }
     }
 }
@@ -276,6 +282,7 @@ impl fmt::Debug for Settings {
             .field("download_concurrency", &self.download_concurrency)
             .field("offline_mode", &self.offline_mode)
             .field("theme", &self.theme)
+            .field("language", &self.language)
             .finish()
     }
 }
@@ -385,6 +392,27 @@ impl Settings {
     /// Escolhe o tema e grava o arquivo.
     pub fn set_theme(&mut self, theme: ThemeChoice, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.theme = theme;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// O idioma da interface: o escolhido ou, sem escolha, o do sistema.
+    pub fn locale(&self) -> Locale {
+        self.language
+            .as_deref()
+            .and_then(Locale::from_tag)
+            .unwrap_or_else(i18n::system)
+    }
+
+    /// Escolhe o idioma (`None` = o do sistema) e grava o arquivo.
+    pub fn set_language(
+        &mut self,
+        language: Option<Locale>,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.language = language.map(|locale| locale.tag().to_string());
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),

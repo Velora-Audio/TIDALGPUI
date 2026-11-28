@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 
 use crate::blocks::ContentFilter;
+use crate::i18n::{self, Locale};
 use crate::messages::{self, Message};
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -102,6 +103,47 @@ impl SettingsView {
             }
             cx.notify();
         });
+    }
+
+    /// Grava o idioma; a shell o aplica a todas as janelas.
+    fn set_language(&mut self, language: Option<Locale>, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_language(language, dirs.as_ref()) {
+                log::warn!("não foi possível gravar o idioma: {error}");
+            }
+            cx.notify();
+        });
+    }
+
+    /// Um rádio por idioma com tradução (o nome no próprio idioma) e o do
+    /// sistema.
+    fn language(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.offline.settings.read(cx).language.clone();
+        let current = current.as_deref().and_then(Locale::from_tag);
+        let options = std::iter::once(None)
+            .chain(i18n::OFFERED.iter().copied().map(Some))
+            .map(|choice| {
+                let (tag, name) = match choice {
+                    Some(locale) => (locale.tag(), locale.native_name()),
+                    None => ("system", messages::LANGUAGE_SYSTEM.text()),
+                };
+                Radio::new(format!("settings-language-{tag}"))
+                    .label(name)
+                    .checked(current == choice)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_language(choice, cx)))
+            });
+        v_flex()
+            .w_full()
+            .items_start()
+            .gap(px(space::SCALE[3]))
+            .child(label(
+                messages::LANGUAGE.text(),
+                Some(messages::LANGUAGE_HELP),
+                tidal,
+            ))
+            .children(options)
+            .into_any_element()
     }
 
     fn account(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -429,15 +471,7 @@ impl Render for SettingsView {
                 messages::APPEARANCE,
                 self.appearance(&tidal, cx),
             ),
-            (
-                "language",
-                messages::LANGUAGE,
-                label(
-                    messages::LANGUAGE_CURRENT.text(),
-                    Some(messages::LANGUAGE_HELP),
-                    &tidal,
-                ),
-            ),
+            ("language", messages::LANGUAGE, self.language(&tidal, cx)),
             ("storage", messages::STORAGE, self.storage(&tidal)),
             ("about", messages::ABOUT, self.about(&tidal)),
         ];

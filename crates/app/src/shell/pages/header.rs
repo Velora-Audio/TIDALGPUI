@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use super::track_table::TrackTable;
+use crate::messages;
 use crate::pages::store::Pages;
 use crate::router::Route;
 use crate::shell::item_menu::ItemMenu;
@@ -132,12 +133,12 @@ pub fn play_button(id: &'static str, table: &Entity<TrackTable>, cx: &App) -> Bu
     let table = table.clone();
     let mut button = Button::new(id)
         .primary()
-        .label("Play")
+        .label(messages::PLAY.text())
         .icon(icon("play-filled", 14.0))
         .disabled(!enabled)
         .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_all(cx)));
     if !enabled {
-        button = button.tooltip("No playable tracks in this view");
+        button = button.tooltip(messages::NO_PLAYABLE_TRACKS.text());
     }
     button
 }
@@ -147,12 +148,12 @@ pub fn shuffle_button(id: &'static str, table: &Entity<TrackTable>, cx: &App) ->
     let enabled = table.read(cx).can_play(cx);
     let table = table.clone();
     let mut button = Button::new(id)
-        .label("Shuffle")
+        .label(messages::SHUFFLE.text())
         .icon(icon("shuffle", 14.0))
         .disabled(!enabled)
         .on_click(move |_, _, cx| table.update(cx, |table, cx| table.shuffle_all(cx)));
     if !enabled {
-        button = button.tooltip("No playable songs in this view");
+        button = button.tooltip(messages::NO_PLAYABLE_SONGS.text());
     }
     button
 }
@@ -176,11 +177,11 @@ pub fn share_button(id: &'static str, route: &Route) -> Option<Button> {
         Button::new(id)
             .ghost()
             .icon(icon("share", 16.0))
-            .label("Share")
-            .tooltip("Copy link")
+            .label(messages::SHARE.text())
+            .tooltip(messages::COPY_LINK.text())
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                toast::info("Link copied", cx);
+                toast::info(messages::LINK_COPIED.text(), cx);
             }),
     )
 }
@@ -212,7 +213,7 @@ pub(crate) fn more_button(
     Button::new(id)
         .ghost()
         .icon(Icon::new(IconName::Ellipsis).with_size(px(20.0)))
-        .tooltip("More")
+        .tooltip(messages::MORE.text())
         .dropdown_menu(move |popup, window, cx| menu.fill(popup, window, cx))
         .into_any_element()
 }

@@ -1,0 +1,1945 @@
+# Tradução completa para o português do Brasil.
+msgid ""
+msgstr ""
+"Project-Id-Version: TidalGPUI\n"
+"Language: pt_BR\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgctxt "settings.title"
+msgid "Settings"
+msgstr "Configurações"
+
+msgctxt "settings.account"
+msgid "Account"
+msgstr "Conta"
+
+msgctxt "settings.account.signed-out"
+msgid "You're not signed in."
+msgstr "Você não entrou na sua conta."
+
+msgctxt "settings.account.log-out"
+msgid "Log out"
+msgstr "Sair"
+
+msgctxt "settings.playback"
+msgid "Playback"
+msgstr "Reprodução"
+
+msgctxt "settings.playback.offline"
+msgid "Offline mode"
+msgstr "Modo offline"
+
+msgctxt "settings.playback.offline.help"
+msgid "Play only your downloads and make no requests to TIDAL until you turn it off."
+msgstr "Toca só os seus downloads e não faz solicitações ao TIDAL até você desativar."
+
+msgctxt "settings.playback.explicit"
+msgid "Allow explicit content"
+msgstr "Permitir conteúdo explícito"
+
+msgctxt "settings.playback.explicit.help"
+msgid "When off, explicit songs are greyed out and left out of playback and the queue."
+msgstr "Desativado, as músicas explícitas ficam esmaecidas e fora da reprodução e da fila."
+
+msgctxt "settings.playback.ai"
+msgid "Allow AI content"
+msgstr "Permitir conteúdo de IA"
+
+msgctxt "settings.playback.ai.help"
+msgid "When off, songs labeled as AI-made are greyed out and left out of playback and the queue."
+msgstr "Desativado, as músicas marcadas como feitas por IA ficam esmaecidas e fora da reprodução e da fila."
+
+msgctxt "settings.playback.blocked.open"
+msgid "View"
+msgstr "Ver"
+
+msgctxt "settings.audio"
+msgid "Audio"
+msgstr "Áudio"
+
+msgctxt "settings.audio.output"
+msgid "Output device"
+msgstr "Dispositivo de saída"
+
+msgctxt "settings.audio.output.help"
+msgid "The speakers or headphones to play on."
+msgstr "Os alto-falantes ou fones em que o som toca."
+
+msgctxt "settings.audio.equalizer.open"
+msgid "Open equalizer"
+msgstr "Abrir equalizador"
+
+msgctxt "settings.audio.equalizer.help"
+msgid "Bands, presets and headphone curves. Off or flat passes audio through untouched."
+msgstr "Bandas, predefinições e curvas para fones. Desligado ou plano, o áudio passa intacto."
+
+msgctxt "settings.appearance"
+msgid "Appearance"
+msgstr "Aparência"
+
+msgctxt "settings.appearance.theme"
+msgid "Theme"
+msgstr "Tema"
+
+msgctxt "settings.appearance.theme.help"
+msgid "Changes apply right away."
+msgstr "A mudança vale na hora."
+
+msgctxt "settings.appearance.theme.dark"
+msgid "Dark"
+msgstr "Escuro"
+
+msgctxt "settings.appearance.theme.light"
+msgid "Light"
+msgstr "Claro"
+
+msgctxt "settings.language"
+msgid "Language"
+msgstr "Idioma"
+
+msgctxt "settings.language.system"
+msgid "System language"
+msgstr "Idioma do sistema"
+
+msgctxt "settings.language.help"
+msgid "Changes apply right away. A system language without a translation shows English."
+msgstr "A mudança vale na hora. Um idioma do sistema sem tradução aparece em inglês."
+
+msgctxt "settings.storage"
+msgid "Storage"
+msgstr "Armazenamento"
+
+msgctxt "settings.storage.settings"
+msgid "Settings"
+msgstr "Configurações"
+
+msgctxt "settings.storage.state"
+msgid "Library, downloads and history"
+msgstr "Biblioteca, downloads e histórico"
+
+msgctxt "settings.storage.cache"
+msgid "Cache"
+msgstr "Cache"
+
+msgctxt "settings.storage.unknown"
+msgid "No folder on this system"
+msgstr "Sem pasta neste sistema"
+
+msgctxt "settings.storage.open-downloads"
+msgid "Open Downloads"
+msgstr "Abrir Downloads"
+
+msgctxt "settings.about"
+msgid "About"
+msgstr "Sobre"
+
+msgctxt "settings.about.not-affiliated"
+msgid "TidalGPUI is not affiliated with TIDAL."
+msgstr "O TidalGPUI não é afiliado ao TIDAL."
+
+msgctxt "settings.about.shortcuts"
+msgid "Keyboard shortcuts"
+msgstr "Atalhos de teclado"
+
+msgctxt "blocked.title"
+msgid "Blocked"
+msgstr "Bloqueados"
+
+msgctxt "blocked.help"
+msgid "View and edit your blocked content."
+msgstr "Veja e edite o conteúdo que você bloqueou."
+
+msgctxt "blocked.artists"
+msgid "Artists"
+msgstr "Artistas"
+
+msgctxt "blocked.songs"
+msgid "Songs"
+msgstr "Músicas"
+
+msgctxt "blocked.artists.empty"
+msgid "No blocked artists"
+msgstr "Nenhum artista bloqueado"
+
+msgctxt "blocked.songs.empty"
+msgid "No blocked songs"
+msgstr "Nenhuma música bloqueada"
+
+msgctxt "blocked.loading"
+msgid "Loading…"
+msgstr "Carregando…"
+
+msgctxt "blocked.failed"
+msgid "Couldn't load your blocked content."
+msgstr "Não foi possível carregar o conteúdo bloqueado."
+
+msgctxt "blocked.retry"
+msgid "Retry"
+msgstr "Tentar novamente"
+
+msgctxt "blocked.artists.unknown"
+msgid "Unknown artist"
+msgstr "Artista desconhecido"
+
+msgctxt "blocked.songs.unknown"
+msgid "Unknown song"
+msgstr "Música desconhecida"
+
+msgctxt "blocked.unblock"
+msgid "Unblock"
+msgstr "Desbloquear"
+
+msgctxt "blocked.unblock.named"
+msgid "Unblock {name}"
+msgstr "Desbloquear {name}"
+
+msgctxt "blocked.toast.block-artist"
+msgid "Couldn't block the artist"
+msgstr "Não foi possível bloquear o artista"
+
+msgctxt "blocked.toast.unblock-artist"
+msgid "Couldn't unblock the artist"
+msgstr "Não foi possível desbloquear o artista"
+
+msgctxt "blocked.toast.block-song"
+msgid "Couldn't block the song"
+msgstr "Não foi possível bloquear a música"
+
+msgctxt "blocked.toast.unblock-song"
+msgid "Couldn't unblock the song"
+msgstr "Não foi possível desbloquear a música"
+
+msgctxt "blocked.reason.explicit"
+msgid "explicit content is turned off"
+msgstr "o conteúdo explícito está desativado"
+
+msgctxt "blocked.reason.ai"
+msgid "AI content is turned off"
+msgstr "o conteúdo de IA está desativado"
+
+msgctxt "equalizer.title"
+msgid "Equalizer"
+msgstr "Equalizador"
+
+msgctxt "equalizer.enable"
+msgid "Equalizer"
+msgstr "Equalizador"
+
+msgctxt "equalizer.enable.help"
+msgid "When off, or with every gain at zero, audio passes through untouched."
+msgstr "Desligado, ou com todos os ganhos em zero, o áudio passa intacto."
+
+msgctxt "equalizer.bands"
+msgid "Bands"
+msgstr "Bandas"
+
+msgctxt "equalizer.preamp"
+msgid "Preamp"
+msgstr "Pré-amplificador"
+
+msgctxt "equalizer.presets"
+msgid "Presets"
+msgstr "Predefinições"
+
+msgctxt "equalizer.preset.flat"
+msgid "Flat"
+msgstr "Plano"
+
+msgctxt "equalizer.preset.bass-boost"
+msgid "Bass boost"
+msgstr "Reforço de graves"
+
+msgctxt "equalizer.preset.treble-boost"
+msgid "Treble boost"
+msgstr "Reforço de agudos"
+
+msgctxt "equalizer.preset.vocal"
+msgid "Vocal"
+msgstr "Vocal"
+
+msgctxt "equalizer.preset.loudness"
+msgid "Loudness"
+msgstr "Loudness"
+
+msgctxt "equalizer.autoeq"
+msgid "Headphones"
+msgstr "Fones de ouvido"
+
+msgctxt "equalizer.autoeq.help"
+msgid "Built-in starter curves, one per headphone model."
+msgstr "Curvas iniciais embutidas, uma por modelo de fone."
+
+msgctxt "equalizer.custom"
+msgid "Custom"
+msgstr "Personalizado"
+
+msgctxt "equalizer.reset"
+msgid "Reset"
+msgstr "Redefinir"
+
+msgctxt "common.cancel"
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgctxt "common.close"
+msgid "Close"
+msgstr "Fechar"
+
+msgctxt "common.save"
+msgid "Save"
+msgstr "Salvar"
+
+msgctxt "common.delete"
+msgid "Delete"
+msgstr "Excluir"
+
+msgctxt "common.more"
+msgid "More"
+msgstr "Mais"
+
+msgctxt "common.loading"
+msgid "Loading…"
+msgstr "Carregando…"
+
+msgctxt "common.try-again"
+msgid "Try again"
+msgstr "Tentar novamente"
+
+msgctxt "common.refresh"
+msgid "Refresh"
+msgstr "Atualizar"
+
+msgctxt "common.play"
+msgid "Play"
+msgstr "Reproduzir"
+
+msgctxt "common.pause"
+msgid "Pause"
+msgstr "Pausar"
+
+msgctxt "common.previous"
+msgid "Previous"
+msgstr "Anterior"
+
+msgctxt "common.next"
+msgid "Next"
+msgstr "Próxima"
+
+msgctxt "common.shuffle"
+msgid "Shuffle"
+msgstr "Ordem aleatória"
+
+msgctxt "common.search"
+msgid "Search"
+msgstr "Buscar"
+
+msgctxt "common.home"
+msgid "Home"
+msgstr "Início"
+
+msgctxt "common.quit"
+msgid "Quit"
+msgstr "Sair"
+
+msgctxt "common.credits"
+msgid "Credits"
+msgstr "Créditos"
+
+msgctxt "common.copy-link"
+msgid "Copy link"
+msgstr "Copiar link"
+
+msgctxt "common.link-copied"
+msgid "Link copied"
+msgstr "Link copiado"
+
+msgctxt "common.offline.title"
+msgid "You're offline"
+msgstr "Você está offline"
+
+msgctxt "common.nothing-playing"
+msgid "Nothing playing"
+msgstr "Nada tocando"
+
+msgctxt "common.pick-something"
+msgid "Pick a track, album, or playlist"
+msgstr "Escolha uma música, um álbum ou uma playlist"
+
+msgctxt "common.nothing-here"
+msgid "Nothing here yet"
+msgstr "Nada por aqui ainda"
+
+msgctxt "common.not-downloaded"
+msgid "Not downloaded"
+msgstr "Não baixada"
+
+msgctxt "common.filter-tracks"
+msgid "Filter tracks"
+msgstr "Filtrar músicas"
+
+msgctxt "common.this-list"
+msgid "this list"
+msgstr "esta lista"
+
+msgctxt "kind.track"
+msgid "Track"
+msgstr "Música"
+
+msgctxt "kind.album"
+msgid "Album"
+msgstr "Álbum"
+
+msgctxt "kind.artist"
+msgid "Artist"
+msgstr "Artista"
+
+msgctxt "kind.playlist"
+msgid "Playlist"
+msgstr "Playlist"
+
+msgctxt "kind.mix"
+msgid "Mix"
+msgstr "Mix"
+
+msgctxt "kind.radio"
+msgid "Radio"
+msgstr "Rádio"
+
+msgctxt "kind.video"
+msgid "Video"
+msgstr "Vídeo"
+
+msgctxt "kind.folder"
+msgid "Folder"
+msgstr "Pasta"
+
+msgctxt "kind.tracks"
+msgid "Tracks"
+msgstr "Músicas"
+
+msgctxt "kind.albums"
+msgid "Albums"
+msgstr "Álbuns"
+
+msgctxt "kind.artists"
+msgid "Artists"
+msgstr "Artistas"
+
+msgctxt "kind.playlists"
+msgid "Playlists"
+msgstr "Playlists"
+
+msgctxt "kind.mixes"
+msgid "Mixes"
+msgstr "Mixes"
+
+msgctxt "kind.videos"
+msgid "Videos"
+msgstr "Vídeos"
+
+msgctxt "kind.mixes-and-radio"
+msgid "Mixes & Radio"
+msgstr "Mixes e rádios"
+
+msgctxt "kind.liked-songs"
+msgid "Liked Songs"
+msgstr "Músicas curtidas"
+
+msgctxt "kind.title"
+msgid "Title"
+msgstr "Título"
+
+msgctxt "menu.play-now"
+msgid "Play now"
+msgstr "Tocar agora"
+
+msgctxt "menu.play-next"
+msgid "Play next"
+msgstr "Tocar em seguida"
+
+msgctxt "menu.add-to-queue"
+msgid "Add to queue"
+msgstr "Adicionar à fila"
+
+msgctxt "menu.added-to-queue"
+msgid "Added to queue"
+msgstr "Adicionada à fila"
+
+msgctxt "menu.remove-from-queue"
+msgid "Remove from queue"
+msgstr "Remover da fila"
+
+msgctxt "menu.add-to-playlist"
+msgid "Add to playlist"
+msgstr "Adicionar à playlist"
+
+msgctxt "menu.remove-from-playlist"
+msgid "Remove from playlist"
+msgstr "Remover da playlist"
+
+msgctxt "menu.go-to"
+msgid "Go to"
+msgstr "Ir para"
+
+msgctxt "menu.go-to-artist"
+msgid "Go to artist"
+msgstr "Ir para o artista"
+
+msgctxt "menu.go-to-album"
+msgid "Go to album"
+msgstr "Ir para o álbum"
+
+msgctxt "menu.go-to-artist-radio"
+msgid "Go to artist radio"
+msgstr "Ir para a rádio do artista"
+
+msgctxt "menu.go-to-track-radio"
+msgid "Go to track radio"
+msgstr "Ir para a rádio da música"
+
+msgctxt "menu.follow"
+msgid "Follow"
+msgstr "Seguir"
+
+msgctxt "menu.following"
+msgid "Following"
+msgstr "Seguindo"
+
+msgctxt "menu.unfollow"
+msgid "Unfollow"
+msgstr "Deixar de seguir"
+
+msgctxt "menu.block"
+msgid "Block"
+msgstr "Bloquear"
+
+msgctxt "menu.bio"
+msgid "Bio"
+msgstr "Biografia"
+
+msgctxt "menu.allow-track"
+msgid "Allow this track"
+msgstr "Permitir esta música"
+
+msgctxt "menu.dont-play"
+msgid "Don't play this"
+msgstr "Não tocar esta música"
+
+msgctxt "menu.load-tracks-failed"
+msgid "Couldn't load the tracks"
+msgstr "Não foi possível carregar as músicas"
+
+msgctxt "menu.nothing-to-add"
+msgid "Nothing to add"
+msgstr "Nada para adicionar"
+
+msgctxt "menu.still-loading-remove"
+msgid "Still loading the playlist: several songs can be removed once it's all here"
+msgstr "A playlist ainda está carregando: dá para remover várias músicas quando ela chegar inteira"
+
+msgctxt "collection.add"
+msgid "Add to My Collection"
+msgstr "Adicionar à Minha coleção"
+
+msgctxt "collection.remove"
+msgid "Remove from My Collection"
+msgstr "Remover da Minha coleção"
+
+msgctxt "collection.add.short"
+msgid "Add"
+msgstr "Adicionar"
+
+msgctxt "collection.added.short"
+msgid "Added"
+msgstr "Adicionado"
+
+msgctxt "save-later.title"
+msgid "Save for Later"
+msgstr "Salvar para depois"
+
+msgctxt "save-later.remove"
+msgid "Remove from Save for Later"
+msgstr "Remover de Salvar para depois"
+
+msgctxt "downloads.download"
+msgid "Download"
+msgstr "Baixar"
+
+msgctxt "downloads.remove"
+msgid "Remove download"
+msgstr "Remover download"
+
+msgctxt "dialog.cover.refused"
+msgid "Choose a JPEG or PNG up to 20 MB"
+msgstr "Escolha um JPEG ou PNG de até 20 MB"
+
+msgctxt "dialog.description.hint"
+msgid "Write a description"
+msgstr "Escreva uma descrição"
+
+msgctxt "dialog.folder.hint"
+msgid "Give your new folder a name"
+msgstr "Dê um nome à nova pasta"
+
+msgctxt "dialog.choose"
+msgid "Choose"
+msgstr "Escolher"
+
+msgctxt "dialog.edit-playlist"
+msgid "Edit playlist"
+msgstr "Editar playlist"
+
+msgctxt "dialog.create-playlist"
+msgid "Create playlist"
+msgstr "Criar playlist"
+
+msgctxt "dialog.description.count"
+msgid "{count}/{limit} characters"
+msgstr "{count}/{limit} caracteres"
+
+msgctxt "dialog.public"
+msgid "Make it public"
+msgstr "Tornar pública"
+
+msgctxt "dialog.public.help"
+msgid "Your playlist will be visible on your Profile and accessible by anyone."
+msgstr "Sua playlist ficará visível no seu perfil e acessível a qualquer pessoa."
+
+msgctxt "dialog.cover.selected"
+msgid "Selected playlist cover"
+msgstr "Capa escolhida para a playlist"
+
+msgctxt "dialog.cover.current"
+msgid "Current playlist cover"
+msgstr "Capa atual da playlist"
+
+msgctxt "dialog.cover"
+msgid "Playlist cover"
+msgstr "Capa da playlist"
+
+msgctxt "dialog.delete-playlist"
+msgid "Delete playlist"
+msgstr "Excluir playlist"
+
+msgctxt "dialog.delete-playlist.body"
+msgid "Are you sure you want to delete this playlist? This action can't be undone."
+msgstr "Excluir esta playlist? Esta ação não pode ser desfeita."
+
+msgctxt "dialog.duplicate.title.one"
+msgid "Track already in this playlist"
+msgstr "A música já está nesta playlist"
+
+msgctxt "dialog.duplicate.title.many"
+msgid "Tracks already in this playlist"
+msgstr "As músicas já estão nesta playlist"
+
+msgctxt "dialog.duplicate.add-anyway"
+msgid "Add anyway"
+msgstr "Adicionar mesmo assim"
+
+msgctxt "dialog.duplicate.again"
+msgid "Add it again?"
+msgstr "Adicionar de novo?"
+
+msgctxt "dialog.duplicate.anyway"
+msgid "Add them anyway?"
+msgstr "Adicionar mesmo assim?"
+
+msgctxt "dialog.duplicate.unnamed"
+msgid "This track is already in “{playlist}”."
+msgstr "Esta música já está em “{playlist}”."
+
+msgctxt "dialog.duplicate.one"
+msgid "“{first}” is already in “{playlist}”."
+msgstr "“{first}” já está em “{playlist}”."
+
+msgctxt "dialog.duplicate.two"
+msgid "“{first}” and “{second}” are already in “{playlist}”."
+msgstr "“{first}” e “{second}” já estão em “{playlist}”."
+
+msgctxt "dialog.duplicate.more"
+msgid "“{first}”, “{second}”, and {count} more are already in “{playlist}”."
+msgstr "“{first}”, “{second}” e mais {count} já estão em “{playlist}”."
+
+msgctxt "dialog.rename-folder"
+msgid "Rename folder"
+msgstr "Renomear pasta"
+
+msgctxt "dialog.new-folder"
+msgid "New folder"
+msgstr "Nova pasta"
+
+msgctxt "shortcuts.key.space"
+msgid "Space"
+msgstr "Espaço"
+
+msgctxt "shortcuts.key.or"
+msgid "or"
+msgstr "ou"
+
+msgctxt "shortcuts.play-pause"
+msgid "Play or pause"
+msgstr "Reproduzir ou pausar"
+
+msgctxt "shortcuts.previous-next"
+msgid "Previous or next"
+msgstr "Anterior ou próxima"
+
+msgctxt "shortcuts.seek"
+msgid "Seek 10 seconds"
+msgstr "Avançar ou voltar 10 segundos"
+
+msgctxt "shortcuts.volume"
+msgid "Volume up or down"
+msgstr "Aumentar ou diminuir o volume"
+
+msgctxt "shortcuts.mute"
+msgid "Mute or unmute"
+msgstr "Silenciar ou restaurar o som"
+
+msgctxt "shortcuts.like"
+msgid "Add or remove the playing track from My Collection"
+msgstr "Adicionar ou remover a música atual da Minha coleção"
+
+msgctxt "shortcuts.shuffle"
+msgid "Toggle shuffle"
+msgstr "Ligar ou desligar a ordem aleatória"
+
+msgctxt "shortcuts.repeat"
+msgid "Cycle repeat"
+msgstr "Alternar o modo de repetição"
+
+msgctxt "shortcuts.queue"
+msgid "Show the queue"
+msgstr "Mostrar a fila"
+
+msgctxt "shortcuts.lyrics"
+msgid "Show the lyrics"
+msgstr "Mostrar a letra"
+
+msgctxt "shortcuts.leave-lyrics"
+msgid "Lyrics: leave full screen"
+msgstr "Letra: sair da tela cheia"
+
+msgctxt "shortcuts.extend-selection"
+msgid "Track list: extend or shrink the selection"
+msgstr "Lista de músicas: ampliar ou reduzir a seleção"
+
+msgctxt "shortcuts.remove-from-playlist"
+msgid "Remove from this playlist"
+msgstr "Remover desta playlist"
+
+msgctxt "shortcuts.select-all"
+msgid "Track list: select all"
+msgstr "Lista de músicas: selecionar tudo"
+
+msgctxt "shortcuts.sidebar"
+msgid "Show or hide the sidebar"
+msgstr "Mostrar ou ocultar a barra lateral"
+
+msgctxt "shortcuts.back-forward"
+msgid "Back or forward"
+msgstr "Voltar ou avançar"
+
+msgctxt "shortcuts.close-window"
+msgid "Close the window"
+msgstr "Fechar a janela"
+
+msgctxt "login.title"
+msgid "Log in to TidalGPUI"
+msgstr "Entrar no TidalGPUI"
+
+msgctxt "login.waiting"
+msgid "Waiting for you to approve in your browser"
+msgstr "Aguardando sua aprovação no navegador"
+
+msgctxt "login.paste"
+msgid "Paste the address from your browser"
+msgstr "Cole o endereço mostrado no navegador"
+
+msgctxt "login.log-in"
+msgid "Log in"
+msgstr "Entrar"
+
+msgctxt "login.log-in-max"
+msgid "Log in with Max (hi-res)"
+msgstr "Entrar com Max (alta resolução)"
+
+msgctxt "login.continue"
+msgid "Continue"
+msgstr "Continuar"
+
+msgctxt "login.reopen"
+msgid "Didn't open? Open the sign-in page again"
+msgstr "Não abriu? Abra a página de login de novo"
+
+msgctxt "login.connecting"
+msgid "Connecting to TIDAL…"
+msgstr "Conectando ao TIDAL…"
+
+msgctxt "session.proxy-invalid"
+msgid "The proxy in the settings can't be used. Check it."
+msgstr "O proxy das configurações não pôde ser usado. Confira-o."
+
+msgctxt "session.no-connection"
+msgid "Can't reach TIDAL"
+msgstr "Sem conexão com o TIDAL"
+
+msgctxt "session.vault-save-failed"
+msgid "Couldn't save the login in the system keyring; it lasts until you close the app"
+msgstr "Não foi possível guardar o login no cofre do sistema; ele vale até fechar o app"
+
+msgctxt "error.crash"
+msgid "Something went wrong talking to TIDAL. Try again."
+msgstr "Algo deu errado ao falar com o TIDAL. Tente de novo."
+
+msgctxt "error.not-signed-in"
+msgid "You're not signed in to TIDAL. Log in again."
+msgstr "Você não entrou no TIDAL. Faça login."
+
+msgctxt "error.sign-in-expired"
+msgid "Your TIDAL session expired. Log in again."
+msgstr "A sessão do TIDAL expirou. Faça login de novo."
+
+msgctxt "error.rate-limited"
+msgid "TIDAL is limiting requests. Wait a moment."
+msgstr "O TIDAL está limitando as solicitações. Aguarde um pouco."
+
+msgctxt "error.network"
+msgid "Network error. Check your connection."
+msgstr "Erro de rede. Verifique a sua conexão."
+
+msgctxt "error.offline"
+msgid "Offline mode is on"
+msgstr "O modo offline está ativado"
+
+msgctxt "error.decode"
+msgid "TIDAL's answer couldn't be read"
+msgstr "Não foi possível ler a resposta do TIDAL"
+
+msgctxt "error.protected"
+msgid "This track is protected and can't be played"
+msgstr "Esta música é protegida e não pode ser tocada"
+
+msgctxt "error.monthly-limit"
+msgid "You reached TIDAL's monthly streaming limit"
+msgstr "Você atingiu o limite mensal de streaming do TIDAL"
+
+msgctxt "error.country"
+msgid "TIDAL doesn't offer this in your connection's country"
+msgstr "O TIDAL não oferece isso no país da sua conexão"
+
+msgctxt "error.subscription"
+msgid "Your TIDAL subscription doesn't include this"
+msgstr "Sua assinatura do TIDAL não inclui isso"
+
+msgctxt "error.unavailable"
+msgid "This isn't available on TIDAL right now"
+msgstr "Isso não está disponível no TIDAL agora"
+
+msgctxt "error.not-found"
+msgid "TIDAL couldn't find this"
+msgstr "O TIDAL não encontrou isso"
+
+msgctxt "error.forbidden"
+msgid "TIDAL doesn't allow this"
+msgstr "O TIDAL não permite isso"
+
+msgctxt "error.status"
+msgid "TIDAL answered with HTTP {status}"
+msgstr "O TIDAL respondeu HTTP {status}"
+
+msgctxt "error.auth.pending"
+msgid "The approval is still pending"
+msgstr "A autorização ainda está pendente"
+
+msgctxt "error.auth.slow"
+msgid "Slow down and try again in a moment"
+msgstr "Vá mais devagar e tente de novo em instantes"
+
+msgctxt "error.auth.expired"
+msgid "The login code expired. Start again."
+msgstr "O código de login expirou. Comece de novo."
+
+msgctxt "error.auth.rejected"
+msgid "TIDAL refused the sign-in. Log in again."
+msgstr "O TIDAL recusou o login. Entre de novo."
+
+msgctxt "error.auth.rate-limited"
+msgid "Too many attempts. Wait a moment and try again."
+msgstr "Muitas tentativas. Aguarde um pouco e tente de novo."
+
+msgctxt "error.auth.cancelled"
+msgid "Sign-in canceled"
+msgstr "Login cancelado"
+
+msgctxt "error.auth.no-code"
+msgid "That address has no login code. Paste the whole address TIDAL showed after signing in."
+msgstr "Esse endereço não tem código de login. Cole o endereço inteiro que o TIDAL mostrou depois do login."
+
+msgctxt "now-playing.tab.similar"
+msgid "Similar tracks"
+msgstr "Músicas semelhantes"
+
+msgctxt "now-playing.tab.lyrics"
+msgid "Lyrics"
+msgstr "Letra"
+
+msgctxt "now-playing.error.track-crashed"
+msgid "the track request crashed"
+msgstr "o pedido da música falhou"
+
+msgctxt "now-playing.error.track-not-loaded"
+msgid "the track did not load"
+msgstr "a música não carregou"
+
+msgctxt "now-playing.error.lyrics-crashed"
+msgid "the lyrics request crashed"
+msgstr "o pedido da letra falhou"
+
+msgctxt "now-playing.error.credits-crashed"
+msgid "the credits request crashed"
+msgstr "o pedido dos créditos falhou"
+
+msgctxt "now-playing.error.radio-crashed"
+msgid "the radio request crashed"
+msgstr "o pedido da rádio falhou"
+
+msgctxt "now-playing.background.blur"
+msgid "Blur"
+msgstr "Desfoque"
+
+msgctxt "now-playing.background.color"
+msgid "Color"
+msgstr "Cor"
+
+msgctxt "now-playing.close"
+msgid "Close now playing"
+msgstr "Fechar a tela de reprodução"
+
+msgctxt "now-playing.leave-full-screen"
+msgid "Leave full screen (Esc)"
+msgstr "Sair da tela cheia (Esc)"
+
+msgctxt "now-playing.full-screen-lyrics"
+msgid "Full screen lyrics"
+msgstr "Letra em tela cheia"
+
+msgctxt "now-playing.full-screen"
+msgid "Full screen"
+msgstr "Tela cheia"
+
+msgctxt "now-playing.artist-radio"
+msgid "Artist Radio"
+msgstr "Rádio do artista"
+
+msgctxt "now-playing.track-radio"
+msgid "Track Radio"
+msgstr "Rádio da música"
+
+msgctxt "now-playing.suggested"
+msgid "Suggested tracks"
+msgstr "Músicas sugeridas"
+
+msgctxt "now-playing.suggested.loading"
+msgid "Loading suggested tracks…"
+msgstr "Carregando músicas sugeridas…"
+
+msgctxt "now-playing.suggested.empty"
+msgid "No suggestions for this track."
+msgstr "Nenhuma sugestão para esta música."
+
+msgctxt "now-playing.credits.loading"
+msgid "Loading credits…"
+msgstr "Carregando créditos…"
+
+msgctxt "now-playing.credits.released"
+msgid "Released"
+msgstr "Lançamento"
+
+msgctxt "now-playing.credits.label"
+msgid "Label"
+msgstr "Gravadora"
+
+msgctxt "now-playing.lyrics.loading"
+msgid "Loading lyrics…"
+msgstr "Carregando letra…"
+
+msgctxt "now-playing.lyrics.empty"
+msgid "No lyrics for this track."
+msgstr "Esta música não tem letra."
+
+msgctxt "now-playing.lyrics.instrumental"
+msgid "Instrumental"
+msgstr "Instrumental"
+
+msgctxt "now-playing.lyrics.sync"
+msgid "Sync Lyrics"
+msgstr "Sincronizar letra"
+
+msgctxt "lyrics.error.busy"
+msgid "The lyrics service is busy. Try again shortly."
+msgstr "O serviço de letras está ocupado. Tente de novo em instantes."
+
+msgctxt "lyrics.error.service-unreachable"
+msgid "Couldn't reach the lyrics service."
+msgstr "Não foi possível acessar o serviço de letras."
+
+msgctxt "lyrics.error.status"
+msgid "LRCLIB answered {status}"
+msgstr "O LRCLIB respondeu {status}"
+
+msgctxt "lyrics.error.unreachable"
+msgid "cannot reach LRCLIB: {error}"
+msgstr "não foi possível acessar o LRCLIB: {error}"
+
+msgctxt "lyrics.error.unexpected"
+msgid "unexpected answer from LRCLIB: {error}"
+msgstr "resposta inesperada do LRCLIB: {error}"
+
+msgctxt "offline.banner.manual"
+msgid "Offline mode is on. Only your downloads play, and TidalGPUI makes no requests to TIDAL."
+msgstr "O modo offline está ativado. Só os seus downloads tocam, e o TidalGPUI não faz solicitações ao TIDAL."
+
+msgctxt "offline.banner.lost"
+msgid "You're offline. Only downloaded tracks play until you reconnect."
+msgstr "Você está offline. Só as músicas baixadas tocam até a conexão voltar."
+
+msgctxt "offline.hint.manual"
+msgid "This needs a connection. Turn off offline mode to use TIDAL again."
+msgstr "Isso precisa de conexão. Desative o modo offline para usar o TIDAL de novo."
+
+msgctxt "offline.hint.lost"
+msgid "TidalGPUI will reconnect automatically when your connection returns."
+msgstr "O TidalGPUI reconecta sozinho quando a conexão voltar."
+
+msgctxt "offline.go-online"
+msgid "Go online"
+msgstr "Ficar online"
+
+msgctxt "offline.title.manual"
+msgid "Offline mode is on"
+msgstr "O modo offline está ativado"
+
+msgctxt "offline.page.album"
+msgid "This album will be here when you're back online."
+msgstr "Este álbum aparece aqui quando você voltar a ficar online."
+
+msgctxt "offline.page.artist"
+msgid "This artist will be here when you're back online."
+msgstr "Este artista aparece aqui quando você voltar a ficar online."
+
+msgctxt "offline.page.collection"
+msgid "Your collection will be here when you're back online."
+msgstr "Sua coleção aparece aqui quando você voltar a ficar online."
+
+msgctxt "offline.page.home"
+msgid "Your Home will be here when you're back online."
+msgstr "Seu Início aparece aqui quando você voltar a ficar online."
+
+msgctxt "offline.page.mix"
+msgid "This mix will be here when you're back online."
+msgstr "Este mix aparece aqui quando você voltar a ficar online."
+
+msgctxt "offline.page.playlist"
+msgid "This playlist will be here when you're back online."
+msgstr "Esta playlist aparece aqui quando você voltar a ficar online."
+
+msgctxt "offline.page.station"
+msgid "This station will be here when you're back online."
+msgstr "Esta rádio aparece aqui quando você voltar a ficar online."
+
+msgctxt "offline.page.shelf"
+msgid "This page will be here when you're back online."
+msgstr "Esta página aparece aqui quando você voltar a ficar online."
+
+msgctxt "offline.page.search"
+msgid "Search will work when you're back online."
+msgstr "A busca volta a funcionar quando você ficar online."
+
+msgctxt "offline.indicator"
+msgid "Offline"
+msgstr "Offline"
+
+msgctxt "album.review"
+msgid "Review"
+msgstr "Resenha"
+
+msgctxt "artist.radio"
+msgid "Artist radio"
+msgstr "Rádio do artista"
+
+msgctxt "artist.top-tracks"
+msgid "Top tracks"
+msgstr "Músicas mais tocadas"
+
+msgctxt "artist.show-all"
+msgid "Show all"
+msgstr "Mostrar tudo"
+
+msgctxt "artist.singles"
+msgid "Singles & EPs"
+msgstr "Singles e EPs"
+
+msgctxt "artist.compilations"
+msgid "Compilations"
+msgstr "Coletâneas"
+
+msgctxt "artist.fans-also-like"
+msgid "Fans also like"
+msgstr "Os fãs também curtem"
+
+msgctxt "artist.about"
+msgid "About"
+msgstr "Sobre"
+
+msgctxt "artist.show-less"
+msgid "Show less"
+msgstr "Mostrar menos"
+
+msgctxt "artist.read-more"
+msgid "Read more"
+msgstr "Ler mais"
+
+msgctxt "shelf.view-all"
+msgid "View all"
+msgstr "Ver tudo"
+
+msgctxt "collection.profiles"
+msgid "Profiles"
+msgstr "Perfis"
+
+msgctxt "collection.albums.empty"
+msgid "No saved albums"
+msgstr "Nenhum álbum salvo"
+
+msgctxt "collection.albums.empty.help"
+msgid "Saved albums appear here."
+msgstr "Os álbuns salvos aparecem aqui."
+
+msgctxt "collection.artists.empty"
+msgid "No followed artists"
+msgstr "Nenhum artista seguido"
+
+msgctxt "collection.artists.empty.help"
+msgid "Followed artists appear here."
+msgstr "Os artistas que você segue aparecem aqui."
+
+msgctxt "collection.create-a-playlist"
+msgid "Create a playlist"
+msgstr "Criar uma playlist"
+
+msgctxt "collection.mixes.empty"
+msgid "No mixes yet"
+msgstr "Nenhum mix ainda"
+
+msgctxt "collection.mixes.empty.help"
+msgid "Mixes and radios you add to your collection appear here."
+msgstr "Os mixes e rádios que você adicionar à coleção aparecem aqui."
+
+msgctxt "collection.albums.filter"
+msgid "Filter albums"
+msgstr "Filtrar álbuns"
+
+msgctxt "collection.profiles.filter"
+msgid "Filter profiles"
+msgstr "Filtrar perfis"
+
+msgctxt "collection.playlists.filter"
+msgid "Filter playlists"
+msgstr "Filtrar playlists"
+
+msgctxt "collection.create-folder"
+msgid "Create folder"
+msgstr "Criar pasta"
+
+msgctxt "collection.sorting"
+msgid "Sorting"
+msgstr "Ordenação"
+
+msgctxt "collection.playlists.no-match"
+msgid "No matching playlists"
+msgstr "Nenhuma playlist encontrada"
+
+msgctxt "header.play.disabled"
+msgid "No playable tracks in this view"
+msgstr "Nenhuma música reproduzível aqui"
+
+msgctxt "header.shuffle.disabled"
+msgid "No playable songs in this view"
+msgstr "Nenhuma música reproduzível aqui"
+
+msgctxt "header.share"
+msgid "Share"
+msgstr "Compartilhar"
+
+msgctxt "home.recently-played"
+msgid "Recently played"
+msgstr "Tocadas recentemente"
+
+msgctxt "home.top-artists"
+msgid "Top artists"
+msgstr "Artistas mais ouvidos"
+
+msgctxt "home.tab.for-you"
+msgid "For you"
+msgstr "Para você"
+
+msgctxt "home.tab.staff-picks"
+msgid "Staff Picks"
+msgstr "Escolhas da equipe"
+
+msgctxt "playlist.filter"
+msgid "Filter playlist on title, artist or album"
+msgstr "Filtrar a playlist por título, artista ou álbum"
+
+msgctxt "playlist.recommended"
+msgid "Recommended"
+msgstr "Recomendadas"
+
+msgctxt "radio.title"
+msgid "{name} Radio"
+msgstr "Rádio de {name}"
+
+msgctxt "radio.reload"
+msgid "Reload"
+msgstr "Recarregar"
+
+msgctxt "radio.save-as-playlist"
+msgid "Save as playlist"
+msgstr "Salvar como playlist"
+
+msgctxt "radio.based-on-track"
+msgid "Based on this track"
+msgstr "Com base nesta música"
+
+msgctxt "radio.based-on-artist"
+msgid "Based on this artist"
+msgstr "Com base neste artista"
+
+msgctxt "radio.loading"
+msgid "Loading station…"
+msgstr "Carregando a rádio…"
+
+msgctxt "radio.refreshing"
+msgid "Refreshing station…"
+msgstr "Atualizando a rádio…"
+
+msgctxt "tab.all"
+msgid "All"
+msgstr "Tudo"
+
+msgctxt "search.did-you-mean"
+msgid "Did you mean"
+msgstr "Você quis dizer"
+
+msgctxt "search.no-results"
+msgid "No results for “{query}”"
+msgstr "Nenhum resultado para “{query}”"
+
+msgctxt "table.only-loaded"
+msgid "Only the songs loaded so far are playing"
+msgstr "Só as músicas já carregadas estão tocando"
+
+msgctxt "table.volume"
+msgid "Volume {number}"
+msgstr "Volume {number}"
+
+msgctxt "table.column.time"
+msgid "Time"
+msgstr "Duração"
+
+msgctxt "table.no-match"
+msgid "No tracks match your filter"
+msgstr "Nenhuma música corresponde ao filtro"
+
+msgctxt "save-later.empty.all"
+msgid "You haven't saved anything for later yet. Choose Save for Later on an album, song, artist, playlist or video."
+msgstr "Você ainda não salvou nada para depois. Escolha Salvar para depois em um álbum, música, artista, playlist ou vídeo."
+
+msgctxt "save-later.empty.albums"
+msgid "You haven't saved any albums for later yet. Choose Save for Later on an album."
+msgstr "Você ainda não salvou nenhum álbum para depois. Escolha Salvar para depois em um álbum."
+
+msgctxt "save-later.empty.tracks"
+msgid "You haven't saved any tracks for later yet. Choose Save for Later on a song."
+msgstr "Você ainda não salvou nenhuma música para depois. Escolha Salvar para depois em uma música."
+
+msgctxt "save-later.empty.artists"
+msgid "You haven't saved any artists for later yet. Choose Save for Later on an artist."
+msgstr "Você ainda não salvou nenhum artista para depois. Escolha Salvar para depois em um artista."
+
+msgctxt "save-later.empty.playlists"
+msgid "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
+msgstr "Você ainda não salvou nenhuma playlist para depois. Escolha Salvar para depois em uma playlist."
+
+msgctxt "save-later.empty.title"
+msgid "Nothing saved for later"
+msgstr "Nada salvo para depois"
+
+msgctxt "save-later.load-failed"
+msgid "Couldn't load Save for Later"
+msgstr "Não foi possível carregar Salvar para depois"
+
+msgctxt "save-later.save-failed"
+msgid "Couldn't save for later"
+msgstr "Não foi possível salvar para depois"
+
+msgctxt "save-later.remove-failed"
+msgid "Couldn't remove from Save for Later"
+msgstr "Não foi possível remover de Salvar para depois"
+
+msgctxt "history.title"
+msgid "History"
+msgstr "Histórico"
+
+msgctxt "history.unknown-track"
+msgid "Unknown track"
+msgstr "Música desconhecida"
+
+msgctxt "history.load-failed"
+msgid "Couldn't load your history"
+msgstr "Não foi possível carregar o histórico"
+
+msgctxt "history.cleared"
+msgid "Play history cleared"
+msgstr "Histórico de reprodução apagado"
+
+msgctxt "history.clear-failed"
+msgid "Couldn't clear your history"
+msgstr "Não foi possível apagar o histórico"
+
+msgctxt "history.clear.title"
+msgid "Clear history?"
+msgstr "Apagar o histórico?"
+
+msgctxt "history.clear.body"
+msgid "The listening history kept on this computer will be removed. This can't be undone."
+msgstr "O histórico de reprodução guardado neste computador será removido. Não dá para desfazer."
+
+msgctxt "history.clear.action"
+msgid "Clear history"
+msgstr "Apagar histórico"
+
+msgctxt "history.empty"
+msgid "No recent plays"
+msgstr "Nada tocado recentemente"
+
+msgctxt "history.empty.help"
+msgid "Played tracks appear here."
+msgstr "As músicas tocadas aparecem aqui."
+
+msgctxt "downloads.title"
+msgid "Downloads"
+msgstr "Downloads"
+
+msgctxt "downloads.remove-all"
+msgid "Remove all downloads"
+msgstr "Remover todos os downloads"
+
+msgctxt "downloads.remove-all.action"
+msgid "Remove all"
+msgstr "Remover tudo"
+
+msgctxt "downloads.remove-all.title"
+msgid "Remove all downloads?"
+msgstr "Remover todos os downloads?"
+
+msgctxt "downloads.remove-all.body"
+msgid "Every downloaded song will be removed from this computer and the download queue will be cleared."
+msgstr "Todas as músicas baixadas serão removidas deste computador e a fila de downloads será esvaziada."
+
+msgctxt "downloads.usage.free"
+msgid "{usage} · {free} free"
+msgstr "{usage} · {free} livres"
+
+msgctxt "downloads.queue"
+msgid "Download queue · {count}"
+msgstr "Fila de downloads · {count}"
+
+msgctxt "downloads.resume-all"
+msgid "Resume all"
+msgstr "Retomar tudo"
+
+msgctxt "downloads.pause-all"
+msgid "Pause all"
+msgstr "Pausar tudo"
+
+msgctxt "downloads.retry-failed"
+msgid "Retry failed"
+msgstr "Repetir os que falharam"
+
+msgctxt "downloads.cancel-all"
+msgid "Cancel all"
+msgstr "Cancelar tudo"
+
+msgctxt "downloads.disk-full.help"
+msgid "The disk is full. Free up space, then resume the downloads."
+msgstr "O disco está cheio. Libere espaço e retome os downloads."
+
+msgctxt "downloads.slowed"
+msgid "TIDAL asked downloads to slow down. They carry on shortly."
+msgstr "O TIDAL pediu para desacelerar os downloads. Eles continuam em instantes."
+
+msgctxt "downloads.cancel"
+msgid "Cancel download"
+msgstr "Cancelar download"
+
+msgctxt "downloads.pause"
+msgid "Pause download"
+msgstr "Pausar download"
+
+msgctxt "downloads.resume"
+msgid "Resume download"
+msgstr "Retomar download"
+
+msgctxt "downloads.progress"
+msgid "Downloading {done} of {total}"
+msgstr "Baixando {done} de {total}"
+
+msgctxt "downloads.failure.disk-full"
+msgid "The disk is full"
+msgstr "O disco está cheio"
+
+msgctxt "downloads.failure.unavailable"
+msgid "TIDAL has no download for this song"
+msgstr "O TIDAL não tem download para esta música"
+
+msgctxt "downloads.failure.protected"
+msgid "This song is protected and can't be downloaded"
+msgstr "Esta música é protegida e não pode ser baixada"
+
+msgctxt "downloads.failure.rate-limited"
+msgid "TIDAL is limiting requests"
+msgstr "O TIDAL está limitando as solicitações"
+
+msgctxt "downloads.failure.signed-out"
+msgid "Sign in to TIDAL again and retry"
+msgstr "Entre no TIDAL de novo e tente outra vez"
+
+msgctxt "downloads.failure.lossy"
+msgid "TIDAL only offered a lower quality"
+msgstr "O TIDAL só ofereceu uma qualidade menor"
+
+msgctxt "downloads.failure.network"
+msgid "TIDAL could not be reached"
+msgstr "Não foi possível acessar o TIDAL"
+
+msgctxt "downloads.state.waiting"
+msgid "Waiting"
+msgstr "Aguardando"
+
+msgctxt "downloads.state.paused"
+msgid "Paused"
+msgstr "Pausado"
+
+msgctxt "downloads.state.failed"
+msgid "Failed"
+msgstr "Falhou"
+
+msgctxt "downloads.page.title"
+msgid "Downloaded"
+msgstr "Baixados"
+
+msgctxt "downloads.empty"
+msgid "No downloads yet"
+msgstr "Nenhum download ainda"
+
+msgctxt "downloads.empty.help"
+msgid "Turn on Download on an album, playlist or mix to play it without a connection."
+msgstr "Use Baixar em um álbum, playlist ou mix para ouvir sem conexão."
+
+msgctxt "downloads.read.signed-out"
+msgid "sign in to TIDAL again and retry"
+msgstr "entre no TIDAL de novo e tente outra vez"
+
+msgctxt "downloads.read.rate-limited"
+msgid "TIDAL is limiting requests, try again in a minute"
+msgstr "o TIDAL está limitando as solicitações; tente em um minuto"
+
+msgctxt "downloads.read.unavailable"
+msgid "TIDAL has no song list for this"
+msgstr "o TIDAL não tem a lista de músicas disto"
+
+msgctxt "downloads.read.network"
+msgid "TIDAL could not be reached, check the connection"
+msgstr "não foi possível acessar o TIDAL; verifique a conexão"
+
+msgctxt "downloads.toast.started"
+msgid "Download started"
+msgstr "Download iniciado"
+
+msgctxt "downloads.toast.removed"
+msgid "Download removed"
+msgstr "Download removido"
+
+msgctxt "downloads.toast.unavailable"
+msgid "Songs not available: {count}"
+msgstr "Músicas indisponíveis: {count}"
+
+msgctxt "downloads.toast.not-ready"
+msgid "Downloads aren't ready yet"
+msgstr "Os downloads ainda não estão prontos"
+
+msgctxt "downloads.toast.failed"
+msgid "A download failed"
+msgstr "Um download falhou"
+
+msgctxt "downloads.toast.done"
+msgid "Downloaded"
+msgstr "Download concluído"
+
+msgctxt "downloads.toast.couldnt"
+msgid "Couldn't download {name}: {reason}"
+msgstr "Não foi possível baixar {name}: {reason}"
+
+msgctxt "downloads.toast.no-space"
+msgid "There isn't enough disk space for {name}. It needs about {needed}, and {free} is free."
+msgstr "Não há espaço em disco para {name}. São necessários cerca de {needed}, e há {free} livres."
+
+msgctxt "queue.playing-from.colon"
+msgid "Playing from: "
+msgstr "Tocando de: "
+
+msgctxt "queue.playing-from"
+msgid "Playing from"
+msgstr "Tocando de"
+
+msgctxt "queue.clear"
+msgid "Clear"
+msgstr "Limpar"
+
+msgctxt "queue.still-loading"
+msgid "The queue is still loading: the playlist gets the songs loaded so far"
+msgstr "A fila ainda está carregando: a playlist recebe as músicas carregadas até agora"
+
+msgctxt "queue.playing-next"
+msgid "Playing next"
+msgstr "A seguir"
+
+msgctxt "queue.clear-all"
+msgid "Clear queue"
+msgstr "Limpar fila"
+
+msgctxt "queue.next-up.from"
+msgid "Next up from {name}"
+msgstr "Depois, de {name}"
+
+msgctxt "queue.next-up"
+msgid "Next up"
+msgstr "Depois"
+
+msgctxt "queue.empty"
+msgid "Nothing queued"
+msgstr "Nada na fila"
+
+msgctxt "queue.empty.help"
+msgid "Queued tracks appear here."
+msgstr "As músicas na fila aparecem aqui."
+
+msgctxt "queue.title"
+msgid "Play queue"
+msgstr "Fila de reprodução"
+
+msgctxt "queue.save"
+msgid "Save as a playlist"
+msgstr "Salvar como playlist"
+
+msgctxt "queue.default-name"
+msgid "Queue {date}"
+msgstr "Fila {date}"
+
+msgctxt "player.repeat"
+msgid "Repeat"
+msgstr "Repetir"
+
+msgctxt "player.queue"
+msgid "Queue"
+msgstr "Fila"
+
+msgctxt "player.audio-output"
+msgid "Audio output"
+msgstr "Saída de áudio"
+
+msgctxt "player.compact"
+msgid "Compact mode"
+msgstr "Modo compacto"
+
+msgctxt "player.pip"
+msgid "Picture in picture"
+msgstr "Picture-in-picture"
+
+msgctxt "tray.show"
+msgid "Show TidalGPUI"
+msgstr "Mostrar o TidalGPUI"
+
+msgctxt "output.system-default"
+msgid "System default (shared)"
+msgstr "Padrão do sistema (compartilhado)"
+
+msgctxt "output.sound-card"
+msgid "Sound card"
+msgstr "Placa de som"
+
+msgctxt "output.fallback.in-use"
+msgid "device in use by another app"
+msgstr "dispositivo em uso por outro aplicativo"
+
+msgctxt "output.fallback.not-allowed"
+msgid "no permission (add your user to the audio group)"
+msgstr "sem permissão (adicione seu usuário ao grupo audio)"
+
+msgctxt "output.fallback.no-device"
+msgid "device not found"
+msgstr "dispositivo não encontrado"
+
+msgctxt "output.fallback.unsupported"
+msgid "device doesn't support this format"
+msgstr "o dispositivo não aceita este formato"
+
+msgctxt "output.blocker.volume"
+msgid "volume below 100%"
+msgstr "volume abaixo de 100%"
+
+msgctxt "output.blocker.crossfade"
+msgid "crossfade on"
+msgstr "crossfade ligado"
+
+msgctxt "output.blocker.lossy"
+msgid "lossy source, nothing to preserve"
+msgstr "fonte com perdas, nada a preservar"
+
+msgctxt "output.blocker.shared"
+msgid "shared mode"
+msgstr "modo compartilhado"
+
+msgctxt "output.status.shared"
+msgid "Shared output → {device} · not bit-perfect: {reasons}"
+msgstr "Saída compartilhada → {device} · não é bit-perfect: {reasons}"
+
+msgctxt "output.status.fell-back"
+msgid "Fell back to shared output → default · not bit-perfect: {reasons}"
+msgstr "Voltou à saída compartilhada → padrão · não é bit-perfect: {reasons}"
+
+msgctxt "output.status.waiting"
+msgid "Exclusive output → {device} · format known once the device plays"
+msgstr "Saída exclusiva → {device} · o formato aparece quando o dispositivo tocar"
+
+msgctxt "output.status.bit-perfect"
+msgid "Bit-perfect · {format} → {device} (exclusive)"
+msgstr "Bit-perfect · {format} → {device} (exclusivo)"
+
+msgctxt "output.status.exclusive"
+msgid "Exclusive · {format} → {device} · not bit-perfect: {reasons}"
+msgstr "Exclusivo · {format} → {device} · não é bit-perfect: {reasons}"
+
+msgctxt "output.unsupported-platform"
+msgid "no audio output on this platform"
+msgstr "sem saída de áudio nesta plataforma"
+
+msgctxt "sidebar.hide"
+msgid "Hide sidebar (Ctrl+B)"
+msgstr "Ocultar barra lateral (Ctrl+B)"
+
+msgctxt "sidebar.show"
+msgid "Show sidebar (Ctrl+B)"
+msgstr "Mostrar barra lateral (Ctrl+B)"
+
+msgctxt "sidebar.needs-room"
+msgid "Widen the window to show the sidebar"
+msgstr "Alargue a janela para mostrar a barra lateral"
+
+msgctxt "sidebar.music"
+msgid "Music"
+msgstr "Música"
+
+msgctxt "sidebar.collection"
+msgid "Collection"
+msgstr "Coleção"
+
+msgctxt "sidebar.all-playlists"
+msgid "All playlists"
+msgstr "Todas as playlists"
+
+msgctxt "sidebar.sort"
+msgid "Sort playlists"
+msgstr "Ordenar playlists"
+
+msgctxt "sidebar.empty"
+msgid "Nothing here yet."
+msgstr "Nada por aqui ainda."
+
+msgctxt "sidebar.retry"
+msgid "Click to retry"
+msgstr "Clique para tentar de novo"
+
+msgctxt "sidebar.rename"
+msgid "Rename"
+msgstr "Renomear"
+
+msgctxt "sidebar.delete-folder"
+msgid "Delete folder"
+msgstr "Excluir pasta"
+
+msgctxt "sidebar.unpin"
+msgid "Unpin"
+msgstr "Desafixar"
+
+msgctxt "sidebar.pin"
+msgid "Pin to top"
+msgstr "Fixar no topo"
+
+msgctxt "topbar.back"
+msgid "Back"
+msgstr "Voltar"
+
+msgctxt "topbar.forward"
+msgid "Forward"
+msgstr "Avançar"
+
+msgctxt "topbar.recent-searches"
+msgid "Recent Searches"
+msgstr "Buscas recentes"
+
+msgctxt "playlist.menu.move"
+msgid "Move to folder"
+msgstr "Mover para pasta"
+
+msgctxt "playlist.menu.private"
+msgid "Make private"
+msgstr "Tornar privada"
+
+msgctxt "playlist.menu.public"
+msgid "Make public"
+msgstr "Tornar pública"
+
+msgctxt "playlist.menu.all-folders"
+msgid "Show all folders"
+msgstr "Mostrar todas as pastas"
+
+msgctxt "playlist.menu.recent"
+msgid "Recent"
+msgstr "Recentes"
+
+msgctxt "playlist.picker.create"
+msgid "Create new playlist"
+msgstr "Criar nova playlist"
+
+msgctxt "playlist.picker.all"
+msgid "Show all playlists"
+msgstr "Mostrar todas as playlists"
+
+msgctxt "playlist.picker.empty"
+msgid "No editable playlists"
+msgstr "Nenhuma playlist editável"
+
+msgctxt "playlist.toast.add-failed"
+msgid "Couldn't add to {name}"
+msgstr "Não foi possível adicionar a {name}"
+
+msgctxt "playlist.toast.added"
+msgid "Added to {name}"
+msgstr "Adicionado a {name}"
+
+msgctxt "playlist.toast.removed"
+msgid "Removed from playlist"
+msgstr "Removido da playlist"
+
+msgctxt "playlist.toast.remove-failed"
+msgid "Couldn't remove from playlist"
+msgstr "Não foi possível remover da playlist"
+
+msgctxt "playlist.toast.create-failed"
+msgid "Couldn't create the playlist"
+msgstr "Não foi possível criar a playlist"
+
+msgctxt "playlist.toast.created"
+msgid "Playlist created"
+msgstr "Playlist criada"
+
+msgctxt "playlist.toast.update-failed"
+msgid "Couldn't update the playlist"
+msgstr "Não foi possível atualizar a playlist"
+
+msgctxt "playlist.toast.updated"
+msgid "Playlist updated"
+msgstr "Playlist atualizada"
+
+msgctxt "playlist.toast.public"
+msgid "Playlist is now public"
+msgstr "A playlist agora é pública"
+
+msgctxt "playlist.toast.private"
+msgid "Playlist is now private"
+msgstr "A playlist agora é privada"
+
+msgctxt "playlist.toast.deleted"
+msgid "Playlist deleted"
+msgstr "Playlist excluída"
+
+msgctxt "playlist.toast.delete-failed"
+msgid "Couldn't delete the playlist"
+msgstr "Não foi possível excluir a playlist"
+
+msgctxt "folder.toast.created"
+msgid "Folder created"
+msgstr "Pasta criada"
+
+msgctxt "playlist.toast.move-failed"
+msgid "Couldn't move the playlist"
+msgstr "Não foi possível mover a playlist"
+
+msgctxt "folder.toast.create-failed"
+msgid "Couldn't create the folder"
+msgstr "Não foi possível criar a pasta"
+
+msgctxt "folder.toast.renamed"
+msgid "Folder renamed"
+msgstr "Pasta renomeada"
+
+msgctxt "folder.toast.rename-failed"
+msgid "Couldn't rename the folder"
+msgstr "Não foi possível renomear a pasta"
+
+msgctxt "playlist.toast.moved"
+msgid "Playlist moved"
+msgstr "Playlist movida"
+
+msgctxt "folder.toast.deleted"
+msgid "Folder deleted"
+msgstr "Pasta excluída"
+
+msgctxt "folder.toast.delete-failed"
+msgid "Couldn't delete the folder"
+msgstr "Não foi possível excluir a pasta"
+
+msgctxt "collection.toast.update-failed"
+msgid "Couldn't update My Collection"
+msgstr "Não foi possível atualizar a Minha coleção"
+
+msgctxt "sort.name"
+msgid "Name"
+msgstr "Nome"
+
+msgctxt "sort.tidal-order"
+msgid "TIDAL order"
+msgstr "Ordem do TIDAL"
+
+msgctxt "sort.created"
+msgid "Created date"
+msgstr "Data de criação"
+
+msgctxt "sort.added"
+msgid "Date added"
+msgstr "Data de adição"
+
+msgctxt "sort.alphabetical"
+msgid "Alphabetical"
+msgstr "Ordem alfabética"
+
+msgctxt "sort.a-z"
+msgid "A-Z"
+msgstr "A–Z"
+
+msgctxt "sort.updated"
+msgid "Updated date"
+msgstr "Data de atualização"
+
+msgctxt "sort.released"
+msgid "Release date"
+msgstr "Data de lançamento"
+
+msgctxt "sort.mix-type"
+msgid "Mix type"
+msgstr "Tipo de mix"
+
+msgctxt "player.station-empty"
+msgid "nothing playable on this station"
+msgstr "nada reproduzível nesta rádio"
+
+msgctxt "player.play-failed"
+msgid "Couldn't play {name}"
+msgstr "Não foi possível tocar {name}"
+
+msgctxt "player.queue.loading"
+msgid "Loading {name} to queue…"
+msgstr "Adicionando {name} à fila…"
+
+msgctxt "player.queue.failed"
+msgid "Couldn't add {name} to queue"
+msgstr "Não foi possível adicionar {name} à fila"
+
+msgctxt "player.queue.nothing"
+msgid "{name} has no playable tracks to queue"
+msgstr "{name} não tem músicas reproduzíveis para a fila"
+
+msgctxt "player.nothing-to-play"
+msgid "nothing to play"
+msgstr "nada para tocar"
+
+msgctxt "player.load-rest-failed"
+msgid "Couldn't load the rest of {name}"
+msgstr "Não foi possível carregar o restante de {name}"
+
+msgctxt "count.tracks"
+msgid "{count} track"
+msgid_plural "{count} tracks"
+msgstr[0] "{count} música"
+msgstr[1] "{count} músicas"
+
+msgctxt "count.songs"
+msgid "{count} song"
+msgid_plural "{count} songs"
+msgstr[0] "{count} música"
+msgstr[1] "{count} músicas"
+
+msgctxt "count.items"
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] "{count} item"
+msgstr[1] "{count} itens"
+
+msgctxt "count.tracks-duration"
+msgid "{count} track · {duration}"
+msgid_plural "{count} tracks · {duration}"
+msgstr[0] "{count} música · {duration}"
+msgstr[1] "{count} músicas · {duration}"
+
+msgctxt "count.playlist-items"
+msgid "{count} Item ({duration})"
+msgid_plural "{count} Items ({duration})"
+msgstr[0] "{count} item ({duration})"
+msgstr[1] "{count} itens ({duration})"
+
+msgctxt "count.followers"
+msgid "{count} follower"
+msgid_plural "{count} followers"
+msgstr[0] "{count} seguidor"
+msgstr[1] "{count} seguidores"
+
+msgctxt "count.tracks-will-be-added"
+msgid "{count} track will be added."
+msgid_plural "{count} tracks will be added."
+msgstr[0] "{count} música será adicionada."
+msgstr[1] "{count} músicas serão adicionadas."
+
+msgctxt "count.removed-tracks"
+msgid "Removed {count} track from playlist"
+msgid_plural "Removed {count} tracks from playlist"
+msgstr[0] "{count} música removida da playlist"
+msgstr[1] "{count} músicas removidas da playlist"
+
+msgctxt "count.queued-from"
+msgid "{count} track from {name} added to queue"
+msgid_plural "{count} tracks from {name} added to queue"
+msgstr[0] "{count} música de {name} adicionada à fila"
+msgstr[1] "{count} músicas de {name} adicionadas à fila"
+
+msgctxt "count.skipped"
+msgid "{count} track couldn't be played: {reason}"
+msgid_plural "{count} tracks couldn't be played: {reason}"
+msgstr[0] "Não foi possível tocar {count} música: {reason}"
+msgstr[1] "Não foi possível tocar {count} músicas: {reason}"

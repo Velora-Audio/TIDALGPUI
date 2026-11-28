@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use super::cards;
+use crate::messages;
 use crate::pages::store::{Loadable, PageData, Pages, ShelfData};
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -87,8 +88,11 @@ impl ShelfView {
         }
         if data.shelves.is_empty() {
             column = column.child(
-                with_text_style(div().child("Nothing here yet"), typography::PARAGRAPH_20)
-                    .text_color(tidal.text_30),
+                with_text_style(
+                    div().child(messages::NOTHING_HERE.text()),
+                    typography::PARAGRAPH_20,
+                )
+                .text_color(tidal.text_30),
             );
         }
         column.into_any_element()
@@ -122,7 +126,7 @@ impl Render for ShelfView {
                         .child(
                             Button::new("shelf-retry")
                                 .ghost()
-                                .label("Try again")
+                                .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         )
                         .into_any_element()
@@ -171,12 +175,15 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
         .py(px(space::SCALE[11]))
         .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
         .child(
-            with_text_style(div().child("You're offline"), typography::HEADING_20)
-                .text_color(tidal.text_10),
+            with_text_style(
+                div().child(messages::OFFLINE_TITLE.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
         )
         .child(
             with_text_style(
-                div().child("This page will be here when you're back online."),
+                div().child(messages::PAGE_OFFLINE.text()),
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),

@@ -29,6 +29,7 @@ use super::cards::{self, CardView};
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
+use crate::messages;
 use crate::pages::store::{ArtistData, ArtistTopTracksData, Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -228,7 +229,7 @@ impl ArtistView {
                 Button::new(ids.radio)
                     .ghost()
                     .icon(icon("radio", 16.0))
-                    .label("Artist radio")
+                    .label(messages::ARTIST_RADIO_BUTTON.text())
                     .on_click(move |_, _, cx| {
                         radio_router.update(cx, |router, cx| {
                             router.open(Route::Radio(crate::router::RadioSeed::Artist(id)), cx)
@@ -350,13 +351,16 @@ impl ArtistView {
                     .items_center()
                     .justify_between()
                     .child(
-                        with_text_style(div().child("Top tracks"), typography::HEADING_20)
-                            .text_color(tidal.text_10),
+                        with_text_style(
+                            div().child(messages::TOP_TRACKS.text()),
+                            typography::HEADING_20,
+                        )
+                        .text_color(tidal.text_10),
                     )
                     .child(
                         Button::new("artist-top-show-all")
                             .ghost()
-                            .label("Show all")
+                            .label(messages::SHOW_ALL.text())
                             .on_click(move |_, _, cx| {
                                 router.update(cx, |router, cx| router.open(show_all.clone(), cx))
                             }),
@@ -369,19 +373,19 @@ impl ArtistView {
         let groups = [
             (
                 model::ReleaseFilter::Albums,
-                "Albums",
+                messages::ALBUMS_TITLE.text(),
                 "albums",
                 &data.discography.albums,
             ),
             (
                 model::ReleaseFilter::EpSingles,
-                "Singles & EPs",
+                messages::SINGLES_AND_EPS.text(),
                 "ep-singles",
                 &data.discography.ep_singles,
             ),
             (
                 model::ReleaseFilter::Compilations,
-                "Compilations",
+                messages::COMPILATIONS.text(),
                 "compilations",
                 &data.discography.compilations,
             ),
@@ -434,8 +438,11 @@ impl ArtistView {
                     .w_full()
                     .gap(px(space::SCALE[3]))
                     .child(
-                        with_text_style(div().child("Fans also like"), typography::HEADING_20)
-                            .text_color(tidal.text_10),
+                        with_text_style(
+                            div().child(messages::FANS_ALSO_LIKE.text()),
+                            typography::HEADING_20,
+                        )
+                        .text_color(tidal.text_10),
                     )
                     .child(cards::card_row(
                         "artist-similar",
@@ -457,8 +464,11 @@ impl ArtistView {
                     .w_full()
                     .gap(px(space::SCALE[3]))
                     .child(
-                        with_text_style(div().child("Videos"), typography::HEADING_20)
-                            .text_color(tidal.text_10),
+                        with_text_style(
+                            div().child(messages::VIDEOS_TITLE.text()),
+                            typography::HEADING_20,
+                        )
+                        .text_color(tidal.text_10),
                     )
                     .child(cards::card_row(
                         "artist-videos",
@@ -487,8 +497,11 @@ impl ArtistView {
             .w_full()
             .gap(px(space::SCALE[2]))
             .child(
-                with_text_style(div().child("About"), typography::HEADING_20)
-                    .text_color(tidal.text_10),
+                with_text_style(
+                    div().child(messages::ARTIST_ABOUT.text()),
+                    typography::HEADING_20,
+                )
+                .text_color(tidal.text_10),
             )
             .child(
                 with_text_style(div().child(shown), typography::PARAGRAPH_20)
@@ -498,7 +511,11 @@ impl ArtistView {
             .child(
                 Button::new("artist-bio-more")
                     .ghost()
-                    .label(if expanded { "Show less" } else { "Read more" })
+                    .label(if expanded {
+                        messages::SHOW_LESS.text()
+                    } else {
+                        messages::READ_MORE.text()
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_bio(cx))),
             )
             .into_any_element()
@@ -514,7 +531,7 @@ impl ArtistView {
     ) -> AnyElement {
         let artist = &data.artist;
         let photo = artist.picture.as_ref().map(|image| image.url(160, 160));
-        let meta = format!("{} tracks", data.tracks.total());
+        let meta = messages::TRACKS.fill(u64::from(data.tracks.total()), &[]);
         let hero = h_flex()
             .id("toptracks-hero")
             .test_support()
@@ -532,8 +549,11 @@ impl ArtistView {
                             .text_color(tidal.text_30),
                     )
                     .child(
-                        with_text_style(div().child("Top tracks"), typography::PAGE_TITLE)
-                            .text_color(tidal.text_10),
+                        with_text_style(
+                            div().child(messages::TOP_TRACKS.text()),
+                            typography::PAGE_TITLE,
+                        )
+                        .text_color(tidal.text_10),
                     )
                     .child(
                         with_text_style(div().child(meta), typography::PARAGRAPH_20)
@@ -549,7 +569,7 @@ impl ArtistView {
             .child(
                 Button::new("toptracks-play")
                     .primary()
-                    .label("Play")
+                    .label(messages::PLAY.text())
                     .icon(icon("play-filled", 14.0))
                     .on_click(move |_, _, cx| {
                         all_tracks.update(cx, |table, cx| table.play_all(cx))
@@ -587,7 +607,7 @@ impl Render for ArtistView {
                         .child(
                             Button::new("artist-retry")
                                 .ghost()
-                                .label("Try again")
+                                .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         )
                         .into_any_element()
@@ -629,7 +649,7 @@ fn format_followers(followers: u64) -> String {
         }
         grouped.push(digit);
     }
-    format!("{grouped} followers")
+    messages::FOLLOWERS.fill(followers, &[("count", &grouped)])
 }
 
 /// Um chip da discografia: os TRÊS do v1, com a contagem do grupo.
@@ -707,12 +727,15 @@ fn offline_blank(id: &'static str, tidal: &Palette) -> AnyElement {
         .py(px(space::SCALE[11]))
         .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
         .child(
-            with_text_style(div().child("You're offline"), typography::HEADING_20)
-                .text_color(tidal.text_10),
+            with_text_style(
+                div().child(messages::OFFLINE_TITLE.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
         )
         .child(
             with_text_style(
-                div().child("This artist will be here when you're back online."),
+                div().child(messages::ARTIST_OFFLINE.text()),
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),

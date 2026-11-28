@@ -35,6 +35,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, PlaylistId, TrackId};
 
+use crate::messages;
 use crate::save_later::SaveKey;
 
 use super::{icon, like, now_playing, playlist_picker, toast, with_text_style};
@@ -243,7 +244,7 @@ impl TrackMenu {
                     let tracks = vec![track.clone()];
                     menu.submenu_with_icon(
                         Some(icon("list-plus", 16.0)),
-                        "Add to playlist",
+                        messages::ADD_TO_PLAYLIST.text(),
                         window,
                         cx,
                         move |sub, _, cx| playlist_picker::submenu(sub, &tracks, cx),
@@ -253,7 +254,7 @@ impl TrackMenu {
                     let router = self.router.clone();
                     menu.submenu_with_icon(
                         Some(icon("mic", 16.0)),
-                        "Go to artist",
+                        messages::GO_TO_ARTIST.text(),
                         window,
                         cx,
                         move |mut sub, _, _| {
@@ -281,19 +282,19 @@ impl TrackMenu {
         let player = self.player.clone();
         let router = self.router.clone();
         match entry {
-            Entry::PlayNext => PopupMenuItem::new("Play next")
+            Entry::PlayNext => PopupMenuItem::new(messages::PLAY_NEXT.text())
                 .icon(icon("list-start", 16.0))
                 .on_click(move |_, _, cx| {
                     player.update(cx, |player, cx| player.play_next(&track, cx));
-                    toast::info("Added to queue", cx);
+                    toast::info(messages::ADDED_TO_QUEUE.text(), cx);
                 }),
-            Entry::AddToQueue => PopupMenuItem::new("Add to queue")
+            Entry::AddToQueue => PopupMenuItem::new(messages::ADD_TO_QUEUE.text())
                 .icon(icon("list-end", 16.0))
                 .on_click(move |_, _, cx| {
                     player.update(cx, |player, cx| player.queue_track(&track, cx));
-                    toast::info("Added to queue", cx);
+                    toast::info(messages::ADDED_TO_QUEUE.text(), cx);
                 }),
-            Entry::RemoveFromQueue(row) => PopupMenuItem::new("Remove from queue")
+            Entry::RemoveFromQueue(row) => PopupMenuItem::new(messages::REMOVE_FROM_QUEUE.text())
                 .icon(icon("list-x", 16.0))
                 .on_click(move |_, _, cx| {
                     player.update(cx, |player, cx| match row {
@@ -306,10 +307,10 @@ impl TrackMenu {
                     });
                 }),
             // O submenu é montado no `fill`.
-            Entry::AddToPlaylist => PopupMenuItem::new("Add to playlist"),
+            Entry::AddToPlaylist => PopupMenuItem::new(messages::ADD_TO_PLAYLIST.text()),
             Entry::RemoveFromPlaylist => {
                 let row = self.playlist_row.clone();
-                PopupMenuItem::new("Remove from playlist")
+                PopupMenuItem::new(messages::REMOVE_FROM_PLAYLIST.text())
                     .icon(icon("list-x", 16.0))
                     .on_click(move |_, _, cx| {
                         let (Some(row), Some(playlists)) = (&row, playlists::shared(cx)) else {
@@ -330,33 +331,33 @@ impl TrackMenu {
                         like::toggle_saved(key, cx);
                     }
                 }),
-            Entry::TrackRadio => PopupMenuItem::new("Go to track radio")
+            Entry::TrackRadio => PopupMenuItem::new(messages::GO_TO_TRACK_RADIO.text())
                 .icon(icon("radio", 16.0))
                 .on_click(move |_, _, cx| {
                     open(&router, Route::Radio(RadioSeed::Track(id)), cx);
                 }),
-            Entry::GoToAlbum(album) => PopupMenuItem::new("Go to album")
+            Entry::GoToAlbum(album) => PopupMenuItem::new(messages::GO_TO_ALBUM.text())
                 .icon(icon("disc-3", 16.0))
                 .on_click(move |_, _, cx| open(&router, Route::Album(album), cx)),
-            Entry::Credits => PopupMenuItem::new("Credits")
+            Entry::Credits => PopupMenuItem::new(messages::CREDITS.text())
                 .icon(icon("music", 16.0))
                 .on_click(move |_, _, cx| now_playing::show_credits(cx)),
             Entry::GoToArtist(artists) => {
                 let route = Route::Artist(artists[0].0);
-                PopupMenuItem::new("Go to artist")
+                PopupMenuItem::new(messages::GO_TO_ARTIST.text())
                     .icon(icon("mic", 16.0))
                     .on_click(move |_, _, cx| open(&router, route.clone(), cx))
             }
-            Entry::CopyLink => PopupMenuItem::new("Copy link")
+            Entry::CopyLink => PopupMenuItem::new(messages::COPY_LINK.text())
                 .icon(icon("link", 16.0))
                 .on_click(move |_, _, cx| copy_link(id, cx)),
             Entry::Download { requested } => PopupMenuItem::new(like::download_label(requested))
                 .icon(icon("arrow-down-to-line", 16.0))
                 .on_click(move |_, _, cx| download(std::slice::from_ref(&track), requested, cx)),
             Entry::Block { blocked } => PopupMenuItem::new(if blocked {
-                "Allow this track"
+                messages::ALLOW_TRACK.text()
             } else {
-                "Don't play this"
+                messages::DONT_PLAY.text()
             })
             .icon(icon("ban", 16.0))
             .on_click(move |_, _, cx| {
@@ -450,10 +451,6 @@ pub(super) struct PickedMenu {
     pub loading: bool,
 }
 
-/// Por que tirar várias linhas espera.
-pub(super) const REMOVE_LOADING: &str =
-    "Still loading the playlist: several songs can be removed once it's all here";
-
 impl PickedMenu {
     fn fill(&self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let player = self.player.read(cx);
@@ -525,7 +522,7 @@ impl PickedMenu {
                     let player = self.player.clone();
                     let tracks = queueable.clone();
                     menu.item(
-                        PopupMenuItem::new("Play next")
+                        PopupMenuItem::new(messages::PLAY_NEXT.text())
                             .icon(icon("list-start", 16.0))
                             .on_click(move |_, _, cx| {
                                 // Cada uma entra na cabeça: de trás para a
@@ -535,7 +532,7 @@ impl PickedMenu {
                                         player.play_next(track, cx);
                                     }
                                 });
-                                toast::info("Added to queue", cx);
+                                toast::info(messages::ADDED_TO_QUEUE.text(), cx);
                             }),
                     )
                 }
@@ -543,7 +540,7 @@ impl PickedMenu {
                     let tracks = self.tracks.clone();
                     menu.submenu_with_icon(
                         Some(icon("list-plus", 16.0)),
-                        "Add to playlist",
+                        messages::ADD_TO_PLAYLIST.text(),
                         window,
                         cx,
                         move |sub, _, cx| playlist_picker::submenu(sub, &tracks, cx),
@@ -554,8 +551,11 @@ impl PickedMenu {
                         let tidal = cx.tidal().clone();
                         h_flex()
                             .id("picked-remove-loading")
-                            .aria_label(REMOVE_LOADING)
-                            .tooltip(|window, cx| Tooltip::new(REMOVE_LOADING).build(window, cx))
+                            .aria_label(messages::STILL_LOADING_REMOVE.text())
+                            .tooltip(|window, cx| {
+                                Tooltip::new(messages::STILL_LOADING_REMOVE.text())
+                                    .build(window, cx)
+                            })
                             .test_support()
                             .w_full()
                             .gap(px(8.0))
@@ -564,7 +564,7 @@ impl PickedMenu {
                             .child(
                                 div()
                                     .text_color(tidal.text_30)
-                                    .child("Remove from playlist"),
+                                    .child(messages::REMOVE_FROM_PLAYLIST.text()),
                             )
                     })
                     .disabled(true),
@@ -572,7 +572,7 @@ impl PickedMenu {
                 PickedEntry::RemoveFromPlaylist => {
                     let target = self.playlist.clone();
                     menu.item(
-                        PopupMenuItem::new("Remove from playlist")
+                        PopupMenuItem::new(messages::REMOVE_FROM_PLAYLIST.text())
                             .icon(icon("list-x", 16.0))
                             .on_click(move |_, _, cx| {
                                 let (Some((playlist, rows)), Some(playlists)) =
@@ -590,9 +590,9 @@ impl PickedMenu {
                     let items = items.clone();
                     menu.item(
                         PopupMenuItem::new(if all_liked {
-                            "Remove from My Collection"
+                            messages::REMOVE_FROM_COLLECTION.text()
                         } else {
-                            "Add to My Collection"
+                            messages::ADD_TO_COLLECTION.text()
                         })
                         .icon(like::heart_icon(all_liked, 16.0))
                         .on_click(move |_, _, cx| {
@@ -687,7 +687,7 @@ pub(super) fn link(id: TrackId) -> String {
 
 fn copy_link(id: TrackId, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(link(id)));
-    toast::info("Link copied", cx);
+    toast::info(messages::LINK_COPIED.text(), cx);
 }
 
 /// O clique direito: o menu abre no ponteiro. `element` precisa de id (a
@@ -726,7 +726,7 @@ pub(super) fn more_button(
 ) -> gpui_kit::AnyElement {
     use gpui_kit::IntoElement;
     trigger
-        .tooltip("More")
+        .tooltip(messages::MORE.text())
         .dropdown_menu(move |popup, window, cx| menu.fill(popup, window, cx))
         .on_open_change(move |open, _, cx| on_open_change(*open, cx))
         .into_any_element()

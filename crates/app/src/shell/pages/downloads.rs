@@ -28,6 +28,7 @@ use super::header;
 use super::page_list::page_list;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::downloads::{self, Downloads, Stored, format_bytes};
+use crate::messages;
 use crate::pages::store::Pages;
 use crate::player::{PlayContext, Player};
 use crate::router::{Route, Router};
@@ -90,9 +91,9 @@ impl DownloadsView {
             )
         });
         table.update(cx, |table, _| {
-            table.set_context(PlayContext::Downloads, "Downloads");
+            table.set_context(PlayContext::Downloads, messages::DOWNLOADS.text());
             table.enable_sorting();
-            table.enable_filter("Filter tracks");
+            table.enable_filter(messages::FILTER_TRACKS);
         });
         let downloads = downloads::shared(cx);
         let mut subscriptions = vec![
@@ -192,8 +193,7 @@ impl DownloadsView {
         let entries = self.stored.as_ref().map(|stored| &stored.entries);
         let count = entries.map_or(0, Vec::len);
         let bytes = entries.map_or(0, |entries| entries.iter().map(|entry| entry.size).sum());
-        let noun = if count == 1 { "track" } else { "tracks" };
-        format!("{count} {noun} · {}", format_bytes(bytes))
+        messages::TRACKS_DURATION.fill(count as u64, &[("duration", &format_bytes(bytes))])
     }
 
     /// O interruptor do modo offline e o "remover tudo".
@@ -225,30 +225,29 @@ impl DownloadsView {
         v_flex()
             .w_full()
             .child(setting(
-                "Offline mode",
-                "Play only your downloads and make no requests to TIDAL until you turn it off."
-                    .into(),
+                messages::OFFLINE_MODE.text(),
+                messages::OFFLINE_MODE_HELP.text().into(),
                 div()
                     .id("downloads-offline-mode")
                     .test_support()
                     .child(
                         Switch::new("downloads-offline-switch")
                             .checked(manual)
-                            .accessibility_label("Offline mode")
+                            .accessibility_label(messages::OFFLINE_MODE.text())
                             .on_click(move |on: &bool, _, cx| offline.set(*on, cx)),
                     )
                     .into_any_element(),
             ))
             .when(anything, |column| {
                 column.child(setting(
-                    "Remove all downloads",
+                    messages::REMOVE_ALL_DOWNLOADS.text(),
                     self.usage(),
                     div()
                         .id("downloads-remove-all")
                         .test_support()
                         .child(
                             Button::new("downloads-remove-all-button")
-                                .label("Remove all")
+                                .label(messages::REMOVE_ALL.text())
                                 .on_click(move |_, window, cx| {
                                     Self::ask_to_remove_all(view.clone(), window, cx)
                                 }),
@@ -261,10 +260,9 @@ impl DownloadsView {
 
     fn ask_to_remove_all(view: Entity<Self>, window: &mut Window, cx: &mut App) {
         let confirm = Confirm {
-            title: "Remove all downloads?",
-            body: "Every downloaded song will be removed from this computer and the \
-                   download queue will be cleared.",
-            action: "Remove all",
+            title: messages::REMOVE_ALL_TITLE.text(),
+            body: messages::REMOVE_ALL_BODY.text(),
+            action: messages::REMOVE_ALL.text(),
             run: Rc::new(move |cx| {
                 view.update(cx, |view, cx| {
                     view.act(cx, |downloads, cx| downloads.remove_all(cx))
@@ -309,29 +307,33 @@ impl DownloadsView {
             .items_center()
             .gap(px(space::SCALE[2]))
             .child(
-                section_title(format!("Download queue · {count}"), tidal)
+                section_title(messages::DOWNLOAD_QUEUE.fill(&[("count", &count)]), tidal)
                     .flex_1()
                     .min_w_0(),
             )
             .child(if paused.is_some() {
-                button("downloads-resume-all", "Resume all", |downloads, cx| {
-                    downloads.resume_all(cx)
-                })
+                button(
+                    "downloads-resume-all",
+                    messages::RESUME_ALL.text(),
+                    |downloads, cx| downloads.resume_all(cx),
+                )
             } else {
-                button("downloads-pause-all", "Pause all", |downloads, cx| {
-                    downloads.pause_all(cx)
-                })
+                button(
+                    "downloads-pause-all",
+                    messages::PAUSE_ALL.text(),
+                    |downloads, cx| downloads.pause_all(cx),
+                )
             })
             .when(failed, |row| {
                 row.child(button(
                     "downloads-retry-failed",
-                    "Retry failed",
+                    messages::RETRY_FAILED.text(),
                     |downloads, cx| downloads.retry_failed(cx),
                 ))
             })
             .child(button(
                 "downloads-cancel-all",
-                "Cancel all",
+                messages::CANCEL_ALL.text(),
                 |downloads, cx| downloads.cancel_all(cx),
             ));
         let subtle = |text: &'static str| {
@@ -348,14 +350,10 @@ impl DownloadsView {
                 .mt(px(32.0))
                 .child(heading)
                 .when(paused == Some(PauseReason::DiskFull), |column| {
-                    column.child(subtle(
-                        "The disk is full. Free up space, then resume the downloads.",
-                    ))
+                    column.child(subtle(messages::DISK_FULL_HELP.text()))
                 })
                 .when(cooling, |column| {
-                    column.child(subtle(
-                        "TIDAL asked downloads to slow down. They carry on shortly.",
-                    ))
+                    column.child(subtle(messages::DOWNLOADS_SLOWED.text()))
                 })
                 .children(self.collection_progress(tidal, cx))
                 .child(
@@ -429,7 +427,7 @@ impl DownloadsView {
                                 .child(control(
                                     format!("downloads-progress-cancel-{index}"),
                                     Icon::new(IconName::Close),
-                                    "Cancel download",
+                                    messages::CANCEL_DOWNLOAD.text(),
                                     move |cx| {
                                         let collection = collection.clone();
                                         downloads.update(cx, |downloads, cx| {
@@ -478,9 +476,11 @@ impl DownloadsView {
         let cancel = downloads.clone();
         let toggle = downloads.clone();
         let (glyph, hint) = match job.state {
-            JobState::Waiting | JobState::Active => ("pause-filled", "Pause download"),
-            JobState::Paused => ("play-filled", "Resume download"),
-            JobState::Failed => ("repeat", "Try again"),
+            JobState::Waiting | JobState::Active => {
+                ("pause-filled", messages::PAUSE_DOWNLOAD.text())
+            }
+            JobState::Paused => ("play-filled", messages::RESUME_DOWNLOAD.text()),
+            JobState::Failed => ("repeat", messages::TRY_AGAIN.text()),
         };
         let glyph = icon(glyph, 16.0);
         let running = matches!(job.state, JobState::Waiting | JobState::Active);
@@ -525,7 +525,7 @@ impl DownloadsView {
                     .child(control(
                         format!("downloads-queue-cancel-{index}"),
                         Icon::new(IconName::Close),
-                        "Cancel download",
+                        messages::CANCEL_DOWNLOAD.text(),
                         move |cx| {
                             cancel.update(cx, |downloads, cx| downloads.cancel(track, cx));
                         },
@@ -557,9 +557,17 @@ impl DownloadsView {
         };
         let queue = downloads.read(cx).queue();
         [
-            (CollectionKind::Album, "albums", "Albums"),
-            (CollectionKind::Playlist, "playlists", "Playlists"),
-            (CollectionKind::Mix, "mixes", "Mixes"),
+            (
+                CollectionKind::Album,
+                "albums",
+                messages::ALBUMS_TITLE.text(),
+            ),
+            (
+                CollectionKind::Playlist,
+                "playlists",
+                messages::PLAYLISTS_TITLE.text(),
+            ),
+            (CollectionKind::Mix, "mixes", messages::MIXES_TITLE.text()),
         ]
         .into_iter()
         .filter_map(|(kind, slug, title)| {
@@ -571,10 +579,8 @@ impl DownloadsView {
                     let (done, total) = counts(&kept.collection, held, queue);
                     let subtitle = if done < total {
                         progress_label(done, total)
-                    } else if total == 1 {
-                        "1 track".into()
                     } else {
-                        format!("{total} tracks")
+                        messages::TRACKS.fill(total as u64, &[])
                     };
                     let cover = stored
                         .entries
@@ -673,7 +679,7 @@ fn counts(collection: &CollectionRef, held: &[String], queue: &[DownloadJob]) ->
 }
 
 fn progress_label(done: usize, total: usize) -> String {
-    format!("Downloading {done} of {total}")
+    messages::DOWNLOADING.fill(&[("done", &done), ("total", &total)])
 }
 
 /// A faixa guardada como a tabela a mostra: os nomes dos artistas sem os ids
@@ -711,13 +717,13 @@ fn track_of(entry: &DownloadEntry) -> Option<model::Track> {
 /// Por que o download falhou (a dica da linha).
 fn failure(error: Option<JobError>) -> &'static str {
     match error {
-        Some(JobError::DiskFull) => "The disk is full",
-        Some(JobError::Unavailable) => "TIDAL has no download for this song",
-        Some(JobError::Protected) => "This song is protected and can't be downloaded",
-        Some(JobError::RateLimited) => "TIDAL is limiting requests",
-        Some(JobError::SignedOut) => "Sign in to TIDAL again and retry",
-        Some(JobError::Lossy) => "TIDAL only offered a lower quality",
-        Some(JobError::Expired | JobError::Network) | None => "TIDAL could not be reached",
+        Some(JobError::DiskFull) => messages::FAILURE_DISK_FULL.text(),
+        Some(JobError::Unavailable) => messages::FAILURE_UNAVAILABLE.text(),
+        Some(JobError::Protected) => messages::FAILURE_PROTECTED.text(),
+        Some(JobError::RateLimited) => messages::FAILURE_RATE_LIMITED.text(),
+        Some(JobError::SignedOut) => messages::FAILURE_SIGNED_OUT.text(),
+        Some(JobError::Lossy) => messages::FAILURE_LOSSY.text(),
+        Some(JobError::Expired | JobError::Network) | None => messages::FAILURE_NETWORK.text(),
     }
 }
 
@@ -747,13 +753,15 @@ fn status(
         (JobState::Active, Some((written, None))) if written > 0 => {
             zone.child(line(format_bytes(written))).into_any_element()
         }
-        (JobState::Waiting | JobState::Active, _) => {
-            zone.child(line("Waiting".into())).into_any_element()
-        }
-        (JobState::Paused, _) => zone.child(line("Paused".into())).into_any_element(),
+        (JobState::Waiting | JobState::Active, _) => zone
+            .child(line(messages::JOB_WAITING.text().into()))
+            .into_any_element(),
+        (JobState::Paused, _) => zone
+            .child(line(messages::JOB_PAUSED.text().into()))
+            .into_any_element(),
         (JobState::Failed, _) => {
             let why = failure(job.error);
-            zone.child(line("Failed".into()).text_color(tidal.job_failed))
+            zone.child(line(messages::JOB_FAILED.text().into()).text_color(tidal.job_failed))
                 .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
                 .into_any_element()
         }
@@ -812,7 +820,8 @@ impl Render for DownloadsView {
         let ready = self.stored.is_some();
         let mut usage = self.usage();
         if let Some(free) = self.free {
-            usage.push_str(&format!(" · {} free", format_bytes(free)));
+            usage = messages::DOWNLOADS_USAGE_FREE
+                .fill(&[("usage", &usage), ("free", &format_bytes(free))]);
         }
         let controls = self.controls(entries > 0 || extras, &tidal, cx);
         v_flex()
@@ -822,8 +831,11 @@ impl Render for DownloadsView {
             .pt(px(space::SCALE[6]))
             .gap(px(space::SCALE[2]))
             .child(
-                with_text_style(div().child("Downloaded"), typography::PAGE_TITLE)
-                    .text_color(tidal.text_10),
+                with_text_style(
+                    div().child(messages::DOWNLOADED_TITLE.text()),
+                    typography::PAGE_TITLE,
+                )
+                .text_color(tidal.text_10),
             )
             .when(ready, |column| {
                 column.child(
@@ -848,7 +860,8 @@ impl Render for DownloadsView {
                         .mt(px(if extras { 32.0 } else { 8.0 }))
                         .gap(px(space::SCALE[3]))
                         .when(extras, |tracks| {
-                            tracks.child(section_title("Tracks".into(), &tidal))
+                            tracks
+                                .child(section_title(messages::TRACKS_TITLE.text().into(), &tidal))
                         })
                         .child(
                             h_flex()
@@ -867,8 +880,8 @@ impl Render for DownloadsView {
                 column.child(offline::empty_state(
                     "downloads-empty",
                     "arrow-down-to-line",
-                    "No downloads yet",
-                    "Turn on Download on an album, playlist or mix to play it without a connection.",
+                    messages::NO_DOWNLOADS.text(),
+                    messages::NO_DOWNLOADS_HELP.text(),
                     None,
                     &tidal,
                 ))

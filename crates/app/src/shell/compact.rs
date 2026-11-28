@@ -14,6 +14,7 @@ use gpui_kit::{
     Window, WindowControlArea, div, linear_color_stop, linear_gradient, px, relative,
 };
 
+use crate::messages;
 use crate::player::PlayerState;
 use crate::theme::media;
 use crate::theme::palette::Palette;
@@ -167,7 +168,7 @@ impl Shell {
         let (title, artist) = player
             .now_playing()
             .map(|(title, artist)| (title.to_owned(), artist.to_owned()))
-            .unwrap_or_else(|| ("Nothing playing".to_owned(), String::new()));
+            .unwrap_or_else(|| (messages::NOTHING_PLAYING.text().to_owned(), String::new()));
         let (paused, fraction) = match player.state() {
             PlayerState::Playing {
                 paused,

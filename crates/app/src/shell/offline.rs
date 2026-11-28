@@ -11,17 +11,12 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
+use crate::messages;
 use crate::session::Session;
 use crate::settings::Settings;
 use crate::shell::{icon, with_text_style};
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
-
-const BANNER_MANUAL: &str =
-    "Offline mode is on. Only your downloads play, and TidalGPUI makes no requests to TIDAL.";
-const BANNER_LOST: &str = "You're offline. Only downloaded tracks play until you reconnect.";
-const HINT_MANUAL: &str = "This needs a connection. Turn off offline mode to use TIDAL again.";
-const HINT_LOST: &str = "TidalGPUI will reconnect automatically when your connection returns.";
 
 /// O que liga e desliga o modo offline: o ajuste (gravado) e a sessão.
 #[derive(Clone)]
@@ -58,7 +53,7 @@ impl OfflineSwitch {
             .flex_shrink_0()
             .child(
                 Button::new(format!("{id}-button"))
-                    .label("Go online")
+                    .label(messages::GO_ONLINE.text())
                     .on_click(move |_, _, cx| switch.set(false, cx)),
             )
             .into_any_element()
@@ -71,7 +66,11 @@ pub(crate) fn banner(switch: &OfflineSwitch, tidal: &Palette, cx: &App) -> Optio
         return None;
     }
     let manual = switch.manual(cx);
-    let words = if manual { BANNER_MANUAL } else { BANNER_LOST };
+    let words = if manual {
+        messages::BANNER_MANUAL.text()
+    } else {
+        messages::BANNER_LOST.text()
+    };
     Some(
         h_flex()
             .id("offline-banner")
@@ -107,9 +106,12 @@ pub(crate) fn banner(switch: &OfflineSwitch, tidal: &Palette, cx: &App) -> Optio
 pub(crate) fn blank(switch: &OfflineSwitch, tidal: &Palette, cx: &App) -> AnyElement {
     let manual = switch.manual(cx);
     let (title, hint) = if manual {
-        ("Offline mode is on", HINT_MANUAL)
+        (
+            messages::OFFLINE_MODE_ON.text(),
+            messages::HINT_MANUAL.text(),
+        )
     } else {
-        ("You're offline", HINT_LOST)
+        (messages::OFFLINE_TITLE.text(), messages::HINT_LOST.text())
     };
     let way_out = manual.then(|| switch.go_online("offline-blank-go-online"));
     empty_state("offline-blank", "wifi-off", title, hint, way_out, tidal)

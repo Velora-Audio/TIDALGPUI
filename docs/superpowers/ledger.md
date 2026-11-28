@@ -149,3 +149,4 @@
 | 2026-11-28 | F7/T1 tela de Ajustes | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | seções, tema claro por tokens, layout estreito; mínimo 960→800; paleta/copy pedem ok |
 | 2026-11-28 | F7/T2 EQ e AutoEq | meta/muse-spark-1.3-contributor#xhigh | 1 | BOM c/ ressalvas | EQ antes do limiter, bypass bit-exato; AutoEq starters aproximados |
 | 2026-11-28 | F7/T3 filtro e bloqueados | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | bloqueados gerenciáveis; filtro online+local; reativar não restaura derrubadas |
+| 2026-11-28 | RULING escopo de port | autor | — | — | Portar a interface clone INTEIRA do TidalFast (egui→GPUI), aproveitando o código dele onde for útil + Talune (SEM a interface Svelte dele — só a egui do TidalFast vira GPUI). Raízes canônicas: /home/gusmunix/Developer/Velora Audio (Talune), labs/TidalFast (UI egui de referência), labs/GPUI-KIT (framework) |

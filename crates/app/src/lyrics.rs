@@ -16,6 +16,7 @@
 //! `heard_position`, `FollowSpring`, `LineStyle`, `FollowState`) para o
 //! seguidor com spring ω=11.
 
+use crate::messages;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -34,9 +35,9 @@ pub const MAX_DRIFT_SECS: f64 = 30.0;
 pub const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 /// Um `Retry-After` além disto não é esperado.
 pub const RETRY_AFTER_MAX: Duration = Duration::from_secs(10);
-/// O que a UI mostra quando o LRCLIB está ocupado.
+/// O código de "LRCLIB ocupado" ([`failure_notice`] diz o texto).
 pub const BUSY: &str = "lyrics-service-busy";
-/// O que a UI mostra quando o LRCLIB não é alcançável.
+/// O código de "LRCLIB inalcançável".
 pub const UNREACHABLE: &str = "lyrics-service-unreachable";
 
 /// A linha inativa é desenhada nesta fração do tamanho.
@@ -323,13 +324,26 @@ enum Transient {
 impl std::fmt::Display for Transient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Busy { status, .. } => write!(f, "LRCLIB answered {status}"),
-            Self::Unreachable(error) => write!(f, "cannot reach LRCLIB: {error}"),
+            Self::Busy { status, .. } => {
+                f.write_str(&messages::LRCLIB_STATUS.fill(&[("status", status)]))
+            }
+            Self::Unreachable(error) => {
+                f.write_str(&messages::LRCLIB_UNREACHABLE.fill(&[("error", error)]))
+            }
         }
     }
 }
 
 impl std::error::Error for Transient {}
+
+/// O que a tela de letras diz de uma falha.
+pub fn failure_notice(error: &anyhow::Error) -> String {
+    match failure_detail(error).as_str() {
+        BUSY => messages::LYRICS_BUSY.text().to_owned(),
+        UNREACHABLE => messages::LYRICS_UNREACHABLE.text().to_owned(),
+        detail => detail.to_owned(),
+    }
+}
 
 /// O detalhe para o evento de letras: o código da UI numa falha
 /// transitória, o detalhe técnico no resto.
@@ -582,7 +596,10 @@ async fn get<T: serde::de::DeserializeOwned>(
         Err(error) if error.is_timeout() || error.is_connect() => {
             return Err(Transient::Unreachable(error).into());
         }
-        Err(error) => return Err(anyhow::anyhow!("cannot reach LRCLIB: {error}")),
+        Err(error) => {
+            let text = messages::LRCLIB_UNREACHABLE.fill(&[("error", &error)]);
+            return Err(anyhow::Error::msg(text));
+        }
     };
     let status = response.status();
     if matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504) {
@@ -602,10 +619,11 @@ async fn get<T: serde::de::DeserializeOwned>(
         return Ok(None);
     }
     if !status.is_success() {
-        anyhow::bail!("LRCLIB answered {status}");
+        let text = messages::LRCLIB_STATUS.fill(&[("status", &status)]);
+        return Err(anyhow::Error::msg(text));
     }
     Ok(Some(response.json().await.map_err(|error| {
-        anyhow::anyhow!("unexpected answer from LRCLIB: {error}")
+        anyhow::Error::msg(messages::LRCLIB_UNEXPECTED.fill(&[("error", &error)]))
     })?))
 }
 

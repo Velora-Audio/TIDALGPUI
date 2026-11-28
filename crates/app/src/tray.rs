@@ -40,6 +40,8 @@ use std::time::Duration;
 use gpui_kit::{App, Entity, Subscription, Task, Window};
 use zbus::zvariant::{ObjectPath, OwnedValue, Structure, Value};
 
+use crate::i18n;
+use crate::messages;
 use crate::mpris::{Action, perform};
 use crate::player::{Player, PlayerState};
 use crate::shell::WindowSlot;
@@ -96,12 +98,12 @@ impl Item {
     /// O rótulo; só o play/pause muda com o player.
     pub(crate) fn label(self, playing: bool) -> &'static str {
         match self {
-            Item::Show => "Show TidalGPUI",
-            Item::PlayPause if playing => "Pause",
-            Item::PlayPause => "Play",
-            Item::Next => "Next",
-            Item::Previous => "Previous",
-            Item::Quit => "Quit",
+            Item::Show => messages::SHOW_APP.text(),
+            Item::PlayPause if playing => messages::PAUSE.text(),
+            Item::PlayPause => messages::PLAY.text(),
+            Item::Next => messages::NEXT.text(),
+            Item::Previous => messages::PREVIOUS.text(),
+            Item::Quit => messages::QUIT.text(),
         }
     }
 
@@ -493,17 +495,23 @@ fn sync(connection: &zbus::blocking::Connection, service: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Emite a troca de rótulo do menu (propriedades do item + revisão do layout).
+/// Emite a troca de rótulos do menu (propriedades dos itens + revisão do
+/// layout): o play/pause ou, na troca de idioma, todos.
 fn emit_menu_changed(
     connection: &zbus::blocking::Connection,
     playing: bool,
     revision: u32,
 ) -> zbus::Result<()> {
-    let label = owned(Item::PlayPause.label(playing));
-    let updated: Vec<(i32, HashMap<&str, Value<'_>>)> = vec![(
-        Item::PlayPause.id(),
-        HashMap::from([("label", Value::from(label))]),
-    )];
+    let updated: Vec<(i32, HashMap<&str, Value<'_>>)> = entries()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => {
+                let label = owned(item.label(playing));
+                Some((item.id(), HashMap::from([("label", Value::from(label))])))
+            }
+            Entry::Separator => None,
+        })
+        .collect();
     let removed: Vec<(i32, Vec<&str>)> = Vec::new();
     connection.emit_signal(
         None::<&str>,
@@ -548,13 +556,14 @@ fn spawn_service(
                 }
             };
             shown.store(sync(&connection, &service), Ordering::Relaxed);
-            let mut last = live.playing.load(Ordering::Relaxed);
+            let mut last = (live.playing.load(Ordering::Relaxed), i18n::current());
             loop {
                 match wake.recv_timeout(RECHECK) {
                     Ok(()) => {
                         let playing = live.playing.load(Ordering::Relaxed);
-                        if playing != last {
-                            last = playing;
+                        let now = (playing, i18n::current());
+                        if now != last {
+                            last = now;
                             let revision = live.revision.fetch_add(1, Ordering::Relaxed) + 1;
                             if let Err(error) = emit_menu_changed(&connection, playing, revision) {
                                 log::debug!("tray: não consegui emitir: {error}");
@@ -591,11 +600,18 @@ pub(crate) struct Handle {
     /// O que a decisão faz na janela (os testes a registram: a janela de
     /// teste não minimiza e o sair dela não faz nada).
     effect: Effect,
+    /// Acorda a thread do servidor para refazer os rótulos.
+    wake: mpsc::Sender<()>,
     _observe: Subscription,
     _drain: Task<()>,
 }
 
 impl Handle {
+    /// O idioma mudou: o menu é emitido de novo.
+    pub(crate) fn relabel(&self) {
+        let _ = self.wake.send(());
+    }
+
     /// Fechar `window` pelo gerenciador de janelas segue [`Handle::close`].
     /// Vale por janela: cada uma que abre precisa ser ligada.
     pub(crate) fn guard_close(&self, window: &Window, cx: &App) {
@@ -619,6 +635,7 @@ impl Handle {
         Handle {
             shown,
             effect: Rc::new(effect),
+            wake: mpsc::channel().0,
             _observe: Subscription::new(|| {}),
             _drain: Task::ready(()),
         }
@@ -655,6 +672,7 @@ pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: WindowSlot) 
         log::warn!("tray: não consegui criar a thread: {error}");
     }
 
+    let relabel = wake_tx.clone();
     let observe = cx.observe(player, move |player, cx| {
         let playing = is_playing(player.read(cx));
         if live.playing.swap(playing, Ordering::Relaxed) != playing {
@@ -682,6 +700,7 @@ pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: WindowSlot) 
     Handle {
         shown,
         effect: Rc::new(apply),
+        wake: relabel,
         _observe: observe,
         _drain: drain,
     }

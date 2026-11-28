@@ -32,6 +32,8 @@ use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::error::ApiError;
 
 use crate::account_cache::{AccountCache, HomeSnapshot};
+use crate::error_text::api_error_text;
+use crate::messages;
 use crate::router::Route;
 use crate::session::{AuthState, Session};
 
@@ -50,10 +52,6 @@ const ARTIST_ITEMS: u32 = 100;
 /// Quantos resultados a busca v2 pede de cada tipo (como a página de
 /// resultados do player web).
 const SEARCH_LIMIT: u32 = 50;
-
-/// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem
-/// ecoar a mensagem do pânico.
-const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
 
 /// Capas do despejo LRU, por tipo de página (como no desktop do TIDAL).
 const MAX_PLAYLISTS: usize = 12;
@@ -710,11 +708,11 @@ impl Pages {
         let task = cx.spawn(async move |this, cx| {
             let result = load
                 .await
-                .map_err(|_| (CRASH_NOTICE.to_string(), false))
+                .map_err(|_| (messages::SOMETHING_WRONG.text().to_string(), false))
                 .and_then(|page| {
                     page.map_err(|error| {
                         let offline = matches!(error, ApiError::Network(_) | ApiError::Offline);
-                        (error.to_string(), offline)
+                        (api_error_text(&error), offline)
                     })
                 });
             // A entidade pode ter sumido; a resposta morre com ela.
@@ -827,8 +825,8 @@ impl Pages {
         let task = cx.spawn(async move |this, cx| {
             let result = load
                 .await
-                .map_err(|_| CRASH_NOTICE.to_string())
-                .and_then(|window| window.map_err(|error| error.to_string()));
+                .map_err(|_| messages::SOMETHING_WRONG.text().to_string())
+                .and_then(|window| window.map_err(|error| api_error_text(&error)));
             let _ = this.update(cx, |pages, cx| {
                 pages.apply_window(route, era, offset, limit, result, cx)
             });

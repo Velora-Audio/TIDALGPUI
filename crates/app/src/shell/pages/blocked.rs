@@ -206,7 +206,7 @@ impl BlockedView {
             .child(
                 Button::new(format!("{element}-unblock"))
                     .label(messages::UNBLOCK.text())
-                    .accessibility_label(format!("{} {spoken}", messages::UNBLOCK.text()))
+                    .accessibility_label(messages::UNBLOCK_NAMED.fill(&[("name", &spoken)]))
                     .on_click(move |_, _, cx| {
                         player.update(cx, |player, cx| match target {
                             BlockTarget::Artist(id) => player.unblock_artist(id, cx),

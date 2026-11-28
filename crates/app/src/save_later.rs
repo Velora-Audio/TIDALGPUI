@@ -19,6 +19,7 @@ use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::error::ApiError;
 use tidalgpui_tidal::save_later::SaveKind;
 
+use crate::messages;
 use crate::session::{AuthState, Session};
 use crate::shell::toast;
 
@@ -338,9 +339,9 @@ async fn read_all(api: Arc<TidalApi>) -> Result<Vec<SaveKey>, ApiError> {
 /// O aviso da recusa da vontade final.
 fn refusal(saved: bool) -> &'static str {
     if saved {
-        "Couldn't save for later"
+        messages::SAVE_LATER_FAILED.text()
     } else {
-        "Couldn't remove from Save for Later"
+        messages::SAVE_LATER_REMOVE_FAILED.text()
     }
 }
 

@@ -29,7 +29,9 @@ use tidalgpui_tidal::error::ApiError;
 use tokio::sync::oneshot;
 
 use crate::account_cache::AccountCache;
+use crate::error_text::api_error_text;
 use crate::favorites;
+use crate::messages;
 use crate::pages::store::{Loadable, Pages};
 use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
@@ -52,9 +54,6 @@ const FOLDERS_QUEUE: &str = "folders";
 
 /// O prefixo do id de uma pasta que o TIDAL ainda não confirmou.
 const PENDING_FOLDER: &str = "pending-";
-
-/// Aviso de uma tarefa do runtime que morreu (pânico).
-const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
 
 /// Uma playlist a criar.
 #[derive(Clone, Default)]
@@ -510,7 +509,7 @@ impl Playlists {
                 this.checking.remove(&key);
                 match result {
                     Some(present) => this.checked(id, name, tracks, &present, cx),
-                    None => toast::error(format!("Couldn't add to {name}"), cx),
+                    None => toast::error(messages::COULDNT_ADD_TO.fill(&[("name", &name)]), cx),
                 }
             },
             cx,
@@ -556,7 +555,7 @@ impl Playlists {
         });
         self.pages
             .update(cx, |pages, cx| pages.append_to_playlist(&id, tracks, cx));
-        toast::info(format!("Added to {name}"), cx);
+        toast::info(messages::ADDED_TO.fill(&[("name", &name)]), cx);
         self.begin(&id);
         let playlist = id.clone();
         let sent = ids.clone();
@@ -572,7 +571,7 @@ impl Playlists {
                     });
                     this.pages
                         .update(cx, |pages, cx| pages.take_last_from_playlist(&id, &ids, cx));
-                    toast::error(format!("Couldn't add to {name}"), cx);
+                    toast::error(messages::COULDNT_ADD_TO.fill(&[("name", &name)]), cx);
                 }
                 this.end(&id, result.map(|version| version.length), cx);
             },
@@ -596,7 +595,7 @@ impl Playlists {
             playlist.number_of_tracks = playlist.number_of_tracks.saturating_sub(1);
             playlist.duration_secs = playlist.duration_secs.saturating_sub(secs);
         });
-        toast::info("Removed from playlist", cx);
+        toast::info(messages::REMOVED_FROM_PLAYLIST.text(), cx);
         self.begin(&id);
         let playlist = id.clone();
         let wanted = track.id;
@@ -624,7 +623,7 @@ impl Playlists {
                     this.pages.update(cx, |pages, cx| {
                         pages.insert_into_playlist(&id, index, track, cx)
                     });
-                    toast::error("Couldn't remove from playlist", cx);
+                    toast::error(messages::REMOVE_FAILED.text(), cx);
                 }
                 this.end(&id, result.flatten(), cx);
             },
@@ -672,9 +671,9 @@ impl Playlists {
         });
         toast::info(
             if count == 1 {
-                "Removed from playlist".to_string()
+                messages::REMOVED_FROM_PLAYLIST.text().to_string()
             } else {
-                format!("Removed {count} tracks from playlist")
+                messages::REMOVED_TRACKS.fill(count as u64, &[])
             },
             cx,
         );
@@ -710,7 +709,7 @@ impl Playlists {
                             pages.insert_into_playlist(&id, index, track, cx);
                         }
                     });
-                    toast::error("Couldn't remove from playlist", cx);
+                    toast::error(messages::REMOVE_FAILED.text(), cx);
                 }
                 this.end(&id, result.flatten(), cx);
             },
@@ -739,7 +738,7 @@ impl Playlists {
                 match result {
                     Some((id, _)) => this.created(api, id, draft, cx),
                     None => {
-                        toast::error("Couldn't create the playlist", cx);
+                        toast::error(messages::CREATE_FAILED.text(), cx);
                         // O TIDAL pode ter criado antes de falhar.
                         this.fetch(cx);
                     }
@@ -786,7 +785,7 @@ impl Playlists {
             self.fetch(cx);
         }
         self.listed(cx);
-        toast::info("Playlist created", cx);
+        toast::info(messages::PLAYLIST_CREATED.text(), cx);
         self.router.update(cx, |router, cx| {
             router.open(Route::Playlist(id.clone()), cx)
         });
@@ -805,7 +804,7 @@ impl Playlists {
                 move |this, result, cx| {
                     if result.is_none() {
                         this.change(&id, cx, |playlist| playlist.number_of_tracks = 0);
-                        toast::error(format!("Couldn't add to {name}"), cx);
+                        toast::error(messages::COULDNT_ADD_TO.fill(&[("name", &name)]), cx);
                     }
                     this.end(&id, result.map(|version| version.length), cx);
                 },
@@ -822,7 +821,7 @@ impl Playlists {
                 move |this, result, cx| {
                     match result {
                         Some(read) => this.show_cover(&id, read, cx),
-                        None => toast::error("Couldn't update the playlist", cx),
+                        None => toast::error(messages::UPDATE_FAILED.text(), cx),
                     }
                     this.end(&id, None, cx);
                 },
@@ -844,7 +843,7 @@ impl Playlists {
         if changes.is_empty() && cover.is_none() {
             return None;
         }
-        self.write_details(id, changes, cover, "Playlist updated", cx)
+        self.write_details(id, changes, cover, messages::PLAYLIST_UPDATED.text(), cx)
     }
 
     /// "Make public" / "Make private".
@@ -854,9 +853,9 @@ impl Playlists {
             ..Changes::default()
         };
         let notice = if public {
-            "Playlist is now public"
+            messages::NOW_PUBLIC.text()
         } else {
-            "Playlist is now private"
+            messages::NOW_PRIVATE.text()
         };
         self.write_details(id, changes, None, notice, cx);
     }
@@ -947,7 +946,7 @@ impl Playlists {
                 };
                 let ok = text && cover;
                 if !ok {
-                    toast::error("Couldn't update the playlist", cx);
+                    toast::error(messages::UPDATE_FAILED.text(), cx);
                 }
                 this.end(&id, None, cx);
                 cx.emit(Event::Saved { request, ok });
@@ -1033,7 +1032,7 @@ impl Playlists {
         }
         self.pages.update(cx, |pages, cx| pages.forget(&route, cx));
         self.listed(cx);
-        toast::info("Playlist deleted", cx);
+        toast::info(messages::PLAYLIST_DELETED.text(), cx);
         let playlist = id.clone();
         let work = async move { api.delete_playlist(&playlist).await };
         self.run(
@@ -1052,7 +1051,7 @@ impl Playlists {
                         data.insert(index.min(data.len()), removed);
                     }
                     this.listed(cx);
-                    toast::error("Couldn't delete the playlist", cx);
+                    toast::error(messages::DELETE_FAILED.text(), cx);
                 }
                 cx.notify();
             },
@@ -1080,7 +1079,7 @@ impl Playlists {
             },
             cx,
         );
-        toast::info("Folder created", cx);
+        toast::info(messages::FOLDER_CREATED.text(), cx);
         let work = async move {
             // O TIDAL não devolve o id da pasta nova: é a que não estava.
             let before: HashSet<String> = api
@@ -1127,10 +1126,10 @@ impl Playlists {
                             }
                             .apply(&mut this.confirmed_folders),
                             Ok(None) => {}
-                            Err(()) => toast::error("Couldn't move the playlist", cx),
+                            Err(()) => toast::error(messages::MOVE_FAILED.text(), cx),
                         }
                     }
-                    None => toast::error("Couldn't create the folder", cx),
+                    None => toast::error(messages::FOLDER_CREATE_FAILED.text(), cx),
                 }
                 this.show_folders(cx);
             },
@@ -1152,7 +1151,7 @@ impl Playlists {
             },
             cx,
         );
-        toast::info("Folder renamed", cx);
+        toast::info(messages::FOLDER_RENAMED.text(), cx);
         let work = async move { api.rename_folder(&id, &name).await };
         self.run(
             FOLDERS_QUEUE.into(),
@@ -1160,7 +1159,7 @@ impl Playlists {
             move |this, result, cx| {
                 this.settle_folder_write(request, result.is_some(), cx);
                 if result.is_none() {
-                    toast::error("Couldn't rename the folder", cx);
+                    toast::error(messages::FOLDER_RENAME_FAILED.text(), cx);
                 }
             },
             cx,
@@ -1184,7 +1183,7 @@ impl Playlists {
             },
             cx,
         );
-        toast::info("Playlist moved", cx);
+        toast::info(messages::PLAYLIST_MOVED.text(), cx);
         let work = async move {
             api.move_playlists_to_folder(std::slice::from_ref(&playlist), folder.as_deref())
                 .await
@@ -1195,7 +1194,7 @@ impl Playlists {
             move |this, result, cx| {
                 this.settle_folder_write(request, result.is_some(), cx);
                 if result.is_none() {
-                    toast::error("Couldn't move the playlist", cx);
+                    toast::error(messages::MOVE_FAILED.text(), cx);
                 }
             },
             cx,
@@ -1212,7 +1211,7 @@ impl Playlists {
         };
         let playlists = folder.playlists.clone();
         let request = self.write_folders(FolderWrite::Delete { id: id.clone() }, cx);
-        toast::info("Folder deleted", cx);
+        toast::info(messages::FOLDER_DELETED.text(), cx);
         let moved = playlists.clone();
         let work = async move {
             if !moved.is_empty() {
@@ -1241,7 +1240,7 @@ impl Playlists {
                 }
                 this.settle_folder_write(request, result == Some(true), cx);
                 if result != Some(true) {
-                    toast::error("Couldn't delete the folder", cx);
+                    toast::error(messages::FOLDER_DELETE_FAILED.text(), cx);
                 }
             },
             cx,
@@ -1523,11 +1522,11 @@ impl Playlists {
         cx.spawn(async move |this, cx| {
             let result = load
                 .await
-                .map_err(|_| (CRASH_NOTICE.to_string(), false))
+                .map_err(|_| (messages::SOMETHING_WRONG.text().to_string(), false))
                 .and_then(|page| {
                     page.map_err(|error| {
                         let offline = matches!(error, ApiError::Network(_));
-                        (error.to_string(), offline)
+                        (api_error_text(&error), offline)
                     })
                 });
             let _ = this.update(cx, |this, cx| this.apply_list(era, revision, result, cx));

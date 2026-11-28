@@ -34,6 +34,7 @@ use tidalgpui_library::{LibraryHandle, RECENT_SEARCHES_CAP, RecentKind, RecentSe
 use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, ArtistId, PlaylistId, SearchTopHit};
 
+use crate::error_text::api_error_text;
 use crate::messages;
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
@@ -54,10 +55,6 @@ const SEARCH_WIDTH: f32 = 280.0;
 /// Altura do campo/linha do dropdown.
 const SEARCH_HEIGHT: f32 = 36.0;
 const SUGGESTION_ROW_HEIGHT: f32 = 40.0;
-
-/// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem ecoar
-/// a mensagem do pânico.
-const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
 
 /// A top bar, conteúdo da barra de título da coluna principal.
 #[derive(IntoElement)]
@@ -110,7 +107,7 @@ fn offline_indicator(session: &Entity<Session>, cx: &mut App) -> AnyElement {
         div()
             .id("offline-indicator")
             .test_support()
-            .child("Offline"),
+            .child(messages::OFFLINE_INDICATOR.text()),
         typography::PARAGRAPH_20,
     )
     .text_color(cx.tidal().text_30)
@@ -134,7 +131,7 @@ fn nav_pill(router: &Entity<Router>, tidal: &Palette, cx: &mut App) -> impl Into
         .child(nav_button(
             "nav-back",
             IconName::ChevronLeft,
-            "Back",
+            messages::BACK.text(),
             can_back,
             router::Back,
             tidal,
@@ -142,7 +139,7 @@ fn nav_pill(router: &Entity<Router>, tidal: &Palette, cx: &mut App) -> impl Into
         .child(nav_button(
             "nav-forward",
             IconName::ChevronRight,
-            "Forward",
+            messages::FORWARD.text(),
             can_forward,
             router::Forward,
             tidal,
@@ -183,6 +180,8 @@ pub struct SearchBar {
     router: Entity<Router>,
     /// O estado do input (o `Input` do kit renderiza em cima dele).
     input: Entity<InputState>,
+    /// O texto de ajuda que o campo guarda (refeito ao trocar o idioma).
+    hint: &'static str,
     /// As sugestões da consulta corrente.
     suggestions: Vec<SearchTopHit>,
     /// As buscas recentes da conta (mostradas com o campo vazio).
@@ -206,7 +205,8 @@ impl SearchBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let hint = messages::SEARCH.text();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         let observe_input = cx.subscribe(&input, |this, _input, event, cx| match event {
             InputEvent::Change => this.on_change(cx),
             InputEvent::PressEnter { .. } => this.submit(cx),
@@ -216,6 +216,7 @@ impl SearchBar {
             session,
             router,
             input,
+            hint,
             suggestions: Vec::new(),
             recents: Vec::new(),
             open: false,
@@ -270,8 +271,8 @@ impl SearchBar {
             });
             let result = load
                 .await
-                .map_err(|_| CRASH_NOTICE.to_string())
-                .and_then(|hits| hits.map_err(|error| error.to_string()));
+                .map_err(|_| messages::SOMETHING_WRONG.text().to_string())
+                .and_then(|hits| hits.map_err(|error| api_error_text(&error)));
             let _ = this.update(cx, |this, cx| this.apply(era, result, cx));
         });
         self._task = Some(task);
@@ -465,8 +466,11 @@ impl SearchBar {
                     .justify_between()
                     .px(px(space::SCALE[3]))
                     .child(
-                        with_text_style(div().child("Recent Searches"), typography::PARAGRAPH_20)
-                            .text_color(tidal.text_30),
+                        with_text_style(
+                            div().child(messages::RECENT_SEARCHES.text()),
+                            typography::PARAGRAPH_20,
+                        )
+                        .text_color(tidal.text_30),
                     )
                     .child(
                         div()
@@ -533,7 +537,13 @@ impl SearchBar {
 }
 
 impl Render for SearchBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hint = messages::SEARCH.text();
+        if self.hint != hint {
+            self.hint = hint;
+            self.input
+                .update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        }
         let tidal = cx.tidal().clone();
         let input = self.input.clone();
         let blank = self.input.read(cx).value().trim().is_empty();
@@ -698,11 +708,11 @@ fn recent_route(item: &RecentSearch) -> Route {
 /// ("Album · Artista"; artista fica só com o nome).
 fn recent_detail(item: &RecentSearch) -> String {
     let label = match item.kind {
-        RecentKind::Track => "Track",
-        RecentKind::Album => "Album",
+        RecentKind::Track => messages::TRACK.text(),
+        RecentKind::Album => messages::ALBUM.text(),
         RecentKind::Artist => return String::new(),
-        RecentKind::Playlist => "Playlist",
-        RecentKind::Video => "Video",
+        RecentKind::Playlist => messages::PLAYLIST.text(),
+        RecentKind::Video => messages::VIDEO.text(),
     };
     if item.subtitle.is_empty() {
         label.to_string()
