@@ -12,7 +12,7 @@ use std::time::Duration;
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{App, AppContext, Entity, TestAppContext};
 use tidalgpui_engine::{Fetch, FetchError, SuggestedQuality};
-use tidalgpui_library::{CollectionKind, CollectionRef, CollectionSlot, LibraryHandle};
+use tidalgpui_library::{CollectionKind, CollectionRef, CollectionSlot, Library, LibraryHandle};
 use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::auth::TidalGrant;
@@ -2960,4 +2960,120 @@ async fn going_offline_keeps_the_queue_session(cx: &mut TestAppContext) {
             player.state()
         );
     });
+}
+
+// ==================== I2: guarda de conta/era da loja local =================
+
+/// (I2) Sign-out durante uma abertura lenta não restaura nada da conta velha.
+#[gpui_kit::test]
+async fn sign_out_during_slow_open_restores_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_path_buf();
+    cx.update(|cx| {
+        shared_library::install(session.clone(), Some(state.clone()), cx);
+    });
+    let (factory, _stats) = pacing_factory();
+    let player = cx.new(|cx| {
+        Player::with_parts_in(
+            Box::new(factory),
+            Arc::new(FakeFetch {
+                bytes: Vec::new(),
+                calls: AtomicUsize::new(0),
+            }),
+            session.clone(),
+            AudioQuality::Lossless,
+            Some(state.clone()),
+            cx,
+        )
+    });
+
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |_, cx| owned_library(cx).is_some())
+    })
+    .await;
+    let library = player
+        .read_with(cx, |_, cx| owned_library(cx))
+        .expect("biblioteca aberta");
+    // Lentidão: milhares de órfãos na pasta da conta para a reconciliação varrer.
+    let offline = state.join("offline").join(format!("{:x}", 12_345_678u64));
+    std::fs::create_dir_all(&offline).unwrap();
+    for i in 0..2000 {
+        std::fs::write(offline.join(format!("lixo{i}.bin")), b"x").unwrap();
+    }
+    // Dispara a abertura lenta…
+    player.update(cx, |player, cx| {
+        player.refresh_local_store(Some(library), cx)
+    });
+    // …e sai antes dela terminar.
+    session.update(cx, |session, cx| session.sign_out(cx));
+    cx.run_until_parked();
+    cx.executor().timer(Duration::from_secs(2)).await;
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert!(
+            !player.has_local_store(),
+            "a loja da conta velha voltou depois do logout"
+        );
+    });
+}
+
+/// (I2) A abertura tardia de A depois de B mantém a loja de B.
+#[gpui_kit::test]
+async fn late_a_open_after_b_keeps_b_store(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_path_buf();
+    let (factory, _stats) = pacing_factory();
+    let player = cx.new(|cx| {
+        Player::with_parts_in(
+            Box::new(factory),
+            Arc::new(FakeFetch {
+                bytes: Vec::new(),
+                calls: AtomicUsize::new(0),
+            }),
+            session.clone(),
+            AudioQuality::Lossless,
+            Some(state.clone()),
+            cx,
+        )
+    });
+
+    // A é lenta (milhares de órfãos para varrer); B abre rápido e por último.
+    let lib_a = Library::open(&state.join("library"), "12345678").expect("banco A");
+    let slow = state.join("offline").join(format!("{:x}", 12_345_678u64));
+    std::fs::create_dir_all(&slow).unwrap();
+    for i in 0..2000 {
+        std::fs::write(slow.join(format!("lixo{i}.bin")), b"x").unwrap();
+    }
+    let lib_b = Library::open(&state.join("library"), "999").expect("banco B");
+    player.update(cx, |player, cx| {
+        player.refresh_local_store(Some(lib_a), cx);
+        player.refresh_local_store(Some(lib_b), cx);
+    });
+    cx.executor().timer(Duration::from_secs(2)).await;
+    cx.run_until_parked();
+    let account = player.read_with(cx, |player, _| {
+        player
+            .local_store()
+            .expect("loja aberta")
+            .handle()
+            .account_id()
+            .to_owned()
+    });
+    assert_eq!(account, "999", "a abertura tardia de A não pode vencer B");
 }

@@ -544,6 +544,11 @@ pub struct Player {
     /// banco aberto. Partilhada com o resolver (que corre na thread do
     /// motor e só a lê por clone).
     local: Arc<Mutex<Option<DownloadStore>>>,
+    /// O que a loja local deve ser (era, conta): cada `refresh_local_store`
+    /// é outra era — a abertura atrasada de uma conta que já saiu (ou de um
+    /// pedido mais velho) nunca vira a loja atual. Partilhado com as
+    /// tarefas destacadas, que não tocam a entidade.
+    local_want: Arc<Mutex<(u64, Option<String>)>>,
     /// A bomba de eventos do motor corrente (trocada no restart; a antiga
     /// cai e leva os eventos que sobraram do motor velho).
     drain: Task<()>,
@@ -1083,6 +1088,9 @@ impl Player {
         // (F6/T8) A loja local da conta: o resolver prefere o arquivo
         // baixado (sem rede) e só então cai no online.
         let local: Arc<Mutex<Option<DownloadStore>>> = Arc::new(Mutex::new(None));
+        // (I2) A era/conta esperada da loja: a abertura atrasada de outra
+        // conta nunca assume (v. `refresh_local_store`).
+        let local_want: Arc<Mutex<(u64, Option<String>)>> = Arc::new(Mutex::new((0, None)));
         let resolver: Arc<dyn Resolver> = Arc::new(LibraryResolver {
             slot: Arc::clone(&api),
             adaptive: Arc::clone(&adaptive),
@@ -1185,6 +1193,7 @@ impl Player {
             fetch,
             resolver,
             local,
+            local_want,
             drain,
             outputs: output.maker,
             output_report: output.report,
@@ -1603,19 +1612,35 @@ impl Player {
 
     /// A loja local da conta para o resolver: aberta do banco da conta +
     /// `state/offline`. Sem banco ou sem dir, o resolver é só online.
+    ///
+    /// (I2) Cada pedido é outra era: a tarefa só assume a loja se a era e a
+    /// conta ainda forem as do pedido — o logout no meio da abertura (ou a
+    /// abertura de outra conta que chegou depois) não restaura nem troca a
+    /// loja atual.
     fn refresh_local_store(
         &mut self,
         handle: Option<tidalgpui_library::LibraryHandle>,
         cx: &mut Context<Self>,
     ) {
         let Some(handle) = handle else {
+            let mut want = self.local_want.lock().expect("loja local");
+            want.0 = want.0.wrapping_add(1);
+            want.1 = None;
             *self.local.lock().expect("loja local") = None;
             return;
         };
         let Some(state_dir) = self.state_dir.clone() else {
             return;
         };
+        let account = handle.account_id().to_owned();
+        let era = {
+            let mut want = self.local_want.lock().expect("loja local");
+            want.0 = want.0.wrapping_add(1);
+            want.1 = Some(account.clone());
+            want.0
+        };
         let local = Arc::clone(&self.local);
+        let want = Arc::clone(&self.local_want);
         cx.spawn(async move |_, _| {
             let root = state_dir.join(LOCAL_OFFLINE_DIR);
             let opened =
@@ -1624,7 +1649,13 @@ impl Player {
             let Ok(Ok(store)) = opened else {
                 return;
             };
-            *local.lock().expect("loja local") = Some(store);
+            let assign = {
+                let current = want.lock().expect("loja local");
+                current.0 == era && current.1.as_deref() == Some(account.as_str())
+            };
+            if assign {
+                *local.lock().expect("loja local") = Some(store);
+            }
         })
         .detach();
     }

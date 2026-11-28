@@ -4,11 +4,13 @@
 //!
 //! Protocolo de gravação: `.part` → fsync → rename → linha. Ao abrir, a loja
 //! reconcilia: linha só fica se o arquivo existe com o tamanho registrado;
-//! `.part` e arquivos sem linha são varridos.
+//! `.part` e arquivos sem linha são varridos — menos o staging em voo de
+//! outra abertura e o `.bin` recém-renomeado, que ficam na graça.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sha1::{Digest, Sha1};
@@ -199,6 +201,13 @@ pub struct DownloadStore {
 
 const BIN: &str = "bin";
 const PART: &str = "part";
+/// Quanto tempo um `.bin` órfão com nome válido espera antes de sair: cobre
+/// o `rename` → linha de um `adopt` concorrente de outra abertura (a linha
+/// chega em seguida; sem a graça, a varredura levaria o arquivo novo).
+const ORPHAN_BIN_GRACE: Duration = Duration::from_secs(60);
+/// Quanto tempo um staging (`<stem>.<tag>[.part]`) de outra abertura espera:
+/// é o voo de um download no ar; órfãos de quedas saem na abertura seguinte.
+const STAGING_GRACE: Duration = Duration::from_secs(24 * 3600);
 const COLUMNS: &str = "track_id, container, codec, quality, size, file, title, artists, \
                        album_id, album_title, cover, duration_ms, created_ms, explicit, ai";
 
@@ -206,6 +215,42 @@ fn io_error(e: io::Error) -> LibraryError {
     LibraryError::Io {
         file: "downloads".into(),
         reason: e.kind().to_string(),
+    }
+}
+
+/// Um nome de `sha1` em hex (o radical dos arquivos da loja).
+fn is_hex40(name: &str) -> bool {
+    name.len() == 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Há quanto tempo o arquivo foi modificado, se o sistema o disser.
+fn age(path: &Path) -> Option<Duration> {
+    fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()
+}
+
+/// Se a varredura da abertura leva o arquivo: o staging em voo de outra
+/// abertura da mesma pasta (`<stem>.<tag>[.part]`) e o `.bin`
+/// recém-renomeado (com a linha a caminho) ficam na graça; o resto
+/// (`<stem>.part`, `.bin` sem linha, tamanho errado) sai como antes.
+fn sweepable(name: &str, path: &Path) -> bool {
+    if let Some(stripped) = name.strip_suffix(".part") {
+        match stripped.split_once('.') {
+            // Staging em voo: só sai velho (órfão de queda).
+            Some((stem, _)) if is_hex40(stem) => age(path).is_some_and(|age| age >= STAGING_GRACE),
+            _ => true,
+        }
+    } else if let Some((stem, ext)) = name.rsplit_once('.') {
+        if is_hex40(stem) && ext == BIN {
+            // Recém-renomeado pelo `adopt` de outra abertura.
+            return age(path).is_some_and(|age| age >= ORPHAN_BIN_GRACE);
+        }
+        if is_hex40(stem) {
+            // Finalizado do staging aguardando o `adopt`.
+            return age(path).is_some_and(|age| age >= STAGING_GRACE);
+        }
+        true
+    } else {
+        true
     }
 }
 
@@ -345,6 +390,10 @@ impl DownloadStore {
     async fn reconcile(&self) -> Result<(), LibraryError> {
         let rows = self.lib.call(|c| all_entries(c)).await?;
         let mut broken = Vec::new();
+        // Os arquivos das linhas que caem por tamanho errado: varridos já
+        // (têm linha, então não são o `.bin` recém-renomeado de outra
+        // abertura, que ainda não tem linha nenhuma).
+        let mut broken_files = std::collections::HashSet::new();
         let mut kept = std::collections::HashSet::new();
         for e in &rows {
             let ok = fs::metadata(self.dir.join(&e.file))
@@ -354,6 +403,7 @@ impl DownloadStore {
                 kept.insert(e.file.clone());
             } else {
                 broken.push(e.track_id.clone());
+                broken_files.insert(e.file.clone());
             }
         }
         if !broken.is_empty() {
@@ -374,8 +424,17 @@ impl DownloadStore {
                 continue;
             }
             let name = item.file_name().to_string_lossy().into_owned();
-            if !kept.contains(&name) {
-                // `.part`, `.bin` sem linha ou arquivo com tamanho errado.
+            if kept.contains(&name) {
+                continue;
+            }
+            if broken_files.contains(&name) {
+                // A linha com tamanho errado caiu agora: o arquivo sai já —
+                // tinha linha até aqui, então não é o `.bin`
+                // recém-renomeado de outra abertura (que ainda não tem linha).
+                let _ = fs::remove_file(path);
+            } else if sweepable(&name, &path) {
+                // `.part`, staging em voo de outra abertura ou `.bin` sem
+                // linha: o voo e o recém-renomeado ficam na graça.
                 let _ = fs::remove_file(path);
             }
         }
@@ -1114,5 +1173,29 @@ mod tests {
         assert!(!store.path_of(&two).exists());
         assert!(block_on(store.tracks_of(&album("a"))).unwrap().is_empty());
         assert_eq!(block_on(store.list()).unwrap().len(), 1);
+    }
+
+    /// (I2) Uma abertura concorrente da mesma pasta não varre o staging em
+    /// voo da outra: nem o `.part` parcial, nem o finalizado aguardando o
+    /// `adopt`, nem o `.bin` recém-renomeado (na graça).
+    #[test]
+    fn a_concurrent_open_keeps_in_flight_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let (lib, store) = open(root.path(), "42");
+        let dir = store.dir.clone();
+        // Staging em voo do baixador: o parcial e o finalizado sem o `.part`.
+        let staging = store.staging("1", "tagvoo").unwrap();
+        fs::write(&staging, b"metade").unwrap();
+        let finished = staging.with_extension("");
+        fs::write(&finished, b"inteiro").unwrap();
+        // `.bin` recém-renomeado de outra abertura (linha ainda a caminho).
+        let fresh = dir.join(format!("{}.bin", file_stem("9")));
+        fs::write(&fresh, b"novo").unwrap();
+        // Outra abertura da mesma pasta, com a mesma conta.
+        let store2 = block_on(DownloadStore::open(&lib, &root.path().join("offline"))).unwrap();
+        assert!(staging.exists(), "o parcial em voo foi varrido");
+        assert!(finished.exists(), "o finalizado em voo foi varrido");
+        assert!(fresh.exists(), "o .bin recém-renomeado foi varrido");
+        drop((lib, store, store2));
     }
 }
