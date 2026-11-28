@@ -543,6 +543,11 @@ pub struct Player {
     /// (F8) O vídeo corrente, marcado por um card de vídeo: streaming
     /// apenas, sem offline. A tela de vídeo lê daqui.
     video_now: Option<model::Video>,
+    /// (F8) Os ids numéricos que são vídeos (não faixas): o resolver do
+    /// motor os resolve pelo `video_playbackinfo`, nunca pela rota de
+    /// faixas nem pela loja local. Partilhado com o `LibraryResolver`
+    /// (que corre na thread do motor e só o lê por clone).
+    video_ids: Arc<Mutex<HashSet<u64>>>,
     /// (regra 9) A conta dona da sessão de fila corrente; `None` sem
     /// conta (nada é gravado nem restaurado fora dela).
     queue_account: Option<String>,
@@ -809,8 +814,119 @@ impl Player {
     /// streaming apenas, sem guardar para offline (ruling da F8). A tela
     /// de vídeo (`Route::Video`) lê daqui; o som do vídeo segue a trilha
     /// do engine ([`tidalgpui_engine::video`]).
+    ///
+    /// Resolve o manifesto na hora, com guarda de geração como o áudio:
+    /// um play mais novo descarta esta resolução. DASH limpo carrega a
+    /// trilha de vídeo do motor; HLS avisa (o som TS não decodifica nesta
+    /// fase) e protegido avisa sem baixar nada.
     pub fn play_video(&mut self, video: &model::Video, cx: &mut Context<Self>) {
         self.video_now = Some(video.clone());
+        self.pending = None;
+        self.pending_context = None;
+        self.generation += 1;
+        let era = self.generation;
+        self.state = PlayerState::Loading {
+            id: TrackId(video.id.0),
+        };
+        let Some(api) = self.api() else {
+            self.state = PlayerState::Notice(messages::ERROR_NOT_SIGNED_IN.text().into());
+            cx.notify();
+            return;
+        };
+        let video = video.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let resolved = crate::runtime::spawn(async move {
+                api.video_playbackinfo(model::VideoId(video.id.0)).await
+            })
+            .await;
+            let _ = this.update(cx, |player, cx| {
+                player.apply_video_resolved(era, video, resolved, cx)
+            });
+        });
+        self._tasks.push(task);
+        cx.notify();
+    }
+
+    /// A resolução do vídeo chegou: SE a geração ainda é a atual, carrega
+    /// a trilha de vídeo do motor. Uma geração velha é descartada — o
+    /// play mais novo já tomou o estado.
+    fn apply_video_resolved(
+        &mut self,
+        era: u64,
+        video: model::Video,
+        resolved: Result<Result<model::VideoStream, ApiError>, tokio::task::JoinError>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.generation != era {
+            return;
+        }
+        let stream = match resolved {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                self.state = PlayerState::Notice(api_error_text(&error));
+                cx.notify();
+                return;
+            }
+            Err(_) => {
+                self.state = PlayerState::Notice(messages::SOMETHING_WRONG.text().into());
+                cx.notify();
+                return;
+            }
+        };
+        if stream.mpd.is_none() {
+            // HLS: o mestre resolveu (e a recusa DRM valeu antes de qualquer
+            // segmento), mas o som TS não decodifica nesta fase — a tela
+            // mostra o vídeo e o som fica para a trilha TS do engine.
+            self.state =
+                PlayerState::Notice(messages::COULDNT_PLAY.fill(&[("name", &video.title)]));
+            cx.notify();
+            return;
+        }
+        // O id é vídeo: o resolver do motor o resolve pela rota de vídeo
+        // (também nas retentativas do hold), nunca pela de faixas.
+        self.video_ids
+            .lock()
+            .expect("ids de vídeo")
+            .insert(video.id.0);
+        let artists: Vec<String> = video
+            .artists
+            .iter()
+            .map(|artist| artist.name.clone())
+            .collect();
+        let track = EngineTrack {
+            id: video.id.0,
+            title: video.title.clone(),
+            artist: artists.join(", "),
+            duration_secs: video.duration_secs,
+            isrc: None,
+            artist_ids: Vec::new(),
+        };
+        let mut meta = TrackMeta::plain(
+            &video.title,
+            &artists.join(", "),
+            video.duration_secs,
+            // Nominal: vídeo não tem tier de áudio; espelha a referência.
+            AudioQuality::High,
+        );
+        meta.cover = video.cover.clone();
+        self.meta.insert(track.id, meta);
+        let context_uri = format!("tidal:video:{}", video.id.0);
+        self.report_context = context_uri.clone();
+        self.context_name = None;
+        self.context_name_uri = context_uri.clone();
+        self.history.start_context();
+        self.handle.send(Command::Load {
+            context_uri,
+            tracks: vec![track],
+            start: Start::Beginning,
+        });
+        self.state = PlayerState::Loading {
+            id: TrackId(video.id.0),
+        };
+        // O play report ignora URIs de vídeo (`is_video_uri`): a listen
+        // não sobe e a biblioteca não a guarda como faixa.
+        self.report_seq += 1;
+        self.report_state(Playback::Loading, 0);
         cx.notify();
     }
 
@@ -1181,12 +1297,15 @@ impl Player {
         let local_want: Arc<Mutex<(u64, Option<String>)>> = Arc::new(Mutex::new((0, None)));
         // (regra 14) O resolver lê o filtro vigente deste slot.
         let resolver_content = Arc::new(Mutex::new(content));
+        // (F8) Os ids de vídeo que o resolver resolve pela rota de vídeo.
+        let video_ids: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
         let resolver: Arc<dyn Resolver> = Arc::new(LibraryResolver {
             slot: Arc::clone(&api),
             adaptive: Arc::clone(&adaptive),
             restoring: Arc::clone(&resolver_restoring),
             local: Arc::clone(&local),
             content: Arc::clone(&resolver_content),
+            videos: Arc::clone(&video_ids),
         });
         let (events_tx, events) = async_channel::unbounded();
         // O dir de state alimenta também o play report (fila em disco); o
@@ -1286,6 +1405,7 @@ impl Player {
             resolver_restoring,
             now_playing_open: false,
             video_now: None,
+            video_ids,
             queue_account: None,
             queue_save: None,
             shuffle: false,
@@ -1530,7 +1650,8 @@ impl Player {
             }
             // A faixa foi recusada (4xx/DRM): o aviso fica visível até a
             // próxima faixa começar (ou o usuário pedir outra).
-            Event::Skipped { reason, .. } => {
+            Event::Skipped { id, reason } => {
+                self.video_ids.lock().expect("ids de vídeo").remove(&id);
                 self.state = PlayerState::Notice(reason);
                 self.report_state(Playback::Stopped, 0);
             }
@@ -1549,7 +1670,10 @@ impl Player {
             Event::NeedAutoplay { seed } => self.answer_autoplay(seed, cx),
             // O fim natural encerra a listen (o fim é interpolado pelo
             // reporter); o hold segura a faixa sem contar o trecho.
-            Event::Finished { .. } => self.report_state(Playback::Stopped, 0),
+            Event::Finished { id } => {
+                self.video_ids.lock().expect("ids de vídeo").remove(&id);
+                self.report_state(Playback::Stopped, 0)
+            }
             Event::Held { .. } => {
                 let position_ms = match &self.state {
                     PlayerState::Playing { position_secs, .. } => (*position_secs * 1000.0) as u32,
@@ -1649,9 +1773,16 @@ impl Player {
         };
         let track = match &self.state {
             PlayerState::Playing { id, .. } | PlayerState::Loading { id } => {
+                let video = self.video_ids.lock().expect("ids de vídeo").contains(&id.0);
                 self.meta.get(&id.0).map(|meta| ReportTrack {
                     id: id.0,
-                    uri: format!("tidal:track:{}", id.0),
+                    // Vídeo usa a URI de vídeo: o guarda `is_video_uri`
+                    // do report a trata (sem upload, sem biblioteca).
+                    uri: if video {
+                        format!("tidal:video:{}", id.0)
+                    } else {
+                        format!("tidal:track:{}", id.0)
+                    },
                     duration_ms: meta.duration_secs.saturating_mul(1000),
                     quality: Some(meta.actual_quality),
                     meta: meta.listen_meta(),
@@ -3793,6 +3924,17 @@ pub(crate) fn container_of(codec: &str) -> Container {
     }
 }
 
+/// O manifesto do motor para um stream de vídeo resolvido: o MPD DASH
+/// alimenta a trilha de vídeo; o HLS é recusado aqui também (defesa em
+/// profundidade — o play já avisa antes de carregar o motor) com o aviso
+/// de catálogo, sem URL.
+fn video_manifest_spec(title: &str, stream: &model::VideoStream) -> Result<ManifestSpec, String> {
+    match &stream.mpd {
+        Some(mpd) => Ok(ManifestSpec::Video { mpd: mpd.clone() }),
+        None => Err(messages::COULDNT_PLAY.fill(&[("name", &title.to_string())])),
+    }
+}
+
 /// A costura `Resolver` do motor: primeiro a cópia guardada da biblioteca
 /// (sem rede nenhuma), senão o manifesto na hora de tocá-la, que sai do
 /// `playback_info` no runtime tokio da F1 — a thread do motor só bloqueia
@@ -3814,6 +3956,9 @@ struct LibraryResolver {
     local: Arc<Mutex<Option<DownloadStore>>>,
     /// (regra 14) O filtro de conteúdo vigente.
     content: Arc<Mutex<ContentFilter>>,
+    /// (F8) Os ids numéricos que são vídeos: resolvem pelo
+    /// `video_playbackinfo`, nunca pela rota de faixas nem pela loja.
+    videos: Arc<Mutex<HashSet<u64>>>,
 }
 
 impl LibraryResolver {
@@ -3862,6 +4007,35 @@ impl Resolver for LibraryResolver {
     }
 
     fn resolve(&self, track: &EngineTrack) -> Result<ManifestSpec, FetchError> {
+        // (F8) Vídeo: resolve pelo playbackinfo de vídeo (HLS mestre ou
+        // MPD) — nunca pela rota de faixas nem pela loja local (sem
+        // download offline de vídeo).
+        if self
+            .videos
+            .lock()
+            .expect("ids de vídeo")
+            .contains(&track.id)
+        {
+            let Some(api) = self.slot.lock().expect("slot da api").clone() else {
+                return Err(FetchError::Permanent(api_error_text(
+                    &ApiError::NotSignedIn,
+                )));
+            };
+            let manifest = crate::runtime::runtime()
+                .block_on(async { api.video_playbackinfo(model::VideoId(track.id)).await });
+            let answer = manifest.map_err(|error: ApiError| match error {
+                ApiError::Status { status, .. }
+                    if status == 429 || (500..600).contains(&status) =>
+                {
+                    FetchError::Transient
+                }
+                ApiError::RateLimited | ApiError::Network(_) => FetchError::Transient,
+                _error if self.restoring.load(Ordering::SeqCst) => FetchError::Transient,
+                error => FetchError::Permanent(api_error_text(&error)),
+            })?;
+            return video_manifest_spec(&track.title, &answer)
+                .map_err(|reason| self.refused(&reason));
+        }
         // (adaptativo) uma resolução = uma faixa: o degrau vale para ela
         // e NUNCA acima da qualidade pedida (o estado já segura o teto).
         let quality = self.adaptive.lock().expect("qualidade adaptativa").next();

@@ -70,6 +70,26 @@ impl TidalApi {
             self.get_json(Base::OpenApi, &path, &query).await?;
         document.into_manifest()
     }
+
+    /// O stream de um vídeo: GET v1 `videos/{id}/playbackinfopostpaywall`
+    /// com o mestre HLS (EMU) ou o MPD DASH em base64. Um manifesto
+    /// protegido é `ApiError::StreamProtected` — recusado aqui, antes de
+    /// qualquer download de segmento; nada descriptografa.
+    pub async fn video_playbackinfo(
+        &self,
+        id: model::VideoId,
+    ) -> Result<model::VideoStream, ApiError> {
+        let path = format!("videos/{}/playbackinfopostpaywall", id.0);
+        let query = [
+            ("videoQuality", "HIGH".to_string()),
+            ("playbackMode", "STREAM".to_string()),
+            ("assetPresentation", "FULL".to_string()),
+        ];
+        let info = self
+            .get_json::<dto::playback::VideoPlaybackInfoDto>(Base::V1, &path, &query)
+            .await?;
+        info.into_stream()
+    }
 }
 
 /// Os tiers que têm a rota OpenAPI como alternativa ao v1.
@@ -109,6 +129,8 @@ mod tests {
     const TRACK: u64 = 77_646_168;
     const V1_PATH: &str = "/v1/tracks/77646168/playbackinfopostpaywall";
     const V2_PATH: &str = "/v2/trackManifests/77646168";
+    const VIDEO: u64 = 113_264;
+    const VIDEO_PATH: &str = "/v1/videos/113264/playbackinfopostpaywall";
 
     /// A resposta `playbackinfopostpaywall` com o MPD dado em base64 no
     /// campo `manifest`, como o TIDAL manda.
@@ -348,5 +370,108 @@ mod tests {
         assert!(!text.contains("mediatracks"), "{text}");
         // Nada foi baixado: só a requisição do próprio playbackinfo.
         assert_eq!(server.requests().len(), 1, "servidor não recebe download");
+    }
+
+    /// A resposta `videos/{id}/playbackinfopostpaywall` com o manifesto
+    /// dado em base64 no campo `manifest`, como o TIDAL manda.
+    fn video_response(mime: &str, manifest: &str) -> String {
+        format!(
+            r#"{{"assetPresentation":"FULL","videoQuality":"HIGH","manifestMimeType":"{mime}","manifest":"{}"}}"#,
+            STANDARD.encode(manifest)
+        )
+    }
+
+    #[tokio::test]
+    async fn video_playbackinfo_maps_url_and_container() {
+        let server = TestServer::start().await;
+        // EMU (HLS): o mestre com token na query.
+        let emu = r#"{"mimeType":"application/vnd.apple.mpegurl","urls":["https://video.tidal.com/master.m3u8?token=segredo-video"]}"#;
+        server.on(
+            "GET",
+            VIDEO_PATH,
+            ScriptedResponse::json(200, &video_response("application/vnd.tidal.emu", emu)),
+        );
+        // DASH limpo: o MPD passa como está.
+        let mpd = MPD.replace("flac", "avc1.640028");
+        server.on(
+            "GET",
+            VIDEO_PATH,
+            ScriptedResponse::json(200, &video_response("application/dash+xml", &mpd)),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        let stream = api
+            .video_playbackinfo(model::VideoId(VIDEO))
+            .await
+            .expect("mestre HLS");
+        assert_eq!(
+            stream.urls,
+            vec!["https://video.tidal.com/master.m3u8?token=segredo-video"]
+        );
+        assert_eq!(stream.container, "hls");
+        assert_eq!(stream.codec, "hls");
+        assert!(stream.mpd.is_none());
+        // A requisição levou os parâmetros do player de vídeo.
+        let gets = testing::gets_to(&server, VIDEO_PATH);
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("videoQuality=HIGH"), "{path}");
+        assert!(path.contains("playbackMode=STREAM"), "{path}");
+        assert!(path.contains("assetPresentation=FULL"), "{path}");
+        // O Debug não entrega a URL (ela carrega token na query).
+        let debug = format!("{stream:?}");
+        assert!(!debug.contains("segredo-video"), "{debug}");
+        assert!(!debug.contains("video.tidal.com"), "{debug}");
+        assert!(debug.contains("hls"), "{debug}");
+
+        let stream = api
+            .video_playbackinfo(model::VideoId(VIDEO))
+            .await
+            .expect("MPD de vídeo");
+        assert_eq!(stream.container, "mp4");
+        assert_eq!(stream.codec, "avc1.640028");
+        assert!(stream.urls.is_empty(), "o MPD carrega as URLs");
+        assert_eq!(stream.mpd.as_deref(), Some(mpd.as_str()));
+        let debug = format!("{stream:?}");
+        assert!(debug.contains("<mpd xml>"), "{debug}");
+    }
+
+    #[tokio::test]
+    async fn video_drm_refused_without_url() {
+        let server = TestServer::start().await;
+        // EMU com `encryptionType` de DRM: recusado sem tocar nas URLs.
+        let emu = r#"{"mimeType":"application/vnd.apple.mpegurl","encryptionType":"FAIRPLAY","urls":["https://video.tidal.com/segredo-drm/master.m3u8?token=segredo-video"]}"#;
+        server.on(
+            "GET",
+            VIDEO_PATH,
+            ScriptedResponse::json(200, &video_response("application/vnd.tidal.emu", emu)),
+        );
+        // DASH com `ContentProtection`: recusado antes de devolver o XML.
+        let protected = MPD.replace(
+            "<Representation",
+            r#"<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/><Representation"#,
+        );
+        server.on(
+            "GET",
+            VIDEO_PATH,
+            ScriptedResponse::json(200, &video_response("application/dash+xml", &protected)),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        for _ in 0..2 {
+            let error = api
+                .video_playbackinfo(model::VideoId(VIDEO))
+                .await
+                .expect_err("vídeo protegido");
+            assert_eq!(error, ApiError::StreamProtected);
+            // O erro não carrega URL nenhuma (nem no Debug).
+            let text = format!("{error} {error:?}");
+            assert!(!text.contains("segredo-video"), "{text}");
+            assert!(!text.contains("segredo-drm"), "{text}");
+            assert!(!text.contains("video.tidal.com"), "{text}");
+            assert!(!text.contains("http"), "{text}");
+        }
+        // Nada foi baixado: só as duas chamadas de manifesto.
+        assert_eq!(server.requests().len(), 2, "servidor não recebe download");
     }
 }

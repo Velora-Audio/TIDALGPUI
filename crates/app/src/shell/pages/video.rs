@@ -548,8 +548,15 @@ fn format_duration(total_secs: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::Duration;
 
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
     use desktop_platform::paths::AppDirs;
     use desktop_platform::secrets::{MemoryStore, SecretStore};
     use gpui_kit::test::TestWindowExt;
@@ -559,12 +566,12 @@ mod tests {
     };
     use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
-    use audio_out::{Output, OutputError, OutputFactory};
+    use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
     use super::*;
-    use crate::player::Player;
+    use crate::player::{Player, PlayerState};
     use crate::router::Route;
-    use crate::session::tests::{USER_JSON, endpoints, local_server};
+    use crate::session::tests::{USER_JSON, endpoints, local_server, until};
     use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
     use crate::settings::{ProxyMode, Settings};
 
@@ -638,11 +645,21 @@ mod tests {
 
     /// O player sobre a sessão, com saída e fetch falsos.
     fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) -> Entity<Player> {
+        test_player_with(cx, session, Box::new(FakeFactory), Arc::new(NoFetch))
+    }
+
+    /// O player sobre a sessão, com a saída e o fetch dados.
+    fn test_player_with(
+        cx: &mut TestAppContext,
+        session: &Entity<Session>,
+        factory: Box<dyn OutputFactory>,
+        fetch: Arc<dyn tidalgpui_engine::Fetch>,
+    ) -> Entity<Player> {
         cx.update(|cx| {
             cx.new(|cx| {
                 Player::with_parts(
-                    Box::new(FakeFactory),
-                    Arc::new(NoFetch),
+                    factory,
+                    fetch,
                     session.clone(),
                     tidalgpui_model::AudioQuality::Lossless,
                     cx,
@@ -688,6 +705,201 @@ mod tests {
         player.read_with(cx, |player, _| {
             assert_eq!(player.current_video(), Some(video.id));
             assert_eq!(player.current_video_full(), Some(video.clone()));
+        });
+    }
+
+    /// Quanto custa cada write na saída com passinho (o `frag.mp4` é
+    /// curto: sem o passinho o motor o consome antes do teste olhar).
+    const WRITE_PACE: Duration = Duration::from_millis(20);
+
+    /// A saída falsa com passinho: cada write dorme, simulando o consumo
+    /// do dispositivo.
+    struct PacingOutput {
+        inner: Box<dyn Output>,
+    }
+
+    impl Output for PacingOutput {
+        fn start(&mut self, params: &StreamParams) -> Result<(), OutputError> {
+            self.inner.start(params)
+        }
+        fn write(&mut self, buf: &PcmBuffer) -> Result<(), OutputError> {
+            thread::sleep(WRITE_PACE);
+            self.inner.write(buf)
+        }
+        fn pause(&mut self) -> Result<(), OutputError> {
+            self.inner.pause()
+        }
+        fn resume(&mut self) -> Result<(), OutputError> {
+            self.inner.resume()
+        }
+        fn stop(&mut self) -> Result<(), OutputError> {
+            self.inner.stop()
+        }
+        fn played_frames(&self) -> u64 {
+            self.inner.played_frames()
+        }
+    }
+
+    /// A fábrica do teste: entrega a ÚNICA saída com passinho.
+    struct TestFactory {
+        slot: Mutex<Option<Box<dyn Output>>>,
+    }
+
+    impl OutputFactory for TestFactory {
+        fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+            self.slot
+                .lock()
+                .expect("slot da saída de teste")
+                .take()
+                .ok_or_else(|| OutputError::Unavailable("a saída de teste já foi aberta".into()))
+        }
+
+        fn name(&self) -> &'static str {
+            "teste"
+        }
+    }
+
+    /// O fetch do teste: serve os bytes roteirizados por URL e conta as
+    /// chamadas — o motor tem que buscar init + segmentos do vídeo.
+    struct MapFetch {
+        files: HashMap<String, Vec<u8>>,
+        calls: AtomicUsize,
+    }
+
+    impl tidalgpui_engine::Fetch for MapFetch {
+        fn get_bytes(&self, url: &str) -> Result<Vec<u8>, tidalgpui_engine::FetchError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.files
+                .get(url)
+                .cloned()
+                .ok_or_else(|| tidalgpui_engine::FetchError::Permanent("HTTP 404".into()))
+        }
+    }
+
+    /// O `frag.mp4` do engine, recortado em init (até o primeiro moof) e
+    /// segmentos ([moof .. próximo moof|mfra), como os testes dele fazem.
+    fn dash_parts() -> (Vec<u8>, Vec<Vec<u8>>) {
+        let bytes = std::fs::read(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../engine/tests/fixtures/frag.mp4"),
+        )
+        .expect("fixture frag.mp4");
+        let mut edges = Vec::new();
+        let mut at = 0usize;
+        while at + 8 <= bytes.len() {
+            let size = u32::from_be_bytes(bytes[at..at + 4].try_into().expect("caixa")) as usize;
+            let kind = &bytes[at + 4..at + 8];
+            if kind == b"moof" || kind == b"mfra" {
+                edges.push(at);
+            }
+            let size = if size == 0 { bytes.len() - at } else { size };
+            at += size;
+        }
+        let init = bytes[..edges[0]].to_vec();
+        let mut segments = Vec::new();
+        for (index, start) in edges.iter().enumerate() {
+            let end = edges.get(index + 1).copied().unwrap_or(bytes.len());
+            if &bytes[*start + 4..*start + 8] == b"moof" {
+                segments.push(bytes[*start..end].to_vec());
+            }
+        }
+        (init, segments)
+    }
+
+    /// O MPD de vídeo do teste: init + `repeats` segmentos de 2 s na
+    /// timescale 90000, com as URLs na base dada.
+    fn video_mpd(base: &str, repeats: u32) -> String {
+        format!(
+            r#"<MPD mediaPresentationDuration="PT60S"><Period><AdaptationSet>
+<Representation id="video" codecs="avc1.640028" bandwidth="1000000" width="640" height="360">
+<SegmentTemplate initialization="{base}/init.mp4" media="{base}/$Number$.m4s" startNumber="1" timescale="90000">
+<SegmentTimeline><S t="0" d="180000" r="{repeats}"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+        )
+    }
+
+    /// A resposta `videos/{id}/playbackinfopostpaywall` com o manifesto
+    /// DASH dado em base64, como o TIDAL manda.
+    fn video_response(manifest: &str) -> String {
+        format!(
+            r#"{{"assetPresentation":"FULL","videoQuality":"HIGH","manifestMimeType":"application/dash+xml","manifest":"{}"}}"#,
+            STANDARD.encode(manifest)
+        )
+    }
+
+    /// O play do card resolve o manifesto no servidor local e o motor
+    /// consome os bytes do vídeo e avança: o segundo play vence o
+    /// primeiro (guarda de geração) e o que toca é o vídeo novo.
+    #[gpui_kit::test]
+    async fn video_card_play_resolves_and_starts(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let (init, segments) = dash_parts();
+        assert!(!segments.is_empty(), "o frag.mp4 tem segmentos");
+        let mpd = video_mpd("https://video-teste", 24);
+        let mut files = HashMap::new();
+        files.insert("https://video-teste/init.mp4".to_string(), init);
+        for (index, segment) in segments.iter().cycle().take(25).enumerate() {
+            files.insert(
+                format!("https://video-teste/{}.m4s", index + 1),
+                segment.clone(),
+            );
+        }
+        let fetch = Arc::new(MapFetch {
+            files,
+            calls: AtomicUsize::new(0),
+        });
+        let (output, _stats) = audio_out::fake::FakeOutput::shared();
+        let factory = TestFactory {
+            slot: Mutex::new(Some(Box::new(PacingOutput { inner: output }))),
+        };
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player_with(cx, &session, Box::new(factory), fetch.clone());
+
+        // O playbackinfo dos dois vídeos: o MPD aponta os segmentos falsos
+        // (a resposta se repete para as re-resoluções do motor).
+        server.on(
+            "GET",
+            "/v1/videos/113264/playbackinfopostpaywall",
+            ScriptedResponse::json(200, &video_response(&mpd)),
+        );
+        server.on(
+            "GET",
+            "/v1/videos/113265/playbackinfopostpaywall",
+            ScriptedResponse::json(200, &video_response(&mpd)),
+        );
+        let video1 = test_video();
+        let mut video2 = test_video();
+        video2.id = model::VideoId(113_265);
+        video2.title = "One More Time".to_string();
+
+        // O segundo play sai antes de o primeiro resolver: a geração velha
+        // morre e o motor recebe o vídeo novo.
+        player.update(cx, |player, cx| player.play_video(&video1, cx));
+        player.update(cx, |player, cx| player.play_video(&video2, cx));
+        cx.condition(&player, |player, _| {
+            matches!(
+                player.state(),
+                PlayerState::Playing { id, .. } if *id == model::TrackId(113_265)
+            )
+        })
+        .await;
+        // O motor consumiu bytes (init + segmentos) e a posição andou.
+        until(cx, Duration::from_secs(10), || {
+            player.read_with(cx, |player, _| player.position_secs() > 0.0)
+        })
+        .await;
+        assert!(
+            fetch.calls.load(Ordering::SeqCst) >= 2,
+            "o motor buscou init + segmentos"
+        );
+        player.read_with(cx, |player, _| {
+            assert_eq!(player.current_video(), Some(model::VideoId(113_265)));
         });
     }
 

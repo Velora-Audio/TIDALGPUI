@@ -19,6 +19,9 @@ use crate::error::ApiError;
 pub(crate) const BTS_MIME: &str = "application/vnd.tidal.bts";
 /// O mime do manifesto DASH (um MPD XML em base64).
 pub(crate) const DASH_MIME: &str = "application/dash+xml";
+/// O mime do manifesto EMU de vídeo (JSON em base64 com a URL do mestre
+/// HLS — a mesma forma do BTS, sem o áudio progressivo).
+pub(crate) const EMU_MIME: &str = "application/vnd.tidal.emu";
 
 /// A resposta de `v1/tracks/{id}/playbackinfopostpaywall`.
 #[derive(Default, serde::Deserialize)]
@@ -44,6 +47,97 @@ pub(crate) struct BtsManifestDto {
     /// DRM.
     pub drm_data: Option<serde_json::Value>,
     pub urls: Vec<String>,
+}
+
+/// A resposta de `v1/videos/{id}/playbackinfopostpaywall`.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct VideoPlaybackInfoDto {
+    pub asset_presentation: Option<String>,
+    pub manifest_mime_type: Option<String>,
+    pub manifest: Option<String>,
+}
+
+impl VideoPlaybackInfoDto {
+    /// O `model::VideoStream` da resposta. Um manifesto protegido é
+    /// `ApiError::StreamProtected`, decidido antes de devolver qualquer
+    /// URL — nunca há descriptografia e nada é baixado além do próprio
+    /// `playbackinfo`.
+    ///
+    /// Desvio da referência (`manifest::video_stream_info`): o DASH limpo
+    /// passa (a trilha de vídeo do engine o toca, com a própria recusa de
+    /// `ContentProtection`); só o protegido é recusado. A referência
+    /// recusava todo DASH porque o motor dela só tocava HLS.
+    pub(crate) fn into_stream(self) -> Result<model::VideoStream, ApiError> {
+        if self
+            .asset_presentation
+            .as_deref()
+            .is_some_and(|presentation| presentation != "FULL")
+        {
+            return Err(preview_error());
+        }
+        let mime = self.manifest_mime_type.as_deref().unwrap_or_default();
+        let manifest = self.manifest.as_deref().unwrap_or_default().trim();
+        if manifest.is_empty() {
+            return Err(ApiError::Decode("manifesto de vídeo vazio".into()));
+        }
+        // O manifesto vem em base64; se não for, é o JSON/XML puro.
+        let decoded = match STANDARD.decode(manifest) {
+            Ok(bytes) => bytes,
+            Err(_) => manifest.as_bytes().to_vec(),
+        };
+        match mime {
+            EMU_MIME | BTS_MIME => {
+                let emu: BtsManifestDto = serde_json::from_slice(&decoded).map_err(|error| {
+                    ApiError::Decode(format!("manifesto EMU ilegível: {error}"))
+                })?;
+                // DRM: `encryptionType` que não `NONE`, qualquer `keyId`
+                // ou `drmData` — recusado antes de devolver URL; nunca
+                // descriptografa.
+                if emu.encryption_type.as_deref().unwrap_or("NONE") != "NONE" {
+                    return Err(ApiError::StreamProtected);
+                }
+                if emu
+                    .key_id
+                    .as_deref()
+                    .is_some_and(|key| !key.trim().is_empty())
+                {
+                    return Err(ApiError::StreamProtected);
+                }
+                if emu.drm_data.is_some() {
+                    return Err(ApiError::StreamProtected);
+                }
+                let urls: Vec<String> = emu
+                    .urls
+                    .into_iter()
+                    .filter(|url| !url.trim().is_empty())
+                    .collect();
+                if urls.is_empty() {
+                    return Err(ApiError::Decode("manifesto EMU sem URL".into()));
+                }
+                let codec = emu.codecs.filter(|codec| !codec.trim().is_empty());
+                Ok(model::VideoStream {
+                    urls,
+                    container: "hls".to_string(),
+                    codec: codec.unwrap_or_else(|| "hls".to_string()),
+                    mpd: None,
+                })
+            }
+            DASH_MIME => {
+                let xml = mpd_text(&decoded)?;
+                let codec = mpd_codec(&xml);
+                Ok(model::VideoStream {
+                    urls: Vec::new(),
+                    container: "mp4".to_string(),
+                    codec,
+                    mpd: Some(xml),
+                })
+            }
+            other => Err(ApiError::Decode(format!(
+                "manifestMimeType de vídeo desconhecido: {other}"
+            ))),
+        }
+    }
 }
 
 /// O documento JSON:API de `v2/trackManifests/{id}`.

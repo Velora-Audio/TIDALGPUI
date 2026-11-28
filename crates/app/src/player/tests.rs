@@ -4,6 +4,7 @@
 //! fixture do engine, numa saída falsa com passinho — o motor toca em
 //! tempo observável e o teste vê os frames escritos e a posição avançar.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -1736,6 +1737,7 @@ async fn the_engine_resolver_applies_the_content_filter(cx: &mut TestAppContext)
         restoring: Arc::clone(&restoring),
         local: Arc::new(Mutex::new(Some(store))),
         content: Arc::new(Mutex::new(NO_EXPLICIT)),
+        videos: Arc::new(Mutex::new(HashSet::new())),
     });
     // O resolve bloqueia a thread do motor: aqui, uma thread à parte.
     let resolve = {
