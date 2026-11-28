@@ -7,7 +7,8 @@
 //! é a última a chegar ao TIDAL. A recusa do clique mais recente desfaz o
 //! coração e avisa ([`Refused`]); a de um clique já superado passa calada.
 //!
-//! Faixas, álbuns e artistas vêm dos ids da conta (`favorites/ids`). Essa
+//! Faixas, álbuns e artistas vêm dos objetos inteiros da conta
+//! (`favorites/{tracks,albums,artists}`, com nomes para o cache). Essa
 //! lista não traz playlists nem mixes: o estado deles é o que as listas de
 //! playlists do app entregam ([`Favorites::note_own_playlists`]) mais as
 //! escritas daqui.
@@ -26,7 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription};
 use tidalgpui_library::{FavoriteRow, FavoritesState, LibraryHandle};
 use tidalgpui_model as model;
-use tidalgpui_model::{FavoriteItem, FavoriteKind};
+use tidalgpui_model::FavoriteItem;
 use tidalgpui_tidal::api::TidalApi;
 
 use crate::session::{AuthState, Session};
@@ -60,6 +61,9 @@ pub struct Favorites {
     ids: Ids,
     /// O que o TIDAL tem.
     liked: HashSet<FavoriteItem>,
+    /// As linhas com nomes da última sincronização completa: o que o cache
+    /// grava e a tela offline mostra.
+    named: HashMap<FavoriteItem, FavoriteRow>,
     /// As escritas confirmadas aqui: valem sobre uma leitura de ids que saiu
     /// antes delas.
     written: HashMap<FavoriteItem, bool>,
@@ -109,6 +113,7 @@ impl Favorites {
             clicks: 0,
             ids: Ids::Missing,
             liked: HashSet::new(),
+            named: HashMap::new(),
             written: HashMap::new(),
             wanted: HashMap::new(),
             own: HashSet::new(),
@@ -177,8 +182,9 @@ impl Favorites {
         cx.notify();
     }
 
-    /// Lê os ids da conta, se ainda faltam (uma leitura que falhou se repete
-    /// na próxima chamada).
+    /// Lê a conta, se ainda falta (uma leitura que falhou se repete na
+    /// próxima chamada). São os objetos inteiros — título, artista e capa
+    /// viajam para o cache junto com os ids, para a tela offline ter nomes.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.ids != Ids::Missing || self.account.is_none() {
             return;
@@ -188,53 +194,27 @@ impl Favorites {
         };
         self.ids = Ids::Loading;
         let era = self.era;
-        let load = crate::runtime::spawn(async move {
-            tokio::join!(
-                api.cached_favorite_ids(FavoriteKind::Tracks),
-                api.cached_favorite_ids(FavoriteKind::Albums),
-                api.cached_favorite_ids(FavoriteKind::Artists),
-            )
-        });
+        let load = crate::runtime::spawn(async move { fetch_full_favorites(&api).await });
         cx.spawn(async move |this, cx| {
             let result = load.await;
             let _ = this.update(cx, |this, cx| {
                 if this.era != era {
                     return;
                 }
-                let Ok((tracks, albums, artists)) = result else {
-                    this.ids = Ids::Missing;
-                    return;
-                };
-                let mut fresh = Vec::new();
-                let complete = [
-                    gather(
-                        tracks,
-                        |id| FavoriteItem::Track(model::TrackId(id)),
-                        &mut fresh,
-                    ),
-                    gather(
-                        albums,
-                        |id| FavoriteItem::Album(model::AlbumId(id)),
-                        &mut fresh,
-                    ),
-                    gather(
-                        artists,
-                        |id| FavoriteItem::Artist(model::ArtistId(id)),
-                        &mut fresh,
-                    ),
-                ]
-                .into_iter()
-                .all(|ok| ok);
-                // Uma leitura que falhou não muda nada, nem o cache: a próxima
-                // troca de rota tenta de novo.
-                if !complete {
-                    this.ids = Ids::Missing;
-                    return;
+                match result {
+                    Ok(Ok(rows)) => {
+                        this.set_synced(rows.iter().map(|row| row.item.clone()).collect());
+                        this.named = rows.into_iter().map(|row| (row.item.clone(), row)).collect();
+                        this.ids = Ids::Loaded;
+                        this.commit_synced(cx);
+                        cx.notify();
+                    }
+                    _ => {
+                        // Uma leitura que falhou não muda nada, nem o
+                        // cache: a próxima troca de rota tenta de novo.
+                        this.ids = Ids::Missing;
+                    }
                 }
-                this.set_synced(fresh);
-                this.ids = Ids::Loaded;
-                this.commit_synced(cx);
-                cx.notify();
             });
         })
         .detach();
@@ -286,7 +266,11 @@ impl Favorites {
                 }
                 match state {
                     Ok(FavoritesState::Known(rows)) => {
-                        this.set_synced(rows.into_iter().map(|row| row.item).collect());
+                        this.set_synced(rows.iter().map(|row| row.item.clone()).collect());
+                        // Os nomes do cache valem até a sincronização chegar.
+                        for row in rows {
+                            this.named.insert(row.item.clone(), row);
+                        }
                         cx.notify();
                     }
                     Ok(FavoritesState::Unknown) => {}
@@ -298,7 +282,8 @@ impl Favorites {
     }
 
     /// Grava no cache da conta o estado das faixas, álbuns e artistas, que
-    /// acaba de vir completo do TIDAL.
+    /// acaba de vir completo do TIDAL — com os nomes que a tela offline
+    /// mostra. O que uma escrita confirmada trouxe vale por cima.
     fn commit_synced(&self, cx: &App) {
         let Some(library) = self.library_of(cx) else {
             return;
@@ -309,7 +294,14 @@ impl Favorites {
                 .liked
                 .iter()
                 .filter(|item| kind_tag(item) == Some(kind))
-                .map(|item| favorite_row(item.clone(), 0))
+                .map(|item| {
+                    // O upsert do banco guarda o nome que já tinha quando a
+                    // linha nova vem sem texto.
+                    self.named
+                        .get(item)
+                        .cloned()
+                        .unwrap_or_else(|| favorite_row(item.clone(), 0))
+                })
                 .collect();
             sync.read(kind, rows);
         }
@@ -317,7 +309,8 @@ impl Favorites {
     }
 
     /// Leva uma escrita confirmada ao cache da conta. Vai pela fila do banco,
-    /// na ordem em que foi confirmada.
+    /// na ordem em que foi confirmada — com o nome que a sincronização
+    /// conhecia, quando há.
     fn write_through(&self, item: &FavoriteItem, liked: bool, cx: &App) {
         if !is_synced(item) {
             return;
@@ -326,9 +319,17 @@ impl Favorites {
             return;
         };
         if liked {
-            library.put_favorite_detached(favorite_row(item.clone(), now_ms()));
+            let row = self.named.get(item).cloned().unwrap_or_else(|| {
+                // O upsert guarda o nome que já estava no banco.
+                favorite_row(item.clone(), now_ms())
+            });
+            library.put_favorite_detached(FavoriteRow {
+                added_ms: now_ms(),
+                ..row
+            });
         } else {
             library.drop_favorite_detached(item);
+            // (o `named` segue com o nome: se o item voltar, ele volta nomeado)
         }
     }
 
@@ -406,7 +407,7 @@ impl Favorites {
 
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let account = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.0),
+            AuthState::SignedIn { user, .. } => Some(user.id.0),
             _ => None,
         };
         if account != self.account {
@@ -414,6 +415,7 @@ impl Favorites {
             self.era = self.era.wrapping_add(1);
             self.ids = Ids::Missing;
             self.liked.clear();
+            self.named.clear();
             self.written.clear();
             self.wanted.clear();
             self.own.clear();
@@ -453,6 +455,7 @@ fn favorite_row(item: FavoriteItem, added_ms: i64) -> FavoriteRow {
 }
 
 /// Junta uma lista de ids em `into`; `false` se a leitura falhou.
+#[allow(dead_code)] // a leitura por ids segue no `TidalApi` para diagnósticos
 fn gather(
     ids: Result<model::FavoriteIds, tidalgpui_tidal::error::ApiError>,
     item: impl Fn(u64) -> FavoriteItem,
@@ -476,6 +479,105 @@ fn now_ms() -> i64 {
         .ok()
         .and_then(|since| i64::try_from(since.as_millis()).ok())
         .unwrap_or(0)
+}
+
+/// Os nomes dos artistas, como a linha de favorito mostra.
+fn artist_names(artists: &[model::ArtistRef]) -> String {
+    artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Os favoritos inteiros da conta, com nomes para o cache: faixas, álbuns e
+/// artistas, página a página até cobrir o total de cada tipo. Uma página que
+/// falha derruba a leitura inteira (o chamador mantém o cache como estava).
+async fn fetch_full_favorites(
+    api: &Arc<TidalApi>,
+) -> Result<Vec<FavoriteRow>, tidalgpui_tidal::error::ApiError> {
+    const PAGE: u32 = 100;
+    let mut rows = Vec::new();
+    let mut offset = 0u32;
+    loop {
+        let page = api.favorite_tracks(offset, PAGE).await?;
+        let total = page.total;
+        rows.extend(page.items.into_iter().map(|track| FavoriteRow {
+            item: FavoriteItem::Track(track.id),
+            title: track.title.clone(),
+            subtitle: artist_names(&track.artists),
+            cover: track
+                .album
+                .as_ref()
+                .and_then(|album| album.cover.as_ref())
+                .map(|cover| cover.0.clone()),
+            added_ms: 0,
+        }));
+        offset = offset.saturating_add(page.limit.max(1));
+        if offset >= total {
+            break;
+        }
+    }
+    offset = 0;
+    loop {
+        let page = api.favorite_albums(offset, PAGE).await?;
+        let total = page.total;
+        rows.extend(page.items.into_iter().map(|album| FavoriteRow {
+            item: FavoriteItem::Album(album.id),
+            title: album.title.clone(),
+            subtitle: artist_names(&album.artists),
+            cover: album.cover.as_ref().map(|cover| cover.0.clone()),
+            added_ms: 0,
+        }));
+        offset = offset.saturating_add(page.limit.max(1));
+        if offset >= total {
+            break;
+        }
+    }
+    offset = 0;
+    loop {
+        let page = api.favorite_artists(offset, PAGE).await?;
+        let total = page.total;
+        rows.extend(page.items.into_iter().map(|artist| FavoriteRow {
+            item: FavoriteItem::Artist(artist.id),
+            title: artist.name.clone(),
+            subtitle: String::new(),
+            cover: artist.picture.as_ref().map(|cover| cover.0.clone()),
+            added_ms: 0,
+        }));
+        offset = offset.saturating_add(page.limit.max(1));
+        if offset >= total {
+            break;
+        }
+    }
+    Ok(rows)
+}
+
+/// A linha do cache com o que a cópia guardada sabe, quando o cache ainda
+/// não tem nome: título, artistas e capa vêm da loja de downloads. A página
+/// offline (Task 10) lê por aqui; o teste fixa o contrato.
+pub fn with_download_fallback(
+    row: FavoriteRow,
+    entry: Option<&tidalgpui_library::DownloadEntry>,
+) -> FavoriteRow {
+    let Some(entry) = entry else {
+        return row;
+    };
+    FavoriteRow {
+        title: or_fallback(row.title, &entry.meta.title),
+        subtitle: or_fallback(row.subtitle, &entry.meta.artists.join(", ")),
+        cover: row.cover.or_else(|| entry.meta.cover.clone()),
+        ..row
+    }
+}
+
+/// O texto que há, ou o reserva.
+fn or_fallback(known: String, fallback: &str) -> String {
+    if known.is_empty() {
+        fallback.to_string()
+    } else {
+        known
+    }
 }
 
 fn refusal(item: &FavoriteItem) -> &'static str {

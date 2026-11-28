@@ -24,8 +24,9 @@ use crate::shell::tests::{open_shell, signed_in_session, test_player};
 
 const ADD: &str = "Add to My Collection";
 const REMOVE: &str = "Remove from My Collection";
-const IDS: &str = "/v1/users/12345678/favorites/ids";
 const TRACKS: &str = "/v1/users/12345678/favorites/tracks";
+const ALBUMS: &str = "/v1/users/12345678/favorites/albums";
+const ARTISTS: &str = "/v1/users/12345678/favorites/artists";
 const REFUSAL: &str = "Couldn't update My Collection";
 /// O atraso das respostas que o teste precisa ver ainda no ar.
 const LATE: Duration = Duration::from_millis(300);
@@ -77,10 +78,31 @@ async fn harness(cx: &mut TestAppContext, script: impl FnOnce(&TestServer)) -> H
         "/v1/users/12345678",
         ScriptedResponse::json(200, USER_JSON),
     );
+    // A conta já curte a faixa 7, o álbum 1 e o artista 8847 — os objetos
+    // inteiros, com nomes para o cache.
     server.on(
         "GET",
-        IDS,
-        ScriptedResponse::json(200, r#"{"TRACK":["7"],"ALBUM":["1"],"ARTIST":["8847"]}"#),
+        TRACKS,
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":1,"items":[{"item":{"id":7,"title":"Rosewood","duration":200,"allowStreaming":true,"artists":[{"id":8847,"name":"Artista"}],"album":{"id":1,"title":"Deep Cuts"}}}]}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        ALBUMS,
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":1,"items":[{"item":{"id":1,"title":"Deep Cuts","artists":[{"id":8847,"name":"Artista"}]}}]}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        ARTISTS,
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":1,"items":[{"item":{"id":8847,"name":"Artista"}}]}"#,
+        ),
     );
     script(&server);
     let session = signed_in_session(cx, &server).await;
@@ -297,7 +319,7 @@ fn album_script(server: &TestServer) {
     );
 }
 
-/// Os corações saem dos ids da conta: barra, linha e cabeçalho, e uma
+/// Os corações saem dos favoritos da conta: barra, linha e cabeçalho, e uma
 /// escrita atualiza todos sem reler a lista.
 #[gpui_kit::test]
 async fn heart_state_follows_ids_cache(cx: &mut TestAppContext) {
@@ -357,15 +379,22 @@ async fn heart_state_follows_ids_cache(cx: &mut TestAppContext) {
         Some(ADD)
     );
     settled(cx, &app.favorites).await;
-    assert_eq!(
-        app.server
-            .requests()
-            .iter()
-            .filter(|request| request.path.starts_with(IDS))
-            .count(),
-        3,
-        "uma leitura por tipo"
-    );
+    // A sincronização lê uma página de 100 por tipo (a página inicial do
+    // app lê com outros limites e não entra aqui).
+    let reads: Vec<String> = app
+        .server
+        .requests()
+        .iter()
+        .filter(|request| {
+            request.method == "GET"
+                && (request.path.starts_with(TRACKS)
+                    || request.path.starts_with(ALBUMS)
+                    || request.path.starts_with(ARTISTS))
+                && request.path.contains("limit=100")
+        })
+        .map(|request| request.path.clone())
+        .collect();
+    assert_eq!(reads.len(), 3, "uma leitura por tipo, com nomes: {reads:?}");
 }
 
 /// O coração da linha curte sem tocar a faixa, e a barra acompanha.
@@ -479,6 +508,90 @@ async fn favorites_load_from_cache_without_network(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(liked(cx, &favorites, FavoriteItem::Track(TrackId(7))));
     assert!(!liked(cx, &favorites, FavoriteItem::Track(TrackId(8))));
+}
+
+/// A sincronização grava nomes no cache: a faixa, o álbum e o artista que
+/// a conta curte aparecem com título na leitura offline — e uma linha sem
+/// nome usa a cópia guardada (loja de downloads) quando há.
+#[gpui_kit::test]
+async fn cached_favorites_have_names_offline(cx: &mut TestAppContext) {
+    use tidalgpui_library::{Container, DownloadEntry, DownloadMeta};
+
+    let app = harness(cx, |_| {}).await;
+    until(cx, Duration::from_secs(3), || {
+        app.shell.read_with(cx, |_, cx| owned_library(cx).is_some())
+    })
+    .await;
+    // O cache da conta guarda os nomes que o TIDAL mandou.
+    let mut named = None;
+    until(cx, Duration::from_secs(5), || {
+        let library = app
+            .shell
+            .read_with(cx, |_, cx| owned_library(cx))
+            .expect("biblioteca aberta");
+        let rows = crate::runtime::runtime()
+            .block_on(library.favorites())
+            .expect("leitura do cache");
+        let known = matches!(rows, FavoritesState::Known(ref rows) if rows.iter().any(|row| !row.title.is_empty()));
+        if known {
+            named = Some(rows);
+        }
+        known
+    })
+    .await;
+    let FavoritesState::Known(rows) = named.unwrap() else {
+        panic!("a sincronização devia ter nomeado o cache");
+    };
+    let by_item = |item: &FavoriteItem| {
+        rows.iter()
+            .find(|row| &row.item == item)
+            .unwrap_or_else(|| panic!("sem linha para {item:?}"))
+            .clone()
+    };
+    let track = by_item(&FavoriteItem::Track(TrackId(7)));
+    assert_eq!(track.title, "Rosewood");
+    assert_eq!(track.subtitle, "Artista");
+    let album = by_item(&FavoriteItem::Album(model::AlbumId(1)));
+    assert_eq!(album.title, "Deep Cuts");
+    assert_eq!(album.subtitle, "Artista");
+    let artist = by_item(&FavoriteItem::Artist(model::ArtistId(8847)));
+    assert_eq!(artist.title, "Artista");
+
+    // Linha sem nome (sincronização antiga, só com ids): a cópia guardada
+    // dá título, artistas e capa para a tela offline.
+    let entry = DownloadEntry {
+        track_id: "8".into(),
+        container: Container::Flac,
+        codec: "flac".into(),
+        quality: AudioQuality::Lossless,
+        size: 10,
+        file: "abc.bin".into(),
+        meta: DownloadMeta {
+            title: "Oito".into(),
+            artists: vec!["Artista".into()],
+            album_id: "1".into(),
+            album_title: "Deep Cuts".into(),
+            cover: Some("capa-8".into()),
+            duration_ms: 200_000,
+            explicit: false,
+            ai: false,
+        },
+        created_ms: 1,
+    };
+    let bare = FavoriteRow {
+        item: FavoriteItem::Track(TrackId(8)),
+        title: String::new(),
+        subtitle: String::new(),
+        cover: None,
+        added_ms: 0,
+    };
+    let filled = crate::favorites::with_download_fallback(bare, Some(&entry));
+    assert_eq!(filled.title, "Oito");
+    assert_eq!(filled.subtitle, "Artista");
+    assert_eq!(filled.cover.as_deref(), Some("capa-8"));
+    // Nome do cache vence a cópia guardada.
+    let kept = crate::favorites::with_download_fallback(track, Some(&entry));
+    assert_eq!(kept.title, "Rosewood");
 }
 
 /// Cada escrita confirmada chega ao cache da conta; a sincronização deixou
