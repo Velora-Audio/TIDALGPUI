@@ -24,6 +24,14 @@ pub struct Palette {
     pub queue_panel: Hsla,
     pub accent: Hsla,
     pub image_placeholder: Hsla,
+    /// O fundo, o contorno e a sombra dos avisos.
+    pub overlay: Hsla,
+    pub outline: Hsla,
+    pub shadow: Hsla,
+    /// A contagem de um aviso repetido.
+    pub text_dim: Hsla,
+    /// O ícone de um aviso de erro.
+    pub danger: Hsla,
 }
 
 impl Palette {
@@ -42,6 +50,11 @@ impl Palette {
             queue_panel: hsla(color::dark::QUEUE_PANEL),
             accent: hsla(color::dark::ACCENT),
             image_placeholder: hsla(color::dark::IMAGE_PLACEHOLDER),
+            overlay: hsla(color::dark::OVERLAY),
+            outline: hsla(color::dark::OUTLINE),
+            shadow: hsla(color::dark::SHADOW),
+            text_dim: hsla(color::dark::TEXT_DIM),
+            danger: hsla(color::dark::DANGER),
         }
     }
 }

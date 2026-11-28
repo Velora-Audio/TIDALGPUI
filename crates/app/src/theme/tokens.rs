@@ -47,6 +47,11 @@ pub mod color {
         pub const GREEN: u32 = 0x33ffa9ff;
         pub const BLUE_FOCUS: u32 = 0x006affff;
         pub const HEADLINERS: u32 = 0xc0ff00ff;
+        pub const OVERLAY: u32 = 0x18181bff;
+        pub const OUTLINE: u32 = 0x26262bff;
+        pub const SHADOW: u32 = 0x000000a0;
+        pub const TEXT_DIM: u32 = 0x79777fff;
+        pub const DANGER: u32 = 0xff6b7aff;
     }
 
     /// Canal alfa de uma cor `0xRRGGBBAA` normalizado para `0.0..=1.0`.

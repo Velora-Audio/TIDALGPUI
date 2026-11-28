@@ -18,6 +18,7 @@ mod queue_panel;
 mod sidebar;
 #[cfg(test)]
 mod tests;
+mod toast;
 mod top_bar;
 mod window;
 
@@ -34,6 +35,7 @@ pub use pages::search::SearchView;
 pub use pages::shelf::ShelfView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
+use toast::Toasts;
 pub use top_bar::{SearchBar, TopBar};
 pub(crate) use window::WindowSlot;
 pub use window::{open_compact_window, open_main_window};
@@ -125,6 +127,8 @@ pub struct Shell {
     sidebar: Entity<Sidebar>,
     /// A busca do topo (T9): input + dropdown de sugestões.
     search: Entity<SearchBar>,
+    /// Os avisos das ações, por cima de tudo na janela principal.
+    toasts: Entity<Toasts>,
     /// O armazenamento de páginas por rota (T8): a shell garante a página
     /// da rota corrente carregada a cada navegação; as telas a observam.
     pages: Entity<Pages>,
@@ -334,6 +338,7 @@ impl Shell {
             )
         });
         let search = cx.new(|cx| SearchBar::new(session.clone(), router.clone(), window, cx));
+        let toasts = cx.new(|_| Toasts::default());
         // O armazenamento de páginas (T8) e a Home (T10). Sem diretórios
         // do app, o cache de conta cai num diretório temporário.
         let page_dirs = dirs.clone().unwrap_or_else(|| {
@@ -426,6 +431,7 @@ impl Shell {
             dirs,
             sidebar,
             search,
+            toasts,
             pages,
             home,
             album,
@@ -698,6 +704,7 @@ impl Render for Shell {
             .child(self.player_bar.clone())
             // O painel da fila flutua sobre a coluna, à direita.
             .child(self.queue_panel.clone())
+            .child(self.toasts.clone())
             .into_any_element()
     }
 }
