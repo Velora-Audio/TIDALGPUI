@@ -3,7 +3,19 @@
 
 mod db;
 mod error;
+mod listens;
+mod stats;
+#[cfg(test)]
+mod testing;
 
 pub use db::{Library, LibraryHandle};
 pub use error::LibraryError;
+pub use jiff::tz::TimeZone;
+pub use listens::{
+    HistoryCursor, HistoryPage, Listen, ListenOrigin, ListenOutcome, ListenSource, NewListen,
+    SAME_PLAY_MS, STREAM_AFTER_MS, is_stream,
+};
 pub use rusqlite::Connection;
+pub use stats::{
+    Granularity, PeriodTotals, StatsQuery, StatsRange, StatsReport, TopEntry, Totals, report,
+};

@@ -40,6 +40,7 @@ libc = "0.2" # códigos de errno (EPIPE etc.) na classificação de erros do ALS
 zbus = "5" # D-Bus puro Rust (login1: inibição de sono; já no lock via gpui — sem libdbus nova)
 rusqlite = { version = "0.43.0", features = ["bundled"] } # SQLite por conta; `bundled` compila o SQLite junto (sem libsqlite3 no sistema; MIT, ver THIRD-PARTY.md)
 rusqlite_migration = "2.9.0" # migrações versionadas por `user_version` (Apache-2.0, ver THIRD-PARTY.md)
+jiff = "1" # fuso local das estatísticas de escuta (já no lock via gpui; MIT/Unlicense, ver THIRD-PARTY.md)
 tidalgpui-model = { path = "crates/model" }
 tidalgpui-tidal = { path = "crates/tidal" }
 tidalgpui-library = { path = "crates/library" }

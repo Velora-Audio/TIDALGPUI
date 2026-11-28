@@ -80,6 +80,14 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
 - Crate `rusqlite_migration` 2.9: migrações versionadas por `user_version` no
   `tidalgpui-library`. Uso por dependência do Cargo.
 
+### jiff (MIT/Unlicense)
+
+- Crate `jiff` 1: datas e fuso local das estatísticas de escuta
+  (`tidalgpui-library`: dia, semana, mês, hora do dia, sequências). Já estava
+  na árvore de build (via gpui); nenhum crate novo entra no `Cargo.lock`.
+  Licenças MIT/Unlicense — uso por dependência do Cargo. Copyright Andrew
+  Gallant.
+
 ## Código e dados de referência
 
 ### TidalFast (MIT)

@@ -9,16 +9,38 @@ type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 /// Migrações em ordem; o `user_version` do banco é quantas já rodaram.
 /// Cada tarefa seguinte acrescenta a sua ao fim (nunca edita as antigas).
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(
-        "CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) STRICT;",
-    )])
+    Migrations::new(vec![
+        M::up("CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) STRICT;"),
+        M::up(
+            "CREATE TABLE listens (
+                id INTEGER PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                artists TEXT NOT NULL DEFAULT '[]',
+                album_id TEXT NOT NULL DEFAULT '',
+                album_title TEXT NOT NULL DEFAULT '',
+                quality TEXT,
+                duration_ms INTEGER NOT NULL,
+                listened_ms INTEGER NOT NULL,
+                completed INTEGER NOT NULL,
+                streamed INTEGER NOT NULL,
+                started_ms INTEGER NOT NULL,
+                ended_ms INTEGER NOT NULL,
+                origin TEXT NOT NULL CHECK (origin IN ('local', 'remote', 'both')),
+                context TEXT NOT NULL DEFAULT ''
+            ) STRICT;
+            CREATE INDEX listens_history ON listens (streamed, started_ms DESC, id DESC);
+            CREATE INDEX listens_track ON listens (track_id, started_ms);",
+        ),
+    ])
 }
 
 fn supported_version() -> u32 {
     // `Migrations` não expõe a contagem; o teste de idempotência confere que bate.
     MIGRATION_COUNT
 }
-const MIGRATION_COUNT: u32 = 1;
+const MIGRATION_COUNT: u32 = 2;
 
 /// Ponto de entrada: abre (e migra) o banco de uma conta.
 pub struct Library;
@@ -28,6 +50,7 @@ pub struct Library;
 #[derive(Clone)]
 pub struct LibraryHandle {
     jobs: std::sync::mpsc::Sender<Job>,
+    account: std::sync::Arc<str>,
 }
 
 /// Mesmo critério do cache de snapshots do app: id numérico em hex, outro
@@ -92,11 +115,25 @@ impl Library {
                 file: file.clone(),
                 reason: e.kind().to_string(),
             })?;
-        Ok(LibraryHandle { jobs })
+        Ok(LibraryHandle {
+            jobs,
+            account: account_id.into(),
+        })
     }
 }
 
 impl LibraryHandle {
+    /// A conta dona deste banco.
+    pub fn account_id(&self) -> &str {
+        &self.account
+    }
+
+    /// Entra na fila da thread do banco sem esperar resposta (a ordem com as
+    /// chamadas seguintes é preservada).
+    pub(crate) fn enqueue(&self, job: impl FnOnce(&mut Connection) + Send + 'static) {
+        let _ = self.jobs.send(Box::new(job));
+    }
+
     /// Roda `job` na thread do banco e espera o resultado sem bloquear.
     pub async fn call<T, F>(&self, job: F) -> Result<T, LibraryError>
     where
