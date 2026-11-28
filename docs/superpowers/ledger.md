@@ -116,3 +116,4 @@
 | 2026-11-27 | RULING downloads (F6) | autor | — | — | Downloads por conta (pasta 0700), inacessíveis deslogado e de volta no login; sem exportação; sem checagem online periódica (paridade TidalFast) |
 | 2026-11-27 | F3.5/T1 escrita na API | claude2/claude-haiku-5-5#medium | 1 | BOM | favoritos, follow, criar/renomear/apagar playlist, pastas; cache de ids atualizado |
 | 2026-11-28 | F3.5/T2 avisos, título, atalhos | claude2/claude-sonnet-5-5#medium | 1 | BOM | 7 pinos; atalhos não roubam digitação; spec = inventário a-shell §2/§22 |
+| 2026-11-28 | F3.5/T3 curtir e seguir | claude2/claude-sonnet-5-5#medium | 1 | BOM | otimista c/ rollback e geração por item; tecla B; achou bug antigo de tabela com altura 0 |
