@@ -14,6 +14,7 @@ pub mod lyrics;
 pub mod pages;
 pub mod playback;
 pub mod playlist_edit;
+pub mod save_later;
 pub mod search;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_server;
