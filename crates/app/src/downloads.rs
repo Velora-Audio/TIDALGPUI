@@ -269,6 +269,8 @@ fn meta_of(track: &model::Track) -> DownloadMeta {
         album_title: album.map(|album| album.title.clone()).unwrap_or_default(),
         cover: album.and_then(|album| album.cover.as_ref().map(|cover| cover.0.clone())),
         duration_ms: u64::from(track.duration_secs) * 1000,
+        explicit: track.explicit,
+        ai: track.ai,
     }
 }
 

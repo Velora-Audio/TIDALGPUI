@@ -2992,14 +2992,28 @@ fn meta_of_entry(entry: &DownloadEntry) -> TrackMeta {
 
 /// A cópia guardada que atende `wanted` (com perdas nunca vale sem
 /// perdas — a regra mora no `best_for`): sem ela, `None` e o chamador
-/// cai no online.
+/// cai no online. O filtro de conteúdo (regra 14) vale aqui como no
+/// online: E/IA desligados recusam a cópia sem rede (os rótulos viajam na
+/// linha desde a migração 7; linha antiga, sem rótulo, é tratada como
+/// limpa).
 async fn resolve_local(
     store: &DownloadStore,
     id: TrackId,
     wanted: AudioQuality,
-) -> Option<(EngineTrack, TrackMeta)> {
-    let entry = store.best_for(&id.0.to_string(), wanted).await.ok()??;
-    Some((engine_track_of_entry(id, &entry), meta_of_entry(&entry)))
+    content: ContentFilter,
+) -> Result<Option<(EngineTrack, TrackMeta)>, String> {
+    let entry = match store.best_for(&id.0.to_string(), wanted).await {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return Ok(None),
+        Err(_) => return Ok(None),
+    };
+    if !content.explicit && entry.meta.explicit {
+        return Err("explicit content is turned off".into());
+    }
+    if !content.ai && entry.meta.ai {
+        return Err("AI content is turned off".into());
+    }
+    Ok(Some((engine_track_of_entry(id, &entry), meta_of_entry(&entry))))
 }
 
 /// Resolve UMA faixa: primeiro a cópia guardada (sem rede, metadados da
@@ -3014,10 +3028,12 @@ async fn resolve_one(
     id: TrackId,
     local: Option<DownloadStore>,
 ) -> Result<(EngineTrack, TrackMeta), String> {
-    if let Some(store) = &local
-        && let Some(found) = resolve_local(store, id, quality).await
-    {
-        return Ok(found);
+    if let Some(store) = &local {
+        match resolve_local(store, id, quality, content).await {
+            Ok(Some(found)) => return Ok(found),
+            Ok(None) => {}
+            Err(refused) => return Err(refused),
+        }
     }
     let track = api.track(id).await.map_err(|error| error.to_string())?;
     if let Some(reason) = content.refusal(&track) {

@@ -2254,6 +2254,8 @@ async fn local_store_with(
     bytes: &[u8],
     quality: AudioQuality,
     title: &str,
+    explicit: bool,
+    ai: bool,
 ) -> tidalgpui_library::DownloadStore {
     use tidalgpui_library::{CollectionKind, CollectionRef, DownloadMeta, DownloadStore, Library};
     use tidalgpui_library::{LibraryHandle, NewDownload};
@@ -2284,6 +2286,8 @@ async fn local_store_with(
                         album_title: "Local Album".into(),
                         cover: None,
                         duration_ms: 369_000,
+                        explicit,
+                        ai,
                     },
                     contexts: vec![CollectionRef::new(CollectionKind::Track, track.to_string())],
                 },
@@ -2325,6 +2329,8 @@ async fn a_downloaded_track_resolves_without_any_request(cx: &mut TestAppContext
         &bytes,
         AudioQuality::Lossless,
         "Local Title",
+        false,
+        false,
     )
     .await;
     let fetch = Arc::new(FakeFetch {
@@ -2415,6 +2421,8 @@ async fn a_missing_local_file_skips_instead_of_holding(cx: &mut TestAppContext) 
         &bytes,
         AudioQuality::Lossless,
         "Local Title",
+        false,
+        false,
     )
     .await;
     let entry = crate::runtime::spawn({
@@ -2478,5 +2486,85 @@ async fn a_missing_local_file_skips_instead_of_holding(cx: &mut TestAppContext) 
     assert!(
         tracks.is_empty(),
         "a cópia quebrada nem tenta o online: {tracks:?}"
+    );
+}
+
+/// (regra 14, carry-over da T8) O filtro de conteúdo vale na reprodução
+/// local: com explícito desligado, a cópia guardada explícita é recusada
+/// antes de tocar — sem nem pedir o catálogo.
+#[gpui_kit::test]
+async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    serve_two_tracks(&server, &track_json(1), &track_json(2));
+    let state = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    // A faixa 1 está guardada, mas é explícita; a 2 é limpa (só online).
+    let store = local_store_with(
+        state.path(),
+        1,
+        &bytes,
+        AudioQuality::Lossless,
+        "Explicit Local",
+        true,
+        false,
+    )
+    .await;
+    let (factory, _stats) = pacing_factory();
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    player.update(cx, |player, _| {
+        player.set_local_store(Some(store));
+    });
+    player.update(cx, |player, cx| {
+        player.set_content_filter(
+            ContentFilter {
+                explicit: false,
+                ai: true,
+            },
+            cx,
+        )
+    });
+
+    // A explícita local é recusada sem tocar: aviso de uma linha, sem
+    // nem pedir o catálogo — e nada chega ao motor.
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(1)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Notice(_))
+    })
+    .await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Notice(notice) => {
+            assert_eq!(
+                notice,
+                "1 track couldn't be played: explicit content is turned off",
+                "{notice}"
+            );
+        }
+        other => panic!("estado: {other:?}"),
+    });
+    // A barrada local nem pede o catálogo.
+    let catalog: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/v1/tracks/1")
+        .collect();
+    assert!(
+        catalog.is_empty(),
+        "a explícita local nem chega ao catálogo: {catalog:?}"
     );
 }
