@@ -202,9 +202,15 @@ fn plural_forms_follow_the_language_shown() {
         ["0 música", "1 música", "2 músicas"]
     );
     super::set_current(Locale::German);
+    assert_eq!([tracks(0), tracks(1)], ["0 Songs", "1 Song"]);
+    // Uma chave que o TidalFast não tem segue vazia no alemão.
+    let removed = |count| messages::REMOVED_TRACKS.fill(count, &[]);
     assert_eq!(
-        [tracks(0), tracks(1)],
-        ["0 tracks", "1 track"],
+        [removed(0), removed(1)],
+        [
+            "Removed 0 tracks from playlist",
+            "Removed 1 track from playlist"
+        ],
         "sem tradução, a regra é a do inglês mostrado"
     );
     // O valor substituído não é relido como marcador.

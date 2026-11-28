@@ -1,5 +1,7 @@
-# Sem tradução ainda: msgstr vazio mostra o inglês. Ao traduzir, a regra de
-# plural do idioma entra em src/i18n.rs e ele passa a ser oferecido (OFFERED).
+# Semeado de assets/i18n/tr.po do TidalFast (MIT, do mesmo autor) por
+# msgid exato; o que ele não tem fica com msgstr vazio e mostra o inglês.
+# Antes de oferecer o idioma (OFFERED em src/i18n.rs), completar o catálogo
+# e pôr a regra de plural dele em src/i18n.rs.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"
@@ -7,14 +9,15 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
 
 msgctxt "settings.title"
 msgid "Settings"
-msgstr ""
+msgstr "Ayarlar"
 
 msgctxt "settings.account"
 msgid "Account"
-msgstr ""
+msgstr "Hesap"
 
 msgctxt "settings.account.signed-out"
 msgid "You're not signed in."
@@ -22,23 +25,23 @@ msgstr ""
 
 msgctxt "settings.account.log-out"
 msgid "Log out"
-msgstr ""
+msgstr "Çıkış yap"
 
 msgctxt "settings.playback"
 msgid "Playback"
-msgstr ""
+msgstr "Oynatma"
 
 msgctxt "settings.playback.offline"
 msgid "Offline mode"
-msgstr ""
+msgstr "Çevrimdışı mod"
 
 msgctxt "settings.playback.offline.help"
 msgid "Play only your downloads and make no requests to TIDAL until you turn it off."
-msgstr ""
+msgstr "Yalnızca indirdiklerinizi oynatın ve siz kapatana kadar TIDAL’a istek göndermeyin."
 
 msgctxt "settings.playback.explicit"
 msgid "Allow explicit content"
-msgstr ""
+msgstr "Müstehcen içeriğe izin ver"
 
 msgctxt "settings.playback.explicit.help"
 msgid "When off, explicit songs are greyed out and left out of playback and the queue."
@@ -46,7 +49,7 @@ msgstr ""
 
 msgctxt "settings.playback.ai"
 msgid "Allow AI content"
-msgstr ""
+msgstr "Yapay zekâ içeriğine izin ver"
 
 msgctxt "settings.playback.ai.help"
 msgid "When off, songs labeled as AI-made are greyed out and left out of playback and the queue."
@@ -54,7 +57,7 @@ msgstr ""
 
 msgctxt "settings.playback.blocked.open"
 msgid "View"
-msgstr ""
+msgstr "Görünüm"
 
 msgctxt "settings.audio"
 msgid "Audio"
@@ -62,11 +65,11 @@ msgstr ""
 
 msgctxt "settings.audio.output"
 msgid "Output device"
-msgstr ""
+msgstr "Çıkış aygıtı"
 
 msgctxt "settings.audio.output.help"
 msgid "The speakers or headphones to play on."
-msgstr ""
+msgstr "Çalınacak hoparlör veya kulaklık."
 
 msgctxt "settings.audio.equalizer.open"
 msgid "Open equalizer"
@@ -78,11 +81,11 @@ msgstr ""
 
 msgctxt "settings.appearance"
 msgid "Appearance"
-msgstr ""
+msgstr "Görünüm"
 
 msgctxt "settings.appearance.theme"
 msgid "Theme"
-msgstr ""
+msgstr "Tema"
 
 msgctxt "settings.appearance.theme.help"
 msgid "Changes apply right away."
@@ -90,15 +93,15 @@ msgstr ""
 
 msgctxt "settings.appearance.theme.dark"
 msgid "Dark"
-msgstr ""
+msgstr "Koyu"
 
 msgctxt "settings.appearance.theme.light"
 msgid "Light"
-msgstr ""
+msgstr "Açık"
 
 msgctxt "settings.language"
 msgid "Language"
-msgstr ""
+msgstr "Dil"
 
 msgctxt "settings.language.system"
 msgid "System language"
@@ -110,11 +113,11 @@ msgstr ""
 
 msgctxt "settings.storage"
 msgid "Storage"
-msgstr ""
+msgstr "Depolama"
 
 msgctxt "settings.storage.settings"
 msgid "Settings"
-msgstr ""
+msgstr "Ayarlar"
 
 msgctxt "settings.storage.state"
 msgid "Library, downloads and history"
@@ -134,7 +137,7 @@ msgstr ""
 
 msgctxt "settings.about"
 msgid "About"
-msgstr ""
+msgstr "Hakkında"
 
 msgctxt "settings.about.not-affiliated"
 msgid "TidalGPUI is not affiliated with TIDAL."
@@ -142,35 +145,35 @@ msgstr ""
 
 msgctxt "settings.about.shortcuts"
 msgid "Keyboard shortcuts"
-msgstr ""
+msgstr "Klavye kısayolları"
 
 msgctxt "blocked.title"
 msgid "Blocked"
-msgstr ""
+msgstr "Engellenenler"
 
 msgctxt "blocked.help"
 msgid "View and edit your blocked content."
-msgstr ""
+msgstr "Engellediğin içeriği görüntüle ve düzenle."
 
 msgctxt "blocked.artists"
 msgid "Artists"
-msgstr ""
+msgstr "Sanatçılar"
 
 msgctxt "blocked.songs"
 msgid "Songs"
-msgstr ""
+msgstr "Şarkılar"
 
 msgctxt "blocked.artists.empty"
 msgid "No blocked artists"
-msgstr ""
+msgstr "Engellenen sanatçı yok"
 
 msgctxt "blocked.songs.empty"
 msgid "No blocked songs"
-msgstr ""
+msgstr "Engellenen şarkı yok"
 
 msgctxt "blocked.loading"
 msgid "Loading…"
-msgstr ""
+msgstr "Yükleniyor…"
 
 msgctxt "blocked.failed"
 msgid "Couldn't load your blocked content."
@@ -178,7 +181,7 @@ msgstr ""
 
 msgctxt "blocked.retry"
 msgid "Retry"
-msgstr ""
+msgstr "Yeniden dene"
 
 msgctxt "blocked.artists.unknown"
 msgid "Unknown artist"
@@ -190,7 +193,7 @@ msgstr ""
 
 msgctxt "blocked.unblock"
 msgid "Unblock"
-msgstr ""
+msgstr "Engeli kaldır"
 
 msgctxt "blocked.unblock.named"
 msgid "Unblock {name}"
@@ -222,11 +225,11 @@ msgstr ""
 
 msgctxt "equalizer.title"
 msgid "Equalizer"
-msgstr ""
+msgstr "Ekolayzer"
 
 msgctxt "equalizer.enable"
 msgid "Equalizer"
-msgstr ""
+msgstr "Ekolayzer"
 
 msgctxt "equalizer.enable.help"
 msgid "When off, or with every gain at zero, audio passes through untouched."
@@ -234,15 +237,15 @@ msgstr ""
 
 msgctxt "equalizer.bands"
 msgid "Bands"
-msgstr ""
+msgstr "Bantlar"
 
 msgctxt "equalizer.preamp"
 msgid "Preamp"
-msgstr ""
+msgstr "Ön amfi"
 
 msgctxt "equalizer.presets"
 msgid "Presets"
-msgstr ""
+msgstr "Hazır ayarlar"
 
 msgctxt "equalizer.preset.flat"
 msgid "Flat"
@@ -282,95 +285,95 @@ msgstr ""
 
 msgctxt "common.cancel"
 msgid "Cancel"
-msgstr ""
+msgstr "İptal"
 
 msgctxt "common.close"
 msgid "Close"
-msgstr ""
+msgstr "Kapat"
 
 msgctxt "common.save"
 msgid "Save"
-msgstr ""
+msgstr "Kaydet"
 
 msgctxt "common.delete"
 msgid "Delete"
-msgstr ""
+msgstr "Sil"
 
 msgctxt "common.more"
 msgid "More"
-msgstr ""
+msgstr "Daha fazla"
 
 msgctxt "common.loading"
 msgid "Loading…"
-msgstr ""
+msgstr "Yükleniyor…"
 
 msgctxt "common.try-again"
 msgid "Try again"
-msgstr ""
+msgstr "Tekrar dene"
 
 msgctxt "common.refresh"
 msgid "Refresh"
-msgstr ""
+msgstr "Yenile"
 
 msgctxt "common.play"
 msgid "Play"
-msgstr ""
+msgstr "Çal"
 
 msgctxt "common.pause"
 msgid "Pause"
-msgstr ""
+msgstr "Duraklat"
 
 msgctxt "common.previous"
 msgid "Previous"
-msgstr ""
+msgstr "Önceki"
 
 msgctxt "common.next"
 msgid "Next"
-msgstr ""
+msgstr "Sonraki"
 
 msgctxt "common.shuffle"
 msgid "Shuffle"
-msgstr ""
+msgstr "Karışık çal"
 
 msgctxt "common.search"
 msgid "Search"
-msgstr ""
+msgstr "Ara"
 
 msgctxt "common.home"
 msgid "Home"
-msgstr ""
+msgstr "Ana Sayfa"
 
 msgctxt "common.quit"
 msgid "Quit"
-msgstr ""
+msgstr "Çıkış"
 
 msgctxt "common.credits"
 msgid "Credits"
-msgstr ""
+msgstr "Katkıda bulunanlar"
 
 msgctxt "common.copy-link"
 msgid "Copy link"
-msgstr ""
+msgstr "Bağlantıyı kopyala"
 
 msgctxt "common.link-copied"
 msgid "Link copied"
-msgstr ""
+msgstr "Bağlantı kopyalandı"
 
 msgctxt "common.offline.title"
 msgid "You're offline"
-msgstr ""
+msgstr "Çevrimdışısınız"
 
 msgctxt "common.nothing-playing"
 msgid "Nothing playing"
-msgstr ""
+msgstr "Hiçbir şey çalmıyor"
 
 msgctxt "common.pick-something"
 msgid "Pick a track, album, or playlist"
-msgstr ""
+msgstr "Bir şarkı, albüm veya çalma listesi seçin"
 
 msgctxt "common.nothing-here"
 msgid "Nothing here yet"
-msgstr ""
+msgstr "Burada henüz bir şey yok"
 
 msgctxt "common.not-downloaded"
 msgid "Not downloaded"
@@ -378,7 +381,7 @@ msgstr ""
 
 msgctxt "common.filter-tracks"
 msgid "Filter tracks"
-msgstr ""
+msgstr "Parçaları filtrele"
 
 msgctxt "common.this-list"
 msgid "this list"
@@ -386,63 +389,63 @@ msgstr ""
 
 msgctxt "kind.track"
 msgid "Track"
-msgstr ""
+msgstr "Parça"
 
 msgctxt "kind.album"
 msgid "Album"
-msgstr ""
+msgstr "Albüm"
 
 msgctxt "kind.artist"
 msgid "Artist"
-msgstr ""
+msgstr "Sanatçı"
 
 msgctxt "kind.playlist"
 msgid "Playlist"
-msgstr ""
+msgstr "Çalma listesi"
 
 msgctxt "kind.mix"
 msgid "Mix"
-msgstr ""
+msgstr "Mix"
 
 msgctxt "kind.radio"
 msgid "Radio"
-msgstr ""
+msgstr "Radyo"
 
 msgctxt "kind.video"
 msgid "Video"
-msgstr ""
+msgstr "Video"
 
 msgctxt "kind.folder"
 msgid "Folder"
-msgstr ""
+msgstr "Klasör"
 
 msgctxt "kind.tracks"
 msgid "Tracks"
-msgstr ""
+msgstr "Parçalar"
 
 msgctxt "kind.albums"
 msgid "Albums"
-msgstr ""
+msgstr "Albümler"
 
 msgctxt "kind.artists"
 msgid "Artists"
-msgstr ""
+msgstr "Sanatçılar"
 
 msgctxt "kind.playlists"
 msgid "Playlists"
-msgstr ""
+msgstr "Çalma listeleri"
 
 msgctxt "kind.mixes"
 msgid "Mixes"
-msgstr ""
+msgstr "Mixler"
 
 msgctxt "kind.videos"
 msgid "Videos"
-msgstr ""
+msgstr "Videolar"
 
 msgctxt "kind.mixes-and-radio"
 msgid "Mixes & Radio"
-msgstr ""
+msgstr "Mixler ve radyo"
 
 msgctxt "kind.liked-songs"
 msgid "Liked Songs"
@@ -450,19 +453,19 @@ msgstr ""
 
 msgctxt "kind.title"
 msgid "Title"
-msgstr ""
+msgstr "Başlık"
 
 msgctxt "menu.play-now"
 msgid "Play now"
-msgstr ""
+msgstr "Şimdi çal"
 
 msgctxt "menu.play-next"
 msgid "Play next"
-msgstr ""
+msgstr "Sıradaki olarak çal"
 
 msgctxt "menu.add-to-queue"
 msgid "Add to queue"
-msgstr ""
+msgstr "Sıraya ekle"
 
 msgctxt "menu.added-to-queue"
 msgid "Added to queue"
@@ -470,15 +473,15 @@ msgstr ""
 
 msgctxt "menu.remove-from-queue"
 msgid "Remove from queue"
-msgstr ""
+msgstr "Sıradan kaldır"
 
 msgctxt "menu.add-to-playlist"
 msgid "Add to playlist"
-msgstr ""
+msgstr "Çalma listesine ekle"
 
 msgctxt "menu.remove-from-playlist"
 msgid "Remove from playlist"
-msgstr ""
+msgstr "Çalma listesinden kaldır"
 
 msgctxt "menu.go-to"
 msgid "Go to"
@@ -486,39 +489,39 @@ msgstr ""
 
 msgctxt "menu.go-to-artist"
 msgid "Go to artist"
-msgstr ""
+msgstr "Sanatçıya git"
 
 msgctxt "menu.go-to-album"
 msgid "Go to album"
-msgstr ""
+msgstr "Albüme git"
 
 msgctxt "menu.go-to-artist-radio"
 msgid "Go to artist radio"
-msgstr ""
+msgstr "Sanatçı radyosuna git"
 
 msgctxt "menu.go-to-track-radio"
 msgid "Go to track radio"
-msgstr ""
+msgstr "Parça radyosuna git"
 
 msgctxt "menu.follow"
 msgid "Follow"
-msgstr ""
+msgstr "Takip et"
 
 msgctxt "menu.following"
 msgid "Following"
-msgstr ""
+msgstr "Takip ediliyor"
 
 msgctxt "menu.unfollow"
 msgid "Unfollow"
-msgstr ""
+msgstr "Takibi bırak"
 
 msgctxt "menu.block"
 msgid "Block"
-msgstr ""
+msgstr "Engelle"
 
 msgctxt "menu.bio"
 msgid "Bio"
-msgstr ""
+msgstr "Biyografi"
 
 msgctxt "menu.allow-track"
 msgid "Allow this track"
@@ -526,7 +529,7 @@ msgstr ""
 
 msgctxt "menu.dont-play"
 msgid "Don't play this"
-msgstr ""
+msgstr "Bunu çalma"
 
 msgctxt "menu.load-tracks-failed"
 msgid "Couldn't load the tracks"
@@ -542,35 +545,35 @@ msgstr ""
 
 msgctxt "collection.add"
 msgid "Add to My Collection"
-msgstr ""
+msgstr "Koleksiyonuma ekle"
 
 msgctxt "collection.remove"
 msgid "Remove from My Collection"
-msgstr ""
+msgstr "Koleksiyonumdan kaldır"
 
 msgctxt "collection.add.short"
 msgid "Add"
-msgstr ""
+msgstr "Ekle"
 
 msgctxt "collection.added.short"
 msgid "Added"
-msgstr ""
+msgstr "Eklendi"
 
 msgctxt "save-later.title"
 msgid "Save for Later"
-msgstr ""
+msgstr "Sonrası için kaydet"
 
 msgctxt "save-later.remove"
 msgid "Remove from Save for Later"
-msgstr ""
+msgstr "Sonrası için kaydedilenlerden kaldır"
 
 msgctxt "downloads.download"
 msgid "Download"
-msgstr ""
+msgstr "İndir"
 
 msgctxt "downloads.remove"
 msgid "Remove download"
-msgstr ""
+msgstr "İndirmeyi kaldır"
 
 msgctxt "dialog.cover.refused"
 msgid "Choose a JPEG or PNG up to 20 MB"
@@ -578,11 +581,11 @@ msgstr ""
 
 msgctxt "dialog.description.hint"
 msgid "Write a description"
-msgstr ""
+msgstr "Açıklama yaz"
 
 msgctxt "dialog.folder.hint"
 msgid "Give your new folder a name"
-msgstr ""
+msgstr "Yeni klasörüne bir ad ver"
 
 msgctxt "dialog.choose"
 msgid "Choose"
@@ -590,11 +593,11 @@ msgstr ""
 
 msgctxt "dialog.edit-playlist"
 msgid "Edit playlist"
-msgstr ""
+msgstr "Çalma listesini düzenle"
 
 msgctxt "dialog.create-playlist"
 msgid "Create playlist"
-msgstr ""
+msgstr "Çalma listesi oluştur"
 
 msgctxt "dialog.description.count"
 msgid "{count}/{limit} characters"
@@ -602,43 +605,43 @@ msgstr ""
 
 msgctxt "dialog.public"
 msgid "Make it public"
-msgstr ""
+msgstr "Herkese açık yap"
 
 msgctxt "dialog.public.help"
 msgid "Your playlist will be visible on your Profile and accessible by anyone."
-msgstr ""
+msgstr "Çalma listen profilinde görünür olacak ve herkes erişebilecek."
 
 msgctxt "dialog.cover.selected"
 msgid "Selected playlist cover"
-msgstr ""
+msgstr "Seçilen çalma listesi kapağı"
 
 msgctxt "dialog.cover.current"
 msgid "Current playlist cover"
-msgstr ""
+msgstr "Mevcut çalma listesi kapağı"
 
 msgctxt "dialog.cover"
 msgid "Playlist cover"
-msgstr ""
+msgstr "Çalma listesi kapağı"
 
 msgctxt "dialog.delete-playlist"
 msgid "Delete playlist"
-msgstr ""
+msgstr "Çalma listesini sil"
 
 msgctxt "dialog.delete-playlist.body"
 msgid "Are you sure you want to delete this playlist? This action can't be undone."
-msgstr ""
+msgstr "Bu çalma listesini silmek istediğine emin misin? Bu işlem geri alınamaz."
 
 msgctxt "dialog.duplicate.title.one"
 msgid "Track already in this playlist"
-msgstr ""
+msgstr "Şarkı bu çalma listesinde zaten var"
 
 msgctxt "dialog.duplicate.title.many"
 msgid "Tracks already in this playlist"
-msgstr ""
+msgstr "Bu çalma listesinde zaten bulunan şarkılar"
 
 msgctxt "dialog.duplicate.add-anyway"
 msgid "Add anyway"
-msgstr ""
+msgstr "Yine de ekle"
 
 msgctxt "dialog.duplicate.again"
 msgid "Add it again?"
@@ -666,15 +669,15 @@ msgstr ""
 
 msgctxt "dialog.rename-folder"
 msgid "Rename folder"
-msgstr ""
+msgstr "Klasörü yeniden adlandır"
 
 msgctxt "dialog.new-folder"
 msgid "New folder"
-msgstr ""
+msgstr "Yeni klasör"
 
 msgctxt "shortcuts.key.space"
 msgid "Space"
-msgstr ""
+msgstr "Boşluk"
 
 msgctxt "shortcuts.key.or"
 msgid "or"
@@ -682,71 +685,71 @@ msgstr ""
 
 msgctxt "shortcuts.play-pause"
 msgid "Play or pause"
-msgstr ""
+msgstr "Çal veya duraklat"
 
 msgctxt "shortcuts.previous-next"
 msgid "Previous or next"
-msgstr ""
+msgstr "Önceki veya sonraki"
 
 msgctxt "shortcuts.seek"
 msgid "Seek 10 seconds"
-msgstr ""
+msgstr "10 saniye sar"
 
 msgctxt "shortcuts.volume"
 msgid "Volume up or down"
-msgstr ""
+msgstr "Sesi artır veya azalt"
 
 msgctxt "shortcuts.mute"
 msgid "Mute or unmute"
-msgstr ""
+msgstr "Sesi kapat veya aç"
 
 msgctxt "shortcuts.like"
 msgid "Add or remove the playing track from My Collection"
-msgstr ""
+msgstr "Çalan parçayı Koleksiyonum’a ekle veya koleksiyondan kaldır"
 
 msgctxt "shortcuts.shuffle"
 msgid "Toggle shuffle"
-msgstr ""
+msgstr "Karışık çalmayı aç/kapat"
 
 msgctxt "shortcuts.repeat"
 msgid "Cycle repeat"
-msgstr ""
+msgstr "Tekrarlama modunu değiştir"
 
 msgctxt "shortcuts.queue"
 msgid "Show the queue"
-msgstr ""
+msgstr "Sırayı göster"
 
 msgctxt "shortcuts.lyrics"
 msgid "Show the lyrics"
-msgstr ""
+msgstr "Şarkı sözlerini göster"
 
 msgctxt "shortcuts.leave-lyrics"
 msgid "Lyrics: leave full screen"
-msgstr ""
+msgstr "Şarkı sözleri: tam ekrandan çık"
 
 msgctxt "shortcuts.extend-selection"
 msgid "Track list: extend or shrink the selection"
-msgstr ""
+msgstr "Şarkı listesi: seçimi genişlet veya daralt"
 
 msgctxt "shortcuts.remove-from-playlist"
 msgid "Remove from this playlist"
-msgstr ""
+msgstr "Bu çalma listesinden kaldır"
 
 msgctxt "shortcuts.select-all"
 msgid "Track list: select all"
-msgstr ""
+msgstr "Şarkı listesi: tümünü seç"
 
 msgctxt "shortcuts.sidebar"
 msgid "Show or hide the sidebar"
-msgstr ""
+msgstr "Kenar çubuğunu göster veya gizle"
 
 msgctxt "shortcuts.back-forward"
 msgid "Back or forward"
-msgstr ""
+msgstr "Geri veya ileri"
 
 msgctxt "shortcuts.close-window"
 msgid "Close the window"
-msgstr ""
+msgstr "Pencereyi kapat"
 
 msgctxt "login.title"
 msgid "Log in to TidalGPUI"
@@ -754,31 +757,31 @@ msgstr ""
 
 msgctxt "login.waiting"
 msgid "Waiting for you to approve in your browser"
-msgstr ""
+msgstr "Tarayıcıda onayınız bekleniyor"
 
 msgctxt "login.paste"
 msgid "Paste the address from your browser"
-msgstr ""
+msgstr "Tarayıcınızdaki adresi yapıştırın"
 
 msgctxt "login.log-in"
 msgid "Log in"
-msgstr ""
+msgstr "Giriş yap"
 
 msgctxt "login.log-in-max"
 msgid "Log in with Max (hi-res)"
-msgstr ""
+msgstr "Max (yüksek çözünürlük) ile giriş yap"
 
 msgctxt "login.continue"
 msgid "Continue"
-msgstr ""
+msgstr "Devam"
 
 msgctxt "login.reopen"
 msgid "Didn't open? Open the sign-in page again"
-msgstr ""
+msgstr "Açılmadı mı? Giriş sayfasını tekrar açın"
 
 msgctxt "login.connecting"
 msgid "Connecting to TIDAL…"
-msgstr ""
+msgstr "TIDAL'a bağlanılıyor…"
 
 msgctxt "session.proxy-invalid"
 msgid "The proxy in the settings can't be used. Check it."
@@ -814,7 +817,7 @@ msgstr ""
 
 msgctxt "error.offline"
 msgid "Offline mode is on"
-msgstr ""
+msgstr "Çevrimdışı mod açık"
 
 msgctxt "error.decode"
 msgid "TIDAL's answer couldn't be read"
@@ -882,11 +885,11 @@ msgstr ""
 
 msgctxt "now-playing.tab.similar"
 msgid "Similar tracks"
-msgstr ""
+msgstr "Benzer parçalar"
 
 msgctxt "now-playing.tab.lyrics"
 msgid "Lyrics"
-msgstr ""
+msgstr "Şarkı Sözleri"
 
 msgctxt "now-playing.error.track-crashed"
 msgid "the track request crashed"
@@ -910,11 +913,11 @@ msgstr ""
 
 msgctxt "now-playing.background.blur"
 msgid "Blur"
-msgstr ""
+msgstr "Bulanık"
 
 msgctxt "now-playing.background.color"
 msgid "Color"
-msgstr ""
+msgstr "Renk"
 
 msgctxt "now-playing.close"
 msgid "Close now playing"
@@ -922,27 +925,27 @@ msgstr ""
 
 msgctxt "now-playing.leave-full-screen"
 msgid "Leave full screen (Esc)"
-msgstr ""
+msgstr "Tam ekrandan çık (Esc)"
 
 msgctxt "now-playing.full-screen-lyrics"
 msgid "Full screen lyrics"
-msgstr ""
+msgstr "Tam ekran şarkı sözleri"
 
 msgctxt "now-playing.full-screen"
 msgid "Full screen"
-msgstr ""
+msgstr "Tam ekran"
 
 msgctxt "now-playing.artist-radio"
 msgid "Artist Radio"
-msgstr ""
+msgstr "Sanatçı radyosu"
 
 msgctxt "now-playing.track-radio"
 msgid "Track Radio"
-msgstr ""
+msgstr "Parça radyosu"
 
 msgctxt "now-playing.suggested"
 msgid "Suggested tracks"
-msgstr ""
+msgstr "Önerilen parçalar"
 
 msgctxt "now-playing.suggested.loading"
 msgid "Loading suggested tracks…"
@@ -958,11 +961,11 @@ msgstr ""
 
 msgctxt "now-playing.credits.released"
 msgid "Released"
-msgstr ""
+msgstr "Yayın"
 
 msgctxt "now-playing.credits.label"
 msgid "Label"
-msgstr ""
+msgstr "Plak şirketi"
 
 msgctxt "now-playing.lyrics.loading"
 msgid "Loading lyrics…"
@@ -974,11 +977,11 @@ msgstr ""
 
 msgctxt "now-playing.lyrics.instrumental"
 msgid "Instrumental"
-msgstr ""
+msgstr "Enstrümantal"
 
 msgctxt "now-playing.lyrics.sync"
 msgid "Sync Lyrics"
-msgstr ""
+msgstr "Sözleri senkronize et"
 
 msgctxt "lyrics.error.busy"
 msgid "The lyrics service is busy. Try again shortly."
@@ -1006,11 +1009,11 @@ msgstr ""
 
 msgctxt "offline.banner.lost"
 msgid "You're offline. Only downloaded tracks play until you reconnect."
-msgstr ""
+msgstr "Çevrimdışısınız. Yeniden bağlanana kadar yalnızca indirilen parçalar çalar."
 
 msgctxt "offline.hint.manual"
 msgid "This needs a connection. Turn off offline mode to use TIDAL again."
-msgstr ""
+msgstr "Bunun için bağlantı gerekir. TIDAL’ı yeniden kullanmak için çevrimdışı modu kapatın."
 
 msgctxt "offline.hint.lost"
 msgid "TidalGPUI will reconnect automatically when your connection returns."
@@ -1018,11 +1021,11 @@ msgstr ""
 
 msgctxt "offline.go-online"
 msgid "Go online"
-msgstr ""
+msgstr "Çevrimiçi ol"
 
 msgctxt "offline.title.manual"
 msgid "Offline mode is on"
-msgstr ""
+msgstr "Çevrimdışı mod açık"
 
 msgctxt "offline.page.album"
 msgid "This album will be here when you're back online."
@@ -1070,11 +1073,11 @@ msgstr ""
 
 msgctxt "artist.radio"
 msgid "Artist radio"
-msgstr ""
+msgstr "Sanatçı radyosu"
 
 msgctxt "artist.top-tracks"
 msgid "Top tracks"
-msgstr ""
+msgstr "En çok çalınan şarkılar"
 
 msgctxt "artist.show-all"
 msgid "Show all"
@@ -1082,19 +1085,19 @@ msgstr ""
 
 msgctxt "artist.singles"
 msgid "Singles & EPs"
-msgstr ""
+msgstr "Tekliler ve EP'ler"
 
 msgctxt "artist.compilations"
 msgid "Compilations"
-msgstr ""
+msgstr "Derlemeler"
 
 msgctxt "artist.fans-also-like"
 msgid "Fans also like"
-msgstr ""
+msgstr "Hayranlar bunları da beğendi"
 
 msgctxt "artist.about"
 msgid "About"
-msgstr ""
+msgstr "Hakkında"
 
 msgctxt "artist.show-less"
 msgid "Show less"
@@ -1102,59 +1105,59 @@ msgstr ""
 
 msgctxt "artist.read-more"
 msgid "Read more"
-msgstr ""
+msgstr "Devamını oku"
 
 msgctxt "shelf.view-all"
 msgid "View all"
-msgstr ""
+msgstr "Tümünü gör"
 
 msgctxt "collection.profiles"
 msgid "Profiles"
-msgstr ""
+msgstr "Profiller"
 
 msgctxt "collection.albums.empty"
 msgid "No saved albums"
-msgstr ""
+msgstr "Kayıtlı albüm yok"
 
 msgctxt "collection.albums.empty.help"
 msgid "Saved albums appear here."
-msgstr ""
+msgstr "Kaydedilen albümler burada görünür."
 
 msgctxt "collection.artists.empty"
 msgid "No followed artists"
-msgstr ""
+msgstr "Takip edilen sanatçı yok"
 
 msgctxt "collection.artists.empty.help"
 msgid "Followed artists appear here."
-msgstr ""
+msgstr "Takip edilen sanatçılar burada görünür."
 
 msgctxt "collection.create-a-playlist"
 msgid "Create a playlist"
-msgstr ""
+msgstr "Çalma listesi oluştur"
 
 msgctxt "collection.mixes.empty"
 msgid "No mixes yet"
-msgstr ""
+msgstr "Henüz mix yok"
 
 msgctxt "collection.mixes.empty.help"
 msgid "Mixes and radios you add to your collection appear here."
-msgstr ""
+msgstr "Koleksiyonunuza eklediğiniz mix'ler ve radyolar burada görünür."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
-msgstr ""
+msgstr "Albümleri filtrele"
 
 msgctxt "collection.profiles.filter"
 msgid "Filter profiles"
-msgstr ""
+msgstr "Profilleri filtrele"
 
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
-msgstr ""
+msgstr "Çalma listelerini filtrele"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"
-msgstr ""
+msgstr "Klasör oluştur"
 
 msgctxt "collection.sorting"
 msgid "Sorting"
@@ -1162,23 +1165,23 @@ msgstr ""
 
 msgctxt "collection.playlists.no-match"
 msgid "No matching playlists"
-msgstr ""
+msgstr "Eşleşen çalma listesi yok"
 
 msgctxt "header.play.disabled"
 msgid "No playable tracks in this view"
-msgstr ""
+msgstr "Bu görünümde çalınabilir şarkı yok"
 
 msgctxt "header.shuffle.disabled"
 msgid "No playable songs in this view"
-msgstr ""
+msgstr "Bu görünümde çalınabilir şarkı yok"
 
 msgctxt "header.share"
 msgid "Share"
-msgstr ""
+msgstr "Paylaş"
 
 msgctxt "home.recently-played"
 msgid "Recently played"
-msgstr ""
+msgstr "Son çalınanlar"
 
 msgctxt "home.top-artists"
 msgid "Top artists"
@@ -1186,15 +1189,15 @@ msgstr ""
 
 msgctxt "home.tab.for-you"
 msgid "For you"
-msgstr ""
+msgstr "Sizin için"
 
 msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
-msgstr ""
+msgstr "Editörün Seçimi"
 
 msgctxt "playlist.filter"
 msgid "Filter playlist on title, artist or album"
-msgstr ""
+msgstr "Çalma listesini başlığa, sanatçıya veya albüme göre filtrele"
 
 msgctxt "playlist.recommended"
 msgid "Recommended"
@@ -1210,15 +1213,15 @@ msgstr ""
 
 msgctxt "radio.save-as-playlist"
 msgid "Save as playlist"
-msgstr ""
+msgstr "Çalma listesi olarak kaydet"
 
 msgctxt "radio.based-on-track"
 msgid "Based on this track"
-msgstr ""
+msgstr "Bu şarkıya dayalı"
 
 msgctxt "radio.based-on-artist"
 msgid "Based on this artist"
-msgstr ""
+msgstr "Bu sanatçıya dayalı"
 
 msgctxt "radio.loading"
 msgid "Loading station…"
@@ -1230,7 +1233,7 @@ msgstr ""
 
 msgctxt "tab.all"
 msgid "All"
-msgstr ""
+msgstr "Tümü"
 
 msgctxt "search.did-you-mean"
 msgid "Did you mean"
@@ -1238,7 +1241,7 @@ msgstr ""
 
 msgctxt "search.no-results"
 msgid "No results for “{query}”"
-msgstr ""
+msgstr "“{query}” için sonuç bulunamadı"
 
 msgctxt "table.only-loaded"
 msgid "Only the songs loaded so far are playing"
@@ -1246,7 +1249,7 @@ msgstr ""
 
 msgctxt "table.volume"
 msgid "Volume {number}"
-msgstr ""
+msgstr "Disk {number}"
 
 msgctxt "table.column.time"
 msgid "Time"
@@ -1258,27 +1261,27 @@ msgstr ""
 
 msgctxt "save-later.empty.all"
 msgid "You haven't saved anything for later yet. Choose Save for Later on an album, song, artist, playlist or video."
-msgstr ""
+msgstr "Henüz sonrası için bir şey kaydetmedin. Bir albümde, parçada, sanatçıda, çalma listesinde veya videoda Sonrası için kaydet’i seç."
 
 msgctxt "save-later.empty.albums"
 msgid "You haven't saved any albums for later yet. Choose Save for Later on an album."
-msgstr ""
+msgstr "Henüz sonrası için albüm kaydetmedin. Bir albümde Sonrası için kaydet’i seç."
 
 msgctxt "save-later.empty.tracks"
 msgid "You haven't saved any tracks for later yet. Choose Save for Later on a song."
-msgstr ""
+msgstr "Henüz sonrası için parça kaydetmedin. Bir parçada Sonrası için kaydet’i seç."
 
 msgctxt "save-later.empty.artists"
 msgid "You haven't saved any artists for later yet. Choose Save for Later on an artist."
-msgstr ""
+msgstr "Henüz sonrası için sanatçı kaydetmedin. Bir sanatçıda Sonrası için kaydet’i seç."
 
 msgctxt "save-later.empty.playlists"
 msgid "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
-msgstr ""
+msgstr "Henüz sonrası için çalma listesi kaydetmedin. Bir çalma listesinde Sonrası için kaydet’i seç."
 
 msgctxt "save-later.empty.title"
 msgid "Nothing saved for later"
-msgstr ""
+msgstr "Sonrası için kaydedilen bir şey yok"
 
 msgctxt "save-later.load-failed"
 msgid "Couldn't load Save for Later"
@@ -1294,7 +1297,7 @@ msgstr ""
 
 msgctxt "history.title"
 msgid "History"
-msgstr ""
+msgstr "Geçmiş"
 
 msgctxt "history.unknown-track"
 msgid "Unknown track"
@@ -1306,7 +1309,7 @@ msgstr ""
 
 msgctxt "history.cleared"
 msgid "Play history cleared"
-msgstr ""
+msgstr "Çalma geçmişi temizlendi"
 
 msgctxt "history.clear-failed"
 msgid "Couldn't clear your history"
@@ -1322,27 +1325,27 @@ msgstr ""
 
 msgctxt "history.clear.action"
 msgid "Clear history"
-msgstr ""
+msgstr "Geçmişi temizle"
 
 msgctxt "history.empty"
 msgid "No recent plays"
-msgstr ""
+msgstr "Son çalınan şarkı yok"
 
 msgctxt "history.empty.help"
 msgid "Played tracks appear here."
-msgstr ""
+msgstr "Çalınan şarkılar burada görünür."
 
 msgctxt "downloads.title"
 msgid "Downloads"
-msgstr ""
+msgstr "İndirmeler"
 
 msgctxt "downloads.remove-all"
 msgid "Remove all downloads"
-msgstr ""
+msgstr "Tüm indirmeleri kaldır"
 
 msgctxt "downloads.remove-all.action"
 msgid "Remove all"
-msgstr ""
+msgstr "Tümünü kaldır"
 
 msgctxt "downloads.remove-all.title"
 msgid "Remove all downloads?"
@@ -1362,43 +1365,43 @@ msgstr ""
 
 msgctxt "downloads.resume-all"
 msgid "Resume all"
-msgstr ""
+msgstr "Tümünü sürdür"
 
 msgctxt "downloads.pause-all"
 msgid "Pause all"
-msgstr ""
+msgstr "Tümünü duraklat"
 
 msgctxt "downloads.retry-failed"
 msgid "Retry failed"
-msgstr ""
+msgstr "Başarısızları yeniden dene"
 
 msgctxt "downloads.cancel-all"
 msgid "Cancel all"
-msgstr ""
+msgstr "Tümünü iptal et"
 
 msgctxt "downloads.disk-full.help"
 msgid "The disk is full. Free up space, then resume the downloads."
-msgstr ""
+msgstr "Disk dolu. Yer açın, ardından indirmeleri sürdürün."
 
 msgctxt "downloads.slowed"
 msgid "TIDAL asked downloads to slow down. They carry on shortly."
-msgstr ""
+msgstr "TIDAL indirmeleri yavaşlatmayı istedi. Kısa süre sonra devam edecekler."
 
 msgctxt "downloads.cancel"
 msgid "Cancel download"
-msgstr ""
+msgstr "İndirmeyi iptal et"
 
 msgctxt "downloads.pause"
 msgid "Pause download"
-msgstr ""
+msgstr "İndirmeyi duraklat"
 
 msgctxt "downloads.resume"
 msgid "Resume download"
-msgstr ""
+msgstr "İndirmeyi sürdür"
 
 msgctxt "downloads.progress"
 msgid "Downloading {done} of {total}"
-msgstr ""
+msgstr "{total} şarkıdan {done} indiriliyor"
 
 msgctxt "downloads.failure.disk-full"
 msgid "The disk is full"
@@ -1430,27 +1433,27 @@ msgstr ""
 
 msgctxt "downloads.state.waiting"
 msgid "Waiting"
-msgstr ""
+msgstr "Bekliyor"
 
 msgctxt "downloads.state.paused"
 msgid "Paused"
-msgstr ""
+msgstr "Duraklatıldı"
 
 msgctxt "downloads.state.failed"
 msgid "Failed"
-msgstr ""
+msgstr "Başarısız"
 
 msgctxt "downloads.page.title"
 msgid "Downloaded"
-msgstr ""
+msgstr "İndirilenler"
 
 msgctxt "downloads.empty"
 msgid "No downloads yet"
-msgstr ""
+msgstr "Henüz indirme yok"
 
 msgctxt "downloads.empty.help"
 msgid "Turn on Download on an album, playlist or mix to play it without a connection."
-msgstr ""
+msgstr "Bağlantı olmadan dinlemek için bir albümde, çalma listesinde veya mikste İndir'i açın."
 
 msgctxt "downloads.read.signed-out"
 msgid "sign in to TIDAL again and retry"
@@ -1470,15 +1473,15 @@ msgstr ""
 
 msgctxt "downloads.toast.started"
 msgid "Download started"
-msgstr ""
+msgstr "İndirme başladı"
 
 msgctxt "downloads.toast.removed"
 msgid "Download removed"
-msgstr ""
+msgstr "İndirme kaldırıldı"
 
 msgctxt "downloads.toast.unavailable"
 msgid "Songs not available: {count}"
-msgstr ""
+msgstr "Kullanılamayan şarkılar: {count}"
 
 msgctxt "downloads.toast.not-ready"
 msgid "Downloads aren't ready yet"
@@ -1486,11 +1489,11 @@ msgstr ""
 
 msgctxt "downloads.toast.failed"
 msgid "A download failed"
-msgstr ""
+msgstr "Bir indirme başarısız oldu"
 
 msgctxt "downloads.toast.done"
 msgid "Downloaded"
-msgstr ""
+msgstr "İndirilenler"
 
 msgctxt "downloads.toast.couldnt"
 msgid "Couldn't download {name}: {reason}"
@@ -1498,7 +1501,7 @@ msgstr ""
 
 msgctxt "downloads.toast.no-space"
 msgid "There isn't enough disk space for {name}. It needs about {needed}, and {free} is free."
-msgstr ""
+msgstr "{name} için yeterli disk alanı yok. Yaklaşık {needed} gerekiyor, {free} boş."
 
 msgctxt "queue.playing-from.colon"
 msgid "Playing from: "
@@ -1506,11 +1509,11 @@ msgstr ""
 
 msgctxt "queue.playing-from"
 msgid "Playing from"
-msgstr ""
+msgstr "Şuradan çalınıyor"
 
 msgctxt "queue.clear"
 msgid "Clear"
-msgstr ""
+msgstr "Temizle"
 
 msgctxt "queue.still-loading"
 msgid "The queue is still loading: the playlist gets the songs loaded so far"
@@ -1518,11 +1521,11 @@ msgstr ""
 
 msgctxt "queue.playing-next"
 msgid "Playing next"
-msgstr ""
+msgstr "Sıradaki"
 
 msgctxt "queue.clear-all"
 msgid "Clear queue"
-msgstr ""
+msgstr "Sırayı temizle"
 
 msgctxt "queue.next-up.from"
 msgid "Next up from {name}"
@@ -1530,35 +1533,35 @@ msgstr ""
 
 msgctxt "queue.next-up"
 msgid "Next up"
-msgstr ""
+msgstr "Daha sonra"
 
 msgctxt "queue.empty"
 msgid "Nothing queued"
-msgstr ""
+msgstr "Sırada şarkı yok"
 
 msgctxt "queue.empty.help"
 msgid "Queued tracks appear here."
-msgstr ""
+msgstr "Sıraya eklenen şarkılar burada görünür."
 
 msgctxt "queue.title"
 msgid "Play queue"
-msgstr ""
+msgstr "Çalma kuyruğu"
 
 msgctxt "queue.save"
 msgid "Save as a playlist"
-msgstr ""
+msgstr "Çalma listesi olarak kaydet"
 
 msgctxt "queue.default-name"
 msgid "Queue {date}"
-msgstr ""
+msgstr "Sıra {date}"
 
 msgctxt "player.repeat"
 msgid "Repeat"
-msgstr ""
+msgstr "Tekrarla"
 
 msgctxt "player.queue"
 msgid "Queue"
-msgstr ""
+msgstr "Sıra"
 
 msgctxt "player.audio-output"
 msgid "Audio output"
@@ -1566,7 +1569,7 @@ msgstr ""
 
 msgctxt "player.compact"
 msgid "Compact mode"
-msgstr ""
+msgstr "Kompakt mod"
 
 msgctxt "player.pip"
 msgid "Picture in picture"
@@ -1602,7 +1605,7 @@ msgstr ""
 
 msgctxt "output.blocker.volume"
 msgid "volume below 100%"
-msgstr ""
+msgstr "ses düzeyi %100'ün altında"
 
 msgctxt "output.blocker.crossfade"
 msgid "crossfade on"
@@ -1614,7 +1617,7 @@ msgstr ""
 
 msgctxt "output.blocker.shared"
 msgid "shared mode"
-msgstr ""
+msgstr "paylaşımlı mod"
 
 msgctxt "output.status.shared"
 msgid "Shared output → {device} · not bit-perfect: {reasons}"
@@ -1630,7 +1633,7 @@ msgstr ""
 
 msgctxt "output.status.bit-perfect"
 msgid "Bit-perfect · {format} → {device} (exclusive)"
-msgstr ""
+msgstr "Bit-perfect · {format} → {device} (özel)"
 
 msgctxt "output.status.exclusive"
 msgid "Exclusive · {format} → {device} · not bit-perfect: {reasons}"
@@ -1642,11 +1645,11 @@ msgstr ""
 
 msgctxt "sidebar.hide"
 msgid "Hide sidebar (Ctrl+B)"
-msgstr ""
+msgstr "Kenar çubuğunu gizle (Ctrl+B)"
 
 msgctxt "sidebar.show"
 msgid "Show sidebar (Ctrl+B)"
-msgstr ""
+msgstr "Kenar çubuğunu göster (Ctrl+B)"
 
 msgctxt "sidebar.needs-room"
 msgid "Widen the window to show the sidebar"
@@ -1654,23 +1657,23 @@ msgstr ""
 
 msgctxt "sidebar.music"
 msgid "Music"
-msgstr ""
+msgstr "Müzik"
 
 msgctxt "sidebar.collection"
 msgid "Collection"
-msgstr ""
+msgstr "Koleksiyon"
 
 msgctxt "sidebar.all-playlists"
 msgid "All playlists"
-msgstr ""
+msgstr "Tüm çalma listeleri"
 
 msgctxt "sidebar.sort"
 msgid "Sort playlists"
-msgstr ""
+msgstr "Çalma listelerini sırala"
 
 msgctxt "sidebar.empty"
 msgid "Nothing here yet."
-msgstr ""
+msgstr "Burada henüz bir şey yok."
 
 msgctxt "sidebar.retry"
 msgid "Click to retry"
@@ -1678,63 +1681,63 @@ msgstr ""
 
 msgctxt "sidebar.rename"
 msgid "Rename"
-msgstr ""
+msgstr "Yeniden adlandır"
 
 msgctxt "sidebar.delete-folder"
 msgid "Delete folder"
-msgstr ""
+msgstr "Klasörü sil"
 
 msgctxt "sidebar.unpin"
 msgid "Unpin"
-msgstr ""
+msgstr "Sabitlemeyi kaldır"
 
 msgctxt "sidebar.pin"
 msgid "Pin to top"
-msgstr ""
+msgstr "Başa sabitle"
 
 msgctxt "topbar.back"
 msgid "Back"
-msgstr ""
+msgstr "Geri"
 
 msgctxt "topbar.forward"
 msgid "Forward"
-msgstr ""
+msgstr "İleri"
 
 msgctxt "topbar.recent-searches"
 msgid "Recent Searches"
-msgstr ""
+msgstr "Son aramalar"
 
 msgctxt "playlist.menu.move"
 msgid "Move to folder"
-msgstr ""
+msgstr "Klasöre taşı"
 
 msgctxt "playlist.menu.private"
 msgid "Make private"
-msgstr ""
+msgstr "Gizli yap"
 
 msgctxt "playlist.menu.public"
 msgid "Make public"
-msgstr ""
+msgstr "Herkese açık yap"
 
 msgctxt "playlist.menu.all-folders"
 msgid "Show all folders"
-msgstr ""
+msgstr "Tüm klasörleri göster"
 
 msgctxt "playlist.menu.recent"
 msgid "Recent"
-msgstr ""
+msgstr "Geçmiş"
 
 msgctxt "playlist.picker.create"
 msgid "Create new playlist"
-msgstr ""
+msgstr "Yeni çalma listesi oluştur"
 
 msgctxt "playlist.picker.all"
 msgid "Show all playlists"
-msgstr ""
+msgstr "Tüm çalma listelerini göster"
 
 msgctxt "playlist.picker.empty"
 msgid "No editable playlists"
-msgstr ""
+msgstr "Düzenlenebilir çalma listesi yok"
 
 msgctxt "playlist.toast.add-failed"
 msgid "Couldn't add to {name}"
@@ -1742,11 +1745,11 @@ msgstr ""
 
 msgctxt "playlist.toast.added"
 msgid "Added to {name}"
-msgstr ""
+msgstr "{name} listesine eklendi"
 
 msgctxt "playlist.toast.removed"
 msgid "Removed from playlist"
-msgstr ""
+msgstr "Çalma listesinden kaldırıldı"
 
 msgctxt "playlist.toast.remove-failed"
 msgid "Couldn't remove from playlist"
@@ -1758,7 +1761,7 @@ msgstr ""
 
 msgctxt "playlist.toast.created"
 msgid "Playlist created"
-msgstr ""
+msgstr "Çalma listesi oluşturuldu"
 
 msgctxt "playlist.toast.update-failed"
 msgid "Couldn't update the playlist"
@@ -1766,19 +1769,19 @@ msgstr ""
 
 msgctxt "playlist.toast.updated"
 msgid "Playlist updated"
-msgstr ""
+msgstr "Çalma listesi güncellendi"
 
 msgctxt "playlist.toast.public"
 msgid "Playlist is now public"
-msgstr ""
+msgstr "Çalma listesi artık herkese açık"
 
 msgctxt "playlist.toast.private"
 msgid "Playlist is now private"
-msgstr ""
+msgstr "Çalma listesi artık gizli"
 
 msgctxt "playlist.toast.deleted"
 msgid "Playlist deleted"
-msgstr ""
+msgstr "Çalma listesi silindi"
 
 msgctxt "playlist.toast.delete-failed"
 msgid "Couldn't delete the playlist"
@@ -1786,7 +1789,7 @@ msgstr ""
 
 msgctxt "folder.toast.created"
 msgid "Folder created"
-msgstr ""
+msgstr "Klasör oluşturuldu"
 
 msgctxt "playlist.toast.move-failed"
 msgid "Couldn't move the playlist"
@@ -1798,7 +1801,7 @@ msgstr ""
 
 msgctxt "folder.toast.renamed"
 msgid "Folder renamed"
-msgstr ""
+msgstr "Klasör yeniden adlandırıldı"
 
 msgctxt "folder.toast.rename-failed"
 msgid "Couldn't rename the folder"
@@ -1810,7 +1813,7 @@ msgstr ""
 
 msgctxt "folder.toast.deleted"
 msgid "Folder deleted"
-msgstr ""
+msgstr "Klasör silindi"
 
 msgctxt "folder.toast.delete-failed"
 msgid "Couldn't delete the folder"
@@ -1822,11 +1825,11 @@ msgstr ""
 
 msgctxt "sort.name"
 msgid "Name"
-msgstr ""
+msgstr "Ad"
 
 msgctxt "sort.tidal-order"
 msgid "TIDAL order"
-msgstr ""
+msgstr "TIDAL sırası"
 
 msgctxt "sort.created"
 msgid "Created date"
@@ -1866,7 +1869,7 @@ msgstr ""
 
 msgctxt "player.queue.loading"
 msgid "Loading {name} to queue…"
-msgstr ""
+msgstr "{name} sıraya ekleniyor…"
 
 msgctxt "player.queue.failed"
 msgid "Couldn't add {name} to queue"
@@ -1887,8 +1890,8 @@ msgstr ""
 msgctxt "count.tracks"
 msgid "{count} track"
 msgid_plural "{count} tracks"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} şarkı"
+msgstr[1] "{count} şarkı"
 
 msgctxt "count.songs"
 msgid "{count} song"
@@ -1899,8 +1902,8 @@ msgstr[1] ""
 msgctxt "count.items"
 msgid "{count} item"
 msgid_plural "{count} items"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} öğe"
+msgstr[1] "{count} öğe"
 
 msgctxt "count.tracks-duration"
 msgid "{count} track · {duration}"
@@ -1911,8 +1914,8 @@ msgstr[1] ""
 msgctxt "count.playlist-items"
 msgid "{count} Item ({duration})"
 msgid_plural "{count} Items ({duration})"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} öğe ({duration})"
+msgstr[1] "{count} öğe ({duration})"
 
 msgctxt "count.followers"
 msgid "{count} follower"
@@ -1923,8 +1926,8 @@ msgstr[1] ""
 msgctxt "count.tracks-will-be-added"
 msgid "{count} track will be added."
 msgid_plural "{count} tracks will be added."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} şarkı eklenecek."
+msgstr[1] "{count} şarkı eklenecek."
 
 msgctxt "count.removed-tracks"
 msgid "Removed {count} track from playlist"
@@ -1935,8 +1938,8 @@ msgstr[1] ""
 msgctxt "count.queued-from"
 msgid "{count} track from {name} added to queue"
 msgid_plural "{count} tracks from {name} added to queue"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} şarkı ({name}) sıraya eklendi"
+msgstr[1] "{count} şarkı ({name}) sıraya eklendi"
 
 msgctxt "count.skipped"
 msgid "{count} track couldn't be played: {reason}"

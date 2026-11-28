@@ -1,5 +1,7 @@
-# Sem tradução ainda: msgstr vazio mostra o inglês. Ao traduzir, a regra de
-# plural do idioma entra em src/i18n.rs e ele passa a ser oferecido (OFFERED).
+# Semeado de assets/i18n/nl.po do TidalFast (MIT, do mesmo autor) por
+# msgid exato; o que ele não tem fica com msgstr vazio e mostra o inglês.
+# Antes de oferecer o idioma (OFFERED em src/i18n.rs), completar o catálogo
+# e pôr a regra de plural dele em src/i18n.rs.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"
@@ -7,14 +9,15 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 msgctxt "settings.title"
 msgid "Settings"
-msgstr ""
+msgstr "Instellingen"
 
 msgctxt "settings.account"
 msgid "Account"
-msgstr ""
+msgstr "Account"
 
 msgctxt "settings.account.signed-out"
 msgid "You're not signed in."
@@ -22,23 +25,23 @@ msgstr ""
 
 msgctxt "settings.account.log-out"
 msgid "Log out"
-msgstr ""
+msgstr "Uitloggen"
 
 msgctxt "settings.playback"
 msgid "Playback"
-msgstr ""
+msgstr "Afspelen"
 
 msgctxt "settings.playback.offline"
 msgid "Offline mode"
-msgstr ""
+msgstr "Offlinemodus"
 
 msgctxt "settings.playback.offline.help"
 msgid "Play only your downloads and make no requests to TIDAL until you turn it off."
-msgstr ""
+msgstr "Speel alleen je downloads af en stuur geen verzoeken naar TIDAL totdat je hem uitzet."
 
 msgctxt "settings.playback.explicit"
 msgid "Allow explicit content"
-msgstr ""
+msgstr "Expliciete content toestaan"
 
 msgctxt "settings.playback.explicit.help"
 msgid "When off, explicit songs are greyed out and left out of playback and the queue."
@@ -46,7 +49,7 @@ msgstr ""
 
 msgctxt "settings.playback.ai"
 msgid "Allow AI content"
-msgstr ""
+msgstr "AI-content toestaan"
 
 msgctxt "settings.playback.ai.help"
 msgid "When off, songs labeled as AI-made are greyed out and left out of playback and the queue."
@@ -54,7 +57,7 @@ msgstr ""
 
 msgctxt "settings.playback.blocked.open"
 msgid "View"
-msgstr ""
+msgstr "Weergave"
 
 msgctxt "settings.audio"
 msgid "Audio"
@@ -62,11 +65,11 @@ msgstr ""
 
 msgctxt "settings.audio.output"
 msgid "Output device"
-msgstr ""
+msgstr "Uitvoerapparaat"
 
 msgctxt "settings.audio.output.help"
 msgid "The speakers or headphones to play on."
-msgstr ""
+msgstr "De luidsprekers of koptelefoon om op af te spelen."
 
 msgctxt "settings.audio.equalizer.open"
 msgid "Open equalizer"
@@ -78,11 +81,11 @@ msgstr ""
 
 msgctxt "settings.appearance"
 msgid "Appearance"
-msgstr ""
+msgstr "Weergave"
 
 msgctxt "settings.appearance.theme"
 msgid "Theme"
-msgstr ""
+msgstr "Thema"
 
 msgctxt "settings.appearance.theme.help"
 msgid "Changes apply right away."
@@ -90,15 +93,15 @@ msgstr ""
 
 msgctxt "settings.appearance.theme.dark"
 msgid "Dark"
-msgstr ""
+msgstr "Donker"
 
 msgctxt "settings.appearance.theme.light"
 msgid "Light"
-msgstr ""
+msgstr "Licht"
 
 msgctxt "settings.language"
 msgid "Language"
-msgstr ""
+msgstr "Taal"
 
 msgctxt "settings.language.system"
 msgid "System language"
@@ -110,11 +113,11 @@ msgstr ""
 
 msgctxt "settings.storage"
 msgid "Storage"
-msgstr ""
+msgstr "Opslag"
 
 msgctxt "settings.storage.settings"
 msgid "Settings"
-msgstr ""
+msgstr "Instellingen"
 
 msgctxt "settings.storage.state"
 msgid "Library, downloads and history"
@@ -134,7 +137,7 @@ msgstr ""
 
 msgctxt "settings.about"
 msgid "About"
-msgstr ""
+msgstr "Over"
 
 msgctxt "settings.about.not-affiliated"
 msgid "TidalGPUI is not affiliated with TIDAL."
@@ -142,35 +145,35 @@ msgstr ""
 
 msgctxt "settings.about.shortcuts"
 msgid "Keyboard shortcuts"
-msgstr ""
+msgstr "Sneltoetsen"
 
 msgctxt "blocked.title"
 msgid "Blocked"
-msgstr ""
+msgstr "Geblokkeerd"
 
 msgctxt "blocked.help"
 msgid "View and edit your blocked content."
-msgstr ""
+msgstr "Bekijk en bewerk je geblokkeerde content."
 
 msgctxt "blocked.artists"
 msgid "Artists"
-msgstr ""
+msgstr "Artiesten"
 
 msgctxt "blocked.songs"
 msgid "Songs"
-msgstr ""
+msgstr "Nummers"
 
 msgctxt "blocked.artists.empty"
 msgid "No blocked artists"
-msgstr ""
+msgstr "Geen geblokkeerde artiesten"
 
 msgctxt "blocked.songs.empty"
 msgid "No blocked songs"
-msgstr ""
+msgstr "Geen geblokkeerde nummers"
 
 msgctxt "blocked.loading"
 msgid "Loading…"
-msgstr ""
+msgstr "Laden…"
 
 msgctxt "blocked.failed"
 msgid "Couldn't load your blocked content."
@@ -178,7 +181,7 @@ msgstr ""
 
 msgctxt "blocked.retry"
 msgid "Retry"
-msgstr ""
+msgstr "Opnieuw proberen"
 
 msgctxt "blocked.artists.unknown"
 msgid "Unknown artist"
@@ -190,7 +193,7 @@ msgstr ""
 
 msgctxt "blocked.unblock"
 msgid "Unblock"
-msgstr ""
+msgstr "Blokkering opheffen"
 
 msgctxt "blocked.unblock.named"
 msgid "Unblock {name}"
@@ -222,11 +225,11 @@ msgstr ""
 
 msgctxt "equalizer.title"
 msgid "Equalizer"
-msgstr ""
+msgstr "Equalizer"
 
 msgctxt "equalizer.enable"
 msgid "Equalizer"
-msgstr ""
+msgstr "Equalizer"
 
 msgctxt "equalizer.enable.help"
 msgid "When off, or with every gain at zero, audio passes through untouched."
@@ -234,15 +237,15 @@ msgstr ""
 
 msgctxt "equalizer.bands"
 msgid "Bands"
-msgstr ""
+msgstr "Banden"
 
 msgctxt "equalizer.preamp"
 msgid "Preamp"
-msgstr ""
+msgstr "Voorversterker"
 
 msgctxt "equalizer.presets"
 msgid "Presets"
-msgstr ""
+msgstr "Presets"
 
 msgctxt "equalizer.preset.flat"
 msgid "Flat"
@@ -282,95 +285,95 @@ msgstr ""
 
 msgctxt "common.cancel"
 msgid "Cancel"
-msgstr ""
+msgstr "Annuleren"
 
 msgctxt "common.close"
 msgid "Close"
-msgstr ""
+msgstr "Sluiten"
 
 msgctxt "common.save"
 msgid "Save"
-msgstr ""
+msgstr "Opslaan"
 
 msgctxt "common.delete"
 msgid "Delete"
-msgstr ""
+msgstr "Verwijderen"
 
 msgctxt "common.more"
 msgid "More"
-msgstr ""
+msgstr "Meer"
 
 msgctxt "common.loading"
 msgid "Loading…"
-msgstr ""
+msgstr "Laden…"
 
 msgctxt "common.try-again"
 msgid "Try again"
-msgstr ""
+msgstr "Opnieuw proberen"
 
 msgctxt "common.refresh"
 msgid "Refresh"
-msgstr ""
+msgstr "Vernieuwen"
 
 msgctxt "common.play"
 msgid "Play"
-msgstr ""
+msgstr "Afspelen"
 
 msgctxt "common.pause"
 msgid "Pause"
-msgstr ""
+msgstr "Pauzeren"
 
 msgctxt "common.previous"
 msgid "Previous"
-msgstr ""
+msgstr "Vorige"
 
 msgctxt "common.next"
 msgid "Next"
-msgstr ""
+msgstr "Volgende"
 
 msgctxt "common.shuffle"
 msgid "Shuffle"
-msgstr ""
+msgstr "Willekeurige volgorde"
 
 msgctxt "common.search"
 msgid "Search"
-msgstr ""
+msgstr "Zoeken"
 
 msgctxt "common.home"
 msgid "Home"
-msgstr ""
+msgstr "Home"
 
 msgctxt "common.quit"
 msgid "Quit"
-msgstr ""
+msgstr "Afsluiten"
 
 msgctxt "common.credits"
 msgid "Credits"
-msgstr ""
+msgstr "Credits"
 
 msgctxt "common.copy-link"
 msgid "Copy link"
-msgstr ""
+msgstr "Link kopiëren"
 
 msgctxt "common.link-copied"
 msgid "Link copied"
-msgstr ""
+msgstr "Link gekopieerd"
 
 msgctxt "common.offline.title"
 msgid "You're offline"
-msgstr ""
+msgstr "Je bent offline"
 
 msgctxt "common.nothing-playing"
 msgid "Nothing playing"
-msgstr ""
+msgstr "Er wordt niets afgespeeld"
 
 msgctxt "common.pick-something"
 msgid "Pick a track, album, or playlist"
-msgstr ""
+msgstr "Kies een nummer, album of playlist"
 
 msgctxt "common.nothing-here"
 msgid "Nothing here yet"
-msgstr ""
+msgstr "Hier staat nog niets"
 
 msgctxt "common.not-downloaded"
 msgid "Not downloaded"
@@ -378,7 +381,7 @@ msgstr ""
 
 msgctxt "common.filter-tracks"
 msgid "Filter tracks"
-msgstr ""
+msgstr "Nummers filteren"
 
 msgctxt "common.this-list"
 msgid "this list"
@@ -386,63 +389,63 @@ msgstr ""
 
 msgctxt "kind.track"
 msgid "Track"
-msgstr ""
+msgstr "Nummer"
 
 msgctxt "kind.album"
 msgid "Album"
-msgstr ""
+msgstr "Album"
 
 msgctxt "kind.artist"
 msgid "Artist"
-msgstr ""
+msgstr "Artiest"
 
 msgctxt "kind.playlist"
 msgid "Playlist"
-msgstr ""
+msgstr "Playlist"
 
 msgctxt "kind.mix"
 msgid "Mix"
-msgstr ""
+msgstr "Mix"
 
 msgctxt "kind.radio"
 msgid "Radio"
-msgstr ""
+msgstr "Radio"
 
 msgctxt "kind.video"
 msgid "Video"
-msgstr ""
+msgstr "Video"
 
 msgctxt "kind.folder"
 msgid "Folder"
-msgstr ""
+msgstr "Map"
 
 msgctxt "kind.tracks"
 msgid "Tracks"
-msgstr ""
+msgstr "Nummers"
 
 msgctxt "kind.albums"
 msgid "Albums"
-msgstr ""
+msgstr "Albums"
 
 msgctxt "kind.artists"
 msgid "Artists"
-msgstr ""
+msgstr "Artiesten"
 
 msgctxt "kind.playlists"
 msgid "Playlists"
-msgstr ""
+msgstr "Playlists"
 
 msgctxt "kind.mixes"
 msgid "Mixes"
-msgstr ""
+msgstr "Mixen"
 
 msgctxt "kind.videos"
 msgid "Videos"
-msgstr ""
+msgstr "Video's"
 
 msgctxt "kind.mixes-and-radio"
 msgid "Mixes & Radio"
-msgstr ""
+msgstr "Mixen en radio"
 
 msgctxt "kind.liked-songs"
 msgid "Liked Songs"
@@ -450,19 +453,19 @@ msgstr ""
 
 msgctxt "kind.title"
 msgid "Title"
-msgstr ""
+msgstr "Titel"
 
 msgctxt "menu.play-now"
 msgid "Play now"
-msgstr ""
+msgstr "Nu afspelen"
 
 msgctxt "menu.play-next"
 msgid "Play next"
-msgstr ""
+msgstr "Hierna afspelen"
 
 msgctxt "menu.add-to-queue"
 msgid "Add to queue"
-msgstr ""
+msgstr "Toevoegen aan wachtrij"
 
 msgctxt "menu.added-to-queue"
 msgid "Added to queue"
@@ -470,15 +473,15 @@ msgstr ""
 
 msgctxt "menu.remove-from-queue"
 msgid "Remove from queue"
-msgstr ""
+msgstr "Verwijderen uit wachtrij"
 
 msgctxt "menu.add-to-playlist"
 msgid "Add to playlist"
-msgstr ""
+msgstr "Toevoegen aan playlist"
 
 msgctxt "menu.remove-from-playlist"
 msgid "Remove from playlist"
-msgstr ""
+msgstr "Verwijderen uit playlist"
 
 msgctxt "menu.go-to"
 msgid "Go to"
@@ -486,39 +489,39 @@ msgstr ""
 
 msgctxt "menu.go-to-artist"
 msgid "Go to artist"
-msgstr ""
+msgstr "Ga naar artiest"
 
 msgctxt "menu.go-to-album"
 msgid "Go to album"
-msgstr ""
+msgstr "Ga naar album"
 
 msgctxt "menu.go-to-artist-radio"
 msgid "Go to artist radio"
-msgstr ""
+msgstr "Ga naar artiestenradio"
 
 msgctxt "menu.go-to-track-radio"
 msgid "Go to track radio"
-msgstr ""
+msgstr "Naar nummerradio"
 
 msgctxt "menu.follow"
 msgid "Follow"
-msgstr ""
+msgstr "Volgen"
 
 msgctxt "menu.following"
 msgid "Following"
-msgstr ""
+msgstr "Volgend"
 
 msgctxt "menu.unfollow"
 msgid "Unfollow"
-msgstr ""
+msgstr "Ontvolgen"
 
 msgctxt "menu.block"
 msgid "Block"
-msgstr ""
+msgstr "Blokkeren"
 
 msgctxt "menu.bio"
 msgid "Bio"
-msgstr ""
+msgstr "Biografie"
 
 msgctxt "menu.allow-track"
 msgid "Allow this track"
@@ -526,7 +529,7 @@ msgstr ""
 
 msgctxt "menu.dont-play"
 msgid "Don't play this"
-msgstr ""
+msgstr "Dit niet afspelen"
 
 msgctxt "menu.load-tracks-failed"
 msgid "Couldn't load the tracks"
@@ -542,35 +545,35 @@ msgstr ""
 
 msgctxt "collection.add"
 msgid "Add to My Collection"
-msgstr ""
+msgstr "Toevoegen aan Mijn collectie"
 
 msgctxt "collection.remove"
 msgid "Remove from My Collection"
-msgstr ""
+msgstr "Verwijderen uit Mijn collectie"
 
 msgctxt "collection.add.short"
 msgid "Add"
-msgstr ""
+msgstr "Toevoegen"
 
 msgctxt "collection.added.short"
 msgid "Added"
-msgstr ""
+msgstr "Toegevoegd"
 
 msgctxt "save-later.title"
 msgid "Save for Later"
-msgstr ""
+msgstr "Bewaar voor later"
 
 msgctxt "save-later.remove"
 msgid "Remove from Save for Later"
-msgstr ""
+msgstr "Verwijderen uit Bewaar voor later"
 
 msgctxt "downloads.download"
 msgid "Download"
-msgstr ""
+msgstr "Downloaden"
 
 msgctxt "downloads.remove"
 msgid "Remove download"
-msgstr ""
+msgstr "Download verwijderen"
 
 msgctxt "dialog.cover.refused"
 msgid "Choose a JPEG or PNG up to 20 MB"
@@ -578,11 +581,11 @@ msgstr ""
 
 msgctxt "dialog.description.hint"
 msgid "Write a description"
-msgstr ""
+msgstr "Schrijf een beschrijving"
 
 msgctxt "dialog.folder.hint"
 msgid "Give your new folder a name"
-msgstr ""
+msgstr "Geef je nieuwe map een naam"
 
 msgctxt "dialog.choose"
 msgid "Choose"
@@ -590,11 +593,11 @@ msgstr ""
 
 msgctxt "dialog.edit-playlist"
 msgid "Edit playlist"
-msgstr ""
+msgstr "Playlist bewerken"
 
 msgctxt "dialog.create-playlist"
 msgid "Create playlist"
-msgstr ""
+msgstr "Playlist maken"
 
 msgctxt "dialog.description.count"
 msgid "{count}/{limit} characters"
@@ -602,43 +605,43 @@ msgstr ""
 
 msgctxt "dialog.public"
 msgid "Make it public"
-msgstr ""
+msgstr "Openbaar maken"
 
 msgctxt "dialog.public.help"
 msgid "Your playlist will be visible on your Profile and accessible by anyone."
-msgstr ""
+msgstr "Je playlist is zichtbaar op je profiel en voor iedereen toegankelijk."
 
 msgctxt "dialog.cover.selected"
 msgid "Selected playlist cover"
-msgstr ""
+msgstr "Geselecteerde playlistcover"
 
 msgctxt "dialog.cover.current"
 msgid "Current playlist cover"
-msgstr ""
+msgstr "Huidige playlistcover"
 
 msgctxt "dialog.cover"
 msgid "Playlist cover"
-msgstr ""
+msgstr "Playlistcover"
 
 msgctxt "dialog.delete-playlist"
 msgid "Delete playlist"
-msgstr ""
+msgstr "Playlist verwijderen"
 
 msgctxt "dialog.delete-playlist.body"
 msgid "Are you sure you want to delete this playlist? This action can't be undone."
-msgstr ""
+msgstr "Weet je zeker dat je deze playlist wilt verwijderen? Dit kan niet ongedaan worden gemaakt."
 
 msgctxt "dialog.duplicate.title.one"
 msgid "Track already in this playlist"
-msgstr ""
+msgstr "Nummer staat al in deze playlist"
 
 msgctxt "dialog.duplicate.title.many"
 msgid "Tracks already in this playlist"
-msgstr ""
+msgstr "Nummers staan al in deze playlist"
 
 msgctxt "dialog.duplicate.add-anyway"
 msgid "Add anyway"
-msgstr ""
+msgstr "Toch toevoegen"
 
 msgctxt "dialog.duplicate.again"
 msgid "Add it again?"
@@ -666,15 +669,15 @@ msgstr ""
 
 msgctxt "dialog.rename-folder"
 msgid "Rename folder"
-msgstr ""
+msgstr "Map hernoemen"
 
 msgctxt "dialog.new-folder"
 msgid "New folder"
-msgstr ""
+msgstr "Nieuwe map"
 
 msgctxt "shortcuts.key.space"
 msgid "Space"
-msgstr ""
+msgstr "Spatie"
 
 msgctxt "shortcuts.key.or"
 msgid "or"
@@ -682,71 +685,71 @@ msgstr ""
 
 msgctxt "shortcuts.play-pause"
 msgid "Play or pause"
-msgstr ""
+msgstr "Afspelen of pauzeren"
 
 msgctxt "shortcuts.previous-next"
 msgid "Previous or next"
-msgstr ""
+msgstr "Vorige of volgende"
 
 msgctxt "shortcuts.seek"
 msgid "Seek 10 seconds"
-msgstr ""
+msgstr "10 seconden spoelen"
 
 msgctxt "shortcuts.volume"
 msgid "Volume up or down"
-msgstr ""
+msgstr "Volume hoger of lager"
 
 msgctxt "shortcuts.mute"
 msgid "Mute or unmute"
-msgstr ""
+msgstr "Dempen of dempen opheffen"
 
 msgctxt "shortcuts.like"
 msgid "Add or remove the playing track from My Collection"
-msgstr ""
+msgstr "Het huidige nummer toevoegen aan of verwijderen uit Mijn collectie"
 
 msgctxt "shortcuts.shuffle"
 msgid "Toggle shuffle"
-msgstr ""
+msgstr "Willekeurige volgorde aan/uit"
 
 msgctxt "shortcuts.repeat"
 msgid "Cycle repeat"
-msgstr ""
+msgstr "Herhaalmodus wisselen"
 
 msgctxt "shortcuts.queue"
 msgid "Show the queue"
-msgstr ""
+msgstr "Wachtrij tonen"
 
 msgctxt "shortcuts.lyrics"
 msgid "Show the lyrics"
-msgstr ""
+msgstr "Songtekst tonen"
 
 msgctxt "shortcuts.leave-lyrics"
 msgid "Lyrics: leave full screen"
-msgstr ""
+msgstr "Songtekst: volledig scherm verlaten"
 
 msgctxt "shortcuts.extend-selection"
 msgid "Track list: extend or shrink the selection"
-msgstr ""
+msgstr "Nummerlijst: selectie uitbreiden of verkleinen"
 
 msgctxt "shortcuts.remove-from-playlist"
 msgid "Remove from this playlist"
-msgstr ""
+msgstr "Verwijderen uit deze playlist"
 
 msgctxt "shortcuts.select-all"
 msgid "Track list: select all"
-msgstr ""
+msgstr "Nummerlijst: alles selecteren"
 
 msgctxt "shortcuts.sidebar"
 msgid "Show or hide the sidebar"
-msgstr ""
+msgstr "Zijbalk tonen of verbergen"
 
 msgctxt "shortcuts.back-forward"
 msgid "Back or forward"
-msgstr ""
+msgstr "Terug of vooruit"
 
 msgctxt "shortcuts.close-window"
 msgid "Close the window"
-msgstr ""
+msgstr "Venster sluiten"
 
 msgctxt "login.title"
 msgid "Log in to TidalGPUI"
@@ -754,31 +757,31 @@ msgstr ""
 
 msgctxt "login.waiting"
 msgid "Waiting for you to approve in your browser"
-msgstr ""
+msgstr "Wachten op je goedkeuring in de browser"
 
 msgctxt "login.paste"
 msgid "Paste the address from your browser"
-msgstr ""
+msgstr "Plak het adres uit je browser"
 
 msgctxt "login.log-in"
 msgid "Log in"
-msgstr ""
+msgstr "Inloggen"
 
 msgctxt "login.log-in-max"
 msgid "Log in with Max (hi-res)"
-msgstr ""
+msgstr "Inloggen met Max (hi-res)"
 
 msgctxt "login.continue"
 msgid "Continue"
-msgstr ""
+msgstr "Doorgaan"
 
 msgctxt "login.reopen"
 msgid "Didn't open? Open the sign-in page again"
-msgstr ""
+msgstr "Niet geopend? Open de inlogpagina opnieuw"
 
 msgctxt "login.connecting"
 msgid "Connecting to TIDAL…"
-msgstr ""
+msgstr "Verbinden met TIDAL…"
 
 msgctxt "session.proxy-invalid"
 msgid "The proxy in the settings can't be used. Check it."
@@ -814,7 +817,7 @@ msgstr ""
 
 msgctxt "error.offline"
 msgid "Offline mode is on"
-msgstr ""
+msgstr "Offlinemodus staat aan"
 
 msgctxt "error.decode"
 msgid "TIDAL's answer couldn't be read"
@@ -882,11 +885,11 @@ msgstr ""
 
 msgctxt "now-playing.tab.similar"
 msgid "Similar tracks"
-msgstr ""
+msgstr "Vergelijkbare nummers"
 
 msgctxt "now-playing.tab.lyrics"
 msgid "Lyrics"
-msgstr ""
+msgstr "Songtekst"
 
 msgctxt "now-playing.error.track-crashed"
 msgid "the track request crashed"
@@ -910,11 +913,11 @@ msgstr ""
 
 msgctxt "now-playing.background.blur"
 msgid "Blur"
-msgstr ""
+msgstr "Vervaging"
 
 msgctxt "now-playing.background.color"
 msgid "Color"
-msgstr ""
+msgstr "Kleur"
 
 msgctxt "now-playing.close"
 msgid "Close now playing"
@@ -922,27 +925,27 @@ msgstr ""
 
 msgctxt "now-playing.leave-full-screen"
 msgid "Leave full screen (Esc)"
-msgstr ""
+msgstr "Volledig scherm verlaten (Esc)"
 
 msgctxt "now-playing.full-screen-lyrics"
 msgid "Full screen lyrics"
-msgstr ""
+msgstr "Songtekst op volledig scherm"
 
 msgctxt "now-playing.full-screen"
 msgid "Full screen"
-msgstr ""
+msgstr "Volledig scherm"
 
 msgctxt "now-playing.artist-radio"
 msgid "Artist Radio"
-msgstr ""
+msgstr "Artiestenradio"
 
 msgctxt "now-playing.track-radio"
 msgid "Track Radio"
-msgstr ""
+msgstr "Nummerradio"
 
 msgctxt "now-playing.suggested"
 msgid "Suggested tracks"
-msgstr ""
+msgstr "Voorgestelde nummers"
 
 msgctxt "now-playing.suggested.loading"
 msgid "Loading suggested tracks…"
@@ -958,11 +961,11 @@ msgstr ""
 
 msgctxt "now-playing.credits.released"
 msgid "Released"
-msgstr ""
+msgstr "Uitgebracht"
 
 msgctxt "now-playing.credits.label"
 msgid "Label"
-msgstr ""
+msgstr "Label"
 
 msgctxt "now-playing.lyrics.loading"
 msgid "Loading lyrics…"
@@ -974,11 +977,11 @@ msgstr ""
 
 msgctxt "now-playing.lyrics.instrumental"
 msgid "Instrumental"
-msgstr ""
+msgstr "Instrumentaal"
 
 msgctxt "now-playing.lyrics.sync"
 msgid "Sync Lyrics"
-msgstr ""
+msgstr "Songtekst synchroniseren"
 
 msgctxt "lyrics.error.busy"
 msgid "The lyrics service is busy. Try again shortly."
@@ -1006,11 +1009,11 @@ msgstr ""
 
 msgctxt "offline.banner.lost"
 msgid "You're offline. Only downloaded tracks play until you reconnect."
-msgstr ""
+msgstr "Je bent offline. Tot je weer verbinding hebt, spelen alleen gedownloade nummers."
 
 msgctxt "offline.hint.manual"
 msgid "This needs a connection. Turn off offline mode to use TIDAL again."
-msgstr ""
+msgstr "Hiervoor is een verbinding nodig. Zet de offlinemodus uit om TIDAL weer te gebruiken."
 
 msgctxt "offline.hint.lost"
 msgid "TidalGPUI will reconnect automatically when your connection returns."
@@ -1018,11 +1021,11 @@ msgstr ""
 
 msgctxt "offline.go-online"
 msgid "Go online"
-msgstr ""
+msgstr "Online gaan"
 
 msgctxt "offline.title.manual"
 msgid "Offline mode is on"
-msgstr ""
+msgstr "Offlinemodus staat aan"
 
 msgctxt "offline.page.album"
 msgid "This album will be here when you're back online."
@@ -1070,11 +1073,11 @@ msgstr ""
 
 msgctxt "artist.radio"
 msgid "Artist radio"
-msgstr ""
+msgstr "Artiestenradio"
 
 msgctxt "artist.top-tracks"
 msgid "Top tracks"
-msgstr ""
+msgstr "Topnummers"
 
 msgctxt "artist.show-all"
 msgid "Show all"
@@ -1082,19 +1085,19 @@ msgstr ""
 
 msgctxt "artist.singles"
 msgid "Singles & EPs"
-msgstr ""
+msgstr "Singles en ep's"
 
 msgctxt "artist.compilations"
 msgid "Compilations"
-msgstr ""
+msgstr "Compilaties"
 
 msgctxt "artist.fans-also-like"
 msgid "Fans also like"
-msgstr ""
+msgstr "Fans vinden ook leuk"
 
 msgctxt "artist.about"
 msgid "About"
-msgstr ""
+msgstr "Over"
 
 msgctxt "artist.show-less"
 msgid "Show less"
@@ -1102,59 +1105,59 @@ msgstr ""
 
 msgctxt "artist.read-more"
 msgid "Read more"
-msgstr ""
+msgstr "Meer lezen"
 
 msgctxt "shelf.view-all"
 msgid "View all"
-msgstr ""
+msgstr "Alles weergeven"
 
 msgctxt "collection.profiles"
 msgid "Profiles"
-msgstr ""
+msgstr "Profielen"
 
 msgctxt "collection.albums.empty"
 msgid "No saved albums"
-msgstr ""
+msgstr "Geen opgeslagen albums"
 
 msgctxt "collection.albums.empty.help"
 msgid "Saved albums appear here."
-msgstr ""
+msgstr "Opgeslagen albums verschijnen hier."
 
 msgctxt "collection.artists.empty"
 msgid "No followed artists"
-msgstr ""
+msgstr "Geen gevolgde artiesten"
 
 msgctxt "collection.artists.empty.help"
 msgid "Followed artists appear here."
-msgstr ""
+msgstr "Artiesten die je volgt, verschijnen hier."
 
 msgctxt "collection.create-a-playlist"
 msgid "Create a playlist"
-msgstr ""
+msgstr "Playlist maken"
 
 msgctxt "collection.mixes.empty"
 msgid "No mixes yet"
-msgstr ""
+msgstr "Nog geen mixen"
 
 msgctxt "collection.mixes.empty.help"
 msgid "Mixes and radios you add to your collection appear here."
-msgstr ""
+msgstr "Mixen en radio’s die je aan je collectie toevoegt, verschijnen hier."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
-msgstr ""
+msgstr "Albums filteren"
 
 msgctxt "collection.profiles.filter"
 msgid "Filter profiles"
-msgstr ""
+msgstr "Profielen filteren"
 
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
-msgstr ""
+msgstr "Playlists filteren"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"
-msgstr ""
+msgstr "Map maken"
 
 msgctxt "collection.sorting"
 msgid "Sorting"
@@ -1162,23 +1165,23 @@ msgstr ""
 
 msgctxt "collection.playlists.no-match"
 msgid "No matching playlists"
-msgstr ""
+msgstr "Geen overeenkomende playlists"
 
 msgctxt "header.play.disabled"
 msgid "No playable tracks in this view"
-msgstr ""
+msgstr "Geen afspeelbare nummers in deze weergave"
 
 msgctxt "header.shuffle.disabled"
 msgid "No playable songs in this view"
-msgstr ""
+msgstr "Geen afspeelbare nummers in deze weergave"
 
 msgctxt "header.share"
 msgid "Share"
-msgstr ""
+msgstr "Delen"
 
 msgctxt "home.recently-played"
 msgid "Recently played"
-msgstr ""
+msgstr "Onlangs afgespeeld"
 
 msgctxt "home.top-artists"
 msgid "Top artists"
@@ -1186,15 +1189,15 @@ msgstr ""
 
 msgctxt "home.tab.for-you"
 msgid "For you"
-msgstr ""
+msgstr "Voor jou"
 
 msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
-msgstr ""
+msgstr "Keuze van de redactie"
 
 msgctxt "playlist.filter"
 msgid "Filter playlist on title, artist or album"
-msgstr ""
+msgstr "Playlist filteren op titel, artiest of album"
 
 msgctxt "playlist.recommended"
 msgid "Recommended"
@@ -1210,15 +1213,15 @@ msgstr ""
 
 msgctxt "radio.save-as-playlist"
 msgid "Save as playlist"
-msgstr ""
+msgstr "Opslaan als playlist"
 
 msgctxt "radio.based-on-track"
 msgid "Based on this track"
-msgstr ""
+msgstr "Gebaseerd op dit nummer"
 
 msgctxt "radio.based-on-artist"
 msgid "Based on this artist"
-msgstr ""
+msgstr "Gebaseerd op deze artiest"
 
 msgctxt "radio.loading"
 msgid "Loading station…"
@@ -1230,7 +1233,7 @@ msgstr ""
 
 msgctxt "tab.all"
 msgid "All"
-msgstr ""
+msgstr "Alles"
 
 msgctxt "search.did-you-mean"
 msgid "Did you mean"
@@ -1238,7 +1241,7 @@ msgstr ""
 
 msgctxt "search.no-results"
 msgid "No results for “{query}”"
-msgstr ""
+msgstr "Geen resultaten voor “{query}”"
 
 msgctxt "table.only-loaded"
 msgid "Only the songs loaded so far are playing"
@@ -1246,7 +1249,7 @@ msgstr ""
 
 msgctxt "table.volume"
 msgid "Volume {number}"
-msgstr ""
+msgstr "Disc {number}"
 
 msgctxt "table.column.time"
 msgid "Time"
@@ -1258,27 +1261,27 @@ msgstr ""
 
 msgctxt "save-later.empty.all"
 msgid "You haven't saved anything for later yet. Choose Save for Later on an album, song, artist, playlist or video."
-msgstr ""
+msgstr "Je hebt nog niets voor later bewaard. Kies Bewaar voor later bij een album, nummer, artiest, afspeellijst of video."
 
 msgctxt "save-later.empty.albums"
 msgid "You haven't saved any albums for later yet. Choose Save for Later on an album."
-msgstr ""
+msgstr "Je hebt nog geen albums voor later bewaard. Kies Bewaar voor later bij een album."
 
 msgctxt "save-later.empty.tracks"
 msgid "You haven't saved any tracks for later yet. Choose Save for Later on a song."
-msgstr ""
+msgstr "Je hebt nog geen nummers voor later bewaard. Kies Bewaar voor later bij een nummer."
 
 msgctxt "save-later.empty.artists"
 msgid "You haven't saved any artists for later yet. Choose Save for Later on an artist."
-msgstr ""
+msgstr "Je hebt nog geen artiesten voor later bewaard. Kies Bewaar voor later bij een artiest."
 
 msgctxt "save-later.empty.playlists"
 msgid "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
-msgstr ""
+msgstr "Je hebt nog geen afspeellijsten voor later bewaard. Kies Bewaar voor later bij een afspeellijst."
 
 msgctxt "save-later.empty.title"
 msgid "Nothing saved for later"
-msgstr ""
+msgstr "Niets bewaard voor later"
 
 msgctxt "save-later.load-failed"
 msgid "Couldn't load Save for Later"
@@ -1294,7 +1297,7 @@ msgstr ""
 
 msgctxt "history.title"
 msgid "History"
-msgstr ""
+msgstr "Geschiedenis"
 
 msgctxt "history.unknown-track"
 msgid "Unknown track"
@@ -1306,7 +1309,7 @@ msgstr ""
 
 msgctxt "history.cleared"
 msgid "Play history cleared"
-msgstr ""
+msgstr "Afspeelgeschiedenis gewist"
 
 msgctxt "history.clear-failed"
 msgid "Couldn't clear your history"
@@ -1322,27 +1325,27 @@ msgstr ""
 
 msgctxt "history.clear.action"
 msgid "Clear history"
-msgstr ""
+msgstr "Geschiedenis wissen"
 
 msgctxt "history.empty"
 msgid "No recent plays"
-msgstr ""
+msgstr "Geen recente afspeelbeurten"
 
 msgctxt "history.empty.help"
 msgid "Played tracks appear here."
-msgstr ""
+msgstr "Afgespeelde nummers verschijnen hier."
 
 msgctxt "downloads.title"
 msgid "Downloads"
-msgstr ""
+msgstr "Downloads"
 
 msgctxt "downloads.remove-all"
 msgid "Remove all downloads"
-msgstr ""
+msgstr "Alle downloads verwijderen"
 
 msgctxt "downloads.remove-all.action"
 msgid "Remove all"
-msgstr ""
+msgstr "Alles verwijderen"
 
 msgctxt "downloads.remove-all.title"
 msgid "Remove all downloads?"
@@ -1362,43 +1365,43 @@ msgstr ""
 
 msgctxt "downloads.resume-all"
 msgid "Resume all"
-msgstr ""
+msgstr "Alles hervatten"
 
 msgctxt "downloads.pause-all"
 msgid "Pause all"
-msgstr ""
+msgstr "Alles pauzeren"
 
 msgctxt "downloads.retry-failed"
 msgid "Retry failed"
-msgstr ""
+msgstr "Mislukte opnieuw proberen"
 
 msgctxt "downloads.cancel-all"
 msgid "Cancel all"
-msgstr ""
+msgstr "Alles annuleren"
 
 msgctxt "downloads.disk-full.help"
 msgid "The disk is full. Free up space, then resume the downloads."
-msgstr ""
+msgstr "De schijf is vol. Maak ruimte vrij en hervat de downloads."
 
 msgctxt "downloads.slowed"
 msgid "TIDAL asked downloads to slow down. They carry on shortly."
-msgstr ""
+msgstr "TIDAL vroeg om de downloads te vertragen. Ze gaan zo verder."
 
 msgctxt "downloads.cancel"
 msgid "Cancel download"
-msgstr ""
+msgstr "Download annuleren"
 
 msgctxt "downloads.pause"
 msgid "Pause download"
-msgstr ""
+msgstr "Download pauzeren"
 
 msgctxt "downloads.resume"
 msgid "Resume download"
-msgstr ""
+msgstr "Download hervatten"
 
 msgctxt "downloads.progress"
 msgid "Downloading {done} of {total}"
-msgstr ""
+msgstr "{done} van {total} downloaden"
 
 msgctxt "downloads.failure.disk-full"
 msgid "The disk is full"
@@ -1430,27 +1433,27 @@ msgstr ""
 
 msgctxt "downloads.state.waiting"
 msgid "Waiting"
-msgstr ""
+msgstr "Wachten"
 
 msgctxt "downloads.state.paused"
 msgid "Paused"
-msgstr ""
+msgstr "Gepauzeerd"
 
 msgctxt "downloads.state.failed"
 msgid "Failed"
-msgstr ""
+msgstr "Mislukt"
 
 msgctxt "downloads.page.title"
 msgid "Downloaded"
-msgstr ""
+msgstr "Gedownload"
 
 msgctxt "downloads.empty"
 msgid "No downloads yet"
-msgstr ""
+msgstr "Nog geen downloads"
 
 msgctxt "downloads.empty.help"
 msgid "Turn on Download on an album, playlist or mix to play it without a connection."
-msgstr ""
+msgstr "Zet Downloaden aan bij een album, playlist of mix om die zonder verbinding af te spelen."
 
 msgctxt "downloads.read.signed-out"
 msgid "sign in to TIDAL again and retry"
@@ -1470,15 +1473,15 @@ msgstr ""
 
 msgctxt "downloads.toast.started"
 msgid "Download started"
-msgstr ""
+msgstr "Download gestart"
 
 msgctxt "downloads.toast.removed"
 msgid "Download removed"
-msgstr ""
+msgstr "Download verwijderd"
 
 msgctxt "downloads.toast.unavailable"
 msgid "Songs not available: {count}"
-msgstr ""
+msgstr "Niet beschikbare nummers: {count}"
 
 msgctxt "downloads.toast.not-ready"
 msgid "Downloads aren't ready yet"
@@ -1486,11 +1489,11 @@ msgstr ""
 
 msgctxt "downloads.toast.failed"
 msgid "A download failed"
-msgstr ""
+msgstr "Een download is mislukt"
 
 msgctxt "downloads.toast.done"
 msgid "Downloaded"
-msgstr ""
+msgstr "Gedownload"
 
 msgctxt "downloads.toast.couldnt"
 msgid "Couldn't download {name}: {reason}"
@@ -1498,7 +1501,7 @@ msgstr ""
 
 msgctxt "downloads.toast.no-space"
 msgid "There isn't enough disk space for {name}. It needs about {needed}, and {free} is free."
-msgstr ""
+msgstr "Niet genoeg schijfruimte voor {name}. Er is ongeveer {needed} nodig en er is {free} vrij."
 
 msgctxt "queue.playing-from.colon"
 msgid "Playing from: "
@@ -1506,11 +1509,11 @@ msgstr ""
 
 msgctxt "queue.playing-from"
 msgid "Playing from"
-msgstr ""
+msgstr "Afspelen uit"
 
 msgctxt "queue.clear"
 msgid "Clear"
-msgstr ""
+msgstr "Wissen"
 
 msgctxt "queue.still-loading"
 msgid "The queue is still loading: the playlist gets the songs loaded so far"
@@ -1518,11 +1521,11 @@ msgstr ""
 
 msgctxt "queue.playing-next"
 msgid "Playing next"
-msgstr ""
+msgstr "Hierna"
 
 msgctxt "queue.clear-all"
 msgid "Clear queue"
-msgstr ""
+msgstr "Wachtrij wissen"
 
 msgctxt "queue.next-up.from"
 msgid "Next up from {name}"
@@ -1530,35 +1533,35 @@ msgstr ""
 
 msgctxt "queue.next-up"
 msgid "Next up"
-msgstr ""
+msgstr "Daarna"
 
 msgctxt "queue.empty"
 msgid "Nothing queued"
-msgstr ""
+msgstr "Geen nummers in de wachtrij"
 
 msgctxt "queue.empty.help"
 msgid "Queued tracks appear here."
-msgstr ""
+msgstr "Nummers in de wachtrij verschijnen hier."
 
 msgctxt "queue.title"
 msgid "Play queue"
-msgstr ""
+msgstr "Afspeelwachtrij"
 
 msgctxt "queue.save"
 msgid "Save as a playlist"
-msgstr ""
+msgstr "Opslaan als playlist"
 
 msgctxt "queue.default-name"
 msgid "Queue {date}"
-msgstr ""
+msgstr "Wachtrij {date}"
 
 msgctxt "player.repeat"
 msgid "Repeat"
-msgstr ""
+msgstr "Herhalen"
 
 msgctxt "player.queue"
 msgid "Queue"
-msgstr ""
+msgstr "Wachtrij"
 
 msgctxt "player.audio-output"
 msgid "Audio output"
@@ -1566,7 +1569,7 @@ msgstr ""
 
 msgctxt "player.compact"
 msgid "Compact mode"
-msgstr ""
+msgstr "Compacte modus"
 
 msgctxt "player.pip"
 msgid "Picture in picture"
@@ -1602,7 +1605,7 @@ msgstr ""
 
 msgctxt "output.blocker.volume"
 msgid "volume below 100%"
-msgstr ""
+msgstr "volume onder 100%"
 
 msgctxt "output.blocker.crossfade"
 msgid "crossfade on"
@@ -1614,7 +1617,7 @@ msgstr ""
 
 msgctxt "output.blocker.shared"
 msgid "shared mode"
-msgstr ""
+msgstr "gedeelde modus"
 
 msgctxt "output.status.shared"
 msgid "Shared output → {device} · not bit-perfect: {reasons}"
@@ -1630,7 +1633,7 @@ msgstr ""
 
 msgctxt "output.status.bit-perfect"
 msgid "Bit-perfect · {format} → {device} (exclusive)"
-msgstr ""
+msgstr "Bit-perfect · {format} → {device} (exclusief)"
 
 msgctxt "output.status.exclusive"
 msgid "Exclusive · {format} → {device} · not bit-perfect: {reasons}"
@@ -1642,11 +1645,11 @@ msgstr ""
 
 msgctxt "sidebar.hide"
 msgid "Hide sidebar (Ctrl+B)"
-msgstr ""
+msgstr "Zijbalk verbergen (Ctrl+B)"
 
 msgctxt "sidebar.show"
 msgid "Show sidebar (Ctrl+B)"
-msgstr ""
+msgstr "Zijbalk tonen (Ctrl+B)"
 
 msgctxt "sidebar.needs-room"
 msgid "Widen the window to show the sidebar"
@@ -1654,23 +1657,23 @@ msgstr ""
 
 msgctxt "sidebar.music"
 msgid "Music"
-msgstr ""
+msgstr "Muziek"
 
 msgctxt "sidebar.collection"
 msgid "Collection"
-msgstr ""
+msgstr "Collectie"
 
 msgctxt "sidebar.all-playlists"
 msgid "All playlists"
-msgstr ""
+msgstr "Alle playlists"
 
 msgctxt "sidebar.sort"
 msgid "Sort playlists"
-msgstr ""
+msgstr "Playlists sorteren"
 
 msgctxt "sidebar.empty"
 msgid "Nothing here yet."
-msgstr ""
+msgstr "Hier staat nog niets."
 
 msgctxt "sidebar.retry"
 msgid "Click to retry"
@@ -1678,63 +1681,63 @@ msgstr ""
 
 msgctxt "sidebar.rename"
 msgid "Rename"
-msgstr ""
+msgstr "Naam wijzigen"
 
 msgctxt "sidebar.delete-folder"
 msgid "Delete folder"
-msgstr ""
+msgstr "Map verwijderen"
 
 msgctxt "sidebar.unpin"
 msgid "Unpin"
-msgstr ""
+msgstr "Losmaken"
 
 msgctxt "sidebar.pin"
 msgid "Pin to top"
-msgstr ""
+msgstr "Bovenaan vastzetten"
 
 msgctxt "topbar.back"
 msgid "Back"
-msgstr ""
+msgstr "Terug"
 
 msgctxt "topbar.forward"
 msgid "Forward"
-msgstr ""
+msgstr "Vooruit"
 
 msgctxt "topbar.recent-searches"
 msgid "Recent Searches"
-msgstr ""
+msgstr "Recente zoekopdrachten"
 
 msgctxt "playlist.menu.move"
 msgid "Move to folder"
-msgstr ""
+msgstr "Verplaatsen naar map"
 
 msgctxt "playlist.menu.private"
 msgid "Make private"
-msgstr ""
+msgstr "Privé maken"
 
 msgctxt "playlist.menu.public"
 msgid "Make public"
-msgstr ""
+msgstr "Openbaar maken"
 
 msgctxt "playlist.menu.all-folders"
 msgid "Show all folders"
-msgstr ""
+msgstr "Alle mappen tonen"
 
 msgctxt "playlist.menu.recent"
 msgid "Recent"
-msgstr ""
+msgstr "Recent"
 
 msgctxt "playlist.picker.create"
 msgid "Create new playlist"
-msgstr ""
+msgstr "Nieuwe playlist maken"
 
 msgctxt "playlist.picker.all"
 msgid "Show all playlists"
-msgstr ""
+msgstr "Alle playlists tonen"
 
 msgctxt "playlist.picker.empty"
 msgid "No editable playlists"
-msgstr ""
+msgstr "Geen bewerkbare playlists"
 
 msgctxt "playlist.toast.add-failed"
 msgid "Couldn't add to {name}"
@@ -1742,11 +1745,11 @@ msgstr ""
 
 msgctxt "playlist.toast.added"
 msgid "Added to {name}"
-msgstr ""
+msgstr "Toegevoegd aan {name}"
 
 msgctxt "playlist.toast.removed"
 msgid "Removed from playlist"
-msgstr ""
+msgstr "Verwijderd uit afspeellijst"
 
 msgctxt "playlist.toast.remove-failed"
 msgid "Couldn't remove from playlist"
@@ -1758,7 +1761,7 @@ msgstr ""
 
 msgctxt "playlist.toast.created"
 msgid "Playlist created"
-msgstr ""
+msgstr "Afspeellijst gemaakt"
 
 msgctxt "playlist.toast.update-failed"
 msgid "Couldn't update the playlist"
@@ -1766,19 +1769,19 @@ msgstr ""
 
 msgctxt "playlist.toast.updated"
 msgid "Playlist updated"
-msgstr ""
+msgstr "Playlist bijgewerkt"
 
 msgctxt "playlist.toast.public"
 msgid "Playlist is now public"
-msgstr ""
+msgstr "Afspeellijst is nu openbaar"
 
 msgctxt "playlist.toast.private"
 msgid "Playlist is now private"
-msgstr ""
+msgstr "Afspeellijst is nu privé"
 
 msgctxt "playlist.toast.deleted"
 msgid "Playlist deleted"
-msgstr ""
+msgstr "Afspeellijst verwijderd"
 
 msgctxt "playlist.toast.delete-failed"
 msgid "Couldn't delete the playlist"
@@ -1786,7 +1789,7 @@ msgstr ""
 
 msgctxt "folder.toast.created"
 msgid "Folder created"
-msgstr ""
+msgstr "Map gemaakt"
 
 msgctxt "playlist.toast.move-failed"
 msgid "Couldn't move the playlist"
@@ -1798,7 +1801,7 @@ msgstr ""
 
 msgctxt "folder.toast.renamed"
 msgid "Folder renamed"
-msgstr ""
+msgstr "Map hernoemd"
 
 msgctxt "folder.toast.rename-failed"
 msgid "Couldn't rename the folder"
@@ -1810,7 +1813,7 @@ msgstr ""
 
 msgctxt "folder.toast.deleted"
 msgid "Folder deleted"
-msgstr ""
+msgstr "Map verwijderd"
 
 msgctxt "folder.toast.delete-failed"
 msgid "Couldn't delete the folder"
@@ -1822,11 +1825,11 @@ msgstr ""
 
 msgctxt "sort.name"
 msgid "Name"
-msgstr ""
+msgstr "Naam"
 
 msgctxt "sort.tidal-order"
 msgid "TIDAL order"
-msgstr ""
+msgstr "TIDAL-volgorde"
 
 msgctxt "sort.created"
 msgid "Created date"
@@ -1866,7 +1869,7 @@ msgstr ""
 
 msgctxt "player.queue.loading"
 msgid "Loading {name} to queue…"
-msgstr ""
+msgstr "{name} wordt aan de wachtrij toegevoegd…"
 
 msgctxt "player.queue.failed"
 msgid "Couldn't add {name} to queue"
@@ -1887,8 +1890,8 @@ msgstr ""
 msgctxt "count.tracks"
 msgid "{count} track"
 msgid_plural "{count} tracks"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} nummer"
+msgstr[1] "{count} nummers"
 
 msgctxt "count.songs"
 msgid "{count} song"
@@ -1899,8 +1902,8 @@ msgstr[1] ""
 msgctxt "count.items"
 msgid "{count} item"
 msgid_plural "{count} items"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} item"
+msgstr[1] "{count} items"
 
 msgctxt "count.tracks-duration"
 msgid "{count} track · {duration}"
@@ -1911,8 +1914,8 @@ msgstr[1] ""
 msgctxt "count.playlist-items"
 msgid "{count} Item ({duration})"
 msgid_plural "{count} Items ({duration})"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} item ({duration})"
+msgstr[1] "{count} items ({duration})"
 
 msgctxt "count.followers"
 msgid "{count} follower"
@@ -1923,8 +1926,8 @@ msgstr[1] ""
 msgctxt "count.tracks-will-be-added"
 msgid "{count} track will be added."
 msgid_plural "{count} tracks will be added."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} nummer wordt toegevoegd."
+msgstr[1] "{count} nummers worden toegevoegd."
 
 msgctxt "count.removed-tracks"
 msgid "Removed {count} track from playlist"
@@ -1935,8 +1938,8 @@ msgstr[1] ""
 msgctxt "count.queued-from"
 msgid "{count} track from {name} added to queue"
 msgid_plural "{count} tracks from {name} added to queue"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{count} nummer van {name} toegevoegd aan wachtrij"
+msgstr[1] "{count} nummers van {name} toegevoegd aan wachtrij"
 
 msgctxt "count.skipped"
 msgid "{count} track couldn't be played: {reason}"
