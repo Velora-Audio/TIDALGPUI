@@ -3,15 +3,17 @@
 //! Porta a estrutura do `talune-player` (mesmo autor): a thread do motor
 //! empurra PCM do anel para a [`Output`] em blocos, processa comandos
 //! entre um bloco e outro e — pausada ou parada — **estaciona** em
-//! `recv()` do canal: nada de polling, nada de CPU. A pausa drena e
-//! libera o dispositivo ([`Output::pause`]); o `Resume` reabre.
+//! `recv()` do canal: nada de polling, nada de CPU. A pausa drena o
+//! dispositivo ([`Output::pause`]; soltá-lo é política da saída); o
+//! `Resume` retoma.
 //!
 //! Posição: um `Arc<AtomicU64>` de frames mantido pela thread do motor,
 //! convertido pela taxa da faixa corrente (`None` quando nada toca).
 //!
-//! Volume: software, aplicado no caminho anel→saída, com teto de avanço
-//! de 150 ms sobre o que já foi ouvido (porta do Talune) — `SetVolume(1.0)`
-//! é passthrough bit-perfect.
+//! Volume: do próprio dispositivo quando a saída o assume
+//! ([`Output::set_volume`], amostras intactas); senão software, aplicado no
+//! caminho anel→saída, com teto de avanço de 150 ms sobre o que já foi
+//! ouvido (porta do Talune) — `SetVolume(1.0)` é passthrough bit-perfect.
 //!
 //! Fila (F4): o modelo é o [`Queue`] (contexto + ordem + fila manual +
 //! shuffle/repeat, as regras de `queue.md`); o manifesto de cada faixa
@@ -172,7 +174,8 @@ pub enum Command {
     Stop,
     /// Salta para a posição em segundos.
     Seek(f64),
-    /// Volume de 0.0 a 1.0 (software, no caminho anel→saída).
+    /// Volume de 0.0 a 1.0 (do dispositivo, ou em software no caminho
+    /// anel→saída).
     SetVolume(f32),
     /// Duração do crossfade em segundos (0 = desligado); o motor segura o
     /// valor em `[0, MAX_CROSSFADE_MS/1000]`.
@@ -686,6 +689,8 @@ struct Engine {
     blocked: BlockedSet,
     status: Status,
     volume: f32,
+    /// A saída aberta assumiu o volume no controle do dispositivo.
+    hardware_volume: bool,
     output: Option<Box<dyn Output>>,
     /// Formato do fluxo aberto na saída (`None` = fechado).
     output_params: Option<StreamParams>,
@@ -760,6 +765,7 @@ impl Engine {
             blocked: BlockedSet::default(),
             status: Status::Idle,
             volume: 1.0,
+            hardware_volume: false,
             output: None,
             output_params: None,
             install_played: 0,
@@ -977,7 +983,10 @@ impl Engine {
             Command::Resume => self.resume(),
             Command::Stop => self.stop(),
             Command::Seek(secs) => self.seek(secs),
-            Command::SetVolume(volume) => self.volume = volume.clamp(0.0, 1.0),
+            Command::SetVolume(volume) => {
+                self.volume = volume.clamp(0.0, 1.0);
+                self.offer_volume();
+            }
             Command::SetCrossfade(secs) => {
                 self.crossfade_ms = secs.saturating_mul(1000).min(MAX_CROSSFADE_MS);
                 // desligado no meio de uma sobreposição: a antiga cai
@@ -1580,6 +1589,8 @@ impl Engine {
             self.output_failure(error);
             return;
         }
+        // a saída pode ter mudado na pausa (placa tomada, reaberta)
+        self.offer_volume();
         self.emit(Event::Resumed);
     }
 
@@ -2071,7 +2082,7 @@ impl Engine {
             // eventos daquela junção vêm primeiro (e ela cai em ≤ 150 ms)
             return;
         }
-        if (self.volume - 1.0).abs() <= f32::EPSILON {
+        if (self.software_volume() - 1.0).abs() <= f32::EPSILON {
             return; // bit-perfect
         }
         let Some(NextSlot::Ready {
@@ -2152,7 +2163,7 @@ impl Engine {
         self.outgoing = Some(crate::crossfade::Crossfade::new(
             old_shared,
             params,
-            self.volume,
+            self.software_volume(),
             remaining as usize,
         ));
         self.install_ready(loaded, manifest, shared, loaded_params, origin);
@@ -2377,8 +2388,9 @@ impl Engine {
         }
         self.scratch.truncate(took);
         // volume no caminho anel→saída (1.0 é passthrough bit-perfect)
-        if (self.volume - 1.0).abs() > f32::EPSILON {
-            apply_volume(&mut self.scratch, params.format, self.volume);
+        let volume = self.software_volume();
+        if (volume - 1.0).abs() > f32::EPSILON {
+            apply_volume(&mut self.scratch, params.format, volume);
         }
         // crossfade: a faixa que saía por baixo, em potência igual (o
         // `outgoing` só existe depois do fim natural dela começar)
@@ -2393,7 +2405,7 @@ impl Engine {
         // caminho que pode passar do fundo de escala; sem ele, nada muda e
         // o custo por sample não existe). O estado do look-ahead atravessa
         // os blocos: um limitador por bloco cortaria 8 ms em cada um.
-        if limiter_needed(self.crossfade_ms, self.volume, self.outgoing.is_some()) {
+        if limiter_needed(self.crossfade_ms, volume, self.outgoing.is_some()) {
             let limiter = match self.limiter.as_mut() {
                 Some(limiter) if self.limiter_params == Some(params) => limiter,
                 _ => {
@@ -2470,8 +2482,29 @@ impl Engine {
                 .map(|output| output.played_frames())
                 .unwrap_or(0);
             self.enqueued = 0;
+            // antes do primeiro bloco: ele já sai no ganho certo
+            self.offer_volume();
         }
         true
+    }
+
+    /// Oferece o volume ao dispositivo do fluxo aberto; sem fluxo, nada muda
+    /// (a abertura seguinte oferece de novo).
+    fn offer_volume(&mut self) {
+        if self.output_params.is_some()
+            && let Some(output) = self.output.as_mut()
+        {
+            self.hardware_volume = output.set_volume(f64::from(self.volume));
+        }
+    }
+
+    /// O ganho que cabe às amostras: nenhum quando o dispositivo cuida dele.
+    fn software_volume(&self) -> f32 {
+        if self.hardware_volume {
+            1.0
+        } else {
+            self.volume
+        }
     }
 
     /// Falha no dispositivo: para o motor (a interface de eventos não tem
@@ -2493,6 +2526,7 @@ impl Engine {
             let _ = output.stop();
         }
         self.output_params = None;
+        self.hardware_volume = false;
         self.limiter = None;
         self.limiter_params = None;
     }

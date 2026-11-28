@@ -96,28 +96,59 @@ impl fmt::Debug for PcmBuffer {
     }
 }
 
+/// Ajustes da saída, fixados quando a fábrica é montada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputOptions {
+    /// Tamanho pedido para o buffer do dispositivo, em ms (o hardware pode
+    /// arredondar). Quem monta as opções valida a faixa.
+    pub buffer_ms: u32,
+    /// Se o `pause` solta o dispositivo exclusivo (e a reserva dele). A saída
+    /// compartilhada sempre fecha ao pausar: quem divide a placa é o servidor.
+    pub release_on_pause: bool,
+}
+
+impl Default for OutputOptions {
+    /// 100 ms, soltando a placa na pausa.
+    fn default() -> Self {
+        Self {
+            buffer_ms: 100,
+            release_on_pause: true,
+        }
+    }
+}
+
 /// Saída de áudio push: o dono do objeto empurra blocos inteiros.
 ///
 /// Ciclo de vida:
 /// - `start` abre o fluxo com o formato dado (um novo `start` troca o formato
 ///   em execução);
-/// - `pause` **drena e libera** o dispositivo: o relógio para e
+/// - `pause` **drena** e, salvo [`OutputOptions::release_on_pause`] desligado
+///   na saída exclusiva, **libera** o dispositivo: o relógio para e
 ///   [`Output::played_frames`] não avança enquanto parado;
-/// - `resume` reabre o dispositivo **sem zerar** `played_frames`;
+/// - `resume` retoma (reabrindo se preciso) **sem zerar** `played_frames`;
 /// - `stop` encerra o fluxo.
 pub trait Output: Send {
     /// Abre (ou reabre) o fluxo com esses parâmetros.
     fn start(&mut self, params: &StreamParams) -> Result<(), OutputError>;
     /// Entrega um bloco de PCM no formato do fluxo ativo.
     fn write(&mut self, buf: &PcmBuffer) -> Result<(), OutputError>;
-    /// Drena e libera o dispositivo; `played_frames` congela até o `resume`.
+    /// Drena (e libera, conforme as opções) o dispositivo; `played_frames`
+    /// congela até o `resume`.
     fn pause(&mut self) -> Result<(), OutputError>;
-    /// Reabre o dispositivo sem zerar `played_frames`.
+    /// Retoma o dispositivo sem zerar `played_frames`.
     fn resume(&mut self) -> Result<(), OutputError>;
     /// Encerra o fluxo.
     fn stop(&mut self) -> Result<(), OutputError>;
     /// Frames de áudio já entregues a esta saída.
     fn played_frames(&self) -> u64;
+    /// Entrega o ganho do jogador (0.0–1.0) ao controle de volume do próprio
+    /// dispositivo. `true`: o dispositivo cuida do volume e quem chama deve
+    /// mandar as amostras intactas. `false` (o padrão): não há controle, e o
+    /// volume é por conta de quem chama. Vale perguntar de novo a cada
+    /// `start` e `resume`.
+    fn set_volume(&mut self, _gain: f64) -> bool {
+        false
+    }
 }
 
 /// Fábrica de saídas: abre o dispositivo padrão da plataforma.

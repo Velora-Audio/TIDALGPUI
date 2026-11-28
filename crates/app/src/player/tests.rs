@@ -22,7 +22,7 @@ use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
 
 use audio_out::fake::FakeStats;
-use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
+use audio_out::{Output, OutputError, OutputFactory, OutputOptions, PcmBuffer, StreamParams};
 
 use super::{AdaptiveQuality, PlayContext, Player, PlayerState, StartAt};
 use crate::blocks::{BlockTarget, ContentFilter};
@@ -662,7 +662,7 @@ async fn device_change_restarts_engine_clean(cx: &mut TestAppContext) {
     let new_factory = Mutex::new(Some(new_factory));
     let log = Arc::clone(&asked);
     player.update(cx, |player, _| {
-        player.with_output_maker(Arc::new(move |device, _report| {
+        player.with_output_maker(Arc::new(move |device, _options, _report| {
             log.lock().unwrap().push(device.map(str::to_owned));
             Box::new(new_factory.lock().unwrap().take().expect("uma fábrica só"))
         }));
@@ -739,6 +739,103 @@ async fn device_change_restarts_engine_clean(cx: &mut TestAppContext) {
             PlayerState::Playing { id, paused: false, .. } if *id == TrackId(1)
         ));
     });
+}
+
+/// O buffer e a política de pausa das configurações chegam à fábrica de
+/// saída do motor, na largada e no restart por troca de dispositivo; um
+/// buffer fora da faixa é ajustado.
+#[gpui_kit::test]
+async fn buffer_size_applies_to_engine(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    for (saved, release_on_pause, buffer_ms) in [
+        (Settings::default().audio_buffer_ms, true, 100),
+        (200, false, 200),
+        (5_000, true, 500),
+        (1, true, 20),
+    ] {
+        let settings = Settings {
+            audio_buffer_ms: saved,
+            release_on_pause,
+            ..Settings::default()
+        };
+        let asked: Arc<Mutex<Vec<OutputOptions>>> = Arc::default();
+        let log = Arc::clone(&asked);
+        let session = session.clone();
+        let player = cx.new(|cx| {
+            Player::from_settings(
+                Arc::new(move |_device, options, _report| {
+                    log.lock().unwrap().push(options);
+                    Box::new(pacing_factory().0)
+                }),
+                Arc::new(RejectingFetch),
+                Arc::default(),
+                session,
+                &settings,
+                None,
+                cx,
+            )
+        });
+        player.update(cx, |player, cx| {
+            player.set_output_device(Some("hw:1,0".to_string()), cx)
+        });
+        let expected = OutputOptions {
+            buffer_ms,
+            release_on_pause,
+        };
+        assert_eq!(*asked.lock().unwrap(), [expected; 2], "salvo: {saved} ms");
+    }
+}
+
+/// Sair do app para o som antes: a saída é drenada (e a placa exclusiva
+/// devolve o mixer) em vez de morrer com o processo.
+#[gpui_kit::test]
+async fn quit_quiets_the_output(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/1",
+        ScriptedResponse::json(200, &track_json(1)),
+    );
+    server.on(
+        "GET",
+        "/v1/tracks/1/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(1, "https://cdn-teste/1.mp4?token=t1~1"),
+        ),
+    );
+    let (factory, stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(1)], cx));
+    until(cx, Duration::from_secs(5), || stats.played_frames() > 0).await;
+    assert_eq!(stats.pauses(), 0);
+
+    let flush = player.update(cx, |player, _| player.prepare_quit());
+    assert_eq!(stats.pauses(), 1, "a saída já parou quando o quit segue");
+    flush.await;
 }
 
 /// Política da fase (pular e continuar): a faixa que falha na resolução

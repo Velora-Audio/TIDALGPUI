@@ -731,7 +731,7 @@ async fn restored_liked_songs_context_has_every_page(cx: &mut TestAppContext) {
     .await;
 
     restored.update(cx, |player, cx| {
-        player.with_output_maker(Arc::new(|_, _| Box::new(pacing_factory().0)));
+        player.with_output_maker(Arc::new(|_, _, _| Box::new(pacing_factory().0)));
         player.set_output_device(Some("hw:1,0".to_string()), cx);
     });
     until_real(cx, Duration::from_secs(15), || {

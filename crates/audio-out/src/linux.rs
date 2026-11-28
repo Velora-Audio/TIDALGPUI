@@ -15,12 +15,12 @@ use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, ValueOr};
 
 use crate::exclusive::alsa_hw::{AlsaBackend, ExclusiveAlsaOutput};
-use crate::output::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
+use crate::output::{
+    Output, OutputError, OutputFactory, OutputOptions, PcmBuffer, PcmFormat, StreamParams,
+};
 
-/// Período de hardware pedido ao dispositivo (frames).
-const PERIOD_FRAMES: alsa::pcm::Frames = 1024;
-/// Buffer de hardware pedido ao dispositivo (frames).
-const BUFFER_FRAMES: alsa::pcm::Frames = 4096;
+/// Períodos em que o buffer pedido ao dispositivo se divide.
+const PERIODS: u32 = 4;
 
 /// Dispositivo padrão do ALSA (plug → em geral PipeWire).
 pub const DEFAULT_DEVICE: &str = "default";
@@ -43,8 +43,10 @@ fn output_error(context: &str, error: alsa::Error) -> OutputError {
     }
 }
 
-/// Aplica hw/sw params de modo compartilhado no PCM aberto (bloqueante).
-fn configure(pcm: &PCM, params: StreamParams) -> Result<(), OutputError> {
+/// Aplica hw/sw params de modo compartilhado no PCM aberto (bloqueante), com
+/// um buffer de `buffer_ms`.
+fn configure(pcm: &PCM, params: StreamParams, buffer_ms: u32) -> Result<(), OutputError> {
+    let buffer_us = buffer_ms.saturating_mul(1000);
     let format = alsa_format(params.format)
         .ok_or_else(|| OutputError::Failed("formato PCM sem mapa ALSA".to_string()))?;
     let hwp = HwParams::any(pcm).map_err(|error| output_error("hw_params", error))?;
@@ -56,10 +58,10 @@ fn configure(pcm: &PCM, params: StreamParams) -> Result<(), OutputError> {
         .map_err(|error| output_error("rate", error))?;
     hwp.set_channels(u32::from(params.channels))
         .map_err(|error| output_error("channels", error))?;
-    hwp.set_period_size_near(PERIOD_FRAMES, ValueOr::Nearest)
-        .map_err(|error| output_error("period", error))?;
-    hwp.set_buffer_size_near(BUFFER_FRAMES)
+    hwp.set_buffer_time_near(buffer_us, ValueOr::Nearest)
         .map_err(|error| output_error("buffer", error))?;
+    hwp.set_period_time_near(buffer_us / PERIODS, ValueOr::Nearest)
+        .map_err(|error| output_error("period", error))?;
     pcm.hw_params(&hwp)
         .map_err(|error| output_error("hw_params apply", error))?;
 
@@ -71,7 +73,10 @@ fn configure(pcm: &PCM, params: StreamParams) -> Result<(), OutputError> {
         .map_err(|error| output_error("buffer size", error))?;
     swp.set_start_threshold(buffer)
         .map_err(|error| output_error("start threshold", error))?;
-    swp.set_avail_min(PERIOD_FRAMES / 2)
+    let period = hwp
+        .get_period_size()
+        .map_err(|error| output_error("period size", error))?;
+    swp.set_avail_min(period / 2)
         .map_err(|error| output_error("avail min", error))?;
     pcm.sw_params(&swp)
         .map_err(|error| output_error("sw_params apply", error))?;
@@ -82,6 +87,8 @@ fn configure(pcm: &PCM, params: StreamParams) -> Result<(), OutputError> {
 /// `pause`/`stop`; `resume` reabre com os mesmos parâmetros.
 pub struct AlsaOutput {
     device: String,
+    /// Buffer pedido ao dispositivo, em ms.
+    buffer_ms: u32,
     pcm: Option<PCM>,
     params: Option<StreamParams>,
     /// Frames aceitos por `write` (contador em software; nunca zera).
@@ -90,9 +97,10 @@ pub struct AlsaOutput {
 
 impl AlsaOutput {
     /// Abre o dispositivo (ainda sem fluxo configurado).
-    fn new(device: &str) -> Self {
+    fn new(device: &str, buffer_ms: u32) -> Self {
         Self {
             device: device.to_string(),
+            buffer_ms,
             pcm: None,
             params: None,
             played: 0,
@@ -105,7 +113,7 @@ impl AlsaOutput {
             .map_err(|_| OutputError::Unavailable("nome de PCM inválido".to_string()))?;
         let pcm = PCM::open(&name, Direction::Playback, false)
             .map_err(|error| output_error("open", error))?;
-        configure(&pcm, *params)?;
+        configure(&pcm, *params, self.buffer_ms)?;
         self.pcm = Some(pcm);
         Ok(())
     }
@@ -218,6 +226,8 @@ impl Output for AlsaOutput {
 pub struct AlsaFactory {
     /// Qual dispositivo abrir.
     pub device: DeviceChoice,
+    /// Buffer e política de pausa das saídas que abrir.
+    pub options: OutputOptions,
 }
 
 /// Qual dispositivo ALSA abrir.
@@ -287,6 +297,7 @@ impl Default for AlsaFactory {
     fn default() -> Self {
         Self {
             device: DeviceChoice::Default,
+            options: OutputOptions::default(),
         }
     }
 }
@@ -294,9 +305,13 @@ impl Default for AlsaFactory {
 impl OutputFactory for AlsaFactory {
     fn open(&self) -> Result<Box<dyn Output>, OutputError> {
         match &self.device {
-            DeviceChoice::Default => Ok(Box::new(AlsaOutput::new(DEFAULT_DEVICE))),
-            DeviceChoice::Hw(name) => Ok(Box::new(ExclusiveAlsaOutput::new(
+            DeviceChoice::Default => Ok(Box::new(AlsaOutput::new(
+                DEFAULT_DEVICE,
+                self.options.buffer_ms,
+            ))),
+            DeviceChoice::Hw(name) => Ok(Box::new(ExclusiveAlsaOutput::with_options(
                 Some(name.clone()),
+                self.options,
                 AlsaBackend,
             ))),
         }
@@ -328,6 +343,7 @@ mod tests {
     fn hw_choice_opens_the_exclusive_output() {
         let factory = AlsaFactory {
             device: DeviceChoice::Hw("hw:0,0".to_string()),
+            options: OutputOptions::default(),
         };
         // Abre sem tocar no hardware: o open de verdade é no `start`.
         let out = factory.open().expect("construir a saída exclusiva");
@@ -357,7 +373,19 @@ mod tests {
     #[test]
     #[ignore = "requer dispositivo de áudio real; roda ao vivo com --ignored"]
     fn alsa_plays_silence_live() {
-        let factory = AlsaFactory::default();
+        for buffer_ms in [20, 100, 500] {
+            play_silence_live(buffer_ms);
+        }
+    }
+
+    fn play_silence_live(buffer_ms: u32) {
+        let factory = AlsaFactory {
+            options: OutputOptions {
+                buffer_ms,
+                ..OutputOptions::default()
+            },
+            ..AlsaFactory::default()
+        };
         let mut out = factory.open().expect("abrir o dispositivo default");
         let params = StreamParams {
             sample_rate: 44_100,
@@ -377,6 +405,8 @@ mod tests {
         for _ in 0..chunks {
             out.write(&silence).expect("write de silêncio");
         }
+        out.pause().expect("pause");
+        out.resume().expect("resume");
         out.stop().expect("stop");
         assert_eq!(out.played_frames(), (chunks * frames_per_chunk) as u64);
     }

@@ -12,6 +12,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+use audio_out::OutputOptions;
 use desktop_platform::fs::write_private;
 use desktop_platform::paths::AppDirs;
 use serde::{Deserialize, Serialize};
@@ -113,8 +114,8 @@ pub struct Settings {
     #[serde(default)]
     pub audio_device: Option<String>,
     /// Buffer da saída em ms (padrão 100, `AUDIO_BUFFER_MS_RANGE`; valor
-    /// fora da faixa é ajustado ao carregar). O exclusivo usa os 100 ms
-    /// fixos do blueprint por ora; o ajuste chega com a tela de áudio (F7).
+    /// fora da faixa é ajustado ao carregar). Vale ao montar o player, para
+    /// a saída compartilhada e a exclusiva.
     #[serde(default = "default_buffer_ms")]
     pub audio_buffer_ms: u32,
     /// Bit-perfect pedido: com um `hw:` escolhido, toca exclusivo (reserva
@@ -122,9 +123,9 @@ pub struct Settings {
     /// dispositivo exclusivo e o desliga ao voltar ao compartilhado.
     #[serde(default)]
     pub bit_perfect: bool,
-    /// Soltar a placa ao pausar. Padrão LIGADO — e o contrato da saída
-    /// exclusiva já o cumpre sempre (pausa drena e libera); o interruptor
-    /// chega com a tela de áudio (F7).
+    /// Soltar a placa exclusiva ao pausar. Padrão LIGADO; desligado, a saída
+    /// exclusiva drena e segura a placa e a reserva até o stop. Vale ao
+    /// montar o player.
     #[serde(default = "default_true")]
     pub release_on_pause: bool,
     /// O modo compacto (mini-player) está ligado: a janela abre nele. Arquivos
@@ -260,6 +261,17 @@ impl Settings {
     /// `config/settings.json` dentro dos diretórios do app.
     fn path(dirs: &AppDirs) -> PathBuf {
         dirs.config.join("settings.json")
+    }
+
+    /// O que a saída de áudio recebe destas configurações, com o buffer na
+    /// faixa válida.
+    pub fn output_options(&self) -> OutputOptions {
+        OutputOptions {
+            buffer_ms: self
+                .audio_buffer_ms
+                .clamp(*AUDIO_BUFFER_MS_RANGE.start(), *AUDIO_BUFFER_MS_RANGE.end()),
+            release_on_pause: self.release_on_pause,
+        }
     }
 
     /// Lê as configurações; arquivo ausente ou inválido devolve os padrões.

@@ -25,6 +25,9 @@ pub struct OutputReport {
     pub fallback: Option<FallbackReason>,
     /// O formato do último fluxo aberto; `None` até o dispositivo tocar.
     pub params: Option<StreamParams>,
+    /// O volume do jogador está no controle do próprio dispositivo (as
+    /// amostras saem intactas).
+    pub hardware_volume: bool,
 }
 
 /// O relatório compartilhado entre a saída (thread do motor) e a UI.
@@ -127,6 +130,7 @@ impl FallbackOutput {
             r.exclusive = false;
             r.fallback = reason;
             r.params = Some(params);
+            r.hardware_volume = false;
         });
         Ok(())
     }
@@ -148,6 +152,7 @@ impl Output for FallbackOutput {
                         r.exclusive = true;
                         r.fallback = None;
                         r.params = Some(params);
+                        r.hardware_volume = false;
                     });
                     return Ok(());
                 }
@@ -211,6 +216,20 @@ impl Output for FallbackOutput {
         result
     }
 
+    fn set_volume(&mut self, gain: f64) -> bool {
+        let taken = match self.active {
+            Active::Primary => self
+                .primary
+                .as_mut()
+                .expect("primária ativa")
+                .set_volume(gain),
+            Active::Shared => self.shared.set_volume(gain),
+            Active::None => false,
+        };
+        publish(&self.report, |r| r.hardware_volume = taken);
+        taken
+    }
+
     /// As duas contagens só crescem: a soma não volta na troca de saída.
     fn played_frames(&self) -> u64 {
         self.primary.as_ref().map_or(0, |p| p.played_frames()) + self.shared.played_frames()
@@ -227,6 +246,8 @@ mod tests {
 
     /// Uma primária de roteiro: cada `start`/`resume` consome um veredito.
     struct Scripted {
+        /// Se a primária tem controle próprio de volume.
+        mixer: bool,
         starts: VecDeque<Result<(), OutputError>>,
         resumes: VecDeque<Result<(), OutputError>>,
         played: u64,
@@ -251,6 +272,9 @@ mod tests {
         }
         fn played_frames(&self) -> u64 {
             self.played
+        }
+        fn set_volume(&mut self, _: f64) -> bool {
+            self.mixer
         }
     }
 
@@ -291,6 +315,7 @@ mod tests {
         resumes: Vec<Result<(), OutputError>>,
     ) -> (Box<dyn Output>, FakeStats, SharedReport) {
         let primary: Box<dyn Output> = Box::new(Scripted {
+            mixer: true,
             starts: starts.into(),
             resumes: resumes.into(),
             played: 0,
@@ -344,6 +369,22 @@ mod tests {
         );
         let (mut out, _, _) = rig(vec![Err(OutputError::Failed("quebrou".into()))], vec![]);
         assert!(matches!(out.start(&hires()), Err(OutputError::Failed(_))));
+    }
+
+    #[test]
+    fn hardware_volume_follows_the_active_output() {
+        let taken = OutputError::InUse("outro app".into());
+        let (mut out, _, report) = rig(vec![Ok(())], vec![Err(taken)]);
+        assert!(!out.set_volume(0.5), "sem fluxo, ninguém assume");
+        out.start(&hires()).unwrap();
+        assert!(out.set_volume(0.5));
+        assert!(report.lock().unwrap().hardware_volume);
+        // A placa foi tomada na pausa: a compartilhada não tem controle.
+        out.pause().unwrap();
+        out.resume().unwrap();
+        assert!(!report.lock().unwrap().hardware_volume);
+        assert!(!out.set_volume(0.5));
+        assert!(!report.lock().unwrap().hardware_volume);
     }
 
     #[test]

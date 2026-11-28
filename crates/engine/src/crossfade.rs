@@ -15,8 +15,9 @@
 //! Regras de engate (recon §5): só no fim NATURAL da faixa; só com a
 //! próxima pré-carregada e PRONTA; só com a mesma taxa de amostragem
 //! (taxas diferentes juntam gapless seco — o antigo termina na hora); e
-//! nunca em bit-perfect (volume `1.0` ou crossfade `0`). Um skip manual
-//! derruba o antigo na hora.
+//! nunca em bit-perfect (ganho de software `1.0` — volume no topo ou no
+//! controle do dispositivo — ou crossfade `0`). Um skip manual derruba o
+//! antigo na hora.
 
 use audio_out::{PcmFormat, StreamParams};
 

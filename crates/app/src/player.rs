@@ -33,7 +33,9 @@ use tidalgpui_tidal::error::ApiError;
 
 #[cfg(target_os = "linux")]
 use audio_out::{AlsaFactory, DeviceChoice};
-use audio_out::{FallbackFactory, Output, OutputError, OutputFactory, OutputReport, SharedReport};
+use audio_out::{
+    FallbackFactory, Output, OutputError, OutputFactory, OutputOptions, OutputReport, SharedReport,
+};
 
 use crate::blocks::{BLOCK_RETRY, BlockTarget, Blocks, ContentFilter};
 use crate::play_report::{ListenMeta, PlayReporter, Playback, Report, ReportTrack};
@@ -443,7 +445,7 @@ pub struct Player {
     restore_era: u64,
     /// O estado que a UI observa.
     state: PlayerState,
-    /// O volume de software atual (0.0–1.0), para a barra do player mostrar.
+    /// O volume atual (0.0–1.0), para a barra do player mostrar.
     volume: f32,
     /// O volume que o mudo guardou para devolver.
     volume_before_mute: Option<f32>,
@@ -559,6 +561,8 @@ pub struct Player {
     output_report: SharedReport,
     /// O `hw:` exclusivo pedido (`None` = o compartilhado do sistema).
     audio_device: Option<String>,
+    /// Buffer e política de pausa das configurações, para o restart do motor.
+    output_options: OutputOptions,
     /// O crossfade das configurações (o status o conta como motivo de não
     /// ser bit-perfect, e o restart do motor o reenvia).
     crossfade_secs: u32,
@@ -567,7 +571,7 @@ pub struct Player {
 /// Monta a fábrica de saída de um dispositivo exclusivo (`Some`) ou do
 /// compartilhado (`None`); o relatório recebe o motivo de um fallback.
 pub(crate) type OutputMaker =
-    Arc<dyn Fn(Option<&str>, SharedReport) -> Box<dyn OutputFactory> + Send + Sync>;
+    Arc<dyn Fn(Option<&str>, OutputOptions, SharedReport) -> Box<dyn OutputFactory> + Send + Sync>;
 
 /// A saída do player ao nascer: como montar fábricas, o relatório
 /// compartilhado e o dispositivo exclusivo pedido.
@@ -575,6 +579,7 @@ struct OutputSetup {
     maker: OutputMaker,
     report: SharedReport,
     device: Option<String>,
+    options: OutputOptions,
 }
 
 /// O que o status da saída precisa do player (v. `shell::audio_output`).
@@ -584,7 +589,8 @@ pub struct OutputState {
     pub requested_exclusive: bool,
     /// O que a saída em uso reportou.
     pub report: OutputReport,
-    /// O volume de software (0.0–1.0).
+    /// O volume do jogador (0.0–1.0), no dispositivo ou em software (v.
+    /// `report.hardware_volume`).
     pub volume: f32,
     /// O crossfade em segundos (0 = desligado).
     pub crossfade_secs: u32,
@@ -594,23 +600,31 @@ pub struct OutputState {
 
 /// A saída do sistema: o `hw:` exclusivo primeiro (se pedido), o
 /// compartilhado como reserva, com o motivo do fallback no relatório.
-fn system_outputs(device: Option<&str>, report: SharedReport) -> Box<dyn OutputFactory> {
+fn system_outputs(
+    device: Option<&str>,
+    options: OutputOptions,
+    report: SharedReport,
+) -> Box<dyn OutputFactory> {
     #[cfg(target_os = "linux")]
     {
         let primary = device.map(|name| {
             Box::new(AlsaFactory {
                 device: DeviceChoice::Hw(name.to_string()),
+                options,
             }) as Box<dyn OutputFactory>
         });
         Box::new(FallbackFactory::new(
             primary,
-            Box::new(AlsaFactory::default()),
+            Box::new(AlsaFactory {
+                device: DeviceChoice::Default,
+                options,
+            }),
             report,
         ))
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = device;
+        let _ = (device, options);
         Box::new(FallbackFactory::new(None, Box::new(NoAudio), report))
     }
 }
@@ -626,13 +640,36 @@ impl Player {
         state_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let audio_device = settings.exclusive_device().map(str::to_owned);
-        let output_report = SharedReport::default();
-        let factory = system_outputs(audio_device.as_deref(), Arc::clone(&output_report));
         let api = Arc::new(Mutex::new(None));
         let fetch: Arc<dyn Fetch> = Arc::new(TidalFetcher {
             slot: Arc::clone(&api),
         });
+        Self::from_settings(
+            Arc::new(system_outputs),
+            fetch,
+            api,
+            session,
+            settings,
+            state_dir,
+            cx,
+        )
+    }
+
+    /// O player que as configurações descrevem, sobre as fábricas que
+    /// `outputs` montar.
+    fn from_settings(
+        outputs: OutputMaker,
+        fetch: Arc<dyn Fetch>,
+        api: Arc<Mutex<Option<Arc<TidalApi>>>>,
+        session: Entity<Session>,
+        settings: &Settings,
+        state_dir: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let audio_device = settings.exclusive_device().map(str::to_owned);
+        let options = settings.output_options();
+        let output_report = SharedReport::default();
+        let factory = outputs(audio_device.as_deref(), options, Arc::clone(&output_report));
         Self::start(
             factory,
             fetch,
@@ -644,9 +681,10 @@ impl Player {
             settings.crossfade_secs,
             state_dir,
             OutputSetup {
-                maker: Arc::new(system_outputs),
+                maker: outputs,
                 report: output_report,
                 device: audio_device,
+                options,
             },
             cx,
         )
@@ -692,6 +730,7 @@ impl Player {
                 maker: Arc::new(system_outputs),
                 report: SharedReport::default(),
                 device: None,
+                options: OutputOptions::default(),
             },
             cx,
         )
@@ -1198,6 +1237,7 @@ impl Player {
             outputs: output.maker,
             output_report: output.report,
             audio_device: output.device,
+            output_options: output.options,
             crossfade_secs,
         };
         // (regra 13) Sessão já de pé ao abrir: as listas de bloqueio são
@@ -2014,6 +2054,7 @@ impl Player {
         *self.output_report.lock().expect("relatório da saída") = OutputReport::default();
         let factory = (self.outputs)(
             self.audio_device.as_deref(),
+            self.output_options,
             Arc::clone(&self.output_report),
         );
         // O motor velho cai ANTES de o novo subir (a placa e os recentes
@@ -2073,11 +2114,15 @@ impl Player {
     }
 
     /// (regra 9) O que fecha com o app: o retrato da fila como ficou vai ao
-    /// disco já; o future devolvido encerra a listen em curso e manda o que
-    /// o play report tem na fila. Roda no quit e, antes dele, na saída
-    /// pedida pelo sistema (`power.rs`).
+    /// disco já e o motor pausa — a saída drena e a placa exclusiva devolve
+    /// o mixer antes de o processo acabar; o future devolvido encerra a
+    /// listen em curso e manda o que o play report tem na fila. Roda no quit
+    /// e, antes dele, na saída pedida pelo sistema (`power.rs`).
     pub(crate) fn prepare_quit(&mut self) -> impl Future<Output = ()> + use<> {
         self.save_queue_session();
+        self.handle.send(Command::Pause);
+        // O retrato é respondido depois da pausa: é a espera por ela.
+        let _ = self.handle.snapshot();
         let reporter = self.reporter.clone();
         async move {
             // O executor do GPUI não tem contexto tokio: o timer do
@@ -2262,8 +2307,8 @@ impl Player {
         (self.report_seek, self.last_seek_secs)
     }
 
-    /// O volume de software atual, de 0.0 a 1.0 — o que a barra do player
-    /// mostra no slider de volume.
+    /// O volume atual, de 0.0 a 1.0 — o que a barra do player mostra no
+    /// slider de volume.
     ///
     /// Adicionado na Task 7: o `volume` guarda o valor para a UI.
     pub fn volume_level(&self) -> f32 {
@@ -2331,7 +2376,8 @@ impl Player {
         cx.notify();
     }
 
-    /// Volume de software, de 0.0 a 1.0.
+    /// Volume de 0.0 a 1.0: no controle do dispositivo quando a saída o
+    /// tem, senão em software.
     pub fn volume(&mut self, value: f32, cx: &mut Context<Self>) {
         let value = value.clamp(0.0, 1.0);
         self.volume = value;

@@ -11,8 +11,10 @@
 //! [`crate::Output`] (push síncrono): sem thread de render — o `write`
 //! entrega os bytes ao dispositivo em loop `writei` como o backend
 //! compartilhado —, com contador `played_frames` próprio em software que
-//! nunca zera; `pause` drena, fecha e SOLTA a reserva; `resume` re-reserva e
-//! reabre sem zerar os frames; `stop` iguala o pause e esquece os params.
+//! nunca zera; `pause` drena, fecha e SOLTA a reserva (ou, sem
+//! [`OutputOptions::release_on_pause`], drena e segura as duas coisas);
+//! `resume` retoma sem zerar os frames; `stop` fecha, solta e esquece os
+//! params.
 
 use std::ffi::CString;
 use std::time::Duration;
@@ -23,10 +25,10 @@ use alsa::{Direction, Round, ValueOr};
 
 use super::reserve::{self, Outcome};
 use super::{DeviceFormat, PROBED_RATES, Want, candidates, encode, relative_db};
-use crate::output::{FallbackReason, Output, OutputError, PcmBuffer, PcmFormat, StreamParams};
+use crate::output::{
+    FallbackReason, Output, OutputError, OutputOptions, PcmBuffer, PcmFormat, StreamParams,
+};
 
-/// O buffer próprio da placa. A fila do motor na frente segura o resto.
-const DEVICE_BUFFER_US: u32 = 100_000;
 /// Períodos do buffer próprio da placa.
 const PERIODS: u32 = 4;
 /// Quantas tentativas quando o dispositivo está em uso: o motor que o nosso
@@ -295,8 +297,14 @@ pub(crate) trait StreamHandle: Send {
     fn drain(&mut self);
     /// Se a placa tem controle próprio de volume (hardware).
     fn has_volume(&self) -> bool;
-    /// Move o controle próprio para `gain` (0 mudo … 1 topo).
-    fn set_volume(&mut self, gain: f64);
+    /// Move o controle próprio para `gain` (0 mudo … 1 topo); `false` quando
+    /// o controle não obedeceu.
+    fn set_volume(&mut self, gain: f64) -> bool;
+    /// Prepara de novo um stream drenado e mantido aberto; `false` quando ele
+    /// não volta (a placa sumiu).
+    fn rearm(&mut self) -> bool;
+    /// Repõe o nível em que o controle próprio estava, sem fechar o stream.
+    fn restore_volume(&mut self);
 }
 
 /// O hardware por trás da saída exclusiva: o ALSA de verdade, ou um dublê
@@ -310,11 +318,13 @@ pub(crate) trait Backend: Send {
     fn reservation(&mut self, card: i32, label: &str) -> ReserveOutcome<Self::Reservation>;
     /// Resolve o nome da configuração na placa alvo.
     fn resolve(&mut self, name: Option<&str>) -> Result<Target, OutputError>;
-    /// Abre o stream na placa para `want`; `holder` é o detentor nomeado.
+    /// Abre o stream na placa para `want`, com um buffer de `buffer_us`;
+    /// `holder` é o detentor nomeado.
     fn open(
         &mut self,
         target: &Target,
         want: Want,
+        buffer_us: u32,
         holder: Option<&str>,
     ) -> Result<Self::Stream, OpenFail>;
     /// Dorme entre tentativas (o dublê só registra, para o teste ser rápido).
@@ -359,7 +369,30 @@ const VOLUME_ELEMENTS: [&str; 6] = [
     "Line Out",
 ];
 
-const CHANNELS: [SelemChannelId; 2] = [SelemChannelId::FrontLeft, SelemChannelId::FrontRight];
+/// Todos os canais que um controle pode ter: o volume do jogador move todos,
+/// então todos são fotografados para a reposição.
+const CHANNELS: [SelemChannelId; 9] = [
+    SelemChannelId::FrontLeft,
+    SelemChannelId::FrontRight,
+    SelemChannelId::RearLeft,
+    SelemChannelId::RearRight,
+    SelemChannelId::FrontCenter,
+    SelemChannelId::Woofer,
+    SelemChannelId::SideLeft,
+    SelemChannelId::SideRight,
+    SelemChannelId::RearCenter,
+];
+
+/// Se os controles de volume da placa agem sobre o dispositivo `label`. Os
+/// elementos acima são o caminho analógico (ou o DAC USB): numa saída digital
+/// da mesma placa o controle "obedece" sem mudar o som, que sairia no máximo
+/// com o slider baixo — ali o volume é em software.
+fn mixer_governs(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    !["hdmi", "displayport", "iec958", "s/pdif", "spdif"]
+        .iter()
+        .any(|digital| label.contains(digital))
+}
 
 /// O controle próprio de volume de reprodução de uma placa, quando ela tem um
 /// em hardware: a saída exclusiva pula o volume do servidor de som, então o
@@ -385,6 +418,9 @@ struct HwVolume {
 impl HwVolume {
     /// Fotografa o controle da placa do `target`, quando há um em hardware.
     fn open(target: &Target) -> Option<Self> {
+        if !mixer_governs(&target.label) {
+            return None;
+        }
         let mixer = Mixer::new(&format!("hw:{}", target.card), false).ok()?;
         let name = VOLUME_ELEMENTS.iter().find(|name| {
             let id = SelemId::new(name, 0);
@@ -426,24 +462,25 @@ impl HwVolume {
     }
 
     /// Move o controle para `gain`: decibéis dentro da escala quando ela há,
-    /// senão uma fração dos passos. Zero muta.
-    fn set(&self, gain: f64) {
+    /// senão uma fração dos passos. Zero muta. `false` quando o controle não
+    /// fez o pedido — inclusive o zero sem chave de mudo, em que o mínimo da
+    /// escala ainda soa e o silêncio fica por conta do software.
+    fn set(&self, gain: f64) -> bool {
         let Some(mixer) = Mixer::new(&format!("hw:{}", self.card), false).ok() else {
-            return;
+            return false;
         };
         let Some(selem) = mixer.find_selem(&SelemId::new(self.name, 0)) else {
-            return;
+            return false;
         };
         if gain <= 0.0 {
             if selem.has_playback_switch() {
-                let _ = selem.set_playback_switch_all(0);
-            } else {
-                let _ = selem.set_playback_volume_all(self.min);
+                return selem.set_playback_switch_all(0).is_ok();
             }
-            return;
+            let _ = selem.set_playback_volume_all(self.min);
+            return false;
         }
-        if selem.has_playback_switch() {
-            let _ = selem.set_playback_switch_all(1);
+        if selem.has_playback_switch() && selem.set_playback_switch_all(1).is_err() {
+            return false;
         }
         // Desce do nível em que o servidor deixou, nunca além dele, como o
         // volume da saída compartilhada multiplica o do sistema.
@@ -456,18 +493,22 @@ impl HwVolume {
                     self.max_db as f32 / 100.0,
                 )
                 .map_or(self.min_db, |db| (f64::from(db) * 100.0).round() as i64);
-                let _ = selem.set_playback_db_all(MilliBel(db), Round::Floor);
+                selem
+                    .set_playback_db_all(MilliBel(db), Round::Floor)
+                    .is_ok()
             }
             _ => {
                 let top = self.original.first().map_or(self.max, |&(_, value)| value);
                 let span = (top - self.min).max(0) as f64;
-                let _ =
-                    selem.set_playback_volume_all(self.min + (span * gain.min(1.0)).round() as i64);
+                selem
+                    .set_playback_volume_all(self.min + (span * gain.min(1.0)).round() as i64)
+                    .is_ok()
             }
         }
     }
 
-    /// Repõe o nível em que estava (chamado no drop do stream).
+    /// Repõe o nível em que estava (no drop do stream e na pausa que o
+    /// segura).
     fn restore(&self) {
         let Some(mixer) = Mixer::new(&format!("hw:{}", self.card), false).ok() else {
             return;
@@ -495,9 +536,9 @@ pub(crate) struct RealStream {
 
 impl RealStream {
     /// Abre a placa do `target` para `want`: negocia o formato, configura o
-    /// hardware (reamostragem desligada, buffer de 100 ms × 4 períodos),
-    /// fotografa o volume de hardware.
-    fn open(target: &Target, want: Want, _holder: Option<&str>) -> Result<Self, OpenFail> {
+    /// hardware (reamostragem desligada, buffer de `buffer_us` em 4
+    /// períodos), fotografa o volume de hardware.
+    fn open(target: &Target, want: Want, buffer_us: u32) -> Result<Self, OpenFail> {
         let pcm_name = target.pcm();
         let pcm =
             PCM::new(&pcm_name, Direction::Playback, false).map_err(|error| OpenFail::Denied {
@@ -521,9 +562,9 @@ impl RealStream {
             hw.set_channels(u32::from(want.channels)).map_err(failed)?;
             hw.set_rate(want.sample_rate, ValueOr::Nearest)
                 .map_err(failed)?;
-            hw.set_buffer_time_near(DEVICE_BUFFER_US, ValueOr::Nearest)
+            hw.set_buffer_time_near(buffer_us, ValueOr::Nearest)
                 .map_err(failed)?;
-            hw.set_period_time_near(DEVICE_BUFFER_US / PERIODS, ValueOr::Nearest)
+            hw.set_period_time_near(buffer_us / PERIODS, ValueOr::Nearest)
                 .map_err(failed)?;
             pcm.hw_params(&hw).map_err(failed)?;
             let rate = hw.get_rate().map_err(failed)?;
@@ -600,9 +641,17 @@ impl StreamHandle for RealStream {
         self.volume.is_some()
     }
 
-    fn set_volume(&mut self, gain: f64) {
+    fn set_volume(&mut self, gain: f64) -> bool {
+        self.volume.as_ref().is_some_and(|volume| volume.set(gain))
+    }
+
+    fn rearm(&mut self) -> bool {
+        self.pcm.prepare().is_ok()
+    }
+
+    fn restore_volume(&mut self) {
         if let Some(volume) = &self.volume {
-            volume.set(gain);
+            volume.restore();
         }
     }
 }
@@ -660,9 +709,10 @@ impl Backend for AlsaBackend {
         &mut self,
         target: &Target,
         want: Want,
-        holder: Option<&str>,
+        buffer_us: u32,
+        _holder: Option<&str>,
     ) -> Result<Self::Stream, OpenFail> {
-        RealStream::open(target, want, holder)
+        RealStream::open(target, want, buffer_us)
     }
 
     fn sleep(&mut self, duration: Duration) {
@@ -743,12 +793,29 @@ pub(crate) struct ExclusiveAlsaOutput<B: Backend = AlsaBackend> {
     played: u64,
     /// O ganho do jogador, aplicado ao controle de hardware ao abrir.
     gain: Option<f64>,
+    /// Se o controle de hardware assumiu o último ganho. Vale também com a
+    /// placa solta na pausa; o `resume` o reaplica.
+    hardware: bool,
+    /// Pausada com o stream aberto e a reserva segura.
+    held: bool,
+    options: OutputOptions,
 }
 
 impl<B: Backend> ExclusiveAlsaOutput<B> {
     /// Uma saída exclusiva para a placa do `setting`, sobre este backend.
+    #[cfg(test)]
     pub(crate) fn new(setting: Option<String>, backend: B) -> Self {
+        Self::with_options(setting, OutputOptions::default(), backend)
+    }
+
+    /// [`Self::new`] com o buffer e a política de pausa escolhidos.
+    pub(crate) fn with_options(
+        setting: Option<String>,
+        options: OutputOptions,
+        backend: B,
+    ) -> Self {
         Self {
+            options,
             backend,
             setting,
             reservation: None,
@@ -756,6 +823,8 @@ impl<B: Backend> ExclusiveAlsaOutput<B> {
             params: None,
             played: 0,
             gain: None,
+            hardware: false,
+            held: false,
         }
     }
 
@@ -764,26 +833,13 @@ impl<B: Backend> ExclusiveAlsaOutput<B> {
         &self.backend
     }
 
-    /// Move o controle próprio de hardware da placa, quando há um.
-    /// Decisão da Task 6: NÃO fiado. O volume do jogador segue em software
-    /// no motor, então volume < 100% sai da faixa do bit-perfect e o status
-    /// diz isso (um volume de hardware manteria o fluxo intacto, mas mexe no
-    /// mixer do usuário e pede um método novo no contrato `Output` e no
-    /// motor — fica para a F7 com a UI de volume por dispositivo).
-    #[allow(dead_code)]
-    pub(crate) fn set_volume(&mut self, gain: f64) {
-        self.gain = Some(gain);
-        if let Some(stream) = self.stream.as_mut()
-            && stream.has_volume()
-        {
-            stream.set_volume(gain);
-        }
-    }
-
     /// Drena o que está no buffer, fecha o dispositivo e SOLTA a reserva.
     fn close_locked(&mut self) {
+        let drained = std::mem::take(&mut self.held);
         if let Some(mut stream) = self.stream.take() {
-            stream.drain();
+            if !drained {
+                stream.drain();
+            }
             drop(stream); // snd_pcm_close + restore do volume: libera o `hw:`
         }
         if let Some(mut reservation) = self.reservation.take() {
@@ -809,14 +865,16 @@ impl<B: Backend> ExclusiveAlsaOutput<B> {
                     None
                 }
             };
-            match self.backend.open(&target, want, holder.as_deref()) {
+            let buffer_us = self.options.buffer_ms.saturating_mul(1000);
+            match self
+                .backend
+                .open(&target, want, buffer_us, holder.as_deref())
+            {
                 Ok(mut stream) => {
                     // O controle de hardware segue o ganho do jogador.
-                    if let Some(gain) = self.gain
-                        && stream.has_volume()
-                    {
-                        stream.set_volume(gain);
-                    }
+                    self.hardware = self
+                        .gain
+                        .is_some_and(|gain| stream.has_volume() && stream.set_volume(gain));
                     self.stream = Some(stream);
                     self.reservation = reservation.take();
                     return Ok(());
@@ -876,7 +934,7 @@ impl<B: Backend> Output for ExclusiveAlsaOutput<B> {
                 buf.params, ativos
             )));
         }
-        let stream = self.stream.as_mut().ok_or_else(|| {
+        let stream = self.stream.as_mut().filter(|_| !self.held).ok_or_else(|| {
             OutputError::Failed("write sem dispositivo (pausado ou parado)".to_string())
         })?;
         let device = stream.format();
@@ -918,15 +976,35 @@ impl<B: Backend> Output for ExclusiveAlsaOutput<B> {
     }
 
     fn pause(&mut self) -> Result<(), OutputError> {
-        // Drena, fecha e SOLTA a reserva: o relógio para e a placa fica livre
-        // para outro app. `played_frames` congela até o `resume`.
-        self.close_locked();
+        // O relógio para e `played_frames` congela até o `resume`. Soltando,
+        // a placa fica livre para outro app; segurando, o stream só drena.
+        if self.options.release_on_pause {
+            self.close_locked();
+        } else if !self.held
+            && let Some(stream) = self.stream.as_mut()
+        {
+            stream.drain();
+            // Sair do app daqui não deixa o mixer no nível do jogador.
+            stream.restore_volume();
+            self.held = true;
+        }
         Ok(())
     }
 
     fn resume(&mut self) -> Result<(), OutputError> {
-        if self.stream.is_some() {
-            return Ok(()); // já aberto: idempotente
+        if let Some(stream) = self.stream.as_mut() {
+            if !self.held {
+                return Ok(()); // já aberto: idempotente
+            }
+            if stream.rearm() {
+                self.held = false;
+                if let Some(gain) = self.gain {
+                    self.set_volume(gain);
+                }
+                return Ok(());
+            }
+            // A placa segurada não voltou (desconectada, suspensa): reabre.
+            self.close_locked();
         }
         if self.params.is_none() {
             return Err(OutputError::Failed("resume sem fluxo ativo".to_string()));
@@ -938,17 +1016,30 @@ impl<B: Backend> Output for ExclusiveAlsaOutput<B> {
     fn stop(&mut self) -> Result<(), OutputError> {
         self.close_locked();
         self.params = None;
+        self.hardware = false;
         Ok(())
     }
 
     fn played_frames(&self) -> u64 {
         self.played
     }
+
+    /// Move o controle próprio de hardware da placa, quando há um: as
+    /// amostras seguem intactas e o fluxo continua bit-perfect.
+    fn set_volume(&mut self, gain: f64) -> bool {
+        self.gain = Some(gain);
+        // Pausada, o mixer fica como o sistema o deixou.
+        if let Some(stream) = self.stream.as_mut().filter(|_| !self.held) {
+            self.hardware = stream.has_volume() && stream.set_volume(gain);
+        }
+        self.hardware
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -957,7 +1048,9 @@ mod tests {
         Backend, ExclusiveAlsaOutput, HwFormat, OpenFail, ReserveOutcome, StreamHandle, Takes,
         Target, open_refusal, probe_capabilities,
     };
-    use crate::output::{FallbackReason, Output, OutputError, PcmBuffer, PcmFormat, StreamParams};
+    use crate::output::{
+        FallbackReason, Output, OutputError, OutputOptions, PcmBuffer, PcmFormat, StreamParams,
+    };
 
     /// Um `Takes` dublê: registra cada tentativa e responde pelo roteiro.
     struct FakeTakes {
@@ -1013,6 +1106,10 @@ mod tests {
         written_frames: u64,
         drained: usize,
         restored: Arc<Mutex<usize>>,
+        mixer: bool,
+        obeys: Arc<AtomicBool>,
+        rearms: Arc<AtomicBool>,
+        given_back: Arc<Mutex<usize>>,
     }
 
     impl StreamHandle for FakeStream {
@@ -1025,7 +1122,7 @@ mod tests {
         }
 
         fn has_volume(&self) -> bool {
-            true
+            self.mixer
         }
 
         fn write_bytes(&mut self, bytes: &[u8]) -> Result<usize, i32> {
@@ -1042,8 +1139,17 @@ mod tests {
             self.drained += 1;
         }
 
-        fn set_volume(&mut self, gain: f64) {
+        fn set_volume(&mut self, gain: f64) -> bool {
             self.volume_writes.lock().unwrap().push(gain);
+            self.obeys.load(Ordering::SeqCst)
+        }
+
+        fn rearm(&mut self) -> bool {
+            self.rearms.load(Ordering::SeqCst)
+        }
+
+        fn restore_volume(&mut self) {
+            *self.given_back.lock().unwrap() += 1;
         }
     }
 
@@ -1064,6 +1170,16 @@ mod tests {
         volumes: Arc<Mutex<Vec<f64>>>,
         sleeps: Vec<Duration>,
         refused: Option<String>,
+        /// Se a placa tem controle próprio de volume.
+        mixer: bool,
+        /// Se o controle obedece.
+        obeys: Arc<AtomicBool>,
+        /// Se um stream mantido aberto volta do pause.
+        rearms: Arc<AtomicBool>,
+        /// O buffer pedido em cada open, em µs.
+        buffers: Vec<u32>,
+        /// Quantas vezes o mixer foi devolvido com o stream aberto.
+        given_back: Arc<Mutex<usize>>,
     }
 
     impl FakeBackend {
@@ -1082,6 +1198,11 @@ mod tests {
                 volumes: Arc::new(Mutex::new(Vec::new())),
                 sleeps: Vec::new(),
                 refused: None,
+                mixer: true,
+                obeys: Arc::new(AtomicBool::new(true)),
+                rearms: Arc::new(AtomicBool::new(true)),
+                buffers: Vec::new(),
+                given_back: Arc::new(Mutex::new(0)),
             }
         }
 
@@ -1120,9 +1241,11 @@ mod tests {
             &mut self,
             _target: &Target,
             want: Want,
+            buffer_us: u32,
             _holder: Option<&str>,
         ) -> Result<Self::Stream, OpenFail> {
             self.opened += 1;
+            self.buffers.push(buffer_us);
             match self
                 .opens
                 .pop_front()
@@ -1143,6 +1266,10 @@ mod tests {
                         written_frames: 0,
                         drained: 0,
                         restored: Arc::clone(&self.restored),
+                        mixer: self.mixer,
+                        obeys: Arc::clone(&self.obeys),
+                        rearms: Arc::clone(&self.rearms),
+                        given_back: Arc::clone(&self.given_back),
                     })
                 }
                 OpenScript::Fail(fail) => Err(fail),
@@ -1355,6 +1482,179 @@ mod tests {
         out.pause().expect("o pause solta a reserva");
         out.resume().expect("o resume retoma a reserva");
         out.stop().expect("stop");
+    }
+
+    fn cd_card() -> FakeBackend {
+        FakeBackend::succeeding(DeviceFormat {
+            sample_rate: 44_100,
+            channels: 2,
+            container_bits: 16,
+            valid_bits: 16,
+            float: false,
+        })
+    }
+
+    #[test]
+    fn hardware_volume_used_when_mixer_exists() {
+        // Com controle próprio: o ganho vai para ele e a saída o assume.
+        let backend = cd_card();
+        let volumes = Arc::clone(&backend.volumes);
+        let mut out = ExclusiveAlsaOutput::new(None, backend);
+        assert!(!out.set_volume(0.8), "sem placa aberta ainda não se sabe");
+        out.start(&params_44100_s16()).unwrap();
+        assert_eq!(*volumes.lock().unwrap(), [0.8], "o open aplica o ganho");
+        assert!(out.set_volume(0.5), "há mixer: o volume é do hardware");
+        assert_eq!(*volumes.lock().unwrap(), [0.8, 0.5]);
+        // Pausada (placa solta) a resposta se mantém; o resume reaplica.
+        out.pause().unwrap();
+        assert!(out.set_volume(0.25));
+        out.resume().unwrap();
+        assert_eq!(volumes.lock().unwrap().last(), Some(&0.25));
+        out.stop().unwrap();
+        assert!(!out.set_volume(0.25), "parada: nada assumido");
+
+        // Sem controle: nada é movido e o volume fica com quem chama.
+        let mut backend = cd_card();
+        backend.mixer = false;
+        let volumes = Arc::clone(&backend.volumes);
+        let mut out = ExclusiveAlsaOutput::new(None, backend);
+        out.start(&params_44100_s16()).unwrap();
+        assert!(!out.set_volume(0.5));
+        assert!(volumes.lock().unwrap().is_empty());
+
+        // Com controle que não obedece: nunca se promete o que não houve.
+        let backend = cd_card();
+        let obeys = Arc::clone(&backend.obeys);
+        let mut out = ExclusiveAlsaOutput::new(None, backend);
+        out.start(&params_44100_s16()).unwrap();
+        assert!(out.set_volume(0.5));
+        obeys.store(false, Ordering::SeqCst);
+        assert!(!out.set_volume(0.4), "o mixer recusou: volta ao software");
+    }
+
+    #[test]
+    fn digital_outputs_have_no_hardware_volume() {
+        use super::mixer_governs;
+
+        // O "Master" de uma placa HDA move o analógico: numa saída digital o
+        // controle não faria nada e o som sairia no máximo.
+        for label in [
+            "HDA Intel PCH, HDMI 0",
+            "sof-hda-dsp, HDMI2 (*)",
+            "HDA NVidia, DisplayPort 1",
+            "HDA Intel PCH, ALC1220 IEC958",
+            "USB Audio, S/PDIF Output",
+            "Placa, SPDIF",
+        ] {
+            assert!(!mixer_governs(label), "{label}");
+        }
+        for label in [
+            "HDA Intel PCH, ALC1220 Analog",
+            "sof-hda-dsp, HDA Analog (*)",
+            "FiiO K3, USB Audio",
+        ] {
+            assert!(mixer_governs(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn buffer_size_reaches_the_device_open() {
+        for (buffer_ms, buffer_us) in [(100, 100_000), (20, 20_000), (500, 500_000)] {
+            let options = OutputOptions {
+                buffer_ms,
+                ..OutputOptions::default()
+            };
+            let mut out = ExclusiveAlsaOutput::with_options(None, options, cd_card());
+            out.start(&params_44100_s16()).unwrap();
+            out.pause().unwrap();
+            out.resume().unwrap();
+            assert_eq!(out.backend().buffers, [buffer_us; 2], "{buffer_ms} ms");
+        }
+    }
+
+    #[test]
+    fn release_on_pause_releases_hw() {
+        // Ligado (o padrão): a pausa solta o stream e a reserva.
+        let backend = cd_card();
+        let released = Arc::clone(&backend.released);
+        let restored = Arc::clone(&backend.restored);
+        let mut out = ExclusiveAlsaOutput::new(None, backend);
+        out.start(&params_44100_s16()).unwrap();
+        out.pause().unwrap();
+        assert_eq!(*released.lock().unwrap(), 1);
+        assert_eq!(*restored.lock().unwrap(), 1);
+
+        // Desligado: a placa fica nossa durante a pausa.
+        let options = OutputOptions {
+            release_on_pause: false,
+            ..OutputOptions::default()
+        };
+        let backend = cd_card();
+        let released = Arc::clone(&backend.released);
+        let restored = Arc::clone(&backend.restored);
+        let mut out = ExclusiveAlsaOutput::with_options(None, options, backend);
+        let params = params_44100_s16();
+        out.start(&params).unwrap();
+        out.write(&buffer_with(params, 100)).unwrap();
+        out.pause().unwrap();
+        out.pause().unwrap();
+        assert_eq!(*released.lock().unwrap(), 0, "a reserva fica");
+        assert_eq!(*restored.lock().unwrap(), 0, "o stream fica aberto");
+        assert!(
+            out.write(&buffer_with(params, 10)).is_err(),
+            "pausada não aceita som"
+        );
+        out.resume().unwrap();
+        out.write(&buffer_with(params, 50)).unwrap();
+        assert_eq!(out.played_frames(), 150);
+        assert_eq!(out.backend().reserved, 1, "sem reservar de novo");
+        assert_eq!(out.backend().opened, 1, "sem reabrir");
+        // Parar solta, mesmo vindo de uma pausa que segurou.
+        out.pause().unwrap();
+        out.stop().unwrap();
+        assert_eq!(*released.lock().unwrap(), 1);
+        assert_eq!(*restored.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_held_pause_gives_the_mixer_back_until_resume() {
+        let options = OutputOptions {
+            release_on_pause: false,
+            ..OutputOptions::default()
+        };
+        let backend = cd_card();
+        let volumes = Arc::clone(&backend.volumes);
+        let given_back = Arc::clone(&backend.given_back);
+        let mut out = ExclusiveAlsaOutput::with_options(None, options, backend);
+        out.start(&params_44100_s16()).unwrap();
+        assert!(out.set_volume(0.5));
+        // Quem sair do app agora encontra o mixer como estava.
+        out.pause().unwrap();
+        assert_eq!(*given_back.lock().unwrap(), 1);
+        assert!(out.set_volume(0.25), "o hardware continua com o volume");
+        assert_eq!(*volumes.lock().unwrap(), [0.5], "pausada não move nada");
+        out.resume().unwrap();
+        assert_eq!(*volumes.lock().unwrap(), [0.5, 0.25]);
+    }
+
+    #[test]
+    fn a_held_device_that_does_not_come_back_is_reopened() {
+        let options = OutputOptions {
+            release_on_pause: false,
+            ..OutputOptions::default()
+        };
+        let backend = cd_card();
+        let rearms = Arc::clone(&backend.rearms);
+        let released = Arc::clone(&backend.released);
+        let mut out = ExclusiveAlsaOutput::with_options(None, options, backend);
+        let params = params_44100_s16();
+        out.start(&params).unwrap();
+        out.pause().unwrap();
+        rearms.store(false, Ordering::SeqCst);
+        out.resume().unwrap();
+        out.write(&buffer_with(params, 10)).unwrap();
+        assert_eq!(out.backend().opened, 2, "reabre a placa");
+        assert_eq!(*released.lock().unwrap(), 1, "larga a reserva velha");
     }
 
     #[test]

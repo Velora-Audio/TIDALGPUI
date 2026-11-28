@@ -160,11 +160,12 @@ fn format_text(params: &StreamParams) -> String {
 }
 
 /// A linha de status da saída. Nunca afirma bit-perfect sem estar: o
-/// exclusivo precisa estar tocando, o volume em 100%, sem crossfade e
-/// com fonte sem perda. Fallback e razões vêm sempre à vista.
+/// exclusivo precisa estar tocando, o volume em 100% (ou no controle do
+/// próprio dispositivo), sem crossfade e com fonte sem perda. Fallback e
+/// razões vêm sempre à vista.
 pub fn status_line(device: &str, state: &OutputState) -> String {
     let mut blockers: Vec<&str> = Vec::new();
-    if (state.volume - 1.0).abs() > f32::EPSILON {
+    if !state.report.hardware_volume && (state.volume - 1.0).abs() > f32::EPSILON {
         blockers.push("volume below 100%");
     }
     if state.crossfade_secs > 0 {
@@ -362,6 +363,7 @@ mod tests {
                 exclusive: true,
                 fallback: None,
                 params: Some(hires()),
+                hardware_volume: false,
             },
             volume: 1.0,
             crossfade_secs: 0,
@@ -429,6 +431,7 @@ mod tests {
             exclusive: false,
             fallback: Some(FallbackReason::InUse),
             params: Some(hires()),
+            hardware_volume: false,
         };
         let status = status_line("USB DAC", &fell);
         assert!(status.contains("shared"), "{status}");
@@ -467,6 +470,21 @@ mod tests {
         let status = status_line("System default (shared)", &shared);
         assert!(status.contains("shared mode"), "{status}");
         assert!(status.contains("not bit-perfect"), "{status}");
+    }
+
+    #[test]
+    fn hardware_volume_keeps_bit_perfect() {
+        let mut state = exclusive_playing();
+        state.volume = 0.5;
+        state.report.hardware_volume = true;
+        assert_eq!(
+            status_line("USB DAC", &state),
+            "Bit-perfect · 24-bit / 96 kHz → USB DAC (exclusive)"
+        );
+        state.crossfade_secs = 4;
+        let status = status_line("USB DAC", &state);
+        assert!(status.contains("crossfade on"), "{status}");
+        assert!(!status.contains("volume below 100%"), "{status}");
     }
 
     #[test]

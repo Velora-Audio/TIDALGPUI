@@ -10,7 +10,8 @@ mod output;
 pub use fallback::{FallbackFactory, OutputReport, SharedReport, refusal_reason};
 
 pub use output::{
-    FallbackReason, Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams,
+    FallbackReason, Output, OutputError, OutputFactory, OutputOptions, PcmBuffer, PcmFormat,
+    StreamParams,
 };
 
 /// Saída exclusiva ALSA (`hw:` com reserva de dispositivo) no Linux.

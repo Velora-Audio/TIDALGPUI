@@ -471,6 +471,10 @@ struct Record {
     pauses: usize,
     stops: usize,
     played: u64,
+    /// Se a saída tem controle próprio de volume.
+    mixer: bool,
+    /// Os ganhos entregues a ela.
+    gains: Vec<f64>,
 }
 
 /// Saída que grava os bytes recebidos — para conferir passthrough.
@@ -528,6 +532,11 @@ impl Output for RecordingOutput {
     }
     fn played_frames(&self) -> u64 {
         self.state.lock().expect("mutex").played
+    }
+    fn set_volume(&mut self, gain: f64) -> bool {
+        let mut state = self.state.lock().expect("mutex");
+        state.gains.push(gain);
+        state.mixer
     }
 }
 
@@ -2013,6 +2022,46 @@ fn half_volume_scales_the_samples() {
             "amostra {expect} não foi escalada para {wanted}"
         );
     }
+}
+
+/// Saída com controle próprio de volume: o ganho vai para ela e as amostras
+/// chegam intactas.
+#[test]
+fn hardware_volume_leaves_samples_untouched() {
+    let bytes = fixture("gapless.mp4");
+    let (_, expected_pcm, _) = decoded(bytes.clone(), Container::Mp4);
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[3], URL_A);
+    let (harness, record) = Harness::on_recording(fetch, resolver);
+    record.lock().expect("mutex").mixer = true;
+    harness.send(Command::SetVolume(0.5));
+    harness.send(load(&[3]));
+    wait_for(&harness.events, queue_ended);
+    let record = record.lock().expect("mutex");
+    assert_eq!(record.bytes, expected_pcm, "o software mexeu nas amostras");
+    assert_eq!(
+        record.gains.last(),
+        Some(&0.5),
+        "o ganho não chegou à saída"
+    );
+}
+
+/// O `resume` pergunta de novo: a saída pode ter mudado durante a pausa.
+#[test]
+fn volume_is_offered_again_after_resume() {
+    let bytes = fixture("long.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_LONG, bytes));
+    let resolver = FakeResolver::new().mp4s(&[7], URL_LONG);
+    let (harness, record) = Harness::on_recording_paced(fetch, resolver, 0, 20);
+    harness.send(Command::SetVolume(0.5));
+    harness.send(load_tracks(vec![long_track(7)]));
+    wait_for(&harness.events, started(7));
+    harness.send(Command::Pause);
+    wait_for(&harness.events, |event| matches!(event, Event::Paused));
+    let before = record.lock().expect("mutex").gains.len();
+    harness.send(Command::Resume);
+    wait_for(&harness.events, |event| matches!(event, Event::Resumed));
+    wait_until(|| record.lock().expect("mutex").gains.len() > before);
 }
 
 /// Seek no meio da faixa: a posição reportada cai no alvo (±1 s) e a
