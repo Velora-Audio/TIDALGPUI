@@ -294,6 +294,99 @@ impl TidalApi {
         Ok(())
     }
 
+    /// Cria uma playlist (`POST playlists`, OpenAPI JSON:API) e a põe numa
+    /// pasta quando `folder` vem. Devolve o id (o UUID do TIDAL) e o ETag
+    /// da versão nova, lido da própria playlist. Vazia a descrição, ela não
+    /// vai no corpo.
+    pub async fn create_playlist(
+        &self,
+        title: &str,
+        description: &str,
+        public: bool,
+        folder: Option<&str>,
+    ) -> Result<(model::PlaylistId, String), ApiError> {
+        let mut attributes =
+            serde_json::json!({ "name": title, "accessType": access_type(public) });
+        if !description.is_empty() {
+            attributes["description"] = description.into();
+        }
+        let body = serde_json::json!({ "data": { "type": "playlists", "attributes": attributes } });
+        let reply = self
+            .send_write(
+                reqwest::Method::POST,
+                Base::OpenApi,
+                "playlists",
+                &[],
+                &[],
+                Some(WriteBody::JsonApi(body)),
+            )
+            .await?;
+        let document: serde_json::Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ApiError::Decode(error.to_string()))?;
+        let id = document["data"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| ApiError::Decode("o TIDAL não mandou o id da playlist".into()))?;
+        let id = model::PlaylistId(id.to_string());
+        if let Some(folder) = folder {
+            self.move_playlists_to_folder(std::slice::from_ref(&id), Some(folder))
+                .await?;
+        }
+        let version = self.playlist_etag(&id).await?;
+        Ok((id, version.etag))
+    }
+
+    /// Edita título, descrição e público (`PATCH playlists/{id}`, OpenAPI).
+    /// Campo `None` não vai no corpo, então fica como está. Público é
+    /// `PUBLIC`; privado é `UNLISTED`.
+    pub async fn update_playlist(
+        &self,
+        id: &model::PlaylistId,
+        name: Option<&str>,
+        description: Option<&str>,
+        public: Option<bool>,
+    ) -> Result<(), ApiError> {
+        let mut attributes = serde_json::Map::new();
+        if let Some(name) = name {
+            attributes.insert("name".into(), name.into());
+        }
+        if let Some(description) = description {
+            attributes.insert("description".into(), description.into());
+        }
+        if let Some(public) = public {
+            attributes.insert("accessType".into(), access_type(public).into());
+        }
+        if attributes.is_empty() {
+            return Ok(());
+        }
+        let body = serde_json::json!({
+            "data": { "id": id.0, "type": "playlists", "attributes": attributes }
+        });
+        self.send_write(
+            reqwest::Method::PATCH,
+            Base::OpenApi,
+            &format!("playlists/{}", id.0),
+            &[],
+            &[],
+            Some(WriteBody::JsonApi(body)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Apaga uma playlist própria (`DELETE playlists/{id}`) com o ETag da
+    /// versão lida em `If-None-Match`; um 412 repete a edição UMA vez.
+    pub async fn delete_playlist(&self, id: &model::PlaylistId) -> Result<(), ApiError> {
+        let path = format!("playlists/{}", id.0);
+        self.playlist_edit(id, |_version| EditCall {
+            method: reqwest::Method::DELETE,
+            path: path.clone(),
+            query: Vec::new(),
+            form: Vec::new(),
+        })
+        .await
+    }
+
     /// A capa custom da playlist: prepara a imagem (validação e downscale
     /// limitados), anuncia o artwork (`POST artworks` no OpenAPI), envia
     /// os bytes ao link assinado (PUT, sem token, URL nunca logada) e ata o
@@ -355,6 +448,12 @@ impl TidalApi {
         self.put_signed(&link.href, &link.method, &link.headers, content_type, bytes)
             .await
     }
+}
+
+/// O `accessType` do TIDAL: público é `PUBLIC`; o "privado" é `UNLISTED`
+/// (fora das listas, aberta a quem tem o link), como o TIDAL faz.
+fn access_type(public: bool) -> &'static str {
+    if public { "PUBLIC" } else { "UNLISTED" }
 }
 
 /// A capa preparada para o upload: o JPEG re-encodeado (no máximo 640 px
@@ -459,6 +558,8 @@ fn bounded_decode(bytes: &[u8]) -> Result<image::DynamicImage, ApiError> {
 mod tests {
     use tidalgpui_model as model;
 
+    use serde_json::Value;
+
     use super::*;
     use crate::api::testing;
     use crate::test_server::{ScriptedResponse, TestServer};
@@ -514,6 +615,89 @@ mod tests {
             .into_iter()
             .filter(|request| request.method == method && request.path.starts_with(prefix))
             .collect()
+    }
+
+    /// Criar playlist: o id é o `data.id` do OpenAPI (um UUID) e o ETag é o
+    /// da versão nova, lido da própria playlist. O corpo leva nome,
+    /// descrição e acesso (privada = `UNLISTED`).
+    #[tokio::test]
+    async fn create_playlist_returns_uuid_and_etag() {
+        let server = TestServer::start().await;
+        server.on(
+            "POST",
+            "/v2/playlists",
+            ScriptedResponse::json(
+                201,
+                &format!(r#"{{"data":{{"id":"{ID}","type":"playlists","attributes":{{"name":"Sexta"}}}}}}"#),
+            ),
+        );
+        server.on("GET", &items_path(), etag_page(0, "\"c1\""));
+        let (_tokens, api) = testing::api(&server);
+
+        let (id, etag) = api
+            .create_playlist("Sexta", "Para sexta", false, None)
+            .await
+            .expect("criar");
+        assert_eq!(id, playlist_id());
+        assert_eq!(etag, "\"c1\"");
+
+        let posts = requests_to(&server, "POST", "/v2/playlists");
+        assert_eq!(posts.len(), 1);
+        let body: Value = serde_json::from_slice(&posts[0].body).expect("json");
+        assert_eq!(body["data"]["type"], "playlists");
+        assert_eq!(body["data"]["attributes"]["name"], "Sexta");
+        assert_eq!(body["data"]["attributes"]["description"], "Para sexta");
+        assert_eq!(body["data"]["attributes"]["accessType"], "UNLISTED");
+    }
+
+    /// Renomear manda só o que muda: o `name` no PATCH, sem `description`
+    /// nem `accessType` (a descrição fica como está).
+    #[tokio::test]
+    async fn rename_playlist_keeps_description() {
+        let server = TestServer::start().await;
+        let path = format!("/v2/playlists/{ID}");
+        server.on("PATCH", &path, ScriptedResponse::json(200, "{}"));
+        let (_tokens, api) = testing::api(&server);
+
+        api.update_playlist(&playlist_id(), Some("Novo nome"), None, None)
+            .await
+            .expect("renomear");
+
+        let patches = requests_to(&server, "PATCH", &path);
+        assert_eq!(patches.len(), 1);
+        let body: Value = serde_json::from_slice(&patches[0].body).expect("json");
+        assert_eq!(body["data"]["id"], ID);
+        assert_eq!(body["data"]["attributes"]["name"], "Novo nome");
+        assert!(body["data"]["attributes"].get("description").is_none());
+        assert!(body["data"]["attributes"].get("accessType").is_none());
+    }
+
+    /// Apagar usa o ETag como as edições de itens: o DELETE leva o
+    /// `If-None-Match` da versão lida; um 412 relê a versão e repete o
+    /// DELETE UMA vez.
+    #[tokio::test]
+    async fn delete_playlist_412_retries_once() {
+        let server = TestServer::start().await;
+        let items = items_path();
+        let path = format!("/v1/playlists/{ID}");
+        server.on("GET", &items, etag_page(3, "\"v1\""));
+        server.on(
+            "DELETE",
+            &path,
+            ScriptedResponse::json(412, r#"{"status":412,"subStatus":null}"#),
+        );
+        server.on("GET", &items, etag_page(3, "\"v2\""));
+        server.on("DELETE", &path, ScriptedResponse::json(204, ""));
+        let (_tokens, api) = testing::api(&server);
+
+        api.delete_playlist(&playlist_id())
+            .await
+            .expect("apagar com retry");
+
+        let deletes = requests_to(&server, "DELETE", &path);
+        assert_eq!(deletes.len(), 2, "o 412 repete o DELETE uma vez");
+        assert_eq!(deletes[0].header("if-none-match"), Some("\"v1\""));
+        assert_eq!(deletes[1].header("if-none-match"), Some("\"v2\""));
     }
 
     #[tokio::test]

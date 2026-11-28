@@ -297,6 +297,105 @@ impl TidalApi {
         Ok(())
     }
 
+    /// Cria uma pasta (`folders/create-folder`, com `name` e a pasta-mãe; a
+    /// raiz quando `None`).
+    pub async fn create_folder(&self, name: &str, parent: Option<&str>) -> Result<(), ApiError> {
+        self.send_write(
+            reqwest::Method::PUT,
+            Base::V2,
+            "my-collection/playlists/folders/create-folder",
+            &[
+                ("name", name.to_string()),
+                ("folderId", parent.unwrap_or(ROOT_FOLDER).to_string()),
+            ],
+            &[],
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Renomeia uma pasta (`folders/rename`, pelo `trn:folder:{id}`).
+    pub async fn rename_folder(&self, id: &str, name: &str) -> Result<(), ApiError> {
+        self.send_write(
+            reqwest::Method::PUT,
+            Base::V2,
+            "my-collection/playlists/folders/rename",
+            &[
+                ("trn", format!("trn:folder:{id}")),
+                ("name", name.to_string()),
+            ],
+            &[],
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Move playlists para uma pasta (`folders/move`, com `trn:playlist:`);
+    /// sem pasta, para a raiz.
+    pub async fn move_playlists_to_folder(
+        &self,
+        playlists: &[model::PlaylistId],
+        folder: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let trns = playlists
+            .iter()
+            .map(|id| format!("trn:playlist:{}", id.0))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.send_write(
+            reqwest::Method::PUT,
+            Base::V2,
+            "my-collection/playlists/folders/move",
+            &[
+                ("folderId", folder.unwrap_or(ROOT_FOLDER).to_string()),
+                ("trns", trns),
+            ],
+            &[],
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Apaga uma pasta. As playlists dela vão para a raiz antes, para que
+    /// apagar a pasta nunca tire uma playlist da coleção. A pasta só sai
+    /// se a leitura de volta mostrar que ficou vazia (o endpoint de mover
+    /// não é verificado, como no TidalFast): com sub-pasta dentro, `409`
+    /// e nada removido.
+    pub async fn delete_folder(
+        &self,
+        id: &str,
+        playlists: &[model::PlaylistId],
+    ) -> Result<(), ApiError> {
+        if !playlists.is_empty() {
+            self.move_playlists_to_folder(playlists, None).await?;
+        }
+        let page: serde_json::Value = self
+            .get_json(
+                Base::V2,
+                "my-collection/playlists/folders",
+                &[
+                    ("folderId", id.to_string()),
+                    ("limit", FOLDERS_PAGE_LIMIT.to_string()),
+                ],
+            )
+            .await?;
+        if page["items"]
+            .as_array()
+            .is_none_or(|items| !items.is_empty())
+        {
+            return Err(ApiError::Status {
+                status: 409,
+                sub_status: None,
+                message: "a pasta ainda tem itens; nada foi apagado".into(),
+            });
+        }
+        self.remove_from_collection(format!("trn:folder:{id}"))
+            .await
+    }
+
     /// Anota uma escrita de favorito no cache: sobe a época (leituras
     /// em voo não gravam mais) e atualiza o tipo, se ele estiver lido.
     fn note_favorite_write(&self, change: Option<(model::FavoriteKind, u64)>, added: bool) {
@@ -1209,6 +1308,106 @@ mod tests {
             sent(&server, "GET", &user_path("favorites/ids")).len(),
             3,
             "uma leitura por tipo; as escritas não relêem"
+        );
+    }
+
+    // ===================== Playlists e pastas (escrita) =====================
+
+    /// O valor de uma chave da query de um caminho registrado, decodificado.
+    fn query_value(path: &str, key: &str) -> Option<String> {
+        let query = path.split_once('?').map_or("", |(_, query)| query);
+        url::form_urlencoded::parse(query.as_bytes())
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.into_owned())
+    }
+
+    /// Mover playlists para uma pasta: PUT v2 `folders/move` com `folderId`
+    /// e `trns` (`trn:playlist:{id}`, separados por vírgula); sem pasta, a
+    /// raiz. Renomear pasta usa `trn:folder:{id}`.
+    #[tokio::test]
+    async fn folder_move_uses_trn() {
+        let server = TestServer::start().await;
+        let move_path = "/v2/my-collection/playlists/folders/move";
+        let rename_path = "/v2/my-collection/playlists/folders/rename";
+        server.on("PUT", move_path, ScriptedResponse::json(200, "{}"));
+        server.on("PUT", rename_path, ScriptedResponse::json(200, "{}"));
+        let (_tokens, api) = testing::api(&server);
+        let playlists = [
+            model::PlaylistId("pl-1".into()),
+            model::PlaylistId("pl-2".into()),
+        ];
+
+        api.move_playlists_to_folder(&playlists, Some("f-1"))
+            .await
+            .expect("mover");
+        api.move_playlists_to_folder(&playlists[..1], None)
+            .await
+            .expect("para a raiz");
+        api.rename_folder("f-1", "Viagem").await.expect("renomear");
+
+        let moves = sent(&server, "PUT", move_path);
+        assert_eq!(moves.len(), 2);
+        assert_eq!(
+            query_value(&moves[0].path, "folderId").as_deref(),
+            Some("f-1")
+        );
+        assert_eq!(
+            query_value(&moves[0].path, "trns").as_deref(),
+            Some("trn:playlist:pl-1,trn:playlist:pl-2")
+        );
+        assert_eq!(
+            query_value(&moves[1].path, "folderId").as_deref(),
+            Some("root")
+        );
+        assert_eq!(
+            query_value(&moves[1].path, "trns").as_deref(),
+            Some("trn:playlist:pl-1")
+        );
+
+        let renames = sent(&server, "PUT", rename_path);
+        assert_eq!(renames.len(), 1);
+        assert_eq!(
+            query_value(&renames[0].path, "trn").as_deref(),
+            Some("trn:folder:f-1")
+        );
+        assert_eq!(
+            query_value(&renames[0].path, "name").as_deref(),
+            Some("Viagem")
+        );
+    }
+
+    /// Apagar pasta com itens: as playlists vão para a raiz antes, e a
+    /// pasta só sai se a leitura de volta mostrar que ficou vazia. Com
+    /// sub-pasta dentro, nada é removido.
+    #[tokio::test]
+    async fn delete_folder_refuses_when_not_empty() {
+        let server = TestServer::start().await;
+        server.on(
+            "PUT",
+            "/v2/my-collection/playlists/folders/move",
+            ScriptedResponse::json(200, "{}"),
+        );
+        server.on(
+            "GET",
+            "/v2/my-collection/playlists/folders",
+            ScriptedResponse::json(
+                200,
+                r#"{"items":[{"itemType":"FOLDER","data":{"id":"f-9","name":"Sub"}}],"cursor":null}"#,
+            ),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        let error = api
+            .delete_folder("f-1", &[model::PlaylistId("pl-1".into())])
+            .await
+            .expect_err("pasta não vazia");
+        assert!(
+            matches!(error, crate::error::ApiError::Status { status: 409, .. }),
+            "{error:?}"
+        );
+        assert!(
+            sent(&server, "PUT", "/v2/my-collection/playlists/folders/remove").is_empty(),
+            "nada removido"
         );
     }
 
