@@ -185,32 +185,48 @@ impl Shell {
             if this.dialogs.read(cx).is_open() {
                 return;
             }
-            this.close_now_playing(cx);
+            this.close_now_playing(window, cx);
             this.search
                 .update(cx, |search, cx| search.focus(window, cx));
         }))
-        .on_action(cx.listener(|this, _: &GoHome, _, cx| this.go_to(Route::Home, cx)))
-        .on_action(cx.listener(|this, _: &GoLikedSongs, _, cx| this.go_to(Route::LikedSongs, cx)))
-        .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| this.show_shortcuts(true, cx)))
-        .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
-            if this.shortcuts_open {
-                this.show_shortcuts(false, cx);
-            } else if this.player.read(cx).now_playing_open() {
-                this.close_now_playing(cx);
-            } else {
-                cx.propagate();
-            }
+        .on_action(cx.listener(|this, _: &GoHome, window, cx| this.go_to(Route::Home, window, cx)))
+        .on_action(cx.listener(|this, _: &GoLikedSongs, window, cx| {
+            this.go_to(Route::LikedSongs, window, cx)
         }))
+        .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| this.show_shortcuts(true, cx)))
+        .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
     }
 
-    fn close_now_playing(&mut self, cx: &mut Context<Self>) {
-        self.player
-            .update(cx, |player, cx| player.set_now_playing_open(false, cx));
+    /// O Esc, uma camada por vez (a1 §22): o cartão de atalhos (o
+    /// diálogo, quando aberto, fica com o Esc dele: este atalho não vale
+    /// nesse contexto); as letras em tela cheia; a tela cheia da janela;
+    /// por fim o now playing.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now_playing_open = self.player.read(cx).now_playing_open();
+        if self.shortcuts_open {
+            self.show_shortcuts(false, cx);
+        } else if now_playing_open && self.now_playing.read(cx).lyrics_fullscreen() {
+            self.now_playing
+                .update(cx, |now, cx| now.set_lyrics_fullscreen(false, cx));
+        } else if now_playing_open && window.is_fullscreen() {
+            window.toggle_fullscreen();
+            cx.notify();
+        } else if now_playing_open {
+            self.close_now_playing(window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn close_now_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.player.read(cx).now_playing_open() {
+            self.now_playing.update(cx, |now, cx| now.close(window, cx));
+        }
     }
 
     /// Abre a página pelo atalho: o now playing sai da frente.
-    fn go_to(&mut self, route: Route, cx: &mut Context<Self>) {
-        self.close_now_playing(cx);
+    fn go_to(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_now_playing(window, cx);
         self.router.update(cx, |router, cx| router.open(route, cx));
     }
 
@@ -234,7 +250,7 @@ const KEYCAP_MIN_WIDTH: f32 = 24.0;
 const FADE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// As linhas do cartão: as teclas e o que elas fazem.
-fn rows() -> [(&'static str, &'static str); 21] {
+fn rows() -> [(&'static str, &'static str); 22] {
     let mac = cfg!(target_os = "macos");
     let on = |ctrl: &'static str, cmd: &'static str| if mac { cmd } else { ctrl };
     [
@@ -254,6 +270,7 @@ fn rows() -> [(&'static str, &'static str); 21] {
         ("R", "Cycle repeat"),
         ("Q", "Show the queue"),
         ("L", "Show the lyrics"),
+        ("Esc", "Lyrics: leave full screen"),
         (
             "Shift+↑  /  Shift+↓",
             "Track list: extend or shrink the selection",

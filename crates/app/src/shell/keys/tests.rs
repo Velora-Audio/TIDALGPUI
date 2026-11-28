@@ -453,3 +453,68 @@ fn shortcut_keys_become_keycaps_joined_by_their_words() {
         [key("CMD"), key("/"), Between("or"), key("?")]
     );
 }
+
+/// Escape sai de uma camada por vez, na ordem do inventário: as letras em
+/// tela cheia, a tela cheia da janela e, por último, o now playing.
+#[gpui_kit::test]
+async fn escape_leaves_fullscreen(cx: &mut TestAppContext) {
+    let app = harness(cx).await;
+    app._server.on(
+        "GET",
+        "/openapi/tracks/42/relationships/lyrics",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[{"id":"l1","type":"lyrics"}],"included":[{"id":"l1","type":"lyrics","attributes":{"lrcText":"[00:01.00]Hello\n[00:03.00]World"}}]}"#,
+        ),
+    );
+    let now = app
+        .shell
+        .read_with(cx, |shell, _| shell.now_playing.clone());
+    now.update(cx, |now, cx| now.show_track_for_test(track("Artista"), cx));
+    app.player
+        .update(cx, |player, cx| player.set_now_playing_open(true, cx));
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let fullscreen = |cx: &mut TestAppContext| {
+        cx.update_window(app.window, |_, window, _| window.is_fullscreen())
+            .unwrap()
+    };
+    let open = |cx: &mut TestAppContext| app.player.read_with(cx, |p, _| p.now_playing_open());
+    let lyrics_full = |cx: &mut TestAppContext| now.read_with(cx, |now, _| now.lyrics_fullscreen());
+    for _ in 0..300 {
+        if visible(cx, app.window, "np-tab-lyrics") {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    click(cx, "np-tab-lyrics");
+    for _ in 0..300 {
+        if visible(cx, app.window, "np-lyrics-line-0") {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+
+    // A janela em tela cheia e, sobre ela, as letras (a aba e a capa saem
+    // da frente).
+    click(cx, "np-fullscreen");
+    assert!(fullscreen(cx), "a janela em tela cheia");
+    click(cx, "np-lyrics-fullscreen");
+    assert!(lyrics_full(cx), "as letras em tela cheia");
+    assert!(!visible(cx, app.window, "np-tab-similar"), "sem as abas");
+
+    press(cx, app.window, "escape");
+    assert!(!lyrics_full(cx), "o 1º Esc sai das letras em tela cheia");
+    assert!(fullscreen(cx) && open(cx));
+    press(cx, app.window, "escape");
+    assert!(!fullscreen(cx), "o 2º Esc sai da tela cheia da janela");
+    assert!(open(cx), "o now playing segue aberto");
+    press(cx, app.window, "escape");
+    assert!(!open(cx), "o 3º Esc fecha o now playing");
+}

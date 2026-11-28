@@ -37,6 +37,7 @@ use gpui_kit::base::{ElementExt, TestSupportExt, box_shadow, transition};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::v_flex;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, Context, Entity, Global, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
@@ -269,6 +270,23 @@ fn place(width: f32, height: f32, chrome: f32, content_bottom: f32, tab: bool) -
     }
 }
 
+/// O retângulo das letras em tela cheia: a janela toda, abaixo da fileira
+/// do topo, com 10% de margem de cada lado.
+///
+/// **Desvio do inventário** (c-reproducao §10): o texto não cresce com a
+/// largura (28–42 px); o seguidor de letras mede as linhas em altura fixa
+/// (`LYRIC_ROW_HEIGHT`), então a tela cheia só dá mais espaço ao mesmo
+/// texto.
+fn fullscreen_lyrics_rect(width: f32, content_bottom: f32) -> PlacementRect {
+    let top = HEADER_TOP + TAB_HEIGHT + 22.0;
+    PlacementRect {
+        x: width * 0.1,
+        y: top,
+        width: width * 0.8,
+        height: (content_bottom - top).max(0.0),
+    }
+}
+
 /// O now playing: uma entidade viva que observa o player e as configurações.
 pub struct NowPlaying {
     session: Entity<Session>,
@@ -308,6 +326,9 @@ pub struct NowPlaying {
     /// (Task 12) O seguidor das letras sincronizadas: seguindo ou pausado
     /// pela rolagem manual (≥2 px); o botão Sync retoma.
     lyrics_follow: FollowState,
+    /// As letras em tela cheia: a aba Lyrics ocupa a janela toda (sem capa
+    /// e sem abas). O Esc sai daqui primeiro.
+    lyrics_fullscreen: bool,
     /// (Task 12) A rolagem da aba de letras (o seguidor escreve aqui).
     lyrics_scroll: ScrollHandle,
     /// (Task 12) O último passo do spring do seguidor.
@@ -362,6 +383,7 @@ impl NowPlaying {
             cover_tilt: (0.0, 0.0),
             cover_bounds: None,
             lyrics_follow: FollowState::following(),
+            lyrics_fullscreen: false,
             lyrics_scroll: ScrollHandle::new(),
             lyrics_last_step: None,
             _tasks: Vec::new(),
@@ -642,9 +664,37 @@ impl NowPlaying {
         if !shown {
             self.tab = NowPlayingTab::Lyrics;
             cx.notify();
+        } else {
+            self.lyrics_fullscreen = false;
         }
         self.player
             .update(cx, |player, cx| player.set_now_playing_open(!shown, cx));
+    }
+
+    /// As letras estão em tela cheia?
+    pub fn lyrics_fullscreen(&self) -> bool {
+        self.lyrics_fullscreen
+    }
+
+    /// Liga ou desliga as letras em tela cheia (só valem com a aba Lyrics
+    /// à vista; a render desliga se a aba some).
+    pub fn set_lyrics_fullscreen(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.lyrics_fullscreen != on {
+            self.lyrics_fullscreen = on;
+            cx.notify();
+        }
+    }
+
+    /// O now playing fecha por aqui (o X, o Esc): sai das letras em tela
+    /// cheia e da tela cheia da janela que ele mesmo abriu.
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.lyrics_fullscreen = false;
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        self.player
+            .update(cx, |player, cx| player.set_now_playing_open(false, cx));
+        cx.notify();
     }
 
     /// As abas disponíveis: Lyrics só com palavras (ou enquanto a busca
@@ -799,9 +849,12 @@ impl NowPlaying {
         &self,
         tidal: &Palette,
         tabs: &[NowPlayingTab],
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = self.effective_tab(tabs);
+        let lyrics_full = self.lyrics_fullscreen && current == NowPlayingTab::Lyrics;
+        let window_full = window.is_fullscreen();
         let mut tab_pills = h_flex().items_center().gap(px(space::SCALE[1]));
         for tab in tabs {
             let tab = *tab;
@@ -863,31 +916,29 @@ impl NowPlaying {
                     .w(px(30.0))
                     .p_0()
                     .rounded_full()
-                    .on_click(cx.listener(|now, _, _, cx| {
-                        now.player
-                            .update(cx, |player, cx| player.set_now_playing_open(false, cx));
-                    })),
+                    .on_click(cx.listener(|now, _, window, cx| now.close(window, cx))),
             )
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(space::SCALE[4]))
-                    .child(
-                        div()
-                            .id("np-background-toggle")
-                            .test_support()
-                            .h(px(TAB_HEIGHT))
-                            .px(px(12.0))
-                            .flex()
-                            .items_center()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(tidal.divider_20)
-                            .text_color(tidal.text_20)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(tidal.fill_30).text_color(tidal.text_10))
-                            .on_click(move |_, _, cx| {
-                                settings.update(cx, |settings, _| {
+                    .when(!lyrics_full, |group| {
+                        group.child(
+                            div()
+                                .id("np-background-toggle")
+                                .test_support()
+                                .h(px(TAB_HEIGHT))
+                                .px(px(12.0))
+                                .flex()
+                                .items_center()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(tidal.divider_20)
+                                .text_color(tidal.text_20)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(tidal.fill_30).text_color(tidal.text_10))
+                                .on_click(move |_, _, cx| {
+                                    settings.update(cx, |settings, _| {
                                     if let Err(error) =
                                         settings.cycle_player_background(dirs.as_ref())
                                     {
@@ -896,10 +947,56 @@ impl NowPlaying {
                                         );
                                     }
                                 });
-                            })
-                            .child(with_text_style(div().child(background_label), TAB_LABEL)),
-                    )
-                    .child(tab_pills),
+                                })
+                                .child(with_text_style(div().child(background_label), TAB_LABEL)),
+                        )
+                    })
+                    .when(!lyrics_full, |group| group.child(tab_pills))
+                    .when(current == NowPlayingTab::Lyrics, |group| {
+                        group.child(
+                            Button::new("np-lyrics-fullscreen")
+                                .ghost()
+                                .tooltip(if lyrics_full {
+                                    "Leave full screen (Esc)"
+                                } else {
+                                    "Full screen lyrics"
+                                })
+                                .icon(
+                                    icon(if lyrics_full { "shrink" } else { "expand" }, 16.0)
+                                        .text_color(tidal.text_20),
+                                )
+                                .h(px(30.0))
+                                .w(px(30.0))
+                                .p_0()
+                                .rounded_full()
+                                .on_click(cx.listener(move |now, _, _, cx| {
+                                    now.set_lyrics_fullscreen(!lyrics_full, cx)
+                                })),
+                        )
+                    })
+                    .when(!lyrics_full, |group| {
+                        group.child(
+                            Button::new("np-fullscreen")
+                                .ghost()
+                                .tooltip(if window_full {
+                                    "Leave full screen (Esc)"
+                                } else {
+                                    "Full screen"
+                                })
+                                .icon(
+                                    icon(if window_full { "shrink" } else { "expand" }, 16.0)
+                                        .text_color(tidal.text_20),
+                                )
+                                .h(px(30.0))
+                                .w(px(30.0))
+                                .p_0()
+                                .rounded_full()
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.toggle_fullscreen();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -1754,13 +1851,24 @@ impl Render for NowPlaying {
         let width = f32::from(size.width);
         let height = f32::from(size.height);
         let content_bottom = height - layout::PLAYER_BAR_HEIGHT;
-        let placement = place(
-            width,
-            height,
-            layout::HEADER_HEIGHT,
-            content_bottom,
-            !tabs.is_empty(),
-        );
+        // As letras em tela cheia só valem com a aba à vista.
+        if self.lyrics_fullscreen && tab != NowPlayingTab::Lyrics {
+            self.lyrics_fullscreen = false;
+        }
+        let placement = if self.lyrics_fullscreen {
+            Placement {
+                cover: None,
+                content: Some(fullscreen_lyrics_rect(width, content_bottom)),
+            }
+        } else {
+            place(
+                width,
+                height,
+                layout::HEADER_HEIGHT,
+                content_bottom,
+                !tabs.is_empty(),
+            )
+        };
         let scale = transition(
             "np-backdrop-scale",
             if self.playing {
@@ -1773,7 +1881,7 @@ impl Render for NowPlaying {
             cx,
         );
         let backdrop = self.backdrop_layer(window, &tidal, scale, self.background(cx));
-        let header = self.header(&tidal, &tabs, cx);
+        let header = self.header(&tidal, &tabs, window, cx);
         let cover = match placement.cover {
             Some(rect) => self.big_cover(&tidal, rect, cx),
             None => div().into_any_element(),
