@@ -2,8 +2,11 @@
 //! fazem (paridade TidalFast, recon §6): eventos `playback_session` v2
 //! (grupo `play_log`) POSTados ao coletor `ec.tidal.com/api/event-batch` em
 //! lotes SQS `SendMessageBatch` de até 10 entradas, com fila em disco
-//! (`play-reports.json`, por conta) e o log local sempre (`listens.jsonl`,
-//! toda listen completa — a fila de envio só leva o que o ajuste liga).
+//! (`play-reports.json`, por conta) e o registro local sempre — toda listen
+//! terminada vai para a tabela `listens` da biblioteca da conta (a fila de
+//! envio só leva o que o ajuste liga); o `listens.jsonl` de antes só recebe
+//! listens enquanto não há biblioteca aberta, e é importado na próxima
+//! abertura.
 //!
 //! Arquitetura (decisão documentada): [`PlayReporter`] é um struct plano,
 //! NÃO uma entidade GPUI — a entidade [`crate::player::Player`], que já
@@ -32,6 +35,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tidalgpui_library::{LibraryHandle, ListenSource, NewListen};
 use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::api::TidalApi;
 
@@ -52,9 +56,6 @@ const FIRST_NETWORK_BACKOFF_MS: i64 = 30_000;
 /// Teto do backoff de lote (30 min).
 const MAX_NETWORK_BACKOFF_MS: i64 = 30 * 60 * 1000;
 
-/// Um play conta como stream depois disso, ou na metade de uma faixa
-/// mais curta que isso (regra do TIDAL, recon §6).
-pub const STREAM_AFTER_MS: u64 = 30_000;
 /// Um salto de posição maior que isso sem comando de seek é um seek (o
 /// motor reinicia a faixa sem avisar).
 const SEEK_JUMP_MS: u32 = 3_000;
@@ -92,11 +93,10 @@ pub fn is_video_uri(uri: &str) -> bool {
 }
 
 /// Um play conta como stream com `listened_ms` de uma faixa de
-/// `duration_ms`: ≥ 30 s, ou ≥ metade de uma faixa mais curta.
+/// `duration_ms`: ≥ 30 s, ou ≥ metade de uma faixa mais curta (regra do
+/// TIDAL, recon §6; mora na biblioteca, que a usa para o histórico).
 pub fn is_stream(listened_ms: u64, duration_ms: u32) -> bool {
-    listened_ms > 0
-        && (listened_ms >= STREAM_AFTER_MS
-            || (duration_ms > 0 && listened_ms * 2 >= u64::from(duration_ms)))
+    tidalgpui_library::is_stream(listened_ms, duration_ms)
 }
 
 /// Tocou até o fim (com a folga do crossfade: até 12 s antes do fim o
@@ -120,6 +120,17 @@ pub enum Playback {
     Paused,
 }
 
+/// O que a biblioteca guarda da faixa além do id (o histórico mostra nomes):
+/// vazio quando o motor só conhece o id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListenMeta {
+    pub title: String,
+    /// `(id, nome)`; o id é vazio quando desconhecido.
+    pub artists: Vec<(String, String)>,
+    pub album_id: String,
+    pub album_title: String,
+}
+
 /// A faixa de um [`Report`]: o leve que o play report precisa.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReportTrack {
@@ -128,6 +139,7 @@ pub struct ReportTrack {
     pub uri: String,
     pub duration_ms: u32,
     pub quality: Option<AudioQuality>,
+    pub meta: ListenMeta,
 }
 
 /// Um retrato do que o motor está fazendo, visto em `now_ms`.
@@ -925,6 +937,27 @@ struct ListenLog {
     path: PathBuf,
 }
 
+impl Listen {
+    /// A listen como a biblioteca a guarda.
+    fn to_new_listen(&self) -> NewListen {
+        NewListen {
+            track_id: self.track.id.to_string(),
+            title: self.track.meta.title.clone(),
+            artists: self.track.meta.artists.clone(),
+            album_id: self.track.meta.album_id.clone(),
+            album_title: self.track.meta.album_title.clone(),
+            quality: self.quality.map(|q| q.as_api().to_owned()),
+            duration_ms: self.track.duration_ms,
+            listened_ms: self.listened_ms,
+            completed: self.completed,
+            started_ms: self.start_ms(),
+            ended_ms: self.end_ms(),
+            source: ListenSource::Local,
+            context: self.context_uri.clone(),
+        }
+    }
+}
+
 /// Uma listen no arquivo local (campos curtos, uma linha por listen).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct ListenRecord {
@@ -997,6 +1030,8 @@ enum Msg {
     #[allow(dead_code)] // só os testes (e a UI de ajustes, próxima fase) usam
     Enabled(bool),
     Account(Option<Arc<TidalApi>>),
+    /// A biblioteca da conta: aberta no login, solta no logout.
+    Library(Option<LibraryHandle>),
     #[allow(dead_code)] // só os testes (e a UI de ajustes, próxima fase) usam
     Flush,
     Shutdown(tokio::sync::oneshot::Sender<()>),
@@ -1010,7 +1045,11 @@ enum Msg {
 /// relógio falso (`now_ms` explícito).
 struct Reporter {
     queue: EventQueue,
+    /// O log local de antes da biblioteca: só recebe listens enquanto não
+    /// há biblioteca aberta (falha ao abrir, ou antes de ela abrir).
     log: ListenLog,
+    /// A biblioteca da conta da sessão: onde as listens terminadas vão.
+    library: Option<LibraryHandle>,
     enabled: bool,
     api: Option<Arc<TidalApi>>,
     /// Depois de falha de rede, nada é enviado antes disso (Unix ms).
@@ -1020,8 +1059,15 @@ struct Reporter {
 
 impl Reporter {
     fn on_listen(&mut self, listen: &Listen, now_ms: i64) {
-        if let Err(error) = self.log.append(&ListenRecord::from(listen)) {
-            log::warn!("não foi possível registrar a listen local: {error}");
+        match &self.library {
+            // Vídeo não é faixa: a biblioteca guarda só faixas.
+            Some(_) if is_video_uri(&listen.track.uri) => {}
+            Some(library) => library.record_listen_detached(listen.to_new_listen()),
+            None => {
+                if let Err(error) = self.log.append(&ListenRecord::from(listen)) {
+                    log::warn!("não foi possível registrar a listen local: {error}");
+                }
+            }
         }
         // Vídeo fica só no log local: como os apps do TIDAL reportam vídeo
         // não se sabe, e o engine nem toca vídeo hoje (a trava é o tipo).
@@ -1162,6 +1208,7 @@ impl PlayReporter {
         let mut core = Reporter {
             queue,
             log,
+            library: None,
             enabled,
             api,
             network_hold_until: 0,
@@ -1185,6 +1232,7 @@ impl PlayReporter {
                             core.api = api;
                             core.network_hold_until = 0;
                         }
+                        Some(Msg::Library(library)) => core.library = library,
                         Some(Msg::Flush) => core.flush(now_ms()).await,
                         Some(Msg::Shutdown(done)) => {
                             core.network_hold_until = 0;
@@ -1242,6 +1290,13 @@ impl PlayReporter {
     /// A conta da sessão: eventos só saem com o token da conta deles.
     pub fn set_account(&self, api: Option<Arc<TidalApi>>) {
         let _ = self.sender.send(Msg::Account(api));
+    }
+
+    /// A biblioteca da conta da sessão (`None` no logout): as listens
+    /// terminadas vão para ela. O canal é FIFO — uma listen encerrada pelo
+    /// logout entra antes de a biblioteca ser solta.
+    pub fn set_library(&self, library: Option<LibraryHandle>) {
+        let _ = self.sender.send(Msg::Library(library));
     }
 
     /// Pede um flush agora (além do a cada 30 s). A UI de ajustes (próxima

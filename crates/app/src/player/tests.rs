@@ -196,13 +196,8 @@ impl Fetch for RejectingFetch {
     }
 }
 
-/// A sessão SignedIn no servidor local e o player sobre ela.
-async fn signed_in_player(
-    cx: &mut TestAppContext,
-    server: &TestServer,
-    factory: Box<dyn OutputFactory>,
-    fetch: Arc<dyn Fetch>,
-) -> Entity<Player> {
+/// A sessão SignedIn no servidor local.
+async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
     let store = Arc::new(MemoryStore::default());
     store
         .save(VAULT_KEY, &grant_json(now_secs() + 3600))
@@ -226,7 +221,102 @@ async fn signed_in_player(
         matches!(session.state(), AuthState::SignedIn { .. })
     })
     .await;
+    session
+}
+
+/// A sessão SignedIn no servidor local e o player sobre ela.
+async fn signed_in_player(
+    cx: &mut TestAppContext,
+    server: &TestServer,
+    factory: Box<dyn OutputFactory>,
+    fetch: Arc<dyn Fetch>,
+) -> Entity<Player> {
+    let session = signed_in_session(cx, server).await;
     cx.new(|cx| Player::with_parts(factory, fetch, session, AudioQuality::Lossless, cx))
+}
+
+/// A biblioteca segue a conta: abre no login (no banco dela), recebe as
+/// escutas da sessão e é solta no logout, depois de a listen em curso entrar.
+#[gpui_kit::test]
+async fn the_library_follows_the_signed_in_account(cx: &mut TestAppContext) {
+    use crate::play_report::{ListenMeta, Playback, Report, ReportTrack};
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (factory, _stats) = pacing_factory();
+    let state = dir.path().to_path_buf();
+    let player = cx.new(|cx| {
+        Player::with_parts_in(
+            Box::new(factory),
+            Arc::new(FakeFetch {
+                bytes: Vec::new(),
+                calls: AtomicUsize::new(0),
+            }),
+            session.clone(),
+            AudioQuality::Lossless,
+            Some(state),
+            cx,
+        )
+    });
+
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| player.library_for_test().is_some())
+    })
+    .await;
+    let library = player
+        .read_with(cx, |player, _| player.library_for_test())
+        .expect("biblioteca aberta");
+    assert_eq!(library.account_id(), "12345678");
+    assert!(dir.path().join("library/bc614e.sqlite").exists());
+
+    // Uma faixa começa a tocar; o logout encerra a listen e solta o banco.
+    player.update(cx, |player, _| {
+        for (sequence, playback) in [(1, Playback::Loading), (2, Playback::Playing)] {
+            player.report_for_test(&Report {
+                sequence,
+                track: Some(ReportTrack {
+                    id: 7,
+                    uri: "tidal:track:7".into(),
+                    duration_ms: 600_000,
+                    quality: None,
+                    meta: ListenMeta {
+                        title: "Song".into(),
+                        ..ListenMeta::default()
+                    },
+                }),
+                playback,
+                position_ms: 0,
+                seek_sequence: 0,
+                context_uri: "tidal:album:9".into(),
+            });
+        }
+    });
+    session.update(cx, |session, cx| session.sign_out(cx));
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| player.library_for_test().is_none())
+    })
+    .await;
+
+    // A listen do logout chegou ao banco da conta (o reporter é assíncrono).
+    let mut listens = 0;
+    for _ in 0..60 {
+        let stats = library
+            .stats_at(Default::default(), 0, tidalgpui_library::TimeZone::UTC)
+            .await
+            .unwrap();
+        listens = stats.totals.listens;
+        if listens == 1 {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(50)).await;
+    }
+    assert_eq!(listens, 1);
 }
 
 #[gpui_kit::test]

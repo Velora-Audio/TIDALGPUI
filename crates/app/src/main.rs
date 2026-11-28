@@ -4,6 +4,7 @@ mod favorites;
 mod handoff;
 mod http;
 mod library;
+mod listen_library;
 mod lyrics;
 #[cfg(target_os = "linux")]
 mod mpris;

@@ -76,6 +76,7 @@ fn reporter(dir: &Path, server: &TestServer, enabled: bool) -> Reporter {
     Reporter {
         queue: EventQueue::load(&dir.join(QUEUE_FILE)),
         log: ListenLog::new(dir.join(LISTENS_FILE)),
+        library: None,
         enabled,
         api: Some(test_api(server, USER_A)),
         network_hold_until: 0,
@@ -92,6 +93,7 @@ fn listen(id: u64, uri: &str) -> Listen {
             uri: uri.to_string(),
             duration_ms: 100_000,
             quality: Some(AudioQuality::Lossless),
+            meta: Default::default(),
         },
         context_uri: "tidal:playlist:uuid-da-playlist".to_string(),
         quality: Some(AudioQuality::Lossless),
@@ -153,6 +155,7 @@ fn track(id: u64, duration_ms: u32) -> ReportTrack {
         uri: format!("tidal:track:{id}"),
         duration_ms,
         quality: Some(AudioQuality::HiResLossless),
+        meta: Default::default(),
     }
 }
 
@@ -486,6 +489,7 @@ async fn event_retry_backoff_caps() {
     let mut r = Reporter {
         queue: EventQueue::load(&dir.path().join(QUEUE_FILE)),
         log: ListenLog::new(dir.path().join(LISTENS_FILE)),
+        library: None,
         enabled: true,
         api: Some(dead_api()),
         network_hold_until: 0,
@@ -736,6 +740,7 @@ fn the_event_matches_the_v2_schema_and_says_desktop_honestly() {
             uri: "tidal:track:77".into(),
             duration_ms: 200_000,
             quality: Some(AudioQuality::HiResLossless),
+            meta: Default::default(),
         },
         context_uri: "tidal:album:9".to_string(),
         quality: Some(AudioQuality::HiResLossless),
@@ -848,4 +853,109 @@ fn uuids_are_version_four() {
     assert_eq!(&id[14..15], "4");
     assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
     assert_ne!(id, uuid_v4());
+}
+
+/// Uma faixa com nome, artistas e álbum, como o player a descreve.
+fn named_track(id: u64) -> ReportTrack {
+    ReportTrack {
+        meta: ListenMeta {
+            title: "Song".into(),
+            artists: vec![
+                ("10".into(), "Artist A".into()),
+                ("11".into(), "Artist B".into()),
+            ],
+            album_id: "90".into(),
+            album_title: "The Album".into(),
+        },
+        ..track(id, 100_000)
+    }
+}
+
+/// Toca 60 s da faixa e a larga: uma listen terminada no reporter.
+fn play_and_stop(reporter: &PlayReporter, track: ReportTrack) {
+    let ctx = "tidal:album:90";
+    reporter.observe(&report(
+        1,
+        Some(track.clone()),
+        Playback::Loading,
+        0,
+        0,
+        ctx,
+    ));
+    reporter.observe(&report(
+        1,
+        Some(track.clone()),
+        Playback::Playing,
+        0,
+        0,
+        ctx,
+    ));
+    reporter.observe(&report(1, Some(track), Playback::Paused, 60_000, 0, ctx));
+    reporter.observe(&report(2, None, Playback::Stopped, 0, 0, ctx));
+}
+
+/// Com a biblioteca aberta, a listen terminada vai para ela — com nome,
+/// artistas, álbum e a conta — e o log local deixa de crescer.
+#[tokio::test]
+async fn a_finished_listen_goes_to_the_library_not_the_jsonl() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = tidalgpui_library::Library::open(&dir.path().join("library"), "42").unwrap();
+    let reporter = PlayReporter::spawn(dir.path().to_path_buf(), false, None);
+    reporter.set_library(Some(library.clone()));
+
+    play_and_stop(&reporter, named_track(7));
+    reporter.settled().await;
+
+    let rows = library.history(None, 10).await.unwrap().items;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].account_id, "42");
+    assert_eq!(rows[0].track_id, "7");
+    assert_eq!(rows[0].title, "Song");
+    assert_eq!(rows[0].artists.len(), 2);
+    assert_eq!(rows[0].album_title, "The Album");
+    assert_eq!(rows[0].quality.as_deref(), Some("HI_RES_LOSSLESS"));
+    assert_eq!(rows[0].context, "tidal:album:90");
+    assert_eq!(rows[0].listened_ms, 60_000);
+    assert!(!dir.path().join(LISTENS_FILE).exists());
+}
+
+/// O logout encerra a listen em curso ANTES de soltar a biblioteca: a
+/// última listen da conta não se perde nem cai na conta seguinte.
+#[tokio::test]
+async fn the_listen_ended_by_logout_still_reaches_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = tidalgpui_library::Library::open(&dir.path().join("library"), "42").unwrap();
+    let reporter = PlayReporter::spawn(dir.path().to_path_buf(), false, None);
+    reporter.set_library(Some(library.clone()));
+    let ctx = "tidal:album:90";
+    reporter.observe(&report(
+        1,
+        Some(named_track(7)),
+        Playback::Loading,
+        0,
+        0,
+        ctx,
+    ));
+    reporter.observe(&report(
+        1,
+        Some(named_track(7)),
+        Playback::Playing,
+        0,
+        0,
+        ctx,
+    ));
+
+    reporter.finish_listen();
+    reporter.set_library(None);
+    reporter.set_account(None);
+    reporter.settled().await;
+    // Sem biblioteca, a listen seguinte não entra em banco nenhum.
+    play_and_stop(&reporter, named_track(8));
+    reporter.settled().await;
+
+    let all = library
+        .stats_at(Default::default(), 0, tidalgpui_library::TimeZone::UTC)
+        .await
+        .unwrap();
+    assert_eq!(all.totals.listens, 1, "só a do logout, na conta dela");
 }

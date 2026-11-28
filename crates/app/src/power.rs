@@ -191,6 +191,7 @@ mod tests {
                         uri: "tidal:track:7".into(),
                         duration_ms: 600_000,
                         quality: None,
+                        meta: Default::default(),
                     }),
                     playback,
                     position_ms: 0,
