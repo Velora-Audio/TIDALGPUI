@@ -79,6 +79,31 @@ fn migrations() -> Migrations<'static> {
             ) STRICT;
             CREATE INDEX download_contexts_track ON download_contexts (track_id);",
         ),
+        M::up(
+            "CREATE TABLE download_jobs (
+                seq INTEGER PRIMARY KEY,
+                track_id TEXT NOT NULL UNIQUE,
+                quality TEXT NOT NULL,
+                contexts TEXT NOT NULL DEFAULT '[]',
+                state TEXT NOT NULL CHECK (state IN ('waiting', 'active', 'paused', 'failed')),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                next_attempt_ms INTEGER NOT NULL DEFAULT 0,
+                title TEXT NOT NULL DEFAULT '',
+                artists TEXT NOT NULL DEFAULT '[]',
+                album_id TEXT NOT NULL DEFAULT '',
+                album_title TEXT NOT NULL DEFAULT '',
+                cover TEXT,
+                duration_ms INTEGER NOT NULL DEFAULT 0
+            ) STRICT;
+            CREATE TABLE kept_collections (
+                kind TEXT NOT NULL CHECK (kind IN ('album', 'playlist', 'mix')),
+                id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                synced_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (kind, id)
+            ) STRICT;",
+        ),
     ])
 }
 
@@ -86,7 +111,7 @@ fn supported_version() -> u32 {
     // `Migrations` não expõe a contagem; o teste de idempotência confere que bate.
     MIGRATION_COUNT
 }
-const MIGRATION_COUNT: u32 = 5;
+const MIGRATION_COUNT: u32 = 6;
 
 /// Ponto de entrada: abre (e migra) o banco de uma conta.
 pub struct Library;
