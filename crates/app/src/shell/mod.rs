@@ -406,6 +406,7 @@ impl Shell {
                 playlists.clone(),
                 router.clone(),
                 settings.clone(),
+                player.clone(),
                 dirs.clone(),
                 cx,
             )
@@ -449,9 +450,12 @@ impl Shell {
                 router.clone(),
                 pages.clone(),
                 player.clone(),
+                settings.clone(),
+                dirs.clone(),
                 cx,
             )
         });
+        pages::collection::install(&collection, cx);
         let liked_songs =
             cx.new(|cx| LikedSongsView::new(router.clone(), pages.clone(), player.clone(), cx));
         let search_page =

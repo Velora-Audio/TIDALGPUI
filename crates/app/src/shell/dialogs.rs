@@ -84,7 +84,6 @@ pub(super) enum Request {
     NewFolder {
         playlist: Option<PlaylistId>,
     },
-    #[allow(dead_code)] // as pastas na sidebar
     RenameFolder {
         id: String,
     },

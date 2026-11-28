@@ -130,6 +130,76 @@ enum Folders {
     Loaded,
 }
 
+/// Uma escrita de pasta ainda no ar.
+enum FolderWrite {
+    Create {
+        id: String,
+        name: String,
+        playlist: Option<PlaylistId>,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Move {
+        playlist: PlaylistId,
+        folder: Option<String>,
+    },
+    Delete {
+        id: String,
+    },
+}
+
+impl FolderWrite {
+    fn apply(&self, folders: &mut Vec<model::PlaylistFolder>) {
+        match self {
+            Self::Create { id, name, playlist } => {
+                if let Some(playlist) = playlist {
+                    take_from_folders(folders, playlist);
+                }
+                folders.push(model::PlaylistFolder {
+                    id: id.clone(),
+                    name: name.clone(),
+                    parent: None,
+                    playlists: playlist.iter().cloned().collect(),
+                });
+            }
+            Self::Rename { id, name } => {
+                if let Some(folder) = folders.iter_mut().find(|folder| folder.id == *id) {
+                    folder.name.clone_from(name);
+                }
+            }
+            Self::Move { playlist, folder } => {
+                take_from_folders(folders, playlist);
+                if let Some(target) = folders
+                    .iter_mut()
+                    .find(|known| Some(&known.id) == folder.as_ref())
+                {
+                    // O TIDAL lista a mais nova primeiro.
+                    target.playlists.insert(0, playlist.clone());
+                }
+            }
+            Self::Delete { id } => {
+                let Some(at) = folders.iter().position(|folder| folder.id == *id) else {
+                    return;
+                };
+                let removed = folders.remove(at);
+                for folder in folders {
+                    if folder.parent.as_ref() == Some(id) {
+                        folder.parent.clone_from(&removed.parent);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn take_from_folders(folders: &mut [model::PlaylistFolder], playlist: &PlaylistId) {
+    for folder in folders {
+        folder.playlists.retain(|held| held != playlist);
+    }
+}
+
 pub struct Playlists {
     session: Entity<Session>,
     pages: Entity<Pages>,
@@ -150,8 +220,16 @@ pub struct Playlists {
     recent: Vec<PlaylistId>,
     visibility: HashMap<PlaylistId, bool>,
     asked_visibility: HashSet<PlaylistId>,
+    /// As pastas como o TIDAL as confirmou.
+    confirmed_folders: Vec<model::PlaylistFolder>,
+    /// As escritas de pasta no ar, na ordem pedida.
+    folder_writes: Vec<(u64, FolderWrite)>,
+    /// As confirmadas com as escritas no ar por cima: o que se mostra.
     folders: Vec<model::PlaylistFolder>,
     folders_state: Folders,
+    /// As playlists tocadas há pouco segundo o TIDAL, a mais recente
+    /// primeiro.
+    history: Vec<PlaylistId>,
     /// A numeração dos pedidos (diálogos, campos editados, pastas).
     requests: u64,
     /// O fim de cada fila de escritas.
@@ -251,8 +329,11 @@ impl Playlists {
             recent: Vec::new(),
             visibility: HashMap::new(),
             asked_visibility: HashSet::new(),
+            confirmed_folders: Vec::new(),
+            folder_writes: Vec::new(),
             folders: Vec::new(),
             folders_state: Folders::Missing,
+            history: Vec::new(),
             requests: 0,
             tails: HashMap::new(),
             pending: HashMap::new(),
@@ -345,6 +426,29 @@ impl Playlists {
             .filter(|folder| !folder.id.starts_with(PENDING_FOLDER))
     }
 
+    /// Todas as pastas mostradas, com a que ainda está a caminho.
+    pub fn shown_folders(&self) -> &[model::PlaylistFolder] {
+        &self.folders
+    }
+
+    /// A conta das playlists; `None` sem sessão.
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
+    /// As playlists tocadas há pouco segundo o TIDAL.
+    pub fn history(&self) -> &[PlaylistId] {
+        &self.history
+    }
+
+    /// O TIDAL disse o que foi tocado há pouco.
+    pub fn note_history(&mut self, history: Vec<PlaylistId>, cx: &mut Context<Self>) {
+        if self.history != history {
+            self.history = history;
+            cx.notify();
+        }
+    }
+
     /// Lê as pastas, se ainda faltam.
     pub fn ensure_folders(&mut self, cx: &mut Context<Self>) {
         if self.folders_state != Folders::Missing {
@@ -361,12 +465,12 @@ impl Playlists {
             |this, result, cx| {
                 match result {
                     Some(folders) => {
-                        this.folders = folders;
+                        this.confirmed_folders = folders;
                         this.folders_state = Folders::Loaded;
                     }
                     None => this.folders_state = Folders::Missing,
                 }
-                cx.notify();
+                this.show_folders(cx);
             },
             cx,
         );
@@ -877,12 +981,14 @@ impl Playlists {
             return;
         };
         let pending = format!("{PENDING_FOLDER}{}", self.next_request());
-        self.folders.push(model::PlaylistFolder {
-            id: pending.clone(),
-            name: name.clone(),
-            parent: None,
-            playlists: playlist.iter().cloned().collect(),
-        });
+        let request = self.write_folders(
+            FolderWrite::Create {
+                id: pending,
+                name: name.clone(),
+                playlist: playlist.clone(),
+            },
+            cx,
+        );
         toast::info("Folder created", cx);
         let work = async move {
             // O TIDAL não devolve o id da pasta nova: é a que não estava.
@@ -894,20 +1000,23 @@ impl Playlists {
                 .collect();
             api.create_folder(&name, None).await?;
             let after = api.playlist_folders().await?;
-            let moved = match &playlist {
+            // `Err(())`: a pasta nasceu, mas a playlist não foi para ela.
+            let moved = match playlist {
                 Some(playlist) => {
                     let new = after
                         .iter()
-                        .find(|folder| folder.name == name && !before.contains(&folder.id));
+                        .find(|folder| folder.name == name && !before.contains(&folder.id))
+                        .map(|folder| folder.id.clone());
                     match new {
                         Some(new) => api
-                            .move_playlists_to_folder(std::slice::from_ref(playlist), Some(&new.id))
+                            .move_playlists_to_folder(std::slice::from_ref(&playlist), Some(&new))
                             .await
-                            .is_ok(),
-                        None => false,
+                            .map(|()| Some((playlist, new)))
+                            .map_err(|_| ()),
+                        None => Err(()),
                     }
                 }
-                None => true,
+                None => Ok(None),
             };
             Ok::<_, ApiError>((after, moved))
         };
@@ -915,54 +1024,56 @@ impl Playlists {
             FOLDERS_QUEUE.into(),
             work,
             move |this, result, cx| {
+                this.take_folder_write(request);
                 match result {
                     Some((folders, moved)) => {
-                        this.folders = folders;
+                        this.confirmed_folders = folders;
                         this.folders_state = Folders::Loaded;
-                        if !moved {
-                            toast::error("Couldn't move the playlist", cx);
+                        match moved {
+                            Ok(Some((playlist, folder))) => FolderWrite::Move {
+                                playlist,
+                                folder: Some(folder),
+                            }
+                            .apply(&mut this.confirmed_folders),
+                            Ok(None) => {}
+                            Err(()) => toast::error("Couldn't move the playlist", cx),
                         }
                     }
-                    None => {
-                        this.folders.retain(|folder| folder.id != pending);
-                        toast::error("Couldn't create the folder", cx);
-                    }
+                    None => toast::error("Couldn't create the folder", cx),
                 }
-                cx.notify();
+                this.show_folders(cx);
             },
             cx,
         );
-        cx.notify();
     }
 
     pub fn rename_folder(&mut self, id: String, name: String, cx: &mut Context<Self>) {
         let Some(api) = self.api(cx) else {
             return;
         };
-        let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) else {
+        if !self.folders.iter().any(|folder| folder.id == id) {
             return;
-        };
-        let before = std::mem::replace(&mut folder.name, name.clone());
+        }
+        let request = self.write_folders(
+            FolderWrite::Rename {
+                id: id.clone(),
+                name: name.clone(),
+            },
+            cx,
+        );
         toast::info("Folder renamed", cx);
-        let (folder, sent) = (id.clone(), name.clone());
-        let work = async move { api.rename_folder(&folder, &sent).await };
+        let work = async move { api.rename_folder(&id, &name).await };
         self.run(
             FOLDERS_QUEUE.into(),
             work,
             move |this, result, cx| {
+                this.settle_folder_write(request, result.is_some(), cx);
                 if result.is_none() {
-                    if let Some(folder) = this.folders.iter_mut().find(|folder| folder.id == id)
-                        && folder.name == name
-                    {
-                        folder.name = before;
-                    }
                     toast::error("Couldn't rename the folder", cx);
-                    cx.notify();
                 }
             },
             cx,
         );
-        cx.notify();
     }
 
     /// Move a playlist para a pasta (`None`: a raiz).
@@ -975,6 +1086,13 @@ impl Playlists {
         let Some(api) = self.api(cx) else {
             return;
         };
+        let request = self.write_folders(
+            FolderWrite::Move {
+                playlist: playlist.clone(),
+                folder: folder.clone(),
+            },
+            cx,
+        );
         toast::info("Playlist moved", cx);
         let work = async move {
             api.move_playlists_to_folder(std::slice::from_ref(&playlist), folder.as_deref())
@@ -983,7 +1101,8 @@ impl Playlists {
         self.run(
             FOLDERS_QUEUE.into(),
             work,
-            |_, result, cx| {
+            move |this, result, cx| {
+                this.settle_folder_write(request, result.is_some(), cx);
                 if result.is_none() {
                     toast::error("Couldn't move the playlist", cx);
                 }
@@ -992,10 +1111,93 @@ impl Playlists {
         );
     }
 
+    /// Apaga a pasta; as playlists dela ficam, na raiz.
+    pub fn delete_folder(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(api) = self.api(cx) else {
+            return;
+        };
+        let Some(folder) = self.folders.iter().find(|folder| folder.id == id) else {
+            return;
+        };
+        let playlists = folder.playlists.clone();
+        let request = self.write_folders(FolderWrite::Delete { id: id.clone() }, cx);
+        toast::info("Folder deleted", cx);
+        let moved = playlists.clone();
+        let work = async move {
+            if !moved.is_empty() {
+                api.move_playlists_to_folder(&moved, None).await?;
+            }
+            // A pasta pode ficar (tem subpasta, ou a retirada falhou) com as
+            // playlists já na raiz.
+            let removed = api.delete_folder(&id, &[]).await;
+            if let Err(error) = &removed {
+                log::warn!("a pasta não saiu: {error}");
+            }
+            Ok::<_, ApiError>(removed.is_ok())
+        };
+        self.run(
+            FOLDERS_QUEUE.into(),
+            work,
+            move |this, result, cx| {
+                if result == Some(false) {
+                    for playlist in playlists {
+                        FolderWrite::Move {
+                            playlist,
+                            folder: None,
+                        }
+                        .apply(&mut this.confirmed_folders);
+                    }
+                }
+                this.settle_folder_write(request, result == Some(true), cx);
+                if result != Some(true) {
+                    toast::error("Couldn't delete the folder", cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Põe uma escrita de pasta na fila do que se mostra.
+    fn write_folders(&mut self, write: FolderWrite, cx: &mut Context<Self>) -> u64 {
+        let request = self.next_request();
+        self.folder_writes.push((request, write));
+        self.show_folders(cx);
+        request
+    }
+
+    fn take_folder_write(&mut self, request: u64) -> Option<FolderWrite> {
+        let at = self
+            .folder_writes
+            .iter()
+            .position(|(known, _)| *known == request)?;
+        Some(self.folder_writes.remove(at).1)
+    }
+
+    /// A resposta de uma escrita: aceita, ela passa às confirmadas;
+    /// recusada, só ela deixa de ser mostrada.
+    fn settle_folder_write(&mut self, request: u64, accepted: bool, cx: &mut Context<Self>) {
+        if let Some(write) = self.take_folder_write(request)
+            && accepted
+        {
+            write.apply(&mut self.confirmed_folders);
+        }
+        self.show_folders(cx);
+    }
+
+    fn show_folders(&mut self, cx: &mut Context<Self>) {
+        let mut folders = self.confirmed_folders.clone();
+        for (_, write) in &self.folder_writes {
+            write.apply(&mut folders);
+        }
+        self.folders = folders;
+        cx.notify();
+    }
+
     /// O "tentar de novo" de uma leitura que falhou.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         self.list = Loadable::Loading;
         self.fetch(cx);
+        self.ensure_folders(cx);
         cx.notify();
     }
 
@@ -1154,8 +1356,11 @@ impl Playlists {
         self.recent.clear();
         self.visibility.clear();
         self.asked_visibility.clear();
+        self.confirmed_folders.clear();
+        self.folder_writes.clear();
         self.folders.clear();
         self.folders_state = Folders::Missing;
+        self.history.clear();
         self.tails.clear();
         self.pending.clear();
         self.confirmed.clear();
@@ -1167,6 +1372,7 @@ impl Playlists {
             // da UI).
             self.load_cache(id, cx);
             self.fetch(cx);
+            self.ensure_folders(cx);
         }
         cx.notify();
     }

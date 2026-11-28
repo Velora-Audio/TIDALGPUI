@@ -6,6 +6,7 @@
 //!
 //! `Debug` manual: o secret aparece só como `"<set>"`/`"<unset>"`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -17,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::config::ClientIds;
 use tidalgpui_tidal::http::{HttpConfig, ProxyConfig};
+
+use crate::library::LibraryPrefs;
 
 /// Estratégia de proxy do cliente HTTP, como o usuário a vê.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +134,9 @@ pub struct Settings {
     /// O tamanho lógico da janela compacta na última saída; `None` = o padrão.
     #[serde(default)]
     pub compact_size: Option<[f32; 2]>,
+    /// A arrumação da biblioteca de cada conta (chave: o id do usuário).
+    #[serde(default)]
+    pub library: BTreeMap<String, LibraryPrefs>,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -177,6 +183,7 @@ impl Default for Settings {
             release_on_pause: true,
             compact: false,
             compact_size: None,
+            library: BTreeMap::new(),
         }
     }
 }
@@ -218,6 +225,7 @@ impl fmt::Debug for Settings {
             .field("release_on_pause", &self.release_on_pause)
             .field("compact", &self.compact)
             .field("compact_size", &self.compact_size)
+            .field("library_accounts", &self.library.len())
             .finish()
     }
 }
@@ -311,6 +319,29 @@ impl Settings {
             PlayerBackground::Blur => PlayerBackground::Color,
             PlayerBackground::Color => PlayerBackground::Blur,
         };
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A arrumação da biblioteca da conta (a padrão, sem nada gravado).
+    pub fn library_of(&self, account: Option<&str>) -> LibraryPrefs {
+        account
+            .and_then(|account| self.library.get(account))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Muda a arrumação da biblioteca da conta e grava o arquivo. Sem
+    /// diretórios, só a memória muda.
+    pub fn edit_library(
+        &mut self,
+        account: &str,
+        dirs: Option<&AppDirs>,
+        edit: impl FnOnce(&mut LibraryPrefs),
+    ) -> io::Result<()> {
+        edit(self.library.entry(account.to_string()).or_default());
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),

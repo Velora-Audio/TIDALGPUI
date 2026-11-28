@@ -1,8 +1,10 @@
 //! Os cards compartilhados (T10/T12): o card de uma shelf da Home é o
-//! mesmo da discografia do artista, das seções de resultados da busca,
-//! dos grids da Coleção e da página da shelf. A fileira de cards (com
-//! "View all") serve a Home e a shelf; a grade (que quebra linha) serve
-//! a discografia, a Coleção e os "Top artists" da Home.
+//! mesmo da discografia do artista, das seções de resultados da busca e
+//! da página da shelf. A fileira de cards (com "View all") serve a Home e a
+//! shelf; a grade (que quebra linha) serve a discografia e os "Top artists"
+//! da Home. Os grids da Coleção têm o card de 232 deles
+//! ([`collection_card`]), com o play no hover ([`ContextPlay`], o mesmo das
+//! linhas da sidebar).
 //!
 //! O card: capa, título, subtítulo e o menu `…` (Play para faixa, Go to
 //! para o que tem rota) — o clique abre a rota. O card de vídeo não
@@ -19,14 +21,15 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, px,
+    AnyElement, App, ClickEvent, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    StatefulInteractiveElement, Styled, StyledImage, black, div, hsla, img, linear_color_stop,
+    linear_gradient, px, rgb, white,
 };
 use tidalgpui_model as model;
 
-use crate::player::Player;
+use crate::player::{PlayContext, Player};
 use crate::router::{self, Route, Router};
-use crate::shell::with_text_style;
+use crate::shell::{icon, with_text_style};
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
@@ -46,6 +49,276 @@ const CARD_TITLE: typography::TextStyle = typography::TextStyle {
 
 /// Subtítulo do card: 12/18 w400.
 const CARD_SUBTITLE: typography::TextStyle = typography::PARAGRAPH_10;
+
+/// O play de um contexto sobre uma capa (as linhas da sidebar e os cards da
+/// Coleção) e no duplo clique.
+#[derive(Clone)]
+pub(crate) struct ContextPlay {
+    player: Entity<Player>,
+    context: PlayContext,
+    name: String,
+    /// O contexto da barra já é este: o botão pausa e retoma.
+    pub current: bool,
+    /// E está saindo som.
+    pub playing: bool,
+}
+
+/// O nome com que as curtidas tocam.
+const LIKED_NAME: &str = "Liked Songs";
+
+impl ContextPlay {
+    pub fn new(player: &Entity<Player>, context: PlayContext, name: String, cx: &App) -> Self {
+        let bar = player.read(cx);
+        let current = match &context {
+            PlayContext::List => {
+                bar.context_uri().starts_with("list:")
+                    && bar.playing_from_name() == Some(name.as_str())
+            }
+            context => bar.context_uri() == context.uri(&[]),
+        };
+        Self {
+            player: player.clone(),
+            context,
+            name,
+            current,
+            playing: current && bar.is_playing(),
+        }
+    }
+
+    /// As curtidas, que não têm uri próprio.
+    pub fn liked(player: &Entity<Player>, cx: &App) -> Self {
+        Self::new(player, PlayContext::List, LIKED_NAME.into(), cx)
+    }
+
+    pub fn start(&self, cx: &mut App) {
+        self.player.update(cx, |player, cx| {
+            player.play_first_page(self.context.clone(), self.name.clone(), cx)
+        });
+    }
+
+    /// O véu com o play, que aparece com o ponteiro no grupo `group`.
+    pub fn overlay(self, id: String, group: &str, size: f32, tidal: &Palette) -> AnyElement {
+        let glyph = self.glyph();
+        let accent = tidal.accent;
+        div()
+            .id(id)
+            .test_support()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0.0, 0.0, 0.0, 204.0 / 255.0))
+            .text_color(white())
+            .hover(move |style| style.text_color(accent))
+            .invisible()
+            .group_hover(group.to_string(), |style| style.visible())
+            .on_click(move |event, _, cx| self.pressed(event, cx))
+            .child(icon(glyph, (size * 0.34).clamp(12.0, 26.0)))
+            .into_any_element()
+    }
+
+    /// O botão redondo de 40 dos cards, que aparece com o ponteiro no grupo
+    /// `group`; quem chama o posiciona.
+    fn button(self, id: String, group: &str) -> impl IntoElement + Styled {
+        div()
+            .id(id)
+            .test_support()
+            .absolute()
+            .size(px(40.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(white())
+            .text_color(black())
+            .hover(|style| style.bg(rgb(PLAY_HOVER)))
+            .invisible()
+            .group_hover(group.to_string(), |style| style.visible())
+            .child(icon(self.glyph(), 16.0))
+            .on_click(move |event, _, cx| self.pressed(event, cx))
+    }
+
+    fn glyph(&self) -> &'static str {
+        if self.playing {
+            "pause-filled"
+        } else {
+            "play-filled"
+        }
+    }
+
+    /// O clique no play: pausa e retoma o que já é o contexto da barra,
+    /// senão toca. Não chega a quem está por baixo.
+    fn pressed(&self, event: &ClickEvent, cx: &mut App) {
+        cx.stop_propagation();
+        // O segundo clique de um duplo não toca de novo.
+        if event.click_count() > 1 {
+            return;
+        }
+        if self.current {
+            self.player.update(cx, |player, cx| player.toggle(cx));
+        } else {
+            self.start(cx);
+        }
+    }
+}
+
+/// O botão de play sob o ponteiro.
+const PLAY_HOVER: u32 = 0x00DD_DDDD;
+
+/// Largura do card da Coleção.
+pub(crate) const COLLECTION_CARD_WIDTH: f32 = 232.0;
+/// O cinza das linhas de baixo dos cards da Coleção.
+const COLLECTION_SECONDARY: u32 = 0x00AF_AFB6;
+
+/// Título e subtítulo dos cards da Coleção: 14/20 w600.
+const COLLECTION_LINE: typography::TextStyle = typography::TextStyle {
+    size: 14.0,
+    line_height: 20.0,
+    weight: 600,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+
+/// A linha em maiúsculas: 10/16 w600.
+const COLLECTION_META: typography::TextStyle = typography::TextStyle {
+    size: 10.0,
+    line_height: 16.0,
+    weight: 600,
+    uppercase: true,
+    letter_spacing: 1.2,
+};
+
+/// Um card da Coleção.
+pub(crate) struct CollectionCard {
+    pub cover: Option<String>,
+    /// Retrato redondo, com o nome centrado (artistas).
+    pub round: bool,
+    pub title: String,
+    pub subtitle: String,
+    /// Quantas linhas o subtítulo pode ocupar.
+    pub subtitle_lines: usize,
+    /// A linha em maiúsculas embaixo (ano, número de faixas).
+    pub meta: String,
+    pub explicit: bool,
+    /// A altura da área de texto sob a capa.
+    pub text_height: f32,
+    pub route: Route,
+    pub play: PlayContext,
+}
+
+/// O card de 232 da Coleção: a capa que escurece e mostra o play com o
+/// ponteiro no card e as linhas sob ela; o clique abre a rota.
+pub(crate) fn collection_card(
+    id: &str,
+    card: &CollectionCard,
+    router: &Entity<Router>,
+    player: &Entity<Player>,
+    tidal: &Palette,
+    cx: &App,
+) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
+    let width = COLLECTION_CARD_WIDTH;
+    let play = ContextPlay::new(player, card.play.clone(), card.title.clone(), cx);
+    let corner = if card.round { width / 2.0 } else { 3.0 };
+    let cover = match &card.cover {
+        Some(url) => img(url.clone())
+            .size(px(width))
+            .rounded(px(corner))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => div()
+            .size(px(width))
+            .rounded(px(corner))
+            .bg(tidal.image_placeholder)
+            .into_any_element(),
+    };
+    let secondary = rgb(COLLECTION_SECONDARY);
+    let title_id = format!("{id}-title");
+    let router = router.clone();
+    let route = card.route.clone();
+    let line = |text: String| with_text_style(div().w_full().child(text), COLLECTION_LINE);
+    v_flex()
+        .id(id.to_string())
+        .group(id.to_string())
+        .w(px(width))
+        .h(px(width + card.text_height))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .when(card.round, |el| el.text_center())
+        .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
+        .child(
+            div()
+                .relative()
+                .size(px(width))
+                .child(cover)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(corner))
+                        .invisible()
+                        .group_hover(id.to_string(), |style| style.visible())
+                        .map(|shade| {
+                            if card.round {
+                                shade.bg(hsla(0.0, 0.0, 0.0, 70.0 / 255.0))
+                            } else {
+                                shade.bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 0.0),
+                                    linear_color_stop(hsla(0.0, 0.0, 0.0, 166.0 / 255.0), 1.0),
+                                ))
+                            }
+                        }),
+                )
+                .child({
+                    // No canto de baixo; no retrato redondo, no centro.
+                    let (left, top) = if card.round {
+                        ((width - 40.0) / 2.0, (width - 40.0) / 2.0)
+                    } else {
+                        (16.0, width - 16.0 - 40.0)
+                    };
+                    play.button(format!("{id}-play"), id)
+                        .left(px(left))
+                        .top(px(top))
+                }),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .mt(px(14.0))
+                .gap(px(space::SCALE[1]))
+                .child(
+                    line(card.title.clone())
+                        .id(title_id)
+                        .aria_label(card.title.clone())
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(tidal.text_10),
+                )
+                .when(card.explicit, |row| {
+                    row.child(icon("square-e", 14.0).text_color(secondary))
+                }),
+        )
+        .when(!card.subtitle.is_empty(), |el| {
+            el.child(
+                line(card.subtitle.clone())
+                    .mt(px(1.0))
+                    .line_clamp(card.subtitle_lines)
+                    .text_ellipsis()
+                    .text_color(secondary),
+            )
+        })
+        .when(!card.meta.is_empty(), |el| {
+            el.child(
+                with_text_style(div().child(card.meta.to_uppercase()), COLLECTION_META)
+                    .mt(px(2.0))
+                    .text_color(secondary),
+            )
+        })
+        .test_support()
+}
 
 /// O que um card mostra e para onde leva.
 pub(crate) struct CardView {

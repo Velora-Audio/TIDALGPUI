@@ -3,6 +3,7 @@ mod blocks;
 mod favorites;
 mod handoff;
 mod http;
+mod library;
 mod lyrics;
 #[cfg(target_os = "linux")]
 mod mpris;

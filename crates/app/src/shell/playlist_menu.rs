@@ -5,6 +5,8 @@
 //! *Make private*/*Make public* só aparece quando se sabe o que a playlist é;
 //! sem saber, o menu pergunta ao TIDAL e se refaz com a resposta.
 
+use std::rc::Rc;
+
 use gpui_kit::component::menu::{ContextMenu, ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::{App, Context, Entity, InteractiveElement, ParentElement, Styled, Window, px};
 use tidalgpui_model::PlaylistId;
@@ -19,9 +21,22 @@ const SUBMENU_WIDTH: f32 = 200.0;
 /// Quantas pastas o "Recent" mostra.
 const RECENT_FOLDERS: usize = 4;
 
+/// As entradas que quem abre o menu acrescenta ao fim dele.
+pub(super) type Extra = Rc<dyn Fn(PopupMenu, &mut App) -> PopupMenu>;
+
 pub(super) fn fill(
     menu: PopupMenu,
     id: &PlaylistId,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    fill_with(menu, id, Rc::new(|menu, _| menu), window, cx)
+}
+
+pub(super) fn fill_with(
+    menu: PopupMenu,
+    id: &PlaylistId,
+    extra: Extra,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -34,6 +49,7 @@ pub(super) fn fill(
     });
     // A visibilidade e as pastas que ainda vêm refazem o menu aberto.
     let watched = id.clone();
+    let appended = extra.clone();
     let mut shown = known(&playlists, id, cx);
     cx.observe_in(&playlists, window, move |menu, playlists, window, cx| {
         let now = known(&playlists, &watched, cx);
@@ -42,11 +58,13 @@ pub(super) fn fill(
         }
         shown = now;
         menu.rebuild(window, cx, |menu, window, cx| {
-            entries(menu, &watched, window, cx)
+            let menu = entries(menu, &watched, window, cx);
+            appended(menu, cx)
         });
     })
     .detach();
-    entries(menu, id, window, cx)
+    let menu = entries(menu, id, window, cx);
+    extra(menu, cx)
 }
 
 /// O que as entradas mostram do que pode chegar depois: a visibilidade e as

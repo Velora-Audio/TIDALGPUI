@@ -1,9 +1,11 @@
-//! A Coleção (T12): a seção **Favorites** da conta com o trocador de
-//! seções — Tracks (a tabela janelada das faixas favoritadas, a MESMA
-//! página de [`Route::LikedSongs`] do armazenamento), Albums, Artists e
-//! Playlists (grades de cards). Os grids são da própria tela (uma busca
-//! por sessão, atrás de geração, como as seções finais da Home); as faixas
-//! vêm do armazenamento, que a tela garante carregado.
+//! A Coleção (T12; inventário egui §20–§21): as páginas da conta com o
+//! trocador de seções — Mixes & Radio, Playlists, Albums, Tracks (a tabela
+//! janelada das faixas favoritadas, a MESMA página de [`Route::LikedSongs`]
+//! do armazenamento) e Profiles. Os grids são da própria tela (uma busca
+//! por sessão, em todas as páginas, atrás de geração); as faixas vêm do
+//! armazenamento, que a tela garante carregado. Cada grid tem o título com
+//! o "…" da ordem (gravada por conta, [`crate::library`]) e, menos os
+//! mixes, o filtro. A sidebar abre uma seção com [`show_section`].
 //!
 //! O coração de cada linha curte e descurte ([`crate::favorites`]); as
 //! playlists lidas aqui informam os favoritos de quais são da conta.
@@ -13,35 +15,48 @@
 //! página. Estados como na Home: `Loading` → esqueleto; `Failed` →
 //! aviso + "Try again" (falha de rede → estado vazio offline).
 
+use std::collections::BTreeMap;
+use std::future::Future;
+
+use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
+    Window, div, px,
 };
 use tidalgpui_model as model;
+use tidalgpui_tidal::error::ApiError;
 
-use super::cards::{self, CardView};
+use super::cards::{self, CollectionCard};
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
+use crate::library::{self, PageSort, Shelf};
 use crate::pages::store::{Loadable, PageData, Pages};
-use crate::player::Player;
+use crate::player::{PlayContext, Player};
 use crate::playlists;
 use crate::router::{Route, Router};
-use crate::session::Session;
-use crate::shell::{icon, with_text_style};
+use crate::session::{AuthState, Session};
+use crate::settings::Settings;
+use crate::shell::dialogs::{self, Request};
+use crate::shell::{icon, playlist_menu, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
 /// Teto da coluna da página (como a Home, recon §2).
 const PAGE_CAP: f32 = 1500.0;
-/// Quantos de cada grid a Coleção pede (uma página de `favorites` e a
-/// primeira de `users/{id}/playlists`).
-const GRID_LIMIT: u32 = 50;
+/// O tamanho de cada página pedida dos grids (o teto do TIDAL).
+const GRID_PAGE: u32 = 50;
+/// Quantos itens de cada grid a Coleção lê no máximo (ordenar e filtrar
+/// pedem a lista inteira).
+const GRID_CAP: usize = 1000;
 
 /// Rótulo de pílula de seção: 14/22 w500.
 const PILL_LABEL: typography::TextStyle = typography::TextStyle {
@@ -52,34 +67,109 @@ const PILL_LABEL: typography::TextStyle = typography::TextStyle {
     letter_spacing: 0.0,
 };
 
+/// O título da seção: 27/32 w700.
+const SECTION_TITLE: typography::TextStyle = typography::TextStyle {
+    size: 27.0,
+    line_height: 32.0,
+    weight: 700,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+
 /// A seção ativa da Coleção.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CollectionSection {
-    Tracks,
-    Albums,
-    Artists,
+pub(crate) enum CollectionSection {
+    Mixes,
     Playlists,
+    Albums,
+    Tracks,
+    Artists,
 }
 
 impl CollectionSection {
+    const ALL: [Self; 5] = [
+        Self::Mixes,
+        Self::Playlists,
+        Self::Albums,
+        Self::Tracks,
+        Self::Artists,
+    ];
+
     /// O id do pill (e da seção) no teste.
-    fn slug(self) -> &'static str {
+    pub fn slug(self) -> &'static str {
         match self {
-            Self::Tracks => "tracks",
-            Self::Albums => "albums",
-            Self::Artists => "artists",
+            Self::Mixes => "mixes",
             Self::Playlists => "playlists",
+            Self::Albums => "albums",
+            Self::Tracks => "tracks",
+            Self::Artists => "artists",
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Tracks => "Tracks",
-            Self::Albums => "Albums",
-            Self::Artists => "Artists",
+            Self::Mixes => "Mixes & Radio",
             Self::Playlists => "Playlists",
+            Self::Albums => "Albums",
+            Self::Tracks => "Tracks",
+            Self::Artists => "Profiles",
         }
     }
+
+    /// A página de grid da seção; as faixas são uma tabela.
+    fn shelf(self) -> Option<Shelf> {
+        match self {
+            Self::Mixes => Some(Shelf::Mixes),
+            Self::Playlists => Some(Shelf::Playlists),
+            Self::Albums => Some(Shelf::Albums),
+            Self::Artists => Some(Shelf::Artists),
+            Self::Tracks => None,
+        }
+    }
+}
+
+/// O vazio de cada grid: o ícone, o título e a explicação.
+fn empty_words(shelf: Shelf) -> (&'static str, &'static str, &'static str) {
+    match shelf {
+        Shelf::Albums => ("disc-3", "No saved albums", "Saved albums appear here."),
+        Shelf::Artists => (
+            "mic",
+            "No followed artists",
+            "Followed artists appear here.",
+        ),
+        Shelf::Playlists => ("list-music", "Playlists", "Create a playlist"),
+        Shelf::Mixes => (
+            "radio",
+            "No mixes yet",
+            "Mixes and radios you add to your collection appear here.",
+        ),
+    }
+}
+
+fn filter_placeholder(shelf: Shelf) -> Option<&'static str> {
+    match shelf {
+        Shelf::Albums => Some("Filter albums"),
+        Shelf::Artists => Some("Filter profiles"),
+        Shelf::Playlists => Some("Filter playlists"),
+        Shelf::Mixes => None,
+    }
+}
+
+struct Shared(WeakEntity<CollectionView>);
+
+impl Global for Shared {}
+
+/// Publica a Coleção da shell para [`show_section`].
+pub(crate) fn install(view: &Entity<CollectionView>, cx: &mut App) {
+    cx.set_global(Shared(view.downgrade()));
+}
+
+/// Mostra a seção na Coleção (quem chama abre a rota).
+pub(crate) fn show_section(section: CollectionSection, cx: &mut App) {
+    let Some(view) = cx.try_global::<Shared>().map(|shared| shared.0.clone()) else {
+        return;
+    };
+    let _ = view.update(cx, |view, cx| view.select_section(section, cx));
 }
 
 /// A Coleção, despachada em `Route::Collection`.
@@ -88,12 +178,16 @@ pub struct CollectionView {
     router: Entity<Router>,
     pages: Entity<Pages>,
     player: Entity<Player>,
+    settings: Entity<Settings>,
+    dirs: Option<AppDirs>,
     section: CollectionSection,
     /// A tabela das curtidas (a página de `Route::LikedSongs` no
     /// armazenamento, sem seguir a navegação).
     tracks: Entity<TrackTable>,
-    /// Os grids de Álbuns/Artistas/Playlists (uma busca por conta).
+    /// Os grids (uma busca por conta).
     grids: Option<CollectionGrids>,
+    /// O campo de filtro de cada grid.
+    filters: BTreeMap<Shelf, (Entity<InputState>, Subscription)>,
     /// A geração dos grids em voo.
     era: u64,
     /// Os grids já foram pedidos para a conta corrente?
@@ -109,8 +203,16 @@ pub struct CollectionView {
     /// Observa a sessão: o login chegando com a Coleção aberta carrega
     /// os grids da conta nova (nada fica preso no esqueleto).
     _session: Subscription,
+    _settings: Subscription,
+    _player: Subscription,
     /// Re-renderiza quando as playlists da conta mudam.
     _playlists: Option<Subscription>,
+}
+
+/// Uma leitura que falhou: o aviso e se foi a rede.
+struct Failure {
+    notice: String,
+    offline: bool,
 }
 
 /// Os grids da Coleção.
@@ -118,6 +220,45 @@ struct CollectionGrids {
     albums: Vec<model::Album>,
     artists: Vec<model::Artist>,
     playlists: Vec<model::Playlist>,
+    mixes: Vec<model::Mix>,
+    failed: BTreeMap<Shelf, Failure>,
+}
+
+/// Todas as páginas de uma lista, até o teto.
+async fn read_all<T, F, Fut>(mut page: F) -> Result<Vec<T>, ApiError>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Result<model::Page<T>, ApiError>>,
+{
+    let mut all = Vec::new();
+    let mut offset = 0u32;
+    loop {
+        let read = page(offset).await?;
+        offset = offset.saturating_add(read.limit.max(1));
+        let more = offset < read.total;
+        all.extend(read.items);
+        if !more || all.len() >= GRID_CAP {
+            return Ok(all);
+        }
+    }
+}
+
+/// A lista lida, ou vazia com a falha anotada.
+fn kept<T>(
+    shelf: Shelf,
+    read: Result<Vec<T>, ApiError>,
+    failed: &mut BTreeMap<Shelf, Failure>,
+) -> Vec<T> {
+    read.unwrap_or_else(|error| {
+        failed.insert(
+            shelf,
+            Failure {
+                offline: matches!(error, ApiError::Network(_)),
+                notice: error.to_string(),
+            },
+        );
+        Vec::new()
+    })
 }
 
 impl CollectionView {
@@ -126,6 +267,8 @@ impl CollectionView {
         router: Entity<Router>,
         pages: Entity<Pages>,
         player: Entity<Player>,
+        settings: Entity<Settings>,
+        dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
     ) -> Self {
         let tracks = cx.new(|cx| {
@@ -147,14 +290,28 @@ impl CollectionView {
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _tracks = cx.observe(&tracks, |_, _, cx| cx.notify());
         let _session = cx.observe(&session, |this, _, cx| this.session_changed(cx));
+        let _settings = cx.observe(&settings, |_, _, cx| cx.notify());
+        // Os cards mostram o que toca; o relógio da posição não importa.
+        let mut bar = (String::new(), false);
+        let _player = cx.observe(&player, move |_, player, cx| {
+            let player = player.read(cx);
+            let now = (player.context_uri().to_string(), player.is_playing());
+            if now != bar {
+                bar = now;
+                cx.notify();
+            }
+        });
         let mut this = Self {
             session,
             router,
             pages,
             player,
+            settings,
+            dirs,
             section: CollectionSection::Tracks,
             tracks,
             grids: None,
+            filters: BTreeMap::new(),
             era: 0,
             started: false,
             account_id: None,
@@ -163,6 +320,8 @@ impl CollectionView {
             _pages,
             _tracks,
             _session,
+            _settings,
+            _player,
             _playlists: playlists::observe(cx),
         };
         this.route_changed(cx);
@@ -190,7 +349,7 @@ impl CollectionView {
     /// que trocas de estado).
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let account = match self.session.read(cx).state() {
-            crate::session::AuthState::SignedIn { user } => Some(user.id.to_string()),
+            AuthState::SignedIn { user } => Some(user.id.to_string()),
             _ => None,
         };
         if self.account_id.as_deref() == account.as_deref() {
@@ -203,6 +362,7 @@ impl CollectionView {
         self.era = self.era.wrapping_add(1);
         self.started = false;
         self.grids = None;
+        self.filters.clear();
         // Com a Coleção aberta (ou vindo a abrir), a conta nova carrega
         // agora que há API — nada fica preso no esqueleto.
         if *self.router.read(cx).current() == Route::Collection {
@@ -224,8 +384,7 @@ impl CollectionView {
         self.fetch_grids(cx);
     }
 
-    /// Pede os grids no runtime e aplica pela geração (o que falha soma
-    /// um grid vazio — a seção mostra o estado vazio).
+    /// Pede os grids no runtime e aplica pela geração.
     fn fetch_grids(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.session.read(cx).api() else {
             return;
@@ -233,112 +392,190 @@ impl CollectionView {
         self.era = self.era.wrapping_add(1);
         let era = self.era;
         let load = crate::runtime::spawn(async move {
-            let (albums, artists, playlists) = tokio::join!(
-                api.favorite_albums(0, GRID_LIMIT),
-                api.favorite_artists(0, GRID_LIMIT),
-                api.user_playlists(0, GRID_LIMIT),
-            );
-            (
-                albums.map(|page| page.items).unwrap_or_default(),
-                artists.map(|page| page.items).unwrap_or_default(),
-                playlists.map(|page| page.items).unwrap_or_default(),
+            tokio::join!(
+                read_all(|offset| api.favorite_albums(offset, GRID_PAGE)),
+                read_all(|offset| api.favorite_artists(offset, GRID_PAGE)),
+                read_all(|offset| api.user_playlists(offset, GRID_PAGE)),
+                read_all(|offset| api.favorite_mixes(offset, GRID_PAGE)),
             )
         });
         let task = cx.spawn(async move |this, cx| {
-            let Ok((albums, artists, playlists)) = load.await else {
+            let Ok((albums, artists, playlists, mixes)) = load.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
                 if this.era != era {
                     return;
                 }
+                let mut failed = BTreeMap::new();
+                let grids = CollectionGrids {
+                    albums: kept(Shelf::Albums, albums, &mut failed),
+                    artists: kept(Shelf::Artists, artists, &mut failed),
+                    playlists: kept(Shelf::Playlists, playlists, &mut failed),
+                    mixes: kept(Shelf::Mixes, mixes, &mut failed),
+                    failed,
+                };
                 if let Some(favorites) = favorites::shared(cx) {
                     favorites.update(cx, |favorites, cx| {
-                        favorites.note_own_playlists(&playlists, cx)
+                        favorites.note_own_playlists(&grids.playlists, cx)
                     });
                 }
-                this.grids = Some(CollectionGrids {
-                    albums,
-                    artists,
-                    playlists,
-                });
+                this.grids = Some(grids);
                 cx.notify();
             });
         });
         self._tasks.push(task);
     }
 
-    /// O pill da seção clicado.
-    fn select_section(&mut self, section: CollectionSection, _cx: &mut Context<Self>) {
+    /// O pill da seção clicado (ou a sidebar pedindo uma).
+    fn select_section(&mut self, section: CollectionSection, cx: &mut Context<Self>) {
         self.section = section;
+        cx.notify();
     }
 
-    /// O "tentar de novo" do aviso de falha: re-emite a página das
-    /// curtidas (é a lista da Coleção).
+    /// O "tentar de novo" do aviso de falha das curtidas.
     fn retry(&mut self, cx: &mut Context<Self>) {
         self.pages
             .update(cx, |pages, cx| pages.ensure_loaded(&Route::LikedSongs, cx));
     }
 
+    /// O "tentar de novo" de um grid: os grids são pedidos outra vez.
+    fn retry_grids(&mut self, cx: &mut Context<Self>) {
+        self.grids = None;
+        self.fetch_grids(cx);
+        cx.notify();
+    }
+
     /// A Coleção pronta: o trocador e a seção ativa.
-    fn page(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn page(&mut self, tidal: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.section;
         let mut pills = h_flex()
             .id("collection-sections")
             .test_support()
             .w_full()
             .gap(px(space::SCALE[2]));
-        for section in [
-            CollectionSection::Tracks,
-            CollectionSection::Albums,
-            CollectionSection::Artists,
-            CollectionSection::Playlists,
-        ] {
+        for section in CollectionSection::ALL {
             pills = pills.child(section_pill(section, active == section, tidal, cx));
         }
-        let body = match active {
-            CollectionSection::Tracks => self.tracks_section(tidal, cx),
-            CollectionSection::Albums => self.grid_section(
-                "collection-albums",
-                self.grids
-                    .as_ref()
-                    .map(|grids| grids.albums.iter().map(cards::album_card).collect()),
-                tidal,
-            ),
-            CollectionSection::Artists => self.grid_section(
-                "collection-artists",
-                self.grids
-                    .as_ref()
-                    .map(|grids| grids.artists.iter().map(cards::artist_card).collect()),
-                tidal,
-            ),
-            CollectionSection::Playlists => self.grid_section(
-                "collection-playlists",
-                self.grids.as_ref().map(|grids| {
-                    // A lista viva da conta (criar e apagar aparecem na
-                    // hora); antes dela, a leitura da própria tela.
-                    let live = playlists::shared(cx).and_then(|playlists| {
-                        match playlists.read(cx).list() {
-                            Loadable::Ready { data, .. } => Some(data.clone()),
-                            _ => None,
-                        }
-                    });
-                    live.as_ref()
-                        .unwrap_or(&grids.playlists)
-                        .iter()
-                        .map(cards::playlist_card)
-                        .collect()
-                }),
-                tidal,
-            ),
+        let shelf = active.shelf();
+        let title = h_flex()
+            .w_full()
+            .h(px(32.0))
+            .mt(px(14.0))
+            .items_center()
+            .gap(px(16.0))
+            .child(
+                with_text_style(
+                    div()
+                        .id("collection-title")
+                        .aria_label(active.label())
+                        .test_support()
+                        .child(active.label()),
+                    SECTION_TITLE,
+                )
+                .text_color(tidal.text_10),
+            )
+            .children(shelf.map(|shelf| self.options_button(shelf, tidal, cx)));
+        let body = match shelf {
+            None => v_flex()
+                .w_full()
+                .mt(px(space::SCALE[4]))
+                .child(self.tracks_section(tidal, cx))
+                .into_any_element(),
+            Some(shelf) => self.grid_section(shelf, tidal, window, cx),
         };
         v_flex()
             .id("collection-page-body")
             .w_full()
-            .gap(px(space::SCALE[4]))
             .child(pills)
+            .child(title)
             .child(body)
             .into_any_element()
+    }
+
+    /// O "…" ao lado do título: a ordem da página (e, nas playlists, criar).
+    fn options_button(&self, shelf: Shelf, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.page_sort(shelf, cx);
+        let view = cx.entity();
+        Button::new("collection-options")
+            .ghost()
+            .tooltip("More")
+            .icon(
+                Icon::new(IconName::Ellipsis)
+                    .with_size(px(24.0))
+                    .text_color(tidal.text_10.opacity(0.6)),
+            )
+            .h(px(24.0))
+            .w(px(24.0))
+            .p_0()
+            .dropdown_menu(move |menu, window, cx| {
+                let view = view.clone();
+                if shelf != Shelf::Playlists {
+                    return sort_choices(menu, view, shelf, current);
+                }
+                menu.min_w(px(240.0))
+                    .item(
+                        PopupMenuItem::new("Create playlist").on_click(|_, window, cx| {
+                            let request = Request::Create {
+                                name: String::new(),
+                                tracks: Vec::new(),
+                            };
+                            dialogs::show(request, window, cx);
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Create folder").on_click(|_, window, cx| {
+                            dialogs::show(Request::NewFolder { playlist: None }, window, cx);
+                        }),
+                    )
+                    .submenu("Sorting", window, cx, move |menu, _, _| {
+                        sort_choices(menu, view.clone(), shelf, current)
+                    })
+            })
+            .into_any_element()
+    }
+
+    fn page_sort(&self, shelf: Shelf, cx: &App) -> PageSort {
+        self.settings
+            .read(cx)
+            .library_of(self.account_id.as_deref())
+            .page_sort(shelf)
+    }
+
+    fn set_page_sort(&mut self, shelf: Shelf, sort: PageSort, cx: &mut Context<Self>) {
+        let Some(account) = self.account_id.clone() else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        self.settings.update(cx, |settings, cx| {
+            let saved = settings.edit_library(&account, dirs.as_ref(), |prefs| {
+                prefs.page_sort.insert(shelf, sort);
+            });
+            if let Err(error) = saved {
+                log::warn!("não foi possível gravar a ordem da página: {error}");
+            }
+            cx.notify();
+        });
+    }
+
+    /// O campo de filtro do grid, criado na primeira vez que aparece.
+    fn filter_input(
+        &mut self,
+        shelf: Shelf,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let (input, _) = self.filters.entry(shelf).or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            let changed = cx.subscribe(&input, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            (input, changed)
+        });
+        input.clone()
     }
 
     /// A seção de faixas: o estado é o da página das curtidas no
@@ -352,24 +589,13 @@ impl CollectionView {
                 if offline {
                     offline_blank("collection-offline", tidal)
                 } else {
-                    v_flex()
-                        .id("collection-failed")
-                        .test_support()
-                        .w_full()
-                        .items_center()
-                        .gap(px(space::SCALE[3]))
-                        .py(px(space::SCALE[10]))
-                        .child(
-                            with_text_style(div().child(notice.clone()), typography::PARAGRAPH_20)
-                                .text_color(tidal.text_20),
-                        )
-                        .child(
-                            Button::new("collection-retry")
-                                .ghost()
-                                .label("Try again")
-                                .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
-                        )
-                        .into_any_element()
+                    failed_blank(
+                        "collection-failed",
+                        Button::new("collection-retry")
+                            .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                        notice,
+                        tidal,
+                    )
                 }
             }
             Some(Loadable::Ready {
@@ -393,34 +619,252 @@ impl CollectionView {
         }
     }
 
-    /// A seção de grid: o grid pronto, o esqueleto enquanto carrega e o
-    /// estado vazio quando a conta não tem nada do tipo.
+    /// Um grid: o filtro e, conforme o estado, o esqueleto, o aviso, o
+    /// vazio ou os cards na ordem da página.
     fn grid_section(
         &mut self,
-        id: &'static str,
-        cards: Option<Vec<CardView>>,
+        shelf: Shelf,
         tidal: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        match cards {
-            None => skeleton_grid(id, tidal),
-            Some(cards) if cards.is_empty() => v_flex()
-                .id(format!("{id}-empty"))
+        let id = format!("collection-{}", self.section.slug());
+        let mut column = v_flex().w_full().mt(px(32.0));
+        let mut needle = String::new();
+        if let Some(placeholder) = filter_placeholder(shelf) {
+            let input = self.filter_input(shelf, placeholder, window, cx);
+            needle = input.read(cx).value().trim().to_lowercase();
+            column = column.child(
+                div()
+                    .id("collection-filter")
+                    .test_support()
+                    .w_full()
+                    .mb(px(36.0))
+                    .child(
+                        Input::new(&input)
+                            .id("collection-filter-input")
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .with_size(px(16.0))
+                                    .text_color(tidal.text_30),
+                            )
+                            .cleanable(true),
+                    ),
+            );
+        }
+        let sort = self.page_sort(shelf, cx);
+        // A lista viva da conta (criar e apagar aparecem na hora); antes
+        // dela, a leitura da própria tela.
+        let live: Option<Vec<model::Playlist>> = (shelf == Shelf::Playlists)
+            .then(|| playlists::shared(cx))
+            .flatten()
+            .and_then(|playlists| match playlists.read(cx).list() {
+                Loadable::Ready { data, .. } => Some(data.clone()),
+                _ => None,
+            });
+        let Some(grids) = &self.grids else {
+            return column.child(skeleton_grid(&id, tidal)).into_any_element();
+        };
+        let owned = live.as_deref().unwrap_or(&grids.playlists);
+        let (total, cards) = match shelf {
+            Shelf::Albums => (
+                grids.albums.len(),
+                library::album_view(&grids.albums, &needle, sort)
+                    .into_iter()
+                    .map(album_card)
+                    .collect::<Vec<_>>(),
+            ),
+            Shelf::Artists => (
+                grids.artists.len(),
+                library::artist_view(&grids.artists, &needle, sort)
+                    .into_iter()
+                    .map(artist_card)
+                    .collect(),
+            ),
+            Shelf::Playlists => {
+                let me = match self.session.read(cx).state() {
+                    AuthState::SignedIn { user } => user.name.clone(),
+                    _ => String::new(),
+                };
+                (
+                    owned.len(),
+                    library::playlist_view(owned, &needle, sort)
+                        .into_iter()
+                        .map(|playlist| playlist_card(playlist, &me))
+                        .collect(),
+                )
+            }
+            Shelf::Mixes => (
+                grids.mixes.len(),
+                library::mix_view(&grids.mixes, sort)
+                    .into_iter()
+                    .map(mix_card)
+                    .collect(),
+            ),
+        };
+        let failure = grids.failed.get(&shelf).filter(|_| live.is_none());
+        let body = if let Some(failure) = failure {
+            if failure.offline {
+                offline_blank(format!("{id}-offline"), tidal)
+            } else {
+                failed_blank(
+                    format!("{id}-failed"),
+                    Button::new(format!("{id}-retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_grids(cx))),
+                    failure.notice.clone(),
+                    tidal,
+                )
+            }
+        } else if total == 0 {
+            empty_blank(&id, shelf, tidal)
+        } else if cards.is_empty() && shelf == Shelf::Playlists {
+            with_text_style(
+                div()
+                    .id(format!("{id}-empty-title"))
+                    .aria_label("No matching playlists")
+                    .test_support()
+                    .child("No matching playlists"),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_30)
+            .into_any_element()
+        } else {
+            let elements: Vec<AnyElement> = cards
+                .iter()
+                .enumerate()
+                .map(|(index, card)| {
+                    let card_id = format!("{id}-card-{index}");
+                    let element = cards::collection_card(
+                        &card_id,
+                        card,
+                        &self.router,
+                        &self.player,
+                        tidal,
+                        cx,
+                    );
+                    match &card.route {
+                        Route::Playlist(playlist) if shelf == Shelf::Playlists => {
+                            playlist_menu::on_right_click(element, playlist.clone())
+                                .into_any_element()
+                        }
+                        _ => element.into_any_element(),
+                    }
+                })
+                .collect();
+            h_flex()
+                .id(id)
                 .test_support()
                 .w_full()
-                .py(px(space::SCALE[10]))
-                .items_center()
-                .child(
-                    with_text_style(div().child("Nothing here yet"), typography::PARAGRAPH_20)
-                        .text_color(tidal.text_30),
-                )
-                .into_any_element(),
-            Some(cards) => cards::card_grid(id, &cards, &self.router, &self.player, tidal),
-        }
+                .flex_wrap()
+                .items_start()
+                .gap(px(cards::CARD_GAP))
+                .children(elements)
+                .into_any_element()
+        };
+        column.child(body).into_any_element()
+    }
+}
+
+/// As escolhas de ordem de uma página, com a atual marcada.
+fn sort_choices(
+    menu: PopupMenu,
+    view: Entity<CollectionView>,
+    shelf: Shelf,
+    current: PageSort,
+) -> PopupMenu {
+    PageSort::choices(shelf)
+        .iter()
+        .fold(menu.min_w(px(200.0)), |menu, &sort| {
+            let view = view.clone();
+            menu.item(
+                PopupMenuItem::new(sort.label(shelf))
+                    .checked(sort == current)
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |view, cx| view.set_page_sort(shelf, sort, cx));
+                    }),
+            )
+        })
+}
+
+fn album_card(album: &model::Album) -> CollectionCard {
+    CollectionCard {
+        cover: album.cover.as_ref().map(cards::cover_url),
+        round: false,
+        title: album.title.clone(),
+        subtitle: cards::artists_names(&album.artists),
+        subtitle_lines: 1,
+        meta: album
+            .release_date
+            .as_deref()
+            .and_then(|date| date.get(..4))
+            .unwrap_or_default()
+            .to_string(),
+        explicit: album.explicit,
+        text_height: 102.0,
+        route: Route::Album(album.id),
+        play: PlayContext::Album(album.id),
+    }
+}
+
+fn artist_card(artist: &model::Artist) -> CollectionCard {
+    CollectionCard {
+        cover: artist.picture.as_ref().map(cards::cover_url),
+        round: true,
+        title: artist.name.clone(),
+        subtitle: String::new(),
+        subtitle_lines: 1,
+        meta: String::new(),
+        explicit: false,
+        text_height: 74.0,
+        route: Route::Artist(artist.id),
+        play: PlayContext::Artist(artist.id),
+    }
+}
+
+fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionCard {
+    let tracks = playlist.number_of_tracks;
+    CollectionCard {
+        cover: playlist
+            .square_image
+            .as_ref()
+            .or(playlist.image.as_ref())
+            .map(cards::cover_url),
+        round: false,
+        title: playlist.title.clone(),
+        subtitle: playlist
+            .creator_name
+            .clone()
+            .unwrap_or_else(|| me.to_string()),
+        subtitle_lines: 1,
+        meta: if tracks == 1 {
+            "1 track".into()
+        } else {
+            format!("{tracks} tracks")
+        },
+        explicit: false,
+        text_height: 102.0,
+        route: Route::Playlist(playlist.id.clone()),
+        play: PlayContext::Playlist(playlist.id.clone()),
+    }
+}
+
+fn mix_card(mix: &model::Mix) -> CollectionCard {
+    CollectionCard {
+        cover: mix.image_url.clone(),
+        round: false,
+        title: mix.title.clone(),
+        subtitle: mix.subtitle.clone().unwrap_or_default(),
+        subtitle_lines: 2,
+        meta: String::new(),
+        explicit: false,
+        text_height: 111.0,
+        route: Route::Mix(mix.id.clone()),
+        play: PlayContext::Mix(mix.id.clone()),
     }
 }
 
 impl Render for CollectionView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
         v_flex()
             .id("collection-page")
@@ -428,12 +872,8 @@ impl Render for CollectionView {
             .w_full()
             .max_w(px(PAGE_CAP))
             .mx_auto()
-            .pt(px(space::SCALE[6]))
-            .child(
-                with_text_style(div().child("Collection"), typography::PAGE_TITLE)
-                    .text_color(tidal.text_10),
-            )
-            .child(self.page(&tidal, cx))
+            .pt(px(14.0))
+            .child(self.page(&tidal, window, cx))
     }
 }
 
@@ -631,7 +1071,7 @@ fn skeleton_rows(tidal: &Palette) -> AnyElement {
 }
 
 /// O grid esqueleto enquanto os grids carregam.
-fn skeleton_grid(id: &'static str, tidal: &Palette) -> AnyElement {
+fn skeleton_grid(id: &str, tidal: &Palette) -> AnyElement {
     h_flex()
         .id(format!("{id}-skeleton"))
         .test_support()
@@ -640,8 +1080,7 @@ fn skeleton_grid(id: &'static str, tidal: &Palette) -> AnyElement {
         .gap(px(cards::CARD_GAP))
         .children((0..5).map(|_| {
             div()
-                .w(px(cards::CARD_WIDTH))
-                .h(px(cards::CARD_WIDTH))
+                .size(px(cards::COLLECTION_CARD_WIDTH))
                 .flex_shrink_0()
                 .rounded(px(radius::EXTRA_SMALL))
                 .bg(tidal.surface_10)
@@ -649,11 +1088,69 @@ fn skeleton_grid(id: &'static str, tidal: &Palette) -> AnyElement {
         .into_any_element()
 }
 
+/// O aviso de uma leitura que falhou, com o "Try again".
+fn failed_blank(
+    id: impl Into<gpui_kit::SharedString>,
+    retry: Button,
+    notice: String,
+    tidal: &Palette,
+) -> AnyElement {
+    v_flex()
+        .id(id.into())
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[3]))
+        .py(px(space::SCALE[10]))
+        .child(
+            with_text_style(div().child(notice), typography::PARAGRAPH_20)
+                .text_color(tidal.text_20),
+        )
+        .child(retry.ghost().label("Try again"))
+        .into_any_element()
+}
+
+/// O vazio próprio de cada grid.
+fn empty_blank(id: &str, shelf: Shelf, tidal: &Palette) -> AnyElement {
+    let (glyph, title, body) = empty_words(shelf);
+    v_flex()
+        .id(format!("{id}-empty"))
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[4]))
+        .py(px(space::SCALE[11]))
+        .child(icon(glyph, 48.0).text_color(tidal.text_30))
+        .child(
+            with_text_style(
+                div()
+                    .id(format!("{id}-empty-title"))
+                    .aria_label(title)
+                    .test_support()
+                    .child(title),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
+        )
+        .child(
+            with_text_style(
+                div()
+                    .id(format!("{id}-empty-body"))
+                    .aria_label(body)
+                    .test_support()
+                    .child(body),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_30),
+        )
+        .into_any_element()
+}
+
 /// O estado vazio offline (sem cache de página): texto curto, sem
 /// spinner — o `id` identifica a página.
-fn offline_blank(id: &'static str, tidal: &Palette) -> AnyElement {
+fn offline_blank(id: impl Into<gpui_kit::SharedString>, tidal: &Palette) -> AnyElement {
     v_flex()
-        .id(id)
+        .id(id.into())
         .test_support()
         .w_full()
         .items_center()

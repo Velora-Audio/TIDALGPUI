@@ -1,0 +1,1154 @@
+//! A sidebar e a Coleção numa janela real, pelos mesmos cliques do usuário,
+//! contra o servidor HTTP local do `tidal`: ordem, pins, pastas, play no
+//! hover, o menu de cada linha e a ordem de cada página da Coleção.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use desktop_platform::paths::AppDirs;
+use desktop_platform::secrets::{MemoryStore, SecretStore};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+    point, px, size,
+};
+use tidalgpui_model as model;
+use tidalgpui_tidal::test_server::{RecordedRequest, ScriptedResponse, TestServer};
+
+use crate::router::Route;
+use crate::session::tests::{USER_JSON, endpoints, local_server};
+use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+use crate::settings::{ProxyMode, Settings};
+use crate::shell::Shell;
+use crate::shell::tests::test_player;
+
+const ADA: u64 = 12_345_678;
+const GRACE: u64 = 87_654_321;
+
+/// As playlists da conta, na ordem em que o TIDAL as lista.
+const CHARLIE: &str = "cccccccc-1111-4222-8333-444444444444";
+const ALPHA: &str = "aaaaaaaa-1111-4222-8333-444444444444";
+const BRAVO: &str = "bbbbbbbb-1111-4222-8333-444444444444";
+
+const FOLDERS: &str = "/v2/my-collection/playlists/folders";
+
+fn row(uuid: &str) -> String {
+    format!("playlist-row-{uuid}")
+}
+
+const FOLDER_ROW: &str = "folder-row-f-1";
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("relógio do sistema")
+        .as_secs()
+}
+
+fn grant_json(user: u64) -> String {
+    format!(
+        r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{},"user_id":{user},"country_code":"BR","scope":"r_usr"}}}}"#,
+        now_secs() + 3600
+    )
+}
+
+fn playlist_json(uuid: &str, title: &str) -> String {
+    format!(
+        r#"{{"uuid":"{uuid}","title":"{title}","numberOfTracks":3,"duration":600,"creator":{{"id":12345678,"name":"Ada Lovelace"}}}}"#
+    )
+}
+
+fn page_json(items: &[String]) -> String {
+    format!(
+        r#"{{"limit":50,"offset":0,"totalNumberOfItems":{},"items":[{}]}}"#,
+        items.len(),
+        items.join(",")
+    )
+}
+
+/// As duas contas, cada uma com as três playlists.
+fn accounts(server: &TestServer) {
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}"),
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/users/{GRACE}"),
+        ScriptedResponse::json(
+            200,
+            r#"{"id":87654321,"firstName":"Grace","lastName":"Hopper","countryCode":"BR"}"#,
+        ),
+    );
+    let playlists = page_json(&[
+        playlist_json(CHARLIE, "Charlie"),
+        playlist_json(ALPHA, "alpha"),
+        playlist_json(BRAVO, "Bravo"),
+    ]);
+    for user in [ADA, GRACE] {
+        server.on(
+            "GET",
+            &format!("/v1/users/{user}/playlists"),
+            ScriptedResponse::json(200, &playlists),
+        );
+    }
+}
+
+/// A pasta "Road trip" na raiz, com "alpha" dentro.
+fn one_folder(server: &TestServer) {
+    server.on(
+        "GET",
+        FOLDERS,
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"items":[{{"itemType":"FOLDER","data":{{"id":"f-1","name":"Road trip"}}}},{{"itemType":"PLAYLIST","data":{{"uuid":"{CHARLIE}"}}}}],"cursor":null}}"#
+            ),
+        ),
+    );
+    server.on(
+        "GET",
+        FOLDERS,
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"items":[{{"itemType":"PLAYLIST","data":{{"uuid":"{ALPHA}"}}}}],"cursor":null}}"#
+            ),
+        ),
+    );
+}
+
+struct App {
+    server: TestServer,
+    store: Arc<MemoryStore>,
+    session: Entity<Session>,
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+    dirs: AppDirs,
+    _root: tempfile::TempDir,
+}
+
+/// Abre uma janela do app sobre as configurações gravadas em `dirs`.
+fn open_window(
+    cx: &mut TestAppContext,
+    session: &Entity<Session>,
+    dirs: &AppDirs,
+) -> (AnyWindowHandle, Entity<Shell>) {
+    let player = test_player(cx, session);
+    let saved = Settings::load(dirs);
+    let settings = cx.update(|cx| cx.new(|_| saved));
+    let session = session.clone();
+    let dirs = dirs.clone();
+    cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(1200.), px(800.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| Shell::new(session, player, settings, Some(dirs), window, cx)),
+        )
+        .expect("janela de teste")
+    })
+}
+
+async fn sign_in(
+    cx: &mut TestAppContext,
+    session: &Entity<Session>,
+    store: &MemoryStore,
+    user: u64,
+) {
+    store
+        .save(VAULT_KEY, &grant_json(user))
+        .expect("grant no cofre de teste");
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(session, move |session, _| {
+        matches!(session.state(), AuthState::SignedIn { user: signed } if signed.id.0 == user)
+    })
+    .await;
+}
+
+async fn switch_to(cx: &mut TestAppContext, app: &App, user: u64) {
+    app.session.update(cx, |session, cx| session.sign_out(cx));
+    cx.condition(&app.session, |session, _| {
+        matches!(session.state(), AuthState::SignedOut { .. })
+    })
+    .await;
+    let store = app.store.clone();
+    crate::session::tests::until(cx, Duration::from_secs(2), || {
+        store.load(VAULT_KEY).unwrap().is_none()
+    })
+    .await;
+    sign_in(cx, &app.session, &app.store, user).await;
+}
+
+/// O app logado na conta A, com a janela aberta.
+async fn start(cx: &mut TestAppContext, server: TestServer) -> App {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    let session = cx.update(|cx| {
+        cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store: store.clone(),
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(&server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        })
+    });
+    sign_in(cx, &session, &store, ADA).await;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
+        crate::router::init(cx);
+        crate::shell::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let root = tempfile::tempdir().expect("diretório temporário");
+    let dirs = AppDirs::under(root.path());
+    let (window, shell) = open_window(cx, &session, &dirs);
+    App {
+        server,
+        store,
+        session,
+        window,
+        shell,
+        dirs,
+        _root: root,
+    }
+}
+
+fn visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+    .unwrap()
+}
+
+fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<String> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .and_then(|element| element.label().map(str::to_string))
+    })
+    .unwrap()
+}
+
+/// O canto superior esquerdo do elemento.
+fn origin(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<(f32, f32)> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).map(|element| {
+            let origin = element.bounds().origin;
+            (f32::from(origin.x), f32::from(origin.y))
+        })
+    })
+    .unwrap()
+}
+
+async fn wait(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("não aconteceu: {what}");
+}
+
+async fn until_visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    wait(cx, id, |cx| visible(cx, window, id)).await;
+}
+
+async fn until_gone(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    wait(cx, &format!("{id} sumir"), |cx| !visible(cx, window, id)).await;
+}
+
+async fn until_label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, text: &str) {
+    wait(cx, &format!("{id} = {text}"), |cx| {
+        label(cx, window, id).as_deref() == Some(text)
+    })
+    .await;
+}
+
+/// Espera os elementos aparecerem, de cima para baixo, nesta ordem.
+async fn until_order(cx: &mut TestAppContext, window: AnyWindowHandle, ids: &[String]) {
+    wait(cx, &format!("a ordem {ids:?}"), |cx| {
+        let places: Vec<Option<(f32, f32)>> = ids.iter().map(|id| origin(cx, window, id)).collect();
+        places.windows(2).all(|pair| match (pair[0], pair[1]) {
+            // Leitura: linha a linha e, na linha, da esquerda à direita.
+            (Some((ax, ay)), Some((bx, by))) => ay < by || (ay == by && ax < bx),
+            _ => false,
+        })
+    })
+    .await;
+}
+
+async fn sidebar_order(cx: &mut TestAppContext, window: AnyWindowHandle, uuids: &[&str]) {
+    let ids: Vec<String> = uuids.iter().map(|uuid| row(uuid)).collect();
+    until_order(cx, window, &ids).await;
+}
+
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn right_click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn hover(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press(key, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn typed(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn menu_index(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) -> Option<usize> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find("popup-menu")?;
+        let menu = window.within("popup-menu");
+        (0..24).find(|index| {
+            menu.try_find(*index)
+                .is_some_and(|item| item.label() == Some(text))
+        })
+    })
+    .unwrap()
+}
+
+async fn pick(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    wait(cx, &format!("o item {text}"), |cx| {
+        menu_index(cx, window, text).is_some()
+    })
+    .await;
+    let index = menu_index(cx, window, text).expect("o item");
+    cx.update_window(window, |_, window, cx| {
+        window.within("popup-menu").click(index, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn route(cx: &mut TestAppContext, app: &App) -> Route {
+    let router = app.shell.read_with(cx, |shell, _| shell.router().clone());
+    router.read_with(cx, |router, _| router.current().clone())
+}
+
+fn go(cx: &mut TestAppContext, app: &App, to: Route) {
+    let router = app.shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(to, cx));
+}
+
+fn sent(server: &TestServer, method: &str, path: &str) -> Vec<RecordedRequest> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == method && request.path.split('?').next() == Some(path))
+        .collect()
+}
+
+async fn until_sent(
+    cx: &mut TestAppContext,
+    app: &App,
+    method: &str,
+    path: &str,
+) -> RecordedRequest {
+    wait(cx, &format!("{method} {path}"), |_| {
+        !sent(&app.server, method, path).is_empty()
+    })
+    .await;
+    sent(&app.server, method, path).remove(0)
+}
+
+async fn until_toast(cx: &mut TestAppContext, app: &App, text: &str) {
+    wait(cx, &format!("o aviso {text}"), |cx| {
+        app.shell
+            .read_with(cx, |shell, cx| shell.toasts.read(cx).messages())
+            .iter()
+            .any(|message| message == text)
+    })
+    .await;
+}
+
+/// O que o `settings.json` guarda da biblioteca da conta.
+fn saved(app: &App, user: u64) -> serde_json::Value {
+    let json = serde_json::to_value(Settings::load(&app.dirs)).expect("settings em JSON");
+    json["library"][user.to_string()].clone()
+}
+
+async fn sort_sidebar(cx: &mut TestAppContext, app: &App, choice: &str) {
+    until_visible(cx, app.window, "sidebar-sort").await;
+    click(cx, app.window, "sidebar-sort");
+    pick(cx, app.window, choice).await;
+}
+
+/// A ordem escolhida é de cada conta e volta depois de reabrir o app.
+#[gpui_kit::test]
+async fn sidebar_sort_persists_per_account(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+
+    click(cx, app.window, "sidebar-sort");
+    wait(cx, "o menu de ordem", |cx| {
+        menu_index(cx, app.window, "Recently played").is_some()
+    })
+    .await;
+    for choice in ["Recently played", "Name", "TIDAL order"] {
+        assert!(menu_index(cx, app.window, choice).is_some(), "{choice}");
+    }
+    for hidden in ["Library order", "Recently added", "Local custom order"] {
+        assert!(menu_index(cx, app.window, hidden).is_none(), "{hidden}");
+    }
+    pick(cx, app.window, "Name").await;
+    sidebar_order(cx, app.window, &[ALPHA, BRAVO, CHARLIE]).await;
+    assert_eq!(saved(&app, ADA)["sidebar_sort"], "name");
+
+    switch_to(cx, &app, GRACE).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+    assert!(saved(&app, GRACE)["sidebar_sort"].is_null());
+
+    switch_to(cx, &app, ADA).await;
+    sidebar_order(cx, app.window, &[ALPHA, BRAVO, CHARLIE]).await;
+
+    let (again, _shell) = open_window(cx, &app.session, &app.dirs);
+    sidebar_order(cx, again, &[ALPHA, BRAVO, CHARLIE]).await;
+}
+
+/// Fixar leva a playlist ao topo, na ordem em que foi fixada, em qualquer
+/// ordem da lista.
+#[gpui_kit::test]
+async fn pin_moves_playlist_to_top(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+
+    right_click(cx, app.window, &row(BRAVO));
+    pick(cx, app.window, "Pin to top").await;
+    sidebar_order(cx, app.window, &[BRAVO, CHARLIE, ALPHA]).await;
+    assert!(visible(cx, app.window, &format!("{}-pin", row(BRAVO))));
+    assert!(!visible(cx, app.window, &format!("{}-pin", row(ALPHA))));
+
+    right_click(cx, app.window, &row(ALPHA));
+    pick(cx, app.window, "Pin to top").await;
+    sidebar_order(cx, app.window, &[BRAVO, ALPHA, CHARLIE]).await;
+    assert_eq!(
+        saved(&app, ADA)["pinned"],
+        serde_json::json!([BRAVO, ALPHA])
+    );
+
+    sort_sidebar(cx, &app, "Name").await;
+    sidebar_order(cx, app.window, &[BRAVO, ALPHA, CHARLIE]).await;
+
+    right_click(cx, app.window, &row(BRAVO));
+    pick(cx, app.window, "Unpin").await;
+    sidebar_order(cx, app.window, &[ALPHA, BRAVO, CHARLIE]).await;
+    assert!(!visible(cx, app.window, &format!("{}-pin", row(BRAVO))));
+    assert_eq!(saved(&app, ADA)["pinned"], serde_json::json!([ALPHA]));
+}
+
+/// A pasta vem antes das soltas, com as playlists dela recuadas; recolher
+/// as esconde (e grava); a fixada sai da pasta.
+#[gpui_kit::test]
+async fn folder_groups_playlists(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    one_folder(&server);
+    let app = start(cx, server).await;
+
+    until_order(
+        cx,
+        app.window,
+        &[FOLDER_ROW.into(), row(ALPHA), row(CHARLIE), row(BRAVO)],
+    )
+    .await;
+    assert_eq!(
+        label(cx, app.window, "folder-row-f-1-title").as_deref(),
+        Some("Road trip")
+    );
+    assert_eq!(
+        label(cx, app.window, "folder-row-f-1-subtitle").as_deref(),
+        Some("1 item")
+    );
+    let inside = origin(cx, app.window, &format!("{}-title", row(ALPHA))).unwrap();
+    let loose = origin(cx, app.window, &format!("{}-title", row(CHARLIE))).unwrap();
+    assert_eq!(inside.0 - loose.0, 14.0, "recuo de um nível");
+
+    click(cx, app.window, FOLDER_ROW);
+    until_gone(cx, app.window, &row(ALPHA)).await;
+    assert!(visible(cx, app.window, &row(CHARLIE)));
+    assert_eq!(
+        saved(&app, ADA)["collapsed_folders"],
+        serde_json::json!(["f-1"])
+    );
+    click(cx, app.window, FOLDER_ROW);
+    until_visible(cx, app.window, &row(ALPHA)).await;
+
+    right_click(cx, app.window, &row(ALPHA));
+    pick(cx, app.window, "Pin to top").await;
+    until_order(
+        cx,
+        app.window,
+        &[row(ALPHA), FOLDER_ROW.into(), row(CHARLIE)],
+    )
+    .await;
+    let pinned = origin(cx, app.window, &format!("{}-title", row(ALPHA))).unwrap();
+    let loose = origin(cx, app.window, &format!("{}-title", row(CHARLIE))).unwrap();
+    assert_eq!(pinned.0, loose.0, "a fixada fica no nível raiz");
+}
+
+/// "Rename" no menu da pasta abre o diálogo e a linha muda antes da
+/// resposta.
+#[gpui_kit::test]
+async fn sidebar_rename_updates_row(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    one_folder(&server);
+    let rename = format!("{FOLDERS}/rename");
+    server.on(
+        "PUT",
+        &rename,
+        ScriptedResponse::json(200, "{}").with_delay(Duration::from_millis(400)),
+    );
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, FOLDER_ROW).await;
+
+    right_click(cx, app.window, FOLDER_ROW);
+    wait(cx, "o menu da pasta", |cx| {
+        menu_index(cx, app.window, "Delete folder").is_some()
+    })
+    .await;
+    pick(cx, app.window, "Rename").await;
+    until_visible(cx, app.window, "dialog-card").await;
+    assert_eq!(
+        label(cx, app.window, "dialog-heading").as_deref(),
+        Some("Rename folder")
+    );
+    click(cx, app.window, "dialog-title-input");
+    press(cx, app.window, "ctrl-a");
+    typed(cx, app.window, "Gym");
+    press(cx, app.window, "enter");
+
+    assert_eq!(
+        label(cx, app.window, "folder-row-f-1-title").as_deref(),
+        Some("Gym"),
+        "na hora"
+    );
+    let put = until_sent(cx, &app, "PUT", &rename).await;
+    assert!(put.path.contains("name=Gym"), "{}", put.path);
+    assert!(put.path.contains("trn%3Afolder%3Af-1"), "{}", put.path);
+    until_toast(cx, &app, "Folder renamed").await;
+}
+
+/// A recusa devolve o nome antigo e avisa.
+#[gpui_kit::test]
+async fn refused_folder_rename_restores_the_row(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    one_folder(&server);
+    server.on(
+        "PUT",
+        &format!("{FOLDERS}/rename"),
+        ScriptedResponse::json(403, "{}").with_delay(Duration::from_millis(150)),
+    );
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, FOLDER_ROW).await;
+
+    right_click(cx, app.window, FOLDER_ROW);
+    pick(cx, app.window, "Rename").await;
+    until_visible(cx, app.window, "dialog-card").await;
+    click(cx, app.window, "dialog-title-input");
+    press(cx, app.window, "ctrl-a");
+    typed(cx, app.window, "Gym");
+    press(cx, app.window, "enter");
+    until_label(cx, app.window, "folder-row-f-1-title", "Gym").await;
+
+    until_toast(cx, &app, "Couldn't rename the folder").await;
+    until_label(cx, app.window, "folder-row-f-1-title", "Road trip").await;
+}
+
+/// "Delete folder" tira a pasta na hora e as playlists ficam; a recusa a
+/// devolve.
+#[gpui_kit::test]
+async fn delete_folder_keeps_playlists_and_rolls_back(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    one_folder(&server);
+    server.on(
+        "PUT",
+        &format!("{FOLDERS}/move"),
+        ScriptedResponse::json(403, "{}").with_delay(Duration::from_millis(200)),
+    );
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, FOLDER_ROW).await;
+
+    right_click(cx, app.window, FOLDER_ROW);
+    pick(cx, app.window, "Delete folder").await;
+    assert!(!visible(cx, app.window, FOLDER_ROW), "sai na hora");
+    assert!(visible(cx, app.window, &row(ALPHA)), "a playlist fica");
+
+    until_toast(cx, &app, "Couldn't delete the folder").await;
+    until_visible(cx, app.window, FOLDER_ROW).await;
+    let put = until_sent(cx, &app, "PUT", &format!("{FOLDERS}/move")).await;
+    assert!(put.path.contains("folderId=root"), "{}", put.path);
+    assert!(put.path.contains(ALPHA), "{}", put.path);
+    assert!(sent(&app.server, "PUT", &format!("{FOLDERS}/remove")).is_empty());
+}
+
+/// Mover para uma pasta aparece na sidebar na hora; a recusa desfaz.
+#[gpui_kit::test]
+async fn move_to_folder_is_optimistic(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    one_folder(&server);
+    server.on(
+        "PUT",
+        &format!("{FOLDERS}/move"),
+        ScriptedResponse::json(403, "{}").with_delay(Duration::from_millis(300)),
+    );
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, FOLDER_ROW).await;
+
+    right_click(cx, app.window, &row(ALPHA));
+    wait(cx, "o menu", |cx| {
+        menu_index(cx, app.window, "Move to folder").is_some()
+    })
+    .await;
+    let index = menu_index(cx, app.window, "Move to folder").unwrap();
+    cx.update_window(app.window, |_, window, cx| {
+        window.within("popup-menu").hover(index, cx);
+    })
+    .unwrap();
+    until_visible(cx, app.window, "submenu").await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let menu = window.within("submenu");
+        let root = (0..12)
+            .find(|index| {
+                menu.try_find(*index)
+                    .is_some_and(|item| item.label() == Some("Playlists"))
+            })
+            .expect("a raiz");
+        window.within("submenu").click(root, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    until_label(cx, app.window, "folder-row-f-1-subtitle", "0 items").await;
+
+    until_toast(cx, &app, "Couldn't move the playlist").await;
+    until_label(cx, app.window, "folder-row-f-1-subtitle", "1 item").await;
+}
+
+/// O botão "Create a playlist" oferece playlist ou pasta.
+#[gpui_kit::test]
+async fn sidebar_create_opens_dialogs(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA]).await;
+    assert_eq!(
+        label(cx, app.window, "sidebar-list-title").as_deref(),
+        Some("All playlists")
+    );
+
+    for (item, heading) in [("Playlist", "Create playlist"), ("Folder", "New folder")] {
+        click(cx, app.window, "sidebar-create");
+        pick(cx, app.window, item).await;
+        until_visible(cx, app.window, "dialog-card").await;
+        assert_eq!(
+            label(cx, app.window, "dialog-heading").as_deref(),
+            Some(heading)
+        );
+        press(cx, app.window, "escape");
+        until_gone(cx, app.window, "dialog-card").await;
+    }
+}
+
+/// As medidas do inventário: linhas de 52 com capa de 36, cabeçalho de 54 e
+/// navegação de 40.
+#[gpui_kit::test]
+async fn sidebar_matches_inventory_sizes(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA]).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let size = |id: String| {
+            let bounds = window.find(id).bounds().size;
+            (f32::from(bounds.width), f32::from(bounds.height))
+        };
+        assert_eq!(size(row(CHARLIE)), (219.0, 52.0));
+        assert_eq!(size(format!("{}-cover", row(CHARLIE))), (36.0, 36.0));
+        assert_eq!(size("sidebar-list-header".into()).1, 54.0);
+        assert_eq!(size("sidebar-create".into()), (24.0, 24.0));
+        assert_eq!(size("sidebar-sort".into()), (24.0, 24.0));
+        assert_eq!(size("nav-music".into()).1, 40.0);
+        assert_eq!(size("collapse-sidebar".into()), (28.0, 28.0));
+    })
+    .unwrap();
+}
+
+/// O play sobre a capa toca a playlist sem abrir a página, e ela passa ao
+/// topo de "Recently played".
+#[gpui_kit::test]
+async fn cover_play_starts_playlist(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let items = format!("/v1/playlists/{BRAVO}/items");
+    server.on(
+        "GET",
+        &items,
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":1,"items":[{"type":"track","item":{"id":42,"title":"Rosewood","duration":200,"artists":[{"id":8847,"name":"Artista"}]}}]}"#,
+        ),
+    );
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+    let before = route(cx, &app);
+
+    hover(cx, app.window, &row(BRAVO));
+    click(cx, app.window, &format!("{}-play", row(BRAVO)));
+
+    until_sent(cx, &app, "GET", &items).await;
+    assert_eq!(route(cx, &app), before, "tocar não abre a página");
+    sidebar_order(cx, app.window, &[BRAVO, CHARLIE, ALPHA]).await;
+    assert_eq!(saved(&app, ADA)["recent"], serde_json::json!([BRAVO]));
+}
+
+/// O que o TIDAL diz que foi tocado há pouco ordena a sidebar.
+#[gpui_kit::test]
+async fn recently_played_history_orders_the_sidebar(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    server.on(
+        "GET",
+        "/v1/me/player/recently-played",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"items":[{{"type":"playlist","item":{},"playedAt":"2026-11-27T10:00:00Z"}}]}}"#,
+                playlist_json(BRAVO, "Bravo")
+            ),
+        ),
+    );
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[BRAVO, CHARLIE, ALPHA]).await;
+}
+
+/// "Liked Songs" tem "Play now" e pode ser fixada na lista.
+#[gpui_kit::test]
+async fn liked_songs_menu_pins_and_plays(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let liked = format!("/v1/users/{ADA}/favorites/tracks");
+    server.on("GET", &liked, ScriptedResponse::json(200, &page_json(&[])));
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA]).await;
+
+    right_click(cx, app.window, "nav-liked-songs");
+    pick(cx, app.window, "Pin to top").await;
+    until_order(cx, app.window, &["playlist-row-liked".into(), row(CHARLIE)]).await;
+
+    right_click(cx, app.window, "playlist-row-liked");
+    pick(cx, app.window, "Play now").await;
+    until_sent(cx, &app, "GET", &liked).await;
+
+    right_click(cx, app.window, "nav-liked-songs");
+    pick(cx, app.window, "Unpin").await;
+    until_gone(cx, app.window, "playlist-row-liked").await;
+}
+
+/// Fora de "Recently played" o menu da playlist volta a ela.
+#[gpui_kit::test]
+async fn playlist_menu_returns_to_recently_played(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA]).await;
+    sort_sidebar(cx, &app, "Name").await;
+    sidebar_order(cx, app.window, &[ALPHA, BRAVO, CHARLIE]).await;
+
+    right_click(cx, app.window, &row(ALPHA));
+    pick(cx, app.window, "Sort by recently played").await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+    assert_eq!(saved(&app, ADA)["sidebar_sort"], "recently_played");
+}
+
+/// Recolhida, a sidebar mostra as capas das playlists, que abrem a página.
+#[gpui_kit::test]
+async fn rail_lists_playlist_covers(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA]).await;
+    click(cx, app.window, "collapse-sidebar");
+
+    let tile = format!("rail-playlist-{ALPHA}");
+    until_visible(cx, app.window, &tile).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let size = window.find(tile.clone()).bounds().size;
+        assert_eq!((size.width, size.height), (px(52.), px(52.)));
+    })
+    .unwrap();
+    click(cx, app.window, &tile);
+    assert_eq!(
+        route(cx, &app),
+        Route::Playlist(model::PlaylistId(ALPHA.into()))
+    );
+}
+
+fn mixes(server: &TestServer) {
+    server.on(
+        "GET",
+        "/v2/favorites/mixes",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":50,"offset":0,"totalNumberOfItems":2,"items":[{"id":"m-1","title":"My Mix 1","subTitle":"Daft Punk and more","mixType":"DISCOVERY_MIX"},{"id":"m-2","title":"Get Lucky Radio","mixType":"TRACK_MIX"}]}"#,
+        ),
+    );
+}
+
+fn albums(server: &TestServer) {
+    let album = |id: u64, title: &str| {
+        format!(
+            r#"{{"item":{{"id":{id},"title":"{title}","artists":[{{"id":8847,"name":"Daft Punk"}}],"numberOfTracks":10,"duration":600}}}}"#
+        )
+    };
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/albums"),
+        ScriptedResponse::json(200, &page_json(&[album(1, "Zeta"), album(2, "alpha")])),
+    );
+    let artist = |id: u64, name: &str| format!(r#"{{"item":{{"id":{id},"name":"{name}"}}}}"#);
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/artists"),
+        ScriptedResponse::json(200, &page_json(&[artist(1, "Yara"), artist(2, "Abel")])),
+    );
+}
+
+async fn open_section(cx: &mut TestAppContext, app: &App, section: &str) {
+    go(cx, app, Route::Collection);
+    let pill = format!("collection-section-{section}");
+    until_visible(cx, app.window, &pill).await;
+    click(cx, app.window, &pill);
+}
+
+fn card_title(section: &str, index: usize) -> String {
+    format!("collection-{section}-card-{index}-title")
+}
+
+/// A seção "Mixes & Radio" lista os mixes da conta, sem filtro, e o card
+/// abre o mix.
+#[gpui_kit::test]
+async fn collection_mixes_section_lists_mixes(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    let app = start(cx, server).await;
+    open_section(cx, &app, "mixes").await;
+
+    until_label(cx, app.window, &card_title("mixes", 0), "My Mix 1").await;
+    until_label(cx, app.window, &card_title("mixes", 1), "Get Lucky Radio").await;
+    assert_eq!(
+        label(cx, app.window, "collection-title").as_deref(),
+        Some("Mixes & Radio")
+    );
+    assert!(!visible(cx, app.window, "collection-filter"));
+    let get = until_sent(cx, &app, "GET", "/v2/favorites/mixes").await;
+    assert!(get.path.contains("limit=50"), "{}", get.path);
+
+    click(cx, app.window, "collection-mixes-card-0");
+    assert_eq!(route(cx, &app), Route::Mix(model::MixId("m-1".into())));
+}
+
+/// Cada página guarda a própria ordem, também depois de reabrir o app.
+#[gpui_kit::test]
+async fn page_sort_saved_per_page(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    albums(&server);
+    let app = start(cx, server).await;
+    open_section(cx, &app, "albums").await;
+    until_label(cx, app.window, &card_title("albums", 0), "Zeta").await;
+
+    click(cx, app.window, "collection-options");
+    wait(cx, "o menu de ordem", |cx| {
+        menu_index(cx, app.window, "Release date").is_some()
+    })
+    .await;
+    for choice in ["Date added", "A-Z", "Artist", "Release date"] {
+        assert!(menu_index(cx, app.window, choice).is_some(), "{choice}");
+    }
+    pick(cx, app.window, "A-Z").await;
+    until_label(cx, app.window, &card_title("albums", 0), "alpha").await;
+    assert_eq!(saved(&app, ADA)["page_sort"]["albums"], "name");
+
+    click(cx, app.window, "collection-section-artists");
+    until_label(cx, app.window, &card_title("artists", 0), "Yara").await;
+    assert!(saved(&app, ADA)["page_sort"]["artists"].is_null());
+
+    click(cx, app.window, "collection-section-albums");
+    until_label(cx, app.window, &card_title("albums", 0), "alpha").await;
+
+    let (again, shell) = open_window(cx, &app.session, &app.dirs);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Collection, cx));
+    until_visible(cx, again, "collection-section-albums").await;
+    click(cx, again, "collection-section-albums");
+    until_label(cx, again, &card_title("albums", 0), "alpha").await;
+}
+
+/// O menu da página de playlists cria playlist ou pasta e tem "Sorting".
+#[gpui_kit::test]
+async fn playlists_page_options_create_and_sort(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    open_section(cx, &app, "playlists").await;
+    until_label(cx, app.window, &card_title("playlists", 0), "Charlie").await;
+
+    click(cx, app.window, "collection-options");
+    wait(cx, "o menu", |cx| {
+        menu_index(cx, app.window, "Sorting").is_some()
+    })
+    .await;
+    assert!(menu_index(cx, app.window, "Create folder").is_some());
+    let index = menu_index(cx, app.window, "Sorting").unwrap();
+    cx.update_window(app.window, |_, window, cx| {
+        window.within("popup-menu").hover(index, cx);
+    })
+    .unwrap();
+    until_visible(cx, app.window, "submenu").await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let menu = window.within("submenu");
+        let labels: Vec<String> = (0..8)
+            .filter_map(|index| menu.try_find(index))
+            .filter_map(|item| item.label().map(str::to_string))
+            .collect();
+        assert_eq!(labels, ["Created date", "Updated date", "Alphabetical"]);
+        window.within("submenu").click(2, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    until_label(cx, app.window, &card_title("playlists", 0), "alpha").await;
+    assert_eq!(saved(&app, ADA)["page_sort"]["playlists"], "name");
+
+    click(cx, app.window, "collection-options");
+    pick(cx, app.window, "Create playlist").await;
+    until_visible(cx, app.window, "dialog-card").await;
+}
+
+/// Cada seção tem o seu vazio, e o filtro avisa quando nada casa.
+#[gpui_kit::test]
+async fn collection_sections_have_their_empty_states(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    for path in [
+        format!("/v1/users/{ADA}/favorites/albums"),
+        format!("/v1/users/{ADA}/favorites/artists"),
+        "/v2/favorites/mixes".to_string(),
+    ] {
+        server.on("GET", &path, ScriptedResponse::json(200, &page_json(&[])));
+    }
+    let app = start(cx, server).await;
+    for (section, title, body) in [
+        ("albums", "No saved albums", "Saved albums appear here."),
+        (
+            "artists",
+            "No followed artists",
+            "Followed artists appear here.",
+        ),
+        (
+            "mixes",
+            "No mixes yet",
+            "Mixes and radios you add to your collection appear here.",
+        ),
+    ] {
+        open_section(cx, &app, section).await;
+        until_label(
+            cx,
+            app.window,
+            &format!("collection-{section}-empty-title"),
+            title,
+        )
+        .await;
+        assert_eq!(
+            label(cx, app.window, &format!("collection-{section}-empty-body")).as_deref(),
+            Some(body)
+        );
+    }
+
+    open_section(cx, &app, "playlists").await;
+    until_visible(cx, app.window, &card_title("playlists", 0)).await;
+    click(cx, app.window, "collection-filter");
+    typed(cx, app.window, "bra");
+    until_label(cx, app.window, &card_title("playlists", 0), "Bravo").await;
+    assert!(!visible(cx, app.window, &card_title("playlists", 1)));
+    typed(cx, app.window, "zzz");
+    until_label(
+        cx,
+        app.window,
+        "collection-playlists-empty-title",
+        "No matching playlists",
+    )
+    .await;
+}
+
+/// Uma leitura que falha mostra o aviso, não o vazio, e tenta de novo.
+#[gpui_kit::test]
+async fn collection_failed_section_retries(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    server.on(
+        "GET",
+        "/v2/favorites/mixes",
+        ScriptedResponse::json(403, "{}"),
+    );
+    mixes(&server);
+    let app = start(cx, server).await;
+    open_section(cx, &app, "mixes").await;
+    until_visible(cx, app.window, "collection-mixes-failed").await;
+    assert!(!visible(cx, app.window, "collection-mixes-empty-title"));
+    click(cx, app.window, "collection-mixes-retry");
+    until_label(cx, app.window, &card_title("mixes", 0), "My Mix 1").await;
+}
+
+/// O submenu "Collection" abre no hover e leva à seção.
+#[gpui_kit::test]
+async fn collection_flyout_opens_sections(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "nav-collection").await;
+    assert!(!visible(cx, app.window, "collection-flyout"));
+
+    hover(cx, app.window, "nav-collection");
+    until_visible(cx, app.window, "collection-flyout-mixes").await;
+    for item in ["playlists", "albums", "tracks", "artists"] {
+        assert!(visible(
+            cx,
+            app.window,
+            &format!("collection-flyout-{item}")
+        ));
+    }
+    click(cx, app.window, "collection-flyout-mixes");
+    assert_eq!(route(cx, &app), Route::Collection);
+    until_label(cx, app.window, "collection-title", "Mixes & Radio").await;
+}
+
+/// O play do card é o botão redondo de 40 no canto da capa: toca sem abrir
+/// a página; o resto da capa abre.
+#[gpui_kit::test]
+async fn collection_card_play_button_plays_without_opening(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    let app = start(cx, server).await;
+    open_section(cx, &app, "mixes").await;
+    until_label(cx, app.window, &card_title("mixes", 0), "My Mix 1").await;
+
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("collection-mixes-card-0", cx);
+        window.render_frame(cx);
+        let card = window.find("collection-mixes-card-0").bounds();
+        assert_eq!((card.size.width, card.size.height), (px(232.), px(343.)));
+        let play = window.find("collection-mixes-card-0-play").bounds();
+        assert_eq!((play.size.width, play.size.height), (px(40.), px(40.)));
+        assert_eq!(play.origin.x - card.origin.x, px(16.));
+        assert_eq!(play.origin.y - card.origin.y, px(232. - 16. - 40.));
+        window.click("collection-mixes-card-0-play", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    until_sent(cx, &app, "GET", "/v1/mixes/m-1/items").await;
+    assert_eq!(route(cx, &app), Route::Collection);
+}
+
+/// Recolher fecha o submenu; no rail ele encosta na linha, sem vão para o
+/// ponteiro atravessar.
+#[gpui_kit::test]
+async fn collection_flyout_follows_the_rail(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "nav-collection").await;
+    hover(cx, app.window, "nav-collection");
+    until_visible(cx, app.window, "collection-flyout").await;
+
+    press(cx, app.window, "ctrl-b");
+    until_visible(cx, app.window, "expand-sidebar").await;
+    assert!(!visible(cx, app.window, "collection-flyout"));
+
+    hover(cx, app.window, "nav-collection");
+    until_visible(cx, app.window, "collection-flyout").await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let row = window.find("nav-collection").bounds();
+        let flyout = window.find("collection-flyout").bounds();
+        assert!(flyout.origin.x <= row.right(), "{row:?} {flyout:?}");
+    })
+    .unwrap();
+}

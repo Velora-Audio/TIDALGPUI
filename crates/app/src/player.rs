@@ -114,6 +114,9 @@ fn step_up(quality: AudioQuality) -> AudioQuality {
     }
 }
 
+/// Quantas faixas um play de fora da página busca.
+const FIRST_PAGE: u32 = 100;
+
 /// De onde a fila toca — o contexto REAL que "Playing from" nomeia e o
 /// play report mapeia. As páginas entregam a família certa (álbum,
 /// playlist, artista, mix); `List` cobre as listas sem página (rádio,
@@ -409,6 +412,8 @@ pub struct Player {
     /// Sequência do retrato de reprodução alimentado ao reporter: cada
     /// faixa nova que começa é outra sessão de listen.
     report_seq: u64,
+    /// Numera os plays pedidos fora de uma página: só o último vale.
+    page_play: u64,
     /// Sequência de seeks: o reporter deteta stop+start ao redor de cada um.
     report_seek: u64,
     /// O destino (segundos) do último seek: o `Seeked` do MPRIS o anuncia
@@ -976,6 +981,7 @@ impl Player {
             reporter,
             report_seq: 0,
             report_seek: 0,
+            page_play: 0,
             report_context: String::new(),
             context_name: None,
             context_name_uri: String::new(),
@@ -1974,6 +1980,7 @@ impl Player {
         };
         let content = self.content;
         let uri = context.uri(&[]);
+        let asked = self.next_page_play();
         let task = cx.spawn(async move |this, cx| {
             let tracks =
                 crate::runtime::spawn(async move { fetch_context(&api, content, &uri).await })
@@ -1981,10 +1988,75 @@ impl Player {
                     .unwrap_or_default();
             let ids: Vec<TrackId> = tracks.iter().map(|track| TrackId(track.id)).collect();
             let _ = this.update(cx, |player, cx| {
-                player.play_context(context, None, &ids, StartAt::Beginning, cx);
+                if player.is_latest_play(asked) {
+                    player.play_context(context, None, &ids, StartAt::Beginning, cx);
+                }
             });
         });
         self._tasks.push(task);
+    }
+
+    /// "Play" de fora da página (a capa na sidebar e nos cards): toca a
+    /// primeira página do contexto — com [`PlayContext::List`], a das
+    /// curtidas —, como o Play da página antes de rolar. A resposta que chega depois de um
+    /// play mais novo é descartada.
+    pub fn play_first_page(&mut self, context: PlayContext, name: String, cx: &mut Context<Self>) {
+        let Some(api) = self.api() else {
+            return;
+        };
+        let content = self.content;
+        let asked = self.next_page_play();
+        let wanted = context.clone();
+        let read = crate::runtime::spawn(async move {
+            match wanted {
+                PlayContext::Playlist(id) => api.playlist_items(&id, 0, FIRST_PAGE).await,
+                PlayContext::Album(id) => api.album_tracks(id, 0, FIRST_PAGE).await,
+                PlayContext::Artist(id) => api.artist_top_tracks(id, 0, FIRST_PAGE).await,
+                PlayContext::Mix(id) => api.mix_items(&id, 0, FIRST_PAGE).await,
+                PlayContext::List => api.favorite_tracks(0, FIRST_PAGE).await,
+            }
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let page = read.await;
+            let _ = this.update(cx, |player, cx| {
+                if !player.is_latest_play(asked) {
+                    return;
+                }
+                let ids: Vec<TrackId> = match page {
+                    Ok(Ok(page)) => page
+                        .items
+                        .iter()
+                        .filter(|track| content.allows(track))
+                        .map(|track| track.id)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if ids.is_empty() {
+                    crate::shell::toast::error(format!("Couldn't play {name}"), cx);
+                    return;
+                }
+                player.play_context(context, Some(name), &ids, StartAt::Beginning, cx);
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// Numera um play que ainda vai buscar as faixas; guarda também a
+    /// geração do play corrente.
+    fn next_page_play(&mut self) -> (u64, u64) {
+        self.page_play += 1;
+        (self.page_play, self.generation)
+    }
+
+    /// Nada mais novo foi pedido desde `asked`.
+    fn is_latest_play(&self, asked: (u64, u64)) -> bool {
+        asked == (self.page_play, self.generation)
+    }
+
+    /// O uri do contexto que a barra toca (`tidal:playlist:<uuid>`,
+    /// `list:<ids>`, …); vazio sem contexto.
+    pub fn context_uri(&self) -> &str {
+        &self.report_context
     }
 
     /// Shuffle ligado? (o que o motor tem; a restauração da sessão o traz).

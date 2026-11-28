@@ -266,6 +266,7 @@ impl HomeView {
         self.sections_era = self.sections_era.wrapping_add(1);
         let era = self.sections_era;
         let load = crate::runtime::spawn(async move {
+            let mut played = Vec::new();
             let recents = api
                 .recently_played(RECENTS_LIMIT)
                 .await
@@ -274,6 +275,10 @@ impl HomeView {
                         .into_iter()
                         .filter_map(|item| match item {
                             model::RecentItem::Track(track, _) => Some(track),
+                            model::RecentItem::Playlist(playlist, _) => {
+                                played.push(playlist.id);
+                                None
+                            }
                             _ => None,
                         })
                         .collect::<Vec<_>>()
@@ -289,15 +294,19 @@ impl HomeView {
                 .await
                 .map(|page| page.items)
                 .unwrap_or_default();
-            (recents, top, artists)
+            (recents, played, top, artists)
         });
         let task = cx.spawn(async move |this, cx| {
-            let Ok((recents, top, artists)) = load.await else {
+            let Ok((recents, played, top, artists)) = load.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
                 if this.sections_era != era {
                     return;
+                }
+                // A sidebar ordena as playlists também pelo que o TIDAL diz.
+                if let Some(playlists) = crate::playlists::shared(cx) {
+                    playlists.update(cx, |playlists, cx| playlists.note_history(played, cx));
                 }
                 let recent_count = recents.len();
                 let top_count = top.len();

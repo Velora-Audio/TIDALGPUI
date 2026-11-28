@@ -1,30 +1,36 @@
-//! Sidebar viva do app desktop do TIDAL (spec §3 + referência
-//! `labs/TidalFast/src/ui/sidebar.rs`): as linhas de navegação (Music,
-//! Search, Collection, Liked Songs) abrem rotas no [`Router`], a seção
-//! "Playlists" mostra as playlists DO USUÁRIO (de [`crate::playlists`],
-//! cache-first) e o botão recolher
-//! (Ctrl+B, persistido em [`Settings::sidebar_collapsed`]) vira a barra em
-//! um rail de ícones (72px, como o TidalFast).
+//! A sidebar (inventário egui §10–§12): as linhas de navegação (Music,
+//! Search, Collection, Liked Songs) abrem rotas no [`Router`]; embaixo,
+//! "All playlists" com as playlists e pastas DO USUÁRIO (de
+//! [`crate::playlists`], cache-first) na ordem escolhida, com as fixadas no
+//! topo ([`crate::library`]), o play sobre a capa e o menu de cada linha. O
+//! botão recolher (Ctrl+B, persistido em [`Settings::sidebar_collapsed`])
+//! vira a barra em um rail de 72px com as capas.
 //!
-//! O overlay de "tocando" (alto-falante) na linha da playlist do contexto
-//! ficou para depois: exigiria uma dependência nova do [`crate::player`]
-//! nesta entidade.
+//! Passar o ponteiro em "Collection" abre o submenu das páginas da Coleção.
+
+use std::rc::Rc;
 
 use desktop_platform::paths::AppDirs;
 #[cfg(test)]
 use gpui_kit::App;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, px,
+    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
+    anchored, deferred, div, hsla, img, px, rgb, white,
 };
 use tidalgpui_model as model;
+use tidalgpui_model::PlaylistId;
 
+use crate::library::{Entry, LIKED_KEY, LibraryPrefs, SidebarSort, sidebar_entries};
 use crate::pages::store::Loadable;
+use crate::player::{PlayContext, Player};
 use crate::playlists::Playlists;
 use crate::router::{Route, Router};
 use crate::settings::Settings;
@@ -32,63 +38,89 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
+use super::dialogs::{self, Request};
+use super::pages::cards::ContextPlay;
+use super::pages::collection::{self, CollectionSection};
 use super::{icon, playlist_menu, with_text_style};
 
-/// Rótulo de item de navegação: 14/22 w600 (spec §3).
-const NAV_LABEL: typography::TextStyle = typography::TextStyle {
-    size: 14.0,
-    line_height: 22.0,
-    weight: 600,
-    uppercase: false,
-    letter_spacing: 0.0,
-};
+#[cfg(test)]
+mod tests;
 
-/// Rótulo da seção "Playlists": 14/22 w500 (spec §3).
-const SECTION_LABEL: typography::TextStyle = typography::TextStyle {
-    size: 14.0,
-    line_height: 22.0,
-    weight: 500,
-    uppercase: false,
-    letter_spacing: 0.0,
-};
+/// Rótulo de navegação, do submenu e do título de linha: 14 w600.
+const STRONG: typography::TextStyle = text_style(14.0, 22.0, 600);
+/// O título da seção e o nome de pasta: 14 w500.
+const MEDIUM: typography::TextStyle = text_style(14.0, 22.0, 500);
+/// O subtítulo das linhas: 12 w400.
+const SUBTITLE: typography::TextStyle = text_style(12.0, 18.0, 400);
+/// Os avisos da lista: 14 w400.
+const NOTICE: typography::TextStyle = text_style(14.0, 22.0, 400);
 
-/// Rótulo de linha de playlist: 14/22 w400.
-const PLAYLIST_LABEL: typography::TextStyle = typography::TextStyle {
-    size: 14.0,
-    line_height: 22.0,
-    weight: 400,
-    uppercase: false,
-    letter_spacing: 0.0,
-};
+const fn text_style(size: f32, line_height: f32, weight: u16) -> typography::TextStyle {
+    typography::TextStyle {
+        size,
+        line_height,
+        weight,
+        uppercase: false,
+        letter_spacing: 0.0,
+    }
+}
 
-/// Altura do item de navegação (spec §3).
+const HEAD_HEIGHT: f32 = 58.0;
 const NAV_ITEM_HEIGHT: f32 = 40.0;
-
-/// Altura da linha de playlist na seção.
-const PLAYLIST_ROW_HEIGHT: f32 = 32.0;
-
-/// Largura do rail (sidebar recolhida), como o `RAIL_WIDTH` do TidalFast.
+const LIST_HEADER_HEIGHT: f32 = 54.0;
+/// A linha da lista, a capa dela e o recuo por nível de pasta.
+const ROW_HEIGHT: f32 = 52.0;
+const ROW_ART: f32 = 36.0;
+const ROW_PADDING: f32 = 8.0;
+const INDENT: f32 = 14.0;
+/// A margem das linhas dentro do painel.
+const ROW_INSET: f32 = 10.0;
+/// Largura do rail (sidebar recolhida).
 const RAIL_WIDTH: f32 = 72.0;
-
+/// A caixa de uma playlist no rail.
+const RAIL_TILE: f32 = 52.0;
+const FLYOUT_ROW: (f32, f32) = (190.0, 40.0);
 /// Quantas linhas esqueleto enquanto as playlists carregam.
-const SKELETON_ROWS: usize = 6;
+const SKELETON_ROWS: usize = 8;
 
-/// A sidebar da janela: marca, botão recolher, navegação viva e as
-/// playlists do usuário ([`crate::playlists`]).
+/// A capa de pasta do TIDAL e a tinta do glifo (branco a 35%).
+const FOLDER_PLATE: u32 = 0x001C_1C1C;
+const FOLDER_INK_ALPHA: f32 = 0.35;
+
+/// O que a barra toca, no que importa às linhas.
+#[derive(Clone, Default, PartialEq)]
+struct Playing {
+    context: String,
+    name: Option<String>,
+    playing: bool,
+}
+
+impl Playing {
+    fn of(player: &Player) -> Self {
+        Self {
+            context: player.context_uri().to_string(),
+            name: player.playing_from_name().map(str::to_string),
+            playing: player.is_playing(),
+        }
+    }
+}
+
+/// A sidebar da janela.
 pub struct Sidebar {
     playlists: Entity<Playlists>,
     router: Entity<Router>,
     settings: Entity<Settings>,
+    player: Entity<Player>,
     /// Os diretórios do app (a gravação das configurações usa); `None`
     /// quando o sistema não deu diretórios.
     dirs: Option<AppDirs>,
-    /// Re-renderiza quando as playlists mudam.
-    _playlists: Subscription,
-    /// Re-renderiza ao mudar de rota (a linha selecionada segue o
-    /// roteador).
-    _router: Subscription,
-    /// Re-renderiza ao recolher/expandir (o settings persiste).
-    _settings: Subscription,
+    playing: Playing,
+    /// A conta a que o contexto visto pertence.
+    account: Option<String>,
+    /// O ponteiro está na linha "Collection" ou no submenu dela.
+    over_collection: bool,
+    over_flyout: bool,
+    _subscriptions: [Subscription; 4],
 }
 
 impl Sidebar {
@@ -96,20 +128,29 @@ impl Sidebar {
         playlists: Entity<Playlists>,
         router: Entity<Router>,
         settings: Entity<Settings>,
+        player: Entity<Player>,
         dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let playlists_sub = cx.observe(&playlists, |_, _, cx| cx.notify());
-        let router_sub = cx.observe(&router, |_, _, cx| cx.notify());
-        let settings_sub = cx.observe(&settings, |_, _, cx| cx.notify());
+        let _subscriptions = [
+            cx.observe(&playlists, |this, _, cx| this.playlists_changed(cx)),
+            cx.observe(&router, |_, _, cx| cx.notify()),
+            cx.observe(&settings, |_, _, cx| cx.notify()),
+            cx.observe(&player, |this, _, cx| this.player_changed(cx)),
+        ];
+        let playing = Playing::of(player.read(cx));
+        let account = playlists.read(cx).account().map(str::to_string);
         Self {
             playlists,
             router,
             settings,
+            player,
             dirs,
-            _playlists: playlists_sub,
-            _router: router_sub,
-            _settings: settings_sub,
+            playing,
+            account,
+            over_collection: false,
+            over_flyout: false,
+            _subscriptions,
         }
     }
 
@@ -118,6 +159,39 @@ impl Sidebar {
     #[cfg(test)]
     pub fn playlists<'a>(&self, cx: &'a App) -> &'a Loadable<Vec<model::Playlist>> {
         self.playlists.read(cx).list()
+    }
+
+    fn playlists_changed(&mut self, cx: &mut Context<Self>) {
+        self.account = self.playlists.read(cx).account().map(str::to_string);
+        cx.notify();
+    }
+
+    /// O player mudou: um contexto novo de playlist entra nas tocadas há
+    /// pouco da conta. O relógio da posição não redesenha a sidebar.
+    fn player_changed(&mut self, cx: &mut Context<Self>) {
+        let now = Playing::of(self.player.read(cx));
+        if now == self.playing {
+            return;
+        }
+        if now.context != self.playing.context
+            && let Some(id) = now.context.strip_prefix("tidal:playlist:")
+        {
+            let id = id.to_string();
+            self.edit_prefs(cx, |prefs| prefs.note_played(&id));
+        }
+        self.playing = now;
+        cx.notify();
+    }
+
+    fn prefs(&self, cx: &gpui_kit::App) -> LibraryPrefs {
+        self.settings.read(cx).library_of(self.account.as_deref())
+    }
+
+    /// Muda a arrumação da conta corrente e grava.
+    fn edit_prefs(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut LibraryPrefs)) {
+        if let Some(account) = &self.account {
+            edit_prefs(&self.settings, account, self.dirs.as_ref(), cx, edit);
+        }
     }
 
     /// Recolhe/expande a sidebar (o botão dela; o Ctrl+B chama o mesmo
@@ -130,6 +204,21 @@ impl Sidebar {
             log::warn!("não foi possível gravar o estado da sidebar: {error}");
         }
     }
+}
+
+fn edit_prefs(
+    settings: &Entity<Settings>,
+    account: &str,
+    dirs: Option<&AppDirs>,
+    cx: &mut gpui_kit::App,
+    edit: impl FnOnce(&mut LibraryPrefs),
+) {
+    settings.update(cx, |settings, cx| {
+        if let Err(error) = settings.edit_library(account, dirs, edit) {
+            log::warn!("não foi possível gravar a arrumação da biblioteca: {error}");
+        }
+        cx.notify();
+    });
 }
 
 impl Render for Sidebar {
@@ -145,9 +234,10 @@ impl Render for Sidebar {
 
 impl Sidebar {
     /// O painel expandido (240px): marca + botão recolher, navegação viva
-    /// e a seção "Playlists" rolável.
+    /// e a lista rolável.
     fn render_panel(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.router.read(cx).current().clone();
+        let liked = self.liked_menu(cx);
         v_flex()
             .w(px(layout::SIDEBAR_WIDTH))
             .h_full()
@@ -155,16 +245,19 @@ impl Sidebar {
             .bg(tidal.window_bg)
             .border_r_1()
             .border_color(tidal.divider_20)
-            // Topo: marca à esquerda centrada na linha de 56 e, à direita,
-            // o botão recolher. No macOS os semáforos ficam sobre a sidebar
-            // e a marca começa em x=80. A linha inteira arrasta a janela.
+            // Topo: marca à esquerda e, à direita, o botão recolher. No
+            // macOS os semáforos ficam sobre a sidebar e a marca começa em
+            // x=80. A linha inteira arrasta a janela.
             .child(
                 h_flex()
                     .id("sidebar-header")
-                    .h(px(layout::HEADER_HEIGHT))
+                    .h(px(HEAD_HEIGHT))
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .px(px(space::SCALE[4]))
+                    .pt(px(2.0))
+                    .pl(px(24.0))
+                    .pr(px(20.0))
                     .when(cfg!(target_os = "macos"), |row| row.pl(px(80.0)))
                     .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
                         if !window.default_prevented() {
@@ -178,10 +271,10 @@ impl Sidebar {
                     .child(
                         Button::new("collapse-sidebar")
                             .ghost()
-                            .tooltip("Collapse sidebar (Ctrl+B)")
+                            .tooltip("Hide sidebar (Ctrl+B)")
                             .icon(icon("arrow-left-to-line", 16.0).text_color(tidal.text_30))
-                            .h(px(32.0))
-                            .w(px(32.0))
+                            .h(px(28.0))
+                            .w(px(28.0))
                             .p_0()
                             .rounded_full()
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
@@ -194,7 +287,7 @@ impl Sidebar {
                     .px(px(space::SCALE[4]))
                     .child(nav_row(
                         "nav-music",
-                        icon("music", 24.0),
+                        icon("music", 18.0),
                         "Music",
                         Route::Home,
                         current == Route::Home,
@@ -203,7 +296,7 @@ impl Sidebar {
                     ))
                     .child(nav_row(
                         "nav-search",
-                        Icon::new(IconName::Search).with_size(px(24.0)),
+                        Icon::new(IconName::Search).with_size(px(18.0)),
                         "Search",
                         Route::Search {
                             query: String::new(),
@@ -212,146 +305,144 @@ impl Sidebar {
                         &self.router,
                         tidal,
                     ))
-                    .child(nav_row(
-                        "nav-collection",
-                        icon("library", 24.0),
-                        "Collection",
-                        Route::Collection,
-                        current == Route::Collection,
-                        &self.router,
+                    .child(self.with_flyout(
+                        nav_row(
+                            "nav-collection",
+                            icon("library", 18.0),
+                            "Collection",
+                            Route::Collection,
+                            current == Route::Collection,
+                            &self.router,
+                            tidal,
+                        ),
+                        layout::SIDEBAR_WIDTH - 2.0 * space::SCALE[4] - 12.0,
                         tidal,
+                        cx,
                     ))
-                    .child(nav_row(
-                        "nav-liked-songs",
-                        icon("heart", 24.0),
-                        "Liked Songs",
-                        Route::LikedSongs,
-                        current == Route::LikedSongs,
-                        &self.router,
-                        tidal,
-                    )),
-            )
-            // A seção "Playlists" rola no espaço que sobra.
-            .child(
-                v_flex()
-                    .mt(px(space::SCALE[6]))
-                    .flex_1()
-                    .min_h_0()
                     .child(
-                        h_flex()
-                            .h(px(32.0))
-                            .px(px(space::SCALE[4]))
-                            .items_center()
-                            .child(
-                                with_text_style(div().child("Playlists"), SECTION_LABEL)
-                                    .text_color(tidal.text_30),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .id("playlists")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .px(px(space::SCALE[4]))
-                            .pb(px(space::SCALE[4]))
-                            .children(self.playlist_rows(cx, tidal)),
+                        nav_row(
+                            "nav-liked-songs",
+                            icon("heart", 18.0),
+                            "Liked Songs",
+                            Route::LikedSongs,
+                            current == Route::LikedSongs,
+                            &self.router,
+                            tidal,
+                        )
+                        .context_menu(move |menu, _, cx| liked(menu, cx)),
                     ),
+            )
+            .child(self.list_header(tidal, cx))
+            // A lista rola no espaço que sobra.
+            .child(
+                v_flex().flex_1().min_h_0().child(
+                    v_flex()
+                        .id("playlists")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .px(px(ROW_INSET))
+                        .pb(px(space::SCALE[2]))
+                        .children(self.list_rows(tidal, cx)),
+                ),
             )
     }
 
-    /// O rail recolhido (72px): botão expandir no topo e as linhas de
-    /// navegação só com ícone (como o `rail` do TidalFast).
-    fn render_rail(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.router.read(cx).current().clone();
-        v_flex()
-            .w(px(RAIL_WIDTH))
-            .h_full()
+    /// "All playlists" com os botões de criar e de ordem.
+    fn list_header(&self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let sort = self.prefs(cx).sort();
+        let sidebar = cx.entity();
+        div()
+            .id("sidebar-list-header")
+            .test_support()
+            .relative()
+            .w_full()
+            .h(px(LIST_HEADER_HEIGHT))
             .flex_shrink_0()
-            .bg(tidal.window_bg)
-            .border_r_1()
-            .border_color(tidal.divider_20)
             .child(
-                h_flex()
-                    .id("sidebar-rail-header")
-                    .h(px(layout::HEADER_HEIGHT))
-                    .w_full()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Button::new("expand-sidebar")
-                            .ghost()
-                            .tooltip("Expand sidebar (Ctrl+B)")
-                            .icon(icon("arrow-right-to-line", 16.0).text_color(tidal.text_30))
-                            .h(px(32.0))
-                            .w(px(32.0))
-                            .p_0()
-                            .rounded_full()
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
-                    ),
+                with_text_style(
+                    div()
+                        .id("sidebar-list-title")
+                        .aria_label("All playlists")
+                        .test_support()
+                        .child("All playlists"),
+                    MEDIUM,
+                )
+                .absolute()
+                .left(px(18.0))
+                .top(px(24.0))
+                .text_color(tidal.text_30),
             )
             .child(
-                v_flex()
-                    .items_center()
-                    .child(rail_row(
-                        "nav-music",
-                        icon("music", 24.0),
-                        "Music",
-                        Route::Home,
-                        current == Route::Home,
-                        &self.router,
-                        tidal,
-                    ))
-                    .child(rail_row(
-                        "nav-search",
-                        Icon::new(IconName::Search).with_size(px(24.0)),
-                        "Search",
-                        Route::Search {
-                            query: String::new(),
-                        },
-                        matches!(current, Route::Search { .. }),
-                        &self.router,
-                        tidal,
-                    ))
-                    .child(rail_row(
-                        "nav-collection",
-                        icon("library", 24.0),
-                        "Collection",
-                        Route::Collection,
-                        current == Route::Collection,
-                        &self.router,
-                        tidal,
-                    ))
-                    .child(rail_row(
-                        "nav-liked-songs",
-                        icon("heart", 24.0),
-                        "Liked Songs",
-                        Route::LikedSongs,
-                        current == Route::LikedSongs,
-                        &self.router,
-                        tidal,
-                    )),
+                div()
+                    .absolute()
+                    .left(px(180.0))
+                    .top(px(23.0))
+                    .child(create_button(tidal)),
+            )
+            .child(
+                div().absolute().left(px(208.0)).top(px(23.0)).child(
+                    header_button("sidebar-sort", icon("arrow-up-down", 16.0), tidal)
+                        .tooltip("Sort playlists")
+                        .dropdown_menu(move |menu, _, _| {
+                            SidebarSort::CHOICES.into_iter().fold(menu, |menu, choice| {
+                                let sidebar = sidebar.clone();
+                                menu.item(
+                                    PopupMenuItem::new(choice.label())
+                                        .checked(choice == sort)
+                                        .on_click(move |_, _, cx| {
+                                            sidebar.update(cx, |sidebar, cx| {
+                                                sidebar.edit_prefs(cx, |prefs| {
+                                                    prefs.sidebar_sort = Some(choice)
+                                                });
+                                            });
+                                        }),
+                                )
+                            })
+                        }),
+                ),
             )
     }
 
-    /// As linhas da seção "Playlists", por estado: prontas (as da conta),
-    /// esqueleto (carregando) ou o aviso com retry (falhou).
-    fn playlist_rows(&self, cx: &mut Context<Self>, tidal: &Palette) -> Vec<gpui_kit::AnyElement> {
-        match self.playlists.read(cx).list().clone() {
+    /// As linhas da lista, por estado: as da conta, o vazio, o esqueleto
+    /// (carregando) ou o aviso com retry (falhou).
+    fn list_rows(&self, tidal: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let prefs = self.prefs(cx);
+        let (list, folders, history) = {
+            let playlists = self.playlists.read(cx);
+            (
+                playlists.list().clone(),
+                playlists.shown_folders().to_vec(),
+                playlists.history().to_vec(),
+            )
+        };
+        match list {
             Loadable::Ready { data, .. } => {
-                if data.is_empty() {
+                let rows: Vec<AnyElement> = sidebar_entries(&data, &folders, &history, &prefs)
+                    .into_iter()
+                    .map(|entry| match entry {
+                        Entry::Liked { pinned } => self.liked_row(pinned, tidal, cx),
+                        Entry::Playlist {
+                            playlist,
+                            depth,
+                            pinned,
+                        } => self.playlist_row(playlist, depth, pinned, tidal, cx),
+                        Entry::Folder {
+                            folder,
+                            depth,
+                            collapsed,
+                        } => self.folder_row(folder, depth, collapsed, tidal, cx),
+                    })
+                    .collect();
+                if rows.is_empty() {
                     return vec![
-                        with_text_style(div().child("No playlists yet"), PLAYLIST_LABEL)
+                        with_text_style(div().child("Nothing here yet."), NOTICE)
+                            .p(px(12.0))
                             .text_color(tidal.text_30)
                             .into_any_element(),
                     ];
                 }
-                data.iter()
-                    .map(|playlist| {
-                        playlist_row(playlist, &self.playlists, &self.router, tidal)
-                            .into_any_element()
-                    })
-                    .collect()
+                rows
             }
             Loadable::Loading => (0..SKELETON_ROWS)
                 .map(|index| {
@@ -359,15 +450,15 @@ impl Sidebar {
                         .id(format!("playlist-skeleton-{index}"))
                         .test_support()
                         .w_full()
-                        .h(px(PLAYLIST_ROW_HEIGHT))
+                        .h(px(ROW_HEIGHT))
+                        .flex_shrink_0()
                         .items_center()
                         .gap(px(space::SCALE[3]))
-                        .px(px(space::SCALE[2]))
+                        .px(px(ROW_PADDING))
                         .child(
                             div()
-                                .w(px(24.0))
-                                .h(px(24.0))
-                                .rounded(px(4.0))
+                                .size(px(ROW_ART))
+                                .rounded(px(2.0))
                                 .bg(tidal.surface_10),
                         )
                         .child(
@@ -398,11 +489,10 @@ impl Sidebar {
                         .hover(|style| style.bg(tidal.surface_10))
                         .on_click(retry)
                         .child(
-                            with_text_style(div().child(notice.clone()), PLAYLIST_LABEL)
-                                .text_color(tidal.text_20),
+                            with_text_style(div().child(notice), NOTICE).text_color(tidal.text_20),
                         )
                         .child(
-                            with_text_style(div().child("Click to retry"), PLAYLIST_LABEL)
+                            with_text_style(div().child("Click to retry"), NOTICE)
                                 .text_color(tidal.text_30),
                         )
                         .into_any_element(),
@@ -410,110 +500,46 @@ impl Sidebar {
             }
         }
     }
-}
 
-/// Linha de navegação do painel: ícone 24 + rótulo 14/22 w600, 40px de
-/// altura, gap 8, padding 8, raio 12; selecionada em `FILL_30`, hover em
-/// `SURFACE_10` (spec §3). O clique abre a rota no roteador.
-fn nav_row(
-    id: &'static str,
-    icon: Icon,
-    label: &'static str,
-    route: Route,
-    selected: bool,
-    router: &Entity<Router>,
-    tidal: &Palette,
-) -> impl IntoElement {
-    let router = router.clone();
-    h_flex()
-        .id(id)
-        .test_support()
-        .w_full()
-        .h(px(NAV_ITEM_HEIGHT))
-        .items_center()
-        .gap(px(space::SCALE[2]))
-        .px(px(space::SCALE[2]))
-        .rounded(px(radius::REGULAR))
-        .cursor_pointer()
-        .bg(if selected {
-            tidal.fill_30
-        } else {
-            tidal.window_bg
-        })
-        .text_color(if selected {
-            tidal.text_10
-        } else {
-            tidal.text_20
-        })
-        .when(!selected, |this| {
-            this.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
-        })
-        .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
-        .child(icon)
-        .child(with_text_style(div().child(label), NAV_LABEL))
-}
-
-/// Linha de navegação só com ícone, no rail (40x40, centralizada).
-fn rail_row(
-    id: &'static str,
-    icon: Icon,
-    _label: &'static str,
-    route: Route,
-    selected: bool,
-    router: &Entity<Router>,
-    tidal: &Palette,
-) -> impl IntoElement {
-    let router = router.clone();
-    div()
-        .id(id)
-        .w(px(40.0))
-        .h(px(40.0))
-        .mt(px(space::SCALE[2]))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(radius::REGULAR))
-        .cursor_pointer()
-        .bg(if selected {
-            tidal.fill_30
-        } else {
-            tidal.window_bg
-        })
-        .text_color(if selected {
-            tidal.text_10
-        } else {
-            tidal.text_20
-        })
-        .when(!selected, |this| {
-            this.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
-        })
-        .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
-        .child(icon)
-}
-
-/// Linha de playlist do usuário: capa quadrada 24 (ou o placeholder), o
-/// título, o clique abre a página da playlist no roteador e o clique
-/// direito o menu dela. A capa pede
-/// 160 — o menor tamanho quadrado de playlist válido no TIDAL (80 dá
-/// 403; recon §6).
-fn playlist_row(
-    playlist: &model::Playlist,
-    playlists: &Entity<Playlists>,
-    router: &Entity<Router>,
-    tidal: &Palette,
-) -> impl IntoElement {
-    let id = format!("playlist-row-{}", playlist.id.0);
-    let route = Route::Playlist(playlist.id.clone());
-    let router = router.clone();
-    let title = playlist.title.clone();
-    let cover = playlist.square_image.clone().or(playlist.image.clone());
-    let title_id = format!("{id}-title");
-    // A visibilidade se pede já no ponteiro, para o menu abrir completo.
-    let hovered = playlists.clone();
-    let hovered_id = playlist.id.clone();
-    let row = h_flex()
-        .id(id)
+    /// Linha de playlist: capa com o play no hover, título e tamanho; o
+    /// clique abre a página, o duplo clique toca e o direito abre o menu.
+    fn playlist_row(
+        &self,
+        playlist: &model::Playlist,
+        depth: u8,
+        pinned: bool,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = format!("playlist-row-{}", playlist.id.0);
+        let route = Route::Playlist(playlist.id.clone());
+        let selected = *self.router.read(cx).current() == route;
+        let play = ContextPlay::new(
+            &self.player,
+            PlayContext::Playlist(playlist.id.clone()),
+            playlist.title.clone(),
+            cx,
+        );
+        let menu = self.playlist_menu(&playlist.id, cx);
+        // A visibilidade se pede já no ponteiro, para o menu abrir completo.
+        let hovered = self.playlists.clone();
+        let hovered_id = playlist.id.clone();
+        let router = self.router.clone();
+        let double = play.clone();
+        library_row(
+            Row {
+                id: &id,
+                depth,
+                selected,
+                playing: play.playing,
+                pinned,
+                title: playlist.title.clone(),
+                subtitle: items_count(playlist.number_of_tracks as usize),
+                art: cover_with_play(&id, playlist_cover(playlist, tidal), play, tidal),
+                title_style: STRONG,
+            },
+            tidal,
+        )
         .on_hover(move |inside, _, cx| {
             if *inside {
                 hovered.update(cx, |playlists, cx| {
@@ -522,44 +548,749 @@ fn playlist_row(
                 });
             }
         })
+        .on_click(move |event: &ClickEvent, _, cx| {
+            if event.click_count() > 1 {
+                if !double.current {
+                    double.start(cx);
+                }
+                return;
+            }
+            router.update(cx, |router, cx| router.open(route.clone(), cx));
+        })
+        .context_menu(move |popup, window, cx| menu(popup, window, cx))
+        .into_any_element()
+    }
+
+    /// A linha "Liked Songs" fixada na lista.
+    fn liked_row(&self, pinned: bool, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let id = format!("playlist-row-{LIKED_KEY}");
+        let play = ContextPlay::liked(&self.player, cx);
+        let menu = self.liked_menu(cx);
+        let router = self.router.clone();
+        let art = div()
+            .size(px(ROW_ART))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(2.0))
+            .bg(tidal.fill_30)
+            .child(icon("heart-filled", 16.0).text_color(tidal.text_10))
+            .into_any_element();
+        library_row(
+            Row {
+                id: &id,
+                depth: 0,
+                selected: *self.router.read(cx).current() == Route::LikedSongs,
+                playing: play.playing,
+                pinned,
+                title: "Liked Songs".into(),
+                subtitle: "Playlist".into(),
+                art: cover_with_play(&id, art, play, tidal),
+                title_style: STRONG,
+            },
+            tidal,
+        )
+        .on_click(move |_, _, cx| {
+            router.update(cx, |router, cx| router.open(Route::LikedSongs, cx))
+        })
+        .context_menu(move |popup, _, cx| menu(popup, cx))
+        .into_any_element()
+    }
+
+    /// Linha de pasta: o clique abre e recolhe; o direito renomeia e apaga.
+    fn folder_row(
+        &self,
+        folder: &model::PlaylistFolder,
+        depth: u8,
+        collapsed: bool,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = format!("folder-row-{}", folder.id);
+        let glyph = if collapsed {
+            icon("sidebar-folder", 32.0)
+        } else {
+            Icon::new(IconName::ChevronDown).with_size(px(16.0))
+        };
+        let art = div()
+            .size(px(ROW_ART))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(2.0))
+            .bg(rgb(FOLDER_PLATE))
+            .child(glyph.text_color(hsla(0.0, 0.0, 1.0, FOLDER_INK_ALPHA)))
+            .into_any_element();
+        let toggled = folder.id.clone();
+        let row = library_row(
+            Row {
+                id: &id,
+                depth,
+                selected: false,
+                playing: false,
+                pinned: false,
+                title: folder.name.clone(),
+                subtitle: items_count(folder.playlists.len()),
+                art,
+                title_style: MEDIUM,
+            },
+            tidal,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.edit_prefs(cx, |prefs| prefs.toggle_folder(&toggled));
+        }));
+        // A pasta que o TIDAL ainda não confirmou não tem o que renomear.
+        let confirmed = self
+            .playlists
+            .read(cx)
+            .folders()
+            .any(|known| known.id == folder.id);
+        if !confirmed {
+            return row.into_any_element();
+        }
+        let playlists = self.playlists.clone();
+        let folder = folder.id.clone();
+        row.context_menu(move |menu, _, _| {
+            let renamed = folder.clone();
+            let deleted = folder.clone();
+            let playlists = playlists.clone();
+            menu.min_w(px(240.0))
+                .item(
+                    PopupMenuItem::new("Rename")
+                        .icon(lucide("pencil"))
+                        .on_click(move |_, window, cx| {
+                            let id = renamed.clone();
+                            dialogs::show(Request::RenameFolder { id }, window, cx);
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Delete folder")
+                        .icon(lucide("trash"))
+                        .on_click(move |_, _, cx| {
+                            playlists.update(cx, |playlists, cx| {
+                                playlists.delete_folder(deleted.clone(), cx)
+                            });
+                        }),
+                )
+        })
+        .into_any_element()
+    }
+
+    /// O menu da playlist: o dela, mais fixar e voltar às tocadas há pouco.
+    fn playlist_menu(
+        &self,
+        id: &PlaylistId,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut gpui_kit::Context<PopupMenu>) -> PopupMenu + use<>
+    {
+        let sidebar = cx.entity();
+        let id = id.clone();
+        move |menu, window, cx| {
+            let sidebar = sidebar.clone();
+            let key = id.0.clone();
+            let extra = Rc::new(move |menu: PopupMenu, cx: &mut gpui_kit::App| {
+                let prefs = sidebar.read(cx).prefs(cx);
+                let menu = menu.item(pin_item(&sidebar, &key, prefs.is_pinned(&key)));
+                if prefs.sort() == SidebarSort::RecentlyPlayed {
+                    return menu;
+                }
+                let sidebar = sidebar.clone();
+                menu.item(
+                    PopupMenuItem::new("Sort by recently played")
+                        .icon(lucide("clock"))
+                        .on_click(move |_, _, cx| {
+                            sidebar.update(cx, |sidebar, cx| {
+                                sidebar.edit_prefs(cx, |prefs| {
+                                    prefs.sidebar_sort = Some(SidebarSort::RecentlyPlayed)
+                                });
+                            });
+                        }),
+                )
+            });
+            playlist_menu::fill_with(menu, &id, extra, window, cx)
+        }
+    }
+
+    /// O menu de "Liked Songs": *Play now* e fixar.
+    fn liked_menu(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut gpui_kit::App) -> PopupMenu + use<> {
+        let sidebar = cx.entity();
+        move |menu, cx| {
+            let this = sidebar.read(cx);
+            let play = ContextPlay::liked(&this.player, cx);
+            let pinned = this.prefs(cx).is_pinned(LIKED_KEY);
+            menu.min_w(px(240.0))
+                .item(
+                    PopupMenuItem::new("Play now")
+                        .icon(icon("play-filled", 16.0))
+                        .on_click(move |_, _, cx| play.start(cx)),
+                )
+                .item(pin_item(&sidebar, LIKED_KEY, pinned))
+        }
+    }
+
+    /// A linha "Collection" com o submenu das páginas dela, aberto enquanto
+    /// o ponteiro está num dos dois; `left` é onde ele começa.
+    fn with_flyout(
+        &self,
+        row: impl IntoElement,
+        left: f32,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.over_collection || self.over_flyout;
+        div()
+            .id("collection-menu-anchor")
+            .relative()
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                this.over_collection = *inside;
+                cx.notify();
+            }))
+            .child(row)
+            .when(open, |el| {
+                el.child(
+                    div().absolute().top_0().left(px(left)).child(
+                        deferred(anchored().snap_to_window().child(self.flyout(tidal, cx)))
+                            .with_priority(1),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn flyout(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let rows = [
+            CollectionSection::Mixes,
+            CollectionSection::Playlists,
+            CollectionSection::Albums,
+            CollectionSection::Tracks,
+            CollectionSection::Artists,
+        ]
+        .map(|section| {
+            let glyph = match section {
+                CollectionSection::Mixes => icon("radio", 16.0),
+                CollectionSection::Playlists => icon("list-music", 16.0),
+                CollectionSection::Albums => icon("disc-3", 16.0),
+                CollectionSection::Tracks => icon("music", 16.0),
+                CollectionSection::Artists => Icon::new(IconName::User).with_size(px(16.0)),
+            };
+            h_flex()
+                .id(format!("collection-flyout-{}", section.slug()))
+                .test_support()
+                .w(px(FLYOUT_ROW.0))
+                .h(px(FLYOUT_ROW.1))
+                .items_center()
+                .gap(px(12.0))
+                .pl(px(12.0))
+                .rounded(px(12.0))
+                .cursor_pointer()
+                .text_color(tidal.text_20)
+                .hover(|style| {
+                    style
+                        .bg(white().opacity(26.0 / 255.0))
+                        .text_color(tidal.text_10)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.over_collection = false;
+                    this.over_flyout = false;
+                    collection::show_section(section, cx);
+                    this.router
+                        .update(cx, |router, cx| router.open(Route::Collection, cx));
+                    cx.notify();
+                }))
+                .child(glyph)
+                .child(with_text_style(div().child(section.label()), STRONG))
+        });
+        v_flex()
+            .id("collection-flyout")
+            .test_support()
+            .occlude()
+            .p(px(4.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(tidal.divider_20)
+            .bg(tidal.floating_surface)
+            .shadow_lg()
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                this.over_flyout = *inside;
+                cx.notify();
+            }))
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// O rail recolhido (72px): expandir, a navegação só com ícones, o criar
+    /// e as capas das playlists.
+    fn render_rail(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.router.read(cx).current().clone();
+        let liked = self.liked_menu(cx);
+        v_flex()
+            .w(px(RAIL_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .bg(tidal.window_bg)
+            .border_r_1()
+            .border_color(tidal.divider_20)
+            .child(
+                h_flex()
+                    .id("sidebar-rail-header")
+                    .h(px(HEAD_HEIGHT))
+                    .flex_shrink_0()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Button::new("expand-sidebar")
+                            .ghost()
+                            .tooltip("Show sidebar (Ctrl+B)")
+                            .icon(icon("arrow-right-to-line", 20.0).text_color(tidal.text_30))
+                            .h(px(40.0))
+                            .w(px(40.0))
+                            .p_0()
+                            .rounded(px(12.0))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
+                    ),
+            )
+            .child(rail_row(
+                "nav-music",
+                icon("music", 18.0),
+                "Music",
+                Route::Home,
+                current == Route::Home,
+                &self.router,
+                tidal,
+            ))
+            .child(rail_row(
+                "nav-search",
+                Icon::new(IconName::Search).with_size(px(18.0)),
+                "Search",
+                Route::Search {
+                    query: String::new(),
+                },
+                matches!(current, Route::Search { .. }),
+                &self.router,
+                tidal,
+            ))
+            .child(self.with_flyout(
+                rail_row(
+                    "nav-collection",
+                    icon("library", 18.0),
+                    "Collection",
+                    Route::Collection,
+                    current == Route::Collection,
+                    &self.router,
+                    tidal,
+                ),
+                // Sobre a beirada da linha, como no painel.
+                36.0,
+                tidal,
+                cx,
+            ))
+            .child(
+                rail_row(
+                    "nav-liked-songs",
+                    icon("heart", 18.0),
+                    "Liked Songs",
+                    Route::LikedSongs,
+                    current == Route::LikedSongs,
+                    &self.router,
+                    tidal,
+                )
+                .context_menu(move |menu, _, cx| liked(menu, cx)),
+            )
+            .child(
+                h_flex()
+                    .h(px(LIST_HEADER_HEIGHT))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .pt(px(16.0))
+                    .child(create_button(tidal)),
+            )
+            .child(
+                v_flex().flex_1().min_h_0().w_full().child(
+                    v_flex()
+                        .id("rail-playlists")
+                        .flex_1()
+                        .min_h_0()
+                        .items_center()
+                        .overflow_y_scrollbar()
+                        .children(self.rail_tiles(tidal, cx)),
+                ),
+            )
+    }
+
+    /// As capas do rail, na ordem da lista, sem as pastas.
+    fn rail_tiles(&self, tidal: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let prefs = self.prefs(cx);
+        let (loading, playlists, history) = {
+            let playlists = self.playlists.read(cx);
+            (
+                matches!(playlists.list(), Loadable::Loading),
+                playlists.all().to_vec(),
+                playlists.history().to_vec(),
+            )
+        };
+        if loading {
+            return (0..SKELETON_ROWS)
+                .map(|_| {
+                    div()
+                        .size(px(ROW_ART))
+                        .my(px((RAIL_TILE - ROW_ART) / 2.0))
+                        .flex_shrink_0()
+                        .rounded(px(2.0))
+                        .bg(tidal.surface_10)
+                        .into_any_element()
+                })
+                .collect();
+        }
+        sidebar_entries(&playlists, &[], &history, &prefs)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Playlist { playlist, .. } => Some(self.rail_tile(playlist, tidal, cx)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn rail_tile(
+        &self,
+        playlist: &model::Playlist,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let route = Route::Playlist(playlist.id.clone());
+        let selected = *self.router.read(cx).current() == route;
+        let playing = ContextPlay::new(
+            &self.player,
+            PlayContext::Playlist(playlist.id.clone()),
+            playlist.title.clone(),
+            cx,
+        )
+        .playing;
+        let menu = self.playlist_menu(&playlist.id, cx);
+        let router = self.router.clone();
+        let name = playlist.title.clone();
+        div()
+            .id(format!("rail-playlist-{}", playlist.id.0))
+            .aria_label(name.clone())
+            .test_support()
+            .size(px(RAIL_TILE))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(12.0))
+            .cursor_pointer()
+            .when(selected, |el| el.bg(tidal.fill_30))
+            .when(!selected, |el| el.hover(|style| style.bg(tidal.surface_10)))
+            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            .on_click(move |_, _, cx| {
+                router.update(cx, |router, cx| router.open(route.clone(), cx))
+            })
+            .child(
+                div()
+                    .relative()
+                    .size(px(ROW_ART))
+                    .child(playlist_cover(playlist, tidal))
+                    .when(playing, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(2.0))
+                                .bg(hsla(0.0, 0.0, 0.0, 150.0 / 255.0))
+                                .child(lucide("volume-2").text_color(tidal.accent)),
+                        )
+                    }),
+            )
+            .context_menu(move |popup, window, cx| menu(popup, window, cx))
+            .into_any_element()
+    }
+}
+
+/// Um ícone do conjunto do GPUI-KIT, 16px.
+fn lucide(name: &str) -> Icon {
+    Icon::empty()
+        .path(format!("icons/{name}.svg"))
+        .with_size(px(16.0))
+}
+
+fn pin_item(sidebar: &Entity<Sidebar>, key: &str, pinned: bool) -> PopupMenuItem {
+    let sidebar = sidebar.clone();
+    let key = key.to_string();
+    PopupMenuItem::new(if pinned { "Unpin" } else { "Pin to top" })
+        .icon(lucide(if pinned { "pin-off" } else { "pin" }))
+        .on_click(move |_, _, cx| {
+            sidebar.update(cx, |sidebar, cx| {
+                sidebar.edit_prefs(cx, |prefs| prefs.toggle_pin(&key));
+            });
+        })
+}
+
+fn header_button(id: &'static str, glyph: Icon, tidal: &Palette) -> Button {
+    Button::new(id)
+        .ghost()
+        .icon(glyph.text_color(tidal.text_30))
+        .h(px(24.0))
+        .w(px(24.0))
+        .p_0()
+        .rounded_full()
+}
+
+/// O "+" do TIDAL: uma playlist ou uma pasta.
+fn create_button(tidal: &Palette) -> impl IntoElement {
+    header_button("sidebar-create", icon("circle-plus-filled", 16.0), tidal)
+        .tooltip("Create a playlist")
+        .dropdown_menu(|menu, _, _| {
+            menu.min_w(px(240.0))
+                .item(
+                    PopupMenuItem::new("Playlist")
+                        .icon(icon("note-plus", 16.0))
+                        .on_click(|_, window, cx| {
+                            let request = Request::Create {
+                                name: String::new(),
+                                tracks: Vec::new(),
+                            };
+                            dialogs::show(request, window, cx);
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Folder")
+                        .icon(icon("folder-plus", 16.0))
+                        .on_click(|_, window, cx| {
+                            dialogs::show(Request::NewFolder { playlist: None }, window, cx);
+                        }),
+                )
+        })
+}
+
+/// A capa com o véu e o play que aparecem com o ponteiro na linha.
+fn cover_with_play(row: &str, cover: AnyElement, play: ContextPlay, tidal: &Palette) -> AnyElement {
+    div()
+        .id(format!("{row}-cover"))
         .test_support()
+        .relative()
+        .size(px(ROW_ART))
+        .flex_shrink_0()
+        .rounded(px(2.0))
+        .child(cover)
+        .child(play.overlay(format!("{row}-play"), row, ROW_ART, tidal))
+        .into_any_element()
+}
+
+/// O que uma linha da lista mostra.
+struct Row<'a> {
+    id: &'a str,
+    depth: u8,
+    selected: bool,
+    playing: bool,
+    pinned: bool,
+    title: String,
+    subtitle: String,
+    art: AnyElement,
+    title_style: typography::TextStyle,
+}
+
+/// A linha de 52: capa, título e subtítulo; à direita, o alto-falante do
+/// que toca ou o pin.
+fn library_row(
+    row: Row,
+    tidal: &Palette,
+) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
+    let id = row.id.to_string();
+    let title_id = format!("{id}-title");
+    let subtitle_id = format!("{id}-subtitle");
+    let marked = row.playing || row.pinned;
+    h_flex()
+        .id(id.clone())
+        .group(id.clone())
+        .relative()
         .w_full()
-        .h(px(PLAYLIST_ROW_HEIGHT))
+        .h(px(ROW_HEIGHT))
+        .flex_shrink_0()
         .items_center()
         .gap(px(space::SCALE[3]))
-        .px(px(space::SCALE[2]))
-        .rounded(px(radius::REGULAR))
+        .pl(px(ROW_PADDING + INDENT * f32::from(row.depth)))
+        .pr(px(if marked { 28.0 } else { ROW_PADDING }))
+        .rounded(px(12.0))
         .cursor_pointer()
-        .text_color(tidal.text_20)
-        .hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
-        .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
-        .child(match cover {
-            Some(image) => img(image.url(160, 160))
-                .w(px(24.0))
-                .h(px(24.0))
-                .flex_shrink_0()
-                .rounded(px(4.0))
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            None => div()
-                .w(px(24.0))
-                .h(px(24.0))
-                .flex_shrink_0()
-                .rounded(px(4.0))
-                .bg(tidal.image_placeholder)
-                .into_any_element(),
+        .when(row.selected, |el| el.bg(tidal.fill_30))
+        .when(!row.selected, |el| {
+            el.hover(|style| style.bg(tidal.surface_10))
         })
+        .child(row.art)
         .child(
-            with_text_style(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    with_text_style(
+                        div()
+                            .id(title_id)
+                            .aria_label(row.title.clone())
+                            .test_support()
+                            .child(row.title),
+                        row.title_style,
+                    )
+                    .truncate()
+                    .text_color(if row.playing {
+                        tidal.accent
+                    } else {
+                        tidal.text_10
+                    }),
+                )
+                .child(
+                    with_text_style(
+                        div()
+                            .id(subtitle_id)
+                            .aria_label(row.subtitle.clone())
+                            .test_support()
+                            .child(row.subtitle),
+                        SUBTITLE,
+                    )
+                    .truncate()
+                    .text_color(tidal.text_30),
+                ),
+        )
+        .when(row.playing, |el| {
+            el.child(
                 div()
-                    .id(title_id)
-                    .aria_label(title.clone())
-                    .test_support()
-                    .child(title),
-                PLAYLIST_LABEL,
+                    .absolute()
+                    .right(px(8.0))
+                    .top(px((ROW_HEIGHT - 16.0) / 2.0))
+                    .child(lucide("volume-2").text_color(tidal.accent)),
             )
-            .overflow_hidden()
-            .text_ellipsis(),
-        );
-    playlist_menu::on_right_click(row, playlist.id.clone())
+        })
+        .when(!row.playing && row.pinned, |el| {
+            el.child(
+                div()
+                    .id(format!("{id}-pin"))
+                    .test_support()
+                    .absolute()
+                    .right(px(9.5))
+                    .top(px((ROW_HEIGHT - 13.0) / 2.0))
+                    .child(lucide("pin").with_size(px(13.0)).text_color(tidal.text_20)),
+            )
+        })
+        .test_support()
+}
+
+/// A capa quadrada 36 da playlist (ou o placeholder). A capa pede 160 — o
+/// menor tamanho quadrado de playlist válido no TIDAL (80 dá 403; recon §6).
+fn playlist_cover(playlist: &model::Playlist, tidal: &Palette) -> AnyElement {
+    match playlist.square_image.as_ref().or(playlist.image.as_ref()) {
+        Some(image) => img(image.url(160, 160))
+            .size(px(ROW_ART))
+            .flex_shrink_0()
+            .rounded(px(2.0))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => div()
+            .size(px(ROW_ART))
+            .flex_shrink_0()
+            .rounded(px(2.0))
+            .bg(tidal.image_placeholder)
+            .into_any_element(),
+    }
+}
+
+/// "1 item", "3 items".
+fn items_count(count: usize) -> String {
+    if count == 1 {
+        "1 item".into()
+    } else {
+        format!("{count} items")
+    }
+}
+
+/// Linha de navegação do painel: o ícone de 18 e o rótulo 14 w600 numa
+/// pílula de 40 com raio 12. O clique abre a rota no roteador.
+fn nav_row(
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    route: Route,
+    selected: bool,
+    router: &Entity<Router>,
+    tidal: &Palette,
+) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
+    let router = router.clone();
+    h_flex()
+        .id(id)
+        .test_support()
+        .w_full()
+        .h(px(NAV_ITEM_HEIGHT))
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(11.0))
+        .pl(px(11.0))
+        .rounded(px(12.0))
+        .cursor_pointer()
+        .bg(if selected {
+            tidal.fill_30
+        } else {
+            tidal.window_bg
+        })
+        .text_color(if selected {
+            tidal.text_10
+        } else {
+            tidal.text_20
+        })
+        .when(!selected, |this| {
+            this.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
+        })
+        .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
+        .child(icon)
+        .child(with_text_style(div().child(label), STRONG))
+}
+
+/// Linha de navegação só com ícone, no rail (40x40, centralizada).
+fn rail_row(
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    route: Route,
+    selected: bool,
+    router: &Entity<Router>,
+    tidal: &Palette,
+) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
+    let router = router.clone();
+    div()
+        .id(id)
+        .aria_label(label)
+        .test_support()
+        .size(px(40.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(12.0))
+        .cursor_pointer()
+        .bg(if selected {
+            tidal.fill_30
+        } else {
+            tidal.window_bg
+        })
+        .text_color(if selected {
+            tidal.text_10
+        } else {
+            tidal.text_20
+        })
+        .when(!selected, |this| {
+            this.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
+        })
+        // O rótulo do "Collection" é o próprio submenu.
+        .when(id != "nav-collection", |el| {
+            el.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        })
+        .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
+        .child(icon)
 }
