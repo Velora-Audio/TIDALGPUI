@@ -21,11 +21,7 @@ mod tray;
 
 use std::sync::Arc;
 
-use gpui_kit::component::TitleBar;
-use gpui_kit::{
-    AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, px,
-    size,
-};
+use gpui_kit::{App, AppContext, Window};
 
 use desktop_platform::paths::AppDirs;
 use desktop_platform::secrets::KeyringStore;
@@ -33,7 +29,6 @@ use player::Player;
 use session::{Session, SessionDeps};
 use shell::Shell;
 use theme::AppAssets;
-use theme::tokens::layout;
 use tidalgpui_model::TrackId;
 use tidalgpui_tidal::config::Endpoints;
 
@@ -175,39 +170,12 @@ fn main() {
                 player.update(cx, |player, cx| player.play_ids(&ids, cx));
             }
 
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(
-                        px(layout::DEFAULT_WINDOW_WIDTH),
-                        px(layout::DEFAULT_WINDOW_HEIGHT),
-                    ),
-                    cx,
-                ))),
-                window_min_size: Some(size(
-                    px(layout::MIN_WINDOW_WIDTH),
-                    px(layout::MIN_WINDOW_HEIGHT),
-                )),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("TidalGPUI".into()),
-                    // Semáforos do macOS centrados na linha de 56 da janela,
-                    // a 16px da borda esquerda (sobre a sidebar).
-                    traffic_light_position: Some(point(px(16.), px(20.))),
-                    ..TitleBar::title_bar_options()
-                }),
-                // Decoração client-side: sem barra do sistema no Linux/Windows;
-                // no macOS os semáforos ficam à esquerda, sobre a sidebar.
-                window_decorations: Some(WindowDecorations::Client),
-                // A barra de título desenhada pelo app também arrasta a janela.
-                app_owns_titlebar_drag: true,
-                ..Default::default()
-            };
-
-            // Abre a janela com um `Root` envolvendo a view, para diálogos,
-            // sheets, notificações e menus funcionarem nela. A sessão vai
-            // para o `Shell`, que a observa e mostra a tela de login fora de
-            // `SignedIn`.
-            gpui_kit::open_window(options, cx, |window, cx| {
+            // Abre a janela que o app deixou (principal ou compacta) com um
+            // `Root` envolvendo a view, para diálogos, sheets, notificações e
+            // menus funcionarem nela. A sessão vai para o `Shell`, que a
+            // observa e mostra a tela de login fora de `SignedIn`.
+            let (compact, compact_size) = (settings.compact, settings.compact_size);
+            let build = move |window: &mut Window, cx: &mut App| {
                 // `--minimized`: o GPUI não esconde janelas, só minimiza —
                 // com a bandeja à vista é o "iniciar escondido" (o ícone a
                 // traz de volta); sem ela, o painel de tarefas ainda a
@@ -218,16 +186,21 @@ fn main() {
                 let shell =
                     cx.new(|cx| Shell::new(session, player, settings_entity, dirs, window, cx));
                 #[cfg(target_os = "linux")]
-                shell.update(cx, |shell, cx| shell.attach_mpris(window, cx));
+                shell.update(cx, |shell, cx| shell.attach_mpris(cx));
                 #[cfg(target_os = "linux")]
                 shell.update(cx, |shell, cx| shell.attach_tray(window, cx));
                 if let Some(guard) = guard.take() {
                     shell.update(cx, |shell, cx| {
-                        shell.attach_handoff(guard, startup_link, window, cx);
+                        shell.attach_handoff(guard, startup_link, cx);
                     });
                 }
                 shell
-            })
-            .expect("falha ao abrir a janela do TidalGPUI");
+            };
+            let opened = if compact {
+                shell::open_compact_window(cx, compact_size, build)
+            } else {
+                shell::open_main_window(cx, None, build)
+            };
+            opened.expect("falha ao abrir a janela do TidalGPUI");
         });
 }

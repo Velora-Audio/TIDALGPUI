@@ -10,8 +10,8 @@ use desktop_platform::paths::AppDirs;
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
-    point, px, size,
+    AnyWindowHandle, AppContext, Bounds, Entity, Keystroke, TestAppContext, WindowBounds,
+    WindowOptions, point, px, size,
 };
 use tidalgpui_engine::{Fetch, FetchError};
 use tidalgpui_model as model;
@@ -28,6 +28,8 @@ use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
 use crate::shell::{Shell, Sidebar};
+
+use super::window::{compact_window_options, main_window_options};
 
 /// O uuid da playlist dos testes.
 const PLAYLIST_UUID: &str = "aaaaaaaa-1111-4222-8333-444444444444";
@@ -249,9 +251,9 @@ async fn sidebar_opens_route(cx: &mut TestAppContext) {
     );
 }
 
-/// `compact_replaces_window_single_taskbar_entry`: o compacto troca o conteúdo
-/// e o tamanho da MESMA janela (continua a única da lista, logo uma entrada na
-/// taskbar); entrar guarda os bounds da principal e sair os devolve.
+/// `compact_replaces_window_single_taskbar_entry`: o compacto é uma janela
+/// PRÓPRIA que troca de lugar com a principal — sempre exatamente uma aberta
+/// (uma entrada na taskbar); sair abre a principal no tamanho guardado.
 #[gpui_kit::test]
 async fn compact_replaces_window_single_taskbar_entry(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -263,47 +265,98 @@ async fn compact_replaces_window_single_taskbar_entry(cx: &mut TestAppContext) {
     );
     let session = signed_in_session(cx, &server).await;
     let player = test_player(cx, &session);
-    let (window, shell) = open_shell(cx, session, player);
-    let windows_before = cx.update(|cx| cx.windows().len());
+    let (main, shell) = open_shell(cx, session, player);
 
-    cx.update_window(window, |_, window, cx| {
+    cx.update_window(main, |_, window, cx| {
         window.render_frame(cx);
         shell.update(cx, |shell, cx| shell.set_compact(true, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let windows = cx.update(|cx| cx.windows());
+    assert_eq!(windows.len(), 1, "uma janela só: uma entrada na taskbar");
+    let compact = windows[0];
+    assert_ne!(compact, main, "a compacta é outra janela");
+    cx.update_window(compact, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.bounds().size,
-            size(px(320.), px(320.)),
-            "o compacto redimensiona a janela"
-        );
+        assert_eq!(window.bounds().size, size(px(320.), px(320.)));
         assert!(window.try_find("compact-view").is_some(), "a vista troca");
         assert!(window.try_find("shell-root").is_none(), "a principal sai");
     })
     .unwrap();
-    let restore = shell.read_with(cx, |shell, _| shell.compact_restore());
-    assert_eq!(
-        restore.map(|bounds| bounds.size),
-        Some(size(px(1200.), px(800.))),
-        "os bounds da principal ficaram guardados"
-    );
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.window_slot().get(),
+            compact,
+            "bandeja, MPRIS e instância única seguem a janela aberta"
+        );
+    });
+    // O GPUI de teste não guarda o mínimo da janela criada: vale o das
+    // opções com que a compacta abre.
+    cx.update(|cx| {
+        assert_eq!(
+            compact_window_options(None, cx).window_min_size,
+            Some(size(px(200.), px(200.)))
+        );
+        assert_eq!(
+            main_window_options(None, cx).window_min_size,
+            Some(size(px(960.), px(600.)))
+        );
+    });
 
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        shell.update(cx, |shell, cx| shell.set_compact(false, window, cx));
+    // Redimensionar a compacta grava o tamanho lógico novo.
+    cx.simulate_window_resize(compact, size(px(260.), px(240.)));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(settings_of(&shell, cx).compact_size, Some([260.0, 240.0])));
+
+    // O clique no Expand devolve a principal.
+    cx.update_window(compact, |_, window, cx| window.click("compact-expand", cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let windows = cx.update(|cx| cx.windows());
+    assert_eq!(windows.len(), 1, "sair também deixa uma janela só");
+    let restored = windows[0];
+    assert_ne!(restored, compact, "a compacta fechou");
+    cx.update_window(restored, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
             window.bounds().size,
             size(px(1200.), px(800.)),
-            "sair devolve o tamanho da principal"
+            "a principal volta no tamanho guardado"
         );
         assert!(window.try_find("shell-root").is_some(), "a principal volta");
         assert!(window.try_find("compact-view").is_none());
     })
     .unwrap();
-    assert_eq!(
-        cx.update(|cx| cx.windows().len()),
-        windows_before,
-        "nenhuma janela nova: uma entrada só na taskbar"
-    );
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.window_slot().get(), restored);
+    });
+
+    // De volta ao compacto no tamanho que ficou, e o atalho (a vista nasce
+    // com o foco) sai dele.
+    cx.update_window(restored, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.set_compact(true, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let compact = cx.update(|cx| cx.windows())[0];
+    cx.update_window(compact, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.bounds().size, size(px(260.), px(240.)));
+    })
+    .unwrap();
+    cx.dispatch_keystroke(compact, Keystroke::parse("ctrl-shift-m").unwrap());
+    cx.run_until_parked();
+    let windows = cx.update(|cx| cx.windows());
+    assert_eq!(windows.len(), 1);
+    assert_ne!(windows[0], compact, "o atalho saiu do compacto");
+    cx.update(|cx| assert!(!settings_of(&shell, cx).compact));
+}
+
+fn settings_of(shell: &Entity<Shell>, cx: &gpui_kit::App) -> Settings {
+    shell.read(cx).settings().read(cx).clone()
 }
 
 /// O botão Queue da player bar abre o painel flutuante da fila e o X o

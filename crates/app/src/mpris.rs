@@ -33,6 +33,7 @@ use tidalgpui_model::TrackId;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
 use crate::player::{CurrentTrack, Player, PlayerState};
+use crate::shell::WindowSlot;
 
 /// O nome no barramento (uma instância só: a segunda sai antes, na instância
 /// única).
@@ -746,7 +747,7 @@ pub(crate) struct Handle {
 
 /// Liga o MPRIS ao app: o servidor sobe numa thread, o player o alimenta e
 /// os comandos dos clientes voltam como ações no player e na janela.
-pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: AnyWindowHandle) -> Handle {
+pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: WindowSlot) -> Handle {
     let publisher = Rc::new(RefCell::new(Publisher::new()));
     let shared: Shared = Arc::new(Mutex::new(Snapshot::new(Instant::now())));
     let (command_tx, command_rx) = async_channel::bounded::<Stamped>(64);
@@ -786,7 +787,7 @@ pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: AnyWindowHan
                 let now = refresh(cx);
                 log::debug!("comando MPRIS: {:?}", stamped.command);
                 if let Some(action) = resolve(&stamped, &now, Instant::now()) {
-                    perform(action, &player, window, cx);
+                    perform(action, &player, window.get(), cx);
                 }
             });
         }

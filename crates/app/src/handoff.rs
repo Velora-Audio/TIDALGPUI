@@ -22,6 +22,7 @@ use tidalgpui_model::TrackId;
 
 use crate::player::{PlayContext, Player, PlayerState};
 use crate::router::{Route, Router, parse_tidal_uri};
+use crate::shell::WindowSlot;
 
 /// Mantém viva a tarefa que drena a fila e o observador do snapshot; soltar
 /// o `Handoff` solta também o lock da instância única.
@@ -35,7 +36,7 @@ struct Remote {
     guard: Guard,
     player: Entity<Player>,
     router: Entity<Router>,
-    window: AnyWindowHandle,
+    window: WindowSlot,
     /// O volume de antes do `mute`, enquanto mudo.
     muted: Cell<Option<f32>>,
 }
@@ -48,7 +49,7 @@ pub fn attach(
     guard: Guard,
     player: Entity<Player>,
     router: Entity<Router>,
-    window: AnyWindowHandle,
+    window: WindowSlot,
     startup_link: Option<String>,
     cx: &mut App,
 ) -> Handoff {
@@ -157,7 +158,7 @@ impl Remote {
     /// Traz a janela para a frente. Num compositor Wayland o pedido de
     /// ativação pode virar só um aviso de atenção: a decisão é dele.
     fn show(&self, cx: &mut App) {
-        raise(self.window, cx);
+        raise(self.window.get(), cx);
     }
 
     fn toggle_mute(&self, cx: &mut App) {

@@ -21,6 +21,7 @@ use crate::player::{Player, PlayerState};
 use crate::router::{Route, Router};
 use crate::session::{Session, SessionDeps};
 use crate::settings::Settings;
+use crate::shell::WindowSlot;
 
 struct FakeFactory;
 
@@ -101,8 +102,10 @@ fn fixture(cx: &mut TestAppContext) -> Fixture {
             .expect("janela de teste")
             .into()
     });
-    let handoff =
-        cx.update(|cx| attach(guard, player.clone(), router.clone(), app_window, None, cx));
+    let handoff = {
+        let slot = WindowSlot::new(app_window);
+        cx.update(|cx| attach(guard, player.clone(), router.clone(), slot, None, cx))
+    };
     Fixture {
         _temp: temp,
         slot,

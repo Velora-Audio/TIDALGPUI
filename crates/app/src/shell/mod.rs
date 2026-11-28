@@ -19,6 +19,7 @@ mod sidebar;
 #[cfg(test)]
 mod tests;
 mod top_bar;
+mod window;
 
 pub use login::LoginView;
 pub use now_playing::NowPlaying;
@@ -34,6 +35,8 @@ pub use pages::shelf::ShelfView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
 pub use top_bar::{SearchBar, TopBar};
+pub(crate) use window::WindowSlot;
+pub use window::{open_compact_window, open_main_window};
 
 use std::collections::{HashMap, VecDeque};
 
@@ -45,9 +48,9 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, Pixels, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, WindowBounds, actions, div, px,
 };
 
 use crate::handoff::{self, Handoff};
@@ -96,7 +99,7 @@ pub(crate) fn icon(name: &str, size: f32) -> Icon {
         .with_size(px(size))
 }
 
-/// A janela do TIDAL.
+/// A shell do TIDAL: o conteúdo da janela aberta, principal ou compacta.
 pub struct Shell {
     session: Entity<Session>,
     /// O player (o now playing observa e o botão da capa da barra alterna).
@@ -154,9 +157,21 @@ pub struct Shell {
     /// A ordem de uso dos handles (o fim é o mais recente; o começo cai
     /// no teto).
     scroll_order: VecDeque<String>,
-    /// Os bounds da janela principal guardados ao entrar no compacto; sair
-    /// devolve o tamanho deles.
-    compact_restore: Option<Bounds<Pixels>>,
+    /// A janela aberta agora (muda na troca para o compacto e de volta).
+    window: WindowSlot,
+    /// O modo para o qual a janela aberta foi criada.
+    window_compact: bool,
+    /// Os bounds da principal guardados ao entrar no compacto; a principal
+    /// que volta abre neles.
+    main_bounds: Option<WindowBounds>,
+    /// O foco da vista compacta: sem ele os atalhos não a alcançam.
+    compact_focus: FocusHandle,
+    /// A gravação adiada do tamanho compacto.
+    compact_save: Option<Task<()>>,
+    /// Observa o tamanho da janela compacta.
+    _compact_bounds: Option<Subscription>,
+    /// Grava as configurações na saída (um tamanho ainda adiado).
+    _quit_subscription: Subscription,
     /// A ponte da instância única: verbos e links de outras execuções chegam
     /// ao player e ao roteador por ela (ligada com [`Shell::attach_handoff`]).
     handoff: Option<Handoff>,
@@ -186,7 +201,7 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// Liga a instância única a esta janela: os verbos (`show`, `next`,
+    /// Liga a instância única à janela aberta: os verbos (`show`, `next`,
     /// `play-uri`, …) e os links `tidal://` entregues por outras execuções
     /// passam a agir no player e no roteador daqui, e o `nowplaying` reflete
     /// o player. `startup_link` é o link da própria linha de comando.
@@ -194,35 +209,69 @@ impl Shell {
         &mut self,
         guard: Guard,
         startup_link: Option<String>,
-        window: &Window,
         cx: &mut Context<Self>,
     ) {
         self.handoff = Some(handoff::attach(
             guard,
             self.player.clone(),
             self.router.clone(),
-            window.window_handle(),
+            self.window.clone(),
             startup_link,
             cx,
         ));
     }
 
-    /// Liga o MPRIS a esta janela (Raise) e ao player.
+    /// Liga o MPRIS à janela aberta (Raise) e ao player.
     #[cfg(target_os = "linux")]
-    pub fn attach_mpris(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.mpris = Some(crate::mpris::attach(
-            cx,
-            &self.player,
-            window.window_handle(),
-        ));
+    pub fn attach_mpris(&mut self, cx: &mut Context<Self>) {
+        self.mpris = Some(crate::mpris::attach(cx, &self.player, self.window.clone()));
     }
 
-    /// Liga a bandeja a esta janela e ao player: o menu age no player, o
+    /// Liga a bandeja à janela aberta e ao player: o menu age no player, o
     /// clique no ícone alterna a janela e fechar a janela esconde (com a
     /// bandeja à vista) ou sai.
     #[cfg(target_os = "linux")]
     pub fn attach_tray(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.tray = Some(crate::tray::attach(cx, &self.player, window));
+        let tray = crate::tray::attach(cx, &self.player, self.window.clone());
+        tray.guard_close(window, cx);
+        self.tray = Some(tray);
+    }
+
+    /// Passa a shell para a janela recém-aberta de uma troca: os campos de
+    /// texto são presos à janela (foco, cursor) e renascem nela.
+    fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.login = cx.new(|cx| LoginView::new(self.session.clone(), window, cx));
+        self.search =
+            cx.new(|cx| SearchBar::new(self.session.clone(), self.router.clone(), window, cx));
+        #[cfg(target_os = "linux")]
+        if let Some(tray) = &self.tray {
+            tray.guard_close(window, cx);
+        }
+        self.bind_window(window, cx);
+    }
+
+    /// O que vale para a janela em que a shell está.
+    fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window.set(window.window_handle());
+        self.window_compact = self.settings.read(cx).compact;
+        self.compact_save = None;
+        self._compact_bounds = self.window_compact.then(|| {
+            window.focus(&self.compact_focus, cx);
+            cx.observe_window_bounds(window, |this, window, cx| this.compact_resized(window, cx))
+        });
+        cx.notify();
+    }
+
+    /// As configurações da shell (os testes conferem o compacto por elas).
+    #[cfg(test)]
+    pub fn settings(&self) -> &Entity<Settings> {
+        &self.settings
+    }
+
+    /// A janela aberta agora.
+    #[cfg(test)]
+    pub(crate) fn window_slot(&self) -> &WindowSlot {
+        &self.window
     }
 
     pub fn new(
@@ -342,7 +391,18 @@ impl Shell {
         // A energia: inibidor de sono enquanto toca e salvamento da sessão
         // quando o sistema avisa que vai dormir (o ack é a sessão de fila).
         let _power = power::attach(cx, &player);
+        let quit_subscription = cx.on_app_quit(|this, cx| {
+            this.save_settings(cx);
+            std::future::ready(())
+        });
         let mut this = Self {
+            window: WindowSlot::new(window.window_handle()),
+            window_compact: false,
+            main_bounds: None,
+            compact_focus: cx.focus_handle(),
+            compact_save: None,
+            _compact_bounds: None,
+            _quit_subscription: quit_subscription,
             session,
             player,
             player_bar,
@@ -367,7 +427,6 @@ impl Shell {
             radio,
             scroll_handles: HashMap::new(),
             scroll_order: VecDeque::new(),
-            compact_restore: None,
             handoff: None,
             #[cfg(target_os = "linux")]
             mpris: None,
@@ -380,11 +439,7 @@ impl Shell {
             _settings_subscription: settings_subscription,
             _power,
         };
-        // Aberta no compacto (como saiu), a janela nasce no mini-player.
-        if this.settings.read(cx).compact {
-            let saved = this.settings.read(cx).compact_size;
-            this.resize_to_compact(window, saved);
-        }
+        this.bind_window(window, cx);
         // A rota inicial (Home) já entra carregada.
         this.route_changed(cx);
         this
@@ -549,7 +604,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.settings.read(cx).compact {
+        if self.window_compact {
             return self.compact_view(window, cx).into_any_element();
         }
         let tidal = cx.tidal().clone();

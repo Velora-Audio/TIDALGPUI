@@ -41,6 +41,7 @@ use zbus::zvariant::{ObjectPath, OwnedValue, Structure, Value};
 
 use crate::mpris::{Action, perform};
 use crate::player::{Player, PlayerState};
+use crate::shell::WindowSlot;
 
 const BUS_PREFIX: &str = "org.kde.StatusNotifierItem";
 const ITEM_PATH: &str = "/StatusNotifierItem";
@@ -574,8 +575,38 @@ fn spawn_service(
 /// Mantém vivos o observador do player, a tarefa que drena os pedidos e o
 /// canal de acorde (soltar o `Handle` encerra a thread do servidor).
 pub(crate) struct Handle {
+    /// A bandeja está de fato à vista (decide o que fechar faz).
+    shown: Arc<AtomicBool>,
     _observe: Subscription,
     _drain: Task<()>,
+}
+
+impl Handle {
+    /// Fechar `window` pelo gerenciador de janelas segue [`Handle::close`].
+    /// Vale por janela: cada uma que abre precisa ser ligada.
+    pub(crate) fn guard_close(&self, window: &Window, cx: &App) {
+        let shown = Arc::clone(&self.shown);
+        window.on_window_should_close(cx, move |window, cx| close(&shown, window, cx));
+    }
+
+    /// O fechar pedido de dentro do app: o mesmo do gerenciador de janelas.
+    pub(crate) fn close(&self, window: &mut Window, cx: &mut App) {
+        close(&self.shown, window, cx);
+    }
+}
+
+/// Esconde a janela ou sai ([`on_close`]); `true` deixa o fechar seguir.
+fn close(shown: &AtomicBool, window: &mut Window, cx: &mut App) -> bool {
+    match on_close(shown.load(Ordering::Relaxed)) {
+        Close::Hide => {
+            window.minimize_window();
+            false
+        }
+        Close::Quit => {
+            cx.quit();
+            true
+        }
+    }
 }
 
 fn is_playing(player: &Player) -> bool {
@@ -583,10 +614,9 @@ fn is_playing(player: &Player) -> bool {
 }
 
 /// Liga a bandeja ao app: o servidor sobe numa thread, o player a alimenta,
-/// os cliques voltam como ações no player e na janela, e fechar a janela
-/// esconde (com a bandeja à vista) ou sai ([`on_close`]).
-pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: &Window) -> Handle {
-    let handle = window.window_handle();
+/// os cliques voltam como ações no player e na janela aberta. O
+/// fechar-esconde é ligado por janela ([`Handle::guard_close`]).
+pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: WindowSlot) -> Handle {
     let shown = Arc::new(AtomicBool::new(false));
     let live = Arc::new(Live {
         playing: AtomicBool::new(is_playing(player.read(cx))),
@@ -609,24 +639,11 @@ pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: &Window) -> 
         }
     });
 
-    let close_shown = Arc::clone(&shown);
-    window.on_window_should_close(cx, move |window, cx| {
-        match on_close(close_shown.load(Ordering::Relaxed)) {
-            Close::Hide => {
-                window.minimize_window();
-                false
-            }
-            Close::Quit => {
-                cx.quit();
-                true
-            }
-        }
-    });
-
     let player = player.clone();
     let drain = cx.spawn(async move |cx| {
         while let Ok(request) = request_rx.recv().await {
             cx.update(|cx| {
+                let handle = window.get();
                 let active = handle
                     .update(cx, |_, window, _| window.is_window_active())
                     .unwrap_or(false);
@@ -640,6 +657,7 @@ pub(crate) fn attach(cx: &mut App, player: &Entity<Player>, window: &Window) -> 
         }
     });
     Handle {
+        shown,
         _observe: observe,
         _drain: drain,
     }
