@@ -1,0 +1,289 @@
+//! Modo compacto (mini-player): a MESMA janela troca o conteúdo e o tamanho,
+//! então continua sendo uma entrada só na taskbar e a instância única segue
+//! valendo. Entrar guarda os bounds lógicos da janela principal; sair devolve
+//! o tamanho guardado. Constantes medidas do CSS do TIDAL (recon §1.10); toda
+//! a geometria é em px lógicos — o zoom não entra na conta.
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Disableable, Icon, h_flex, v_flex};
+#[cfg(test)]
+use gpui_kit::{Bounds, Pixels};
+use gpui_kit::{
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, Window, black,
+    div, linear_color_stop, linear_gradient, px, relative, size, white,
+};
+
+use crate::player::PlayerState;
+use crate::theme::ActiveTidalTheme;
+
+use super::{Shell, ToggleCompact, icon};
+
+/// O tamanho padrão da janela compacta (lógico) e o mínimo que ela aceita.
+const COMPACT_SIZE: f32 = 320.0;
+const COMPACT_MIN_SIZE: f32 = 200.0;
+/// Um tamanho salvo acima disso é desconfiado (vem de outro monitor ou de
+/// um bug) e volta ao padrão.
+const SAVED_SIZE_LIMIT: f32 = 900.0;
+/// Até esta largura o título encolhe para 14 pt.
+const NARROW_WIDTH: f32 = 280.0;
+const TITLE_SIZE: f32 = 16.0;
+const TITLE_SIZE_NARROW: f32 = 14.0;
+/// Os botões redondos ficam a 12 px da borda, com 8 px entre eles.
+const BUTTON_SIZE: f32 = 32.0;
+const BUTTON_INSET: f32 = 12.0;
+const BUTTON_GAP: f32 = 8.0;
+/// A barra de progresso do pé, em px.
+const PROGRESS_HEIGHT: f32 = 4.0;
+
+/// O tamanho lógico da janela compacta para o tamanho salvo: o padrão quando
+/// não há ou quando passa de [`SAVED_SIZE_LIMIT`], e nunca abaixo do mínimo.
+fn compact_size(saved: Option<[f32; 2]>) -> [f32; 2] {
+    let [width, height] = match saved {
+        Some([width, height]) if width <= SAVED_SIZE_LIMIT && height <= SAVED_SIZE_LIMIT => {
+            [width, height]
+        }
+        _ => [COMPACT_SIZE, COMPACT_SIZE],
+    };
+    [width.max(COMPACT_MIN_SIZE), height.max(COMPACT_MIN_SIZE)]
+}
+
+/// O tamanho do título para a largura da janela.
+fn title_size(width: f32) -> f32 {
+    if width <= NARROW_WIDTH {
+        TITLE_SIZE_NARROW
+    } else {
+        TITLE_SIZE
+    }
+}
+
+impl Shell {
+    /// Inverte o modo compacto (o atalho Ctrl+Shift+M e o botão da player bar).
+    pub(super) fn toggle_compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.settings.read(cx).compact;
+        self.set_compact(on, window, cx);
+    }
+
+    /// Entra no compacto ou sai dele. Entrar guarda os bounds da principal e
+    /// redimensiona a janela; sair grava o tamanho compacto atual e devolve o
+    /// guardado. Tudo vai para as configurações (`compact`/`compact_size`).
+    pub(super) fn set_compact(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (current, saved) = {
+            let settings = self.settings.read(cx);
+            (settings.compact, settings.compact_size)
+        };
+        if on == current {
+            return;
+        }
+        let recorded = if on {
+            self.resize_to_compact(window, saved);
+            saved
+        } else {
+            let leaving = window.bounds().size;
+            if let Some(restore) = self.compact_restore.take() {
+                window.resize(restore.size);
+            }
+            Some([f32::from(leaving.width), f32::from(leaving.height)])
+        };
+        let dirs = self.dirs.clone();
+        if let Err(error) = self.settings.update(cx, |settings, _| {
+            settings.set_compact_mode(on, recorded, dirs.as_ref())
+        }) {
+            log::warn!("não foi possível gravar o modo compacto: {error}");
+        }
+        cx.notify();
+    }
+
+    /// Guarda os bounds da principal e põe a janela no tamanho compacto.
+    pub(super) fn resize_to_compact(&mut self, window: &mut Window, saved: Option<[f32; 2]>) {
+        self.compact_restore = Some(window.bounds());
+        let [width, height] = compact_size(saved);
+        window.resize(size(px(width), px(height)));
+    }
+
+    /// Os bounds da janela principal guardados ao entrar no compacto (os
+    /// testes conferem a volta por aqui).
+    #[cfg(test)]
+    pub fn compact_restore(&self) -> Option<Bounds<Pixels>> {
+        self.compact_restore
+    }
+
+    /// A vista compacta: a capa de fundo (o `image_placeholder` do tema, como
+    /// a player bar sem capa), o véu de gradiente, o Expand no canto e, no pé,
+    /// título, artista, transporte e a barra de progresso.
+    pub(super) fn compact_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        let width = f32::from(window.bounds().size.width);
+        let player = self.player.read(cx);
+        let (title, artist) = player
+            .now_playing()
+            .map(|(title, artist)| (title.to_owned(), artist.to_owned()))
+            .unwrap_or_else(|| ("Nothing playing".to_owned(), String::new()));
+        let (paused, fraction) = match player.state() {
+            PlayerState::Playing {
+                paused,
+                position_secs,
+                duration_secs,
+                ..
+            } => {
+                let fraction = if *duration_secs > 0 {
+                    (position_secs / f64::from(*duration_secs)).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                (*paused, fraction)
+            }
+            _ => (true, 0.0),
+        };
+        let enabled = player.current_track().is_some();
+        let play_icon = if paused {
+            "player-play"
+        } else {
+            "player-pause"
+        };
+
+        v_flex()
+            .id("compact-view")
+            .test_support()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(tidal.image_placeholder)
+            .on_action(
+                cx.listener(|this, _: &ToggleCompact, window, cx| this.toggle_compact(window, cx)),
+            )
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(black().opacity(0.35), 0.0),
+                linear_color_stop(black().opacity(0.7), 1.0),
+            )))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(BUTTON_INSET))
+                    .left(px(BUTTON_INSET))
+                    .child(
+                        circle_button("compact-expand", icon("expand", 24.0), false).on_click(
+                            cx.listener(|this, _, window, cx| this.set_compact(false, window, cx)),
+                        ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .absolute()
+                    .left(px(BUTTON_INSET))
+                    .right(px(BUTTON_INSET))
+                    .bottom(px(BUTTON_INSET))
+                    .gap(px(BUTTON_GAP))
+                    .child(
+                        div()
+                            .id("compact-title")
+                            .text_color(white())
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(title_size(width)))
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(white().opacity(0.7))
+                            .truncate()
+                            .child(artist),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_center()
+                            .items_center()
+                            .gap(px(BUTTON_GAP))
+                            .child(
+                                circle_button(
+                                    "compact-previous",
+                                    icon("player-previous", 24.0),
+                                    !enabled,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.player.update(cx, |player, cx| player.prev(cx));
+                                    },
+                                )),
+                            )
+                            .child(
+                                circle_button("compact-play", icon(play_icon, 24.0), !enabled)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.player.update(cx, |player, cx| player.toggle(cx));
+                                    })),
+                            )
+                            .child(
+                                circle_button("compact-next", icon("player-next", 24.0), !enabled)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.player.update(cx, |player, cx| player.next(cx));
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(PROGRESS_HEIGHT))
+                            .rounded(px(PROGRESS_HEIGHT / 2.0))
+                            .bg(white().opacity(0.2))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .rounded(px(PROGRESS_HEIGHT / 2.0))
+                                    .bg(white()),
+                            ),
+                    ),
+            )
+    }
+}
+
+/// Botão redondo do mini-player: 32 px, ícone branco, fundo escuro translúcido.
+fn circle_button(id: &'static str, icon: Icon, disabled: bool) -> Button {
+    Button::new(id)
+        .ghost()
+        .disabled(disabled)
+        .icon(icon.text_color(white()))
+        .h(px(BUTTON_SIZE))
+        .w(px(BUTTON_SIZE))
+        .p_0()
+        .rounded_full()
+        .bg(black().opacity(0.3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As constantes medidas do CSS do TIDAL e as regras de tamanho: o padrão
+    /// 320×320, o mínimo 200×200, o tamanho salvo acima de 900 é desconfiado
+    /// e a faixa estreita (≤ 280) encolhe o título para 14.
+    #[test]
+    fn compact_geometry_matches_constants() {
+        assert_eq!(COMPACT_SIZE, 320.0);
+        assert_eq!(COMPACT_MIN_SIZE, 200.0);
+        assert_eq!(SAVED_SIZE_LIMIT, 900.0);
+        assert_eq!(compact_size(None), [320.0, 320.0]);
+        assert_eq!(compact_size(Some([400.0, 360.0])), [400.0, 360.0]);
+        assert_eq!(compact_size(Some([100.0, 150.0])), [200.0, 200.0]);
+        assert_eq!(
+            compact_size(Some([1200.0, 300.0])),
+            [320.0, 320.0],
+            "acima de 900 o tamanho salvo é desconfiado"
+        );
+        assert_eq!(compact_size(Some([900.0, 900.0])), [900.0, 900.0]);
+        assert_eq!(title_size(320.0), 16.0);
+        assert_eq!(title_size(281.0), 16.0);
+        assert_eq!(title_size(280.0), 14.0);
+        assert_eq!(title_size(200.0), 14.0);
+        assert_eq!(BUTTON_SIZE, 32.0);
+        assert_eq!(BUTTON_INSET, 12.0);
+        assert_eq!(BUTTON_GAP, 8.0);
+        assert_eq!(PROGRESS_HEIGHT, 4.0);
+    }
+}

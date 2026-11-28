@@ -44,6 +44,7 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
+use super::ToggleCompact;
 use super::audio_output::{AudioOutputMenu, output_button};
 use super::quality_pill::quality_pill;
 use super::queue_panel::{QueueDrag, QueuePanel};
@@ -635,6 +636,15 @@ impl PlayerBar {
                 ),
             ))
             .child(self.volume_control(window, cx, tidal, volume, enabled))
+            .child(
+                player_button(
+                    "compact",
+                    icon("player-compact", 24.0).text_color(tidal.text_20),
+                    "Compact mode",
+                    false,
+                )
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleCompact), cx)),
+            )
             .child(player_button(
                 "picture-in-picture",
                 icon("picture-in-picture", 24.0).text_color(tidal.text_20),

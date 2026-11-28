@@ -249,6 +249,63 @@ async fn sidebar_opens_route(cx: &mut TestAppContext) {
     );
 }
 
+/// `compact_replaces_window_single_taskbar_entry`: o compacto troca o conteúdo
+/// e o tamanho da MESMA janela (continua a única da lista, logo uma entrada na
+/// taskbar); entrar guarda os bounds da principal e sair os devolve.
+#[gpui_kit::test]
+async fn compact_replaces_window_single_taskbar_entry(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let windows_before = cx.update(|cx| cx.windows().len());
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        shell.update(cx, |shell, cx| shell.set_compact(true, window, cx));
+        window.render_frame(cx);
+        assert_eq!(
+            window.bounds().size,
+            size(px(320.), px(320.)),
+            "o compacto redimensiona a janela"
+        );
+        assert!(window.try_find("compact-view").is_some(), "a vista troca");
+        assert!(window.try_find("shell-root").is_none(), "a principal sai");
+    })
+    .unwrap();
+    let restore = shell.read_with(cx, |shell, _| shell.compact_restore());
+    assert_eq!(
+        restore.map(|bounds| bounds.size),
+        Some(size(px(1200.), px(800.))),
+        "os bounds da principal ficaram guardados"
+    );
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        shell.update(cx, |shell, cx| shell.set_compact(false, window, cx));
+        window.render_frame(cx);
+        assert_eq!(
+            window.bounds().size,
+            size(px(1200.), px(800.)),
+            "sair devolve o tamanho da principal"
+        );
+        assert!(window.try_find("shell-root").is_some(), "a principal volta");
+        assert!(window.try_find("compact-view").is_none());
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|cx| cx.windows().len()),
+        windows_before,
+        "nenhuma janela nova: uma entrada só na taskbar"
+    );
+}
+
 /// O botão Queue da player bar abre o painel flutuante da fila e o X o
 /// fecha — a shell desenha o painel e reserva a coluna dele.
 #[gpui_kit::test]

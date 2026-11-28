@@ -8,6 +8,7 @@
 //! arquivo de configurações.
 
 mod audio_output;
+mod compact;
 mod login;
 mod now_playing;
 mod pages;
@@ -44,9 +45,9 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
-    Subscription, Window, actions, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Pixels, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
 };
 
 use crate::handoff::{self, Handoff};
@@ -60,8 +61,9 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::tokens::{layout, typography};
 use queue_panel::{PAGE_RESERVE, QueuePanel};
 
-// Recolher/expandir a sidebar (Ctrl+B, ligado em `init`).
-actions!(shell, [ToggleSidebar]);
+// Recolher/expandir a sidebar (Ctrl+B, ligado em `init`) e o modo compacto
+// (Ctrl+Shift+M, também o botão da player bar).
+actions!(shell, [ToggleSidebar, ToggleCompact]);
 
 /// Quantos handles de rolagem ficam retidos (o teto do histórico: um
 /// handle por rota visitada, o mais antigo cai).
@@ -71,7 +73,10 @@ const SCROLL_HANDLES_CAP: usize = 60;
 /// app, depois de `gpui_kit::init` e antes de abrir janelas — como
 /// `router::init`.
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("ctrl-b", ToggleSidebar, None)]);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-shift-m", ToggleCompact, None),
+    ]);
 }
 
 /// Aplica um `TextStyle` de `theme::tokens::typography` a qualquer elemento
@@ -149,6 +154,9 @@ pub struct Shell {
     /// A ordem de uso dos handles (o fim é o mais recente; o começo cai
     /// no teto).
     scroll_order: VecDeque<String>,
+    /// Os bounds da janela principal guardados ao entrar no compacto; sair
+    /// devolve o tamanho deles.
+    compact_restore: Option<Bounds<Pixels>>,
     /// A ponte da instância única: verbos e links de outras execuções chegam
     /// ao player e ao roteador por ela (ligada com [`Shell::attach_handoff`]).
     handoff: Option<Handoff>,
@@ -359,6 +367,7 @@ impl Shell {
             radio,
             scroll_handles: HashMap::new(),
             scroll_order: VecDeque::new(),
+            compact_restore: None,
             handoff: None,
             #[cfg(target_os = "linux")]
             mpris: None,
@@ -371,6 +380,11 @@ impl Shell {
             _settings_subscription: settings_subscription,
             _power,
         };
+        // Aberta no compacto (como saiu), a janela nasce no mini-player.
+        if this.settings.read(cx).compact {
+            let saved = this.settings.read(cx).compact_size;
+            this.resize_to_compact(window, saved);
+        }
         // A rota inicial (Home) já entra carregada.
         this.route_changed(cx);
         this
@@ -534,7 +548,10 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.settings.read(cx).compact {
+            return self.compact_view(window, cx).into_any_element();
+        }
         let tidal = cx.tidal().clone();
         // Fora de `SignedIn` a área de conteúdo mostra a tela de login;
         // sidebar, top bar e player bar continuam (a top bar mostra o avatar
@@ -567,7 +584,11 @@ impl Render for Shell {
         // com foco o consome.
         h_flex()
             .id("shell-root")
+            .test_support()
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleCompact, window, cx| this.toggle_compact(window, cx)),
+            )
             .relative()
             .items_stretch()
             .size_full()
@@ -605,6 +626,7 @@ impl Render for Shell {
             .child(self.player_bar.clone())
             // O painel da fila flutua sobre a coluna, à direita.
             .child(self.queue_panel.clone())
+            .into_any_element()
     }
 }
 

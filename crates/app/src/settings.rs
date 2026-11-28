@@ -124,6 +124,13 @@ pub struct Settings {
     /// chega com a tela de áudio (F7).
     #[serde(default = "default_true")]
     pub release_on_pause: bool,
+    /// O modo compacto (mini-player) está ligado: a janela abre nele. Arquivos
+    /// antigos, sem o campo, carregam com `false`.
+    #[serde(default)]
+    pub compact: bool,
+    /// O tamanho lógico da janela compacta na última saída; `None` = o padrão.
+    #[serde(default)]
+    pub compact_size: Option<[f32; 2]>,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -168,6 +175,8 @@ impl Default for Settings {
             audio_buffer_ms: default_buffer_ms(),
             bit_perfect: false,
             release_on_pause: true,
+            compact: false,
+            compact_size: None,
         }
     }
 }
@@ -207,6 +216,8 @@ impl fmt::Debug for Settings {
             .field("audio_buffer_ms", &self.audio_buffer_ms)
             .field("bit_perfect", &self.bit_perfect)
             .field("release_on_pause", &self.release_on_pause)
+            .field("compact", &self.compact)
+            .field("compact_size", &self.compact_size)
             .finish()
     }
 }
@@ -271,6 +282,22 @@ impl Settings {
     /// chama). Sem diretórios do app (`None`), só o estado em memória muda.
     pub fn toggle_sidebar_collapsed(&mut self, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.sidebar_collapsed = !self.sidebar_collapsed;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Grava o modo compacto e o tamanho dele (o botão e o atalho da shell
+    /// chamam). Sem diretórios, só a memória muda.
+    pub fn set_compact_mode(
+        &mut self,
+        compact: bool,
+        size: Option<[f32; 2]>,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.compact = compact;
+        self.compact_size = size;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -552,6 +579,25 @@ mod tests {
         let mut sem_dirs = Settings::default();
         sem_dirs.toggle_sidebar_collapsed(None).unwrap();
         assert!(sem_dirs.sidebar_collapsed);
+    }
+
+    /// O modo compacto nasce desligado, arquivo antigo carrega com `false` e
+    /// o tamanho gravado volta na próxima leitura.
+    #[test]
+    fn compact_mode_defaults_off_and_persists() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        let mut settings = Settings::load(&dirs);
+        assert!(!settings.compact && settings.compact_size.is_none());
+
+        settings
+            .set_compact_mode(true, Some([340.0, 330.0]), Some(&dirs))
+            .unwrap();
+        let loaded = Settings::load(&dirs);
+        assert!(loaded.compact);
+        assert_eq!(loaded.compact_size, Some([340.0, 330.0]));
     }
 
     /// O crossfade nasce DESLIGADO (0, o padrão do TidalFast), sobrevive a
