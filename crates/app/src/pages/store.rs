@@ -975,6 +975,7 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
         }
         Route::Collection
         | Route::Radio(_)
+        | Route::Video(_)
         | Route::Downloads
         | Route::History
         | Route::SaveForLater
@@ -1012,6 +1013,7 @@ fn has_page(route: &Route) -> bool {
         route,
         Route::Collection
             | Route::Radio(_)
+            | Route::Video(_)
             | Route::Downloads
             | Route::History
             | Route::SaveForLater
@@ -1123,6 +1125,7 @@ fn bucket_of(route: &Route) -> Option<Bucket> {
         Route::Shelf { .. } => Some(Bucket::Shelf),
         Route::Home | Route::Search { .. } | Route::Collection | Route::LikedSongs => None,
         Route::Radio(_)
+        | Route::Video(_)
         | Route::Downloads
         | Route::History
         | Route::SaveForLater

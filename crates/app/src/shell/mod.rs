@@ -49,6 +49,7 @@ pub use pages::save_later::SaveLaterView;
 pub use pages::search::SearchView;
 pub use pages::settings::SettingsView;
 pub use pages::shelf::ShelfView;
+pub use pages::video::VideoView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
 use toast::Toasts;
@@ -210,6 +211,8 @@ pub struct Shell {
     shelf: Entity<ShelfView>,
     /// A página de rádio (T12), despachada em `Route::Radio`.
     radio: Entity<RadioView>,
+    /// A tela de vídeo (F8), despachada em `Route::Video`.
+    video: Entity<VideoView>,
     /// A rolagem do conteúdo, por rota (a chave é [`Route::encode`]): o
     /// handle mora na SHELL porque o estado de scroll do GPUI morre com o
     /// elemento ausente — voltar para uma rota reatacha o handle DELA e a
@@ -516,6 +519,8 @@ impl Shell {
                 cx,
             )
         });
+        let video =
+            cx.new(|cx| VideoView::new(session.clone(), router.clone(), player.clone(), cx));
         let offline = offline::OfflineSwitch {
             session: session.clone(),
             settings: settings.clone(),
@@ -621,6 +626,7 @@ impl Shell {
             search_page,
             shelf,
             radio,
+            video,
             scroll_handles: HashMap::new(),
             scroll_order: VecDeque::new(),
             handoff: None,
@@ -689,6 +695,12 @@ impl Shell {
     #[cfg(test)]
     pub fn collection_view(&self) -> &Entity<CollectionView> {
         &self.collection
+    }
+
+    /// A tela de vídeo da shell (os testes abrem `Route::Video` por ela).
+    #[cfg(test)]
+    pub fn video_view(&self) -> &Entity<VideoView> {
+        &self.video
     }
 
     /// A cada navegação, garante a página da rota corrente carregada no
@@ -816,6 +828,7 @@ impl Shell {
             Route::Search { .. } => self.search_page.clone().into_any_element(),
             Route::Shelf { .. } => self.shelf.clone().into_any_element(),
             Route::Radio(_) => self.radio.clone().into_any_element(),
+            Route::Video(_) => self.video.clone().into_any_element(),
             Route::Downloads => self.downloads.clone().into_any_element(),
             Route::History => self.history.clone().into_any_element(),
             Route::Equalizer => self.equalizer.clone().into_any_element(),

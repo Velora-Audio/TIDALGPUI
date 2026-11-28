@@ -6,9 +6,9 @@
 //! ([`collection_card`]), com o play no hover ([`ContextPlay`], o mesmo das
 //! linhas da sidebar).
 //!
-//! O card: capa, título, subtítulo e o menu `…` (Play para faixa, Go to
-//! para o que tem rota) — o clique abre a rota. O card de vídeo não
-//! tem rota nem menu (tocar vídeo é F8: sem botão).
+//! O card: capa, título, subtítulo e o menu `…` (Play para faixa e vídeo,
+//! Go to para o que tem rota — sem nenhum dos dois, sem menu). O clique
+//! abre a rota.
 //!
 //! Capas só nos tamanhos válidos do TIDAL (recon §6): álbum/faixa/vídeo
 //! 320, artista 320, playlist quadrada 320, promo 550x400 (único), mix
@@ -492,6 +492,8 @@ pub(crate) struct CardView {
     pub subtitle: String,
     pub route: Option<Route>,
     pub play: Option<model::TrackId>,
+    /// O vídeo que o play do card toca (F8): `Some` só no card de vídeo.
+    pub video: Option<model::Video>,
     /// O menu do item (álbum, playlist, artista, mix).
     pub subject: Option<Subject>,
 }
@@ -505,6 +507,7 @@ pub(crate) fn album_card(album: &model::Album) -> CardView {
         subtitle: artists_names(&album.artists),
         route: Some(Route::Album(album.id)),
         play: None,
+        video: None,
         subject: Some(Subject::album(album)),
     }
 }
@@ -518,6 +521,7 @@ pub(crate) fn artist_card(artist: &model::Artist) -> CardView {
         subtitle: messages::ARTIST.text().into(),
         route: Some(Route::Artist(artist.id)),
         play: None,
+        video: None,
         subject: Some(Subject::artist(artist)),
     }
 }
@@ -538,6 +542,7 @@ pub(crate) fn playlist_card(playlist: &model::Playlist) -> CardView {
             .unwrap_or_else(|| messages::PLAYLIST.text().into()),
         route: Some(Route::Playlist(playlist.id.clone())),
         play: None,
+        video: None,
         subject: Some(Subject::playlist(playlist)),
     }
 }
@@ -551,20 +556,22 @@ pub(crate) fn mix_card(mix: &model::Mix) -> CardView {
         subtitle: mix.subtitle.clone().unwrap_or_default(),
         route: Some(Route::Mix(mix.id.clone())),
         play: None,
+        video: None,
         subject: Some(Subject::mix(mix)),
     }
 }
 
-/// O card de um vídeo: sem rota e sem menu — tocar vídeo é F8, sem
-/// botão; o card só mostra.
+/// O card de um vídeo (F8): abre a tela de vídeo e toca por ela — o
+/// play marca o vídeo corrente no player (streaming, sem offline).
 pub(crate) fn video_card(video: &model::Video) -> CardView {
     CardView {
         cover: video.cover.as_ref().map(cover_url),
         round: false,
         title: video.title.clone(),
         subtitle: artists_names(&video.artists),
-        route: None,
+        route: Some(Route::Video(video.id)),
         play: None,
+        video: Some(video.clone()),
         subject: None,
     }
 }
@@ -583,6 +590,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             subtitle: artists_names(&track.artists),
             route: track.album.as_ref().map(|album| Route::Album(album.id)),
             play: Some(track.id),
+            video: None,
             subject: None,
         }),
         model::ShelfItem::Album(album) => Some(album_card(album)),
@@ -598,6 +606,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             subtitle: String::new(),
             route: path.as_deref().and_then(promo_route),
             play: None,
+            video: None,
             subject: None,
         }),
         model::ShelfItem::Shortcut { title, image, path } => Some(CardView {
@@ -607,6 +616,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             subtitle: String::new(),
             route: router::parse_tidal_uri(path),
             play: None,
+            video: None,
             subject: None,
         }),
         model::ShelfItem::Unknown => None,
@@ -707,9 +717,9 @@ pub(crate) fn hero_image(
         .into_any_element()
 }
 
-/// Um card: capa, título, subtítulo e o menu `…` (Play para faixa, Go
-/// to para o que tem rota — sem nenhum dos dois, sem menu). O clique
-/// abre a rota.
+/// Um card: capa, título, subtítulo e o menu `…` (Play para faixa e
+/// vídeo, Go to para o que tem rota — sem nenhum dos dois, sem menu). O
+/// clique abre a rota.
 pub(crate) fn card_element(
     id: &str,
     card: &CardView,
@@ -717,7 +727,7 @@ pub(crate) fn card_element(
     player: &Entity<Player>,
     tidal: &Palette,
 ) -> AnyElement {
-    let has_menu = card.play.is_some() || card.route.is_some();
+    let has_menu = card.play.is_some() || card.route.is_some() || card.video.is_some();
     let item = card
         .subject
         .clone()
@@ -785,7 +795,7 @@ fn more_trigger(id: String, tidal: &Palette, color: gpui_kit::Hsla) -> Button {
         .rounded_full()
 }
 
-/// O menu `…` do card: Play (faixa) e/ou Go to (rota).
+/// O menu `…` do card: Play (faixa ou vídeo) e/ou Go to (rota).
 fn card_menu(
     id: &str,
     card: &CardView,
@@ -809,6 +819,7 @@ fn card_menu(
     let player = player.clone();
     let router = router.clone();
     let play = card.play;
+    let video = card.video.clone();
     let go_to = card.route.clone();
     let menu_id = id.to_string();
     menu = menu.content(move |_, _, _| {
@@ -822,6 +833,20 @@ fn card_menu(
                     .w_full()
                     .on_click(move |_, _, cx| {
                         player.update(cx, |player, cx| player.play_ids(&[track_id], cx))
+                    }),
+            );
+        }
+        if let Some(video) = video.clone() {
+            let player = player.clone();
+            let router = router.clone();
+            column = column.child(
+                Button::new(format!("{menu_id}-play-video"))
+                    .ghost()
+                    .label(messages::PLAY.text())
+                    .w_full()
+                    .on_click(move |_, _, cx| {
+                        player.update(cx, |player, cx| player.play_video(&video, cx));
+                        router.update(cx, |router, cx| router.open(Route::Video(video.id), cx));
                     }),
             );
         }

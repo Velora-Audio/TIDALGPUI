@@ -61,6 +61,9 @@ pub enum Route {
     /// A página de rádio da semente (F4/T12); a navegação existe desde o
     /// now playing (Task 11), que ainda não a desenha.
     Radio(RadioSeed),
+    /// A tela do vídeo (F8): o quadro 16:9, o título e o PiP — os dados
+    /// vêm do card que abriu (o player guarda o vídeo corrente).
+    Video(model::VideoId),
     /// Os downloads da conta: fila, coleções mantidas e faixas guardadas.
     Downloads,
     /// O histórico de escutas guardado neste computador.
@@ -94,6 +97,7 @@ impl Route {
             Route::Shelf { path, .. } => format!("shelf:{path}"),
             Route::LikedSongs => "liked".into(),
             Route::Radio(seed) => format!("radio:{}", seed.encode()),
+            Route::Video(id) => format!("video:{id}"),
             Route::Downloads => "downloads".into(),
             Route::History => "history".into(),
             Route::SaveForLater => "save-for-later".into(),
@@ -191,7 +195,8 @@ impl Router {
 /// `listen.tidal.com`, com ou sem o degrau `browse`, com query ou
 /// fragmento). Links de FAIXA não viram rota: sem tela de faixa, e achar
 /// o álbum dela exigiria rede — exceto `…/album/ID/track/ID`, que nomeia
-/// o álbum no próprio caminho. O que não é link do TIDAL volta `None`.
+/// o álbum no próprio caminho. Vídeos (`tidal:video:<id>`) abrem a tela
+/// de vídeo (F8). O que não é link do TIDAL volta `None`.
 pub fn parse_tidal_uri(input: &str) -> Option<Route> {
     let input = input.trim();
     let mut segments: Vec<&str> = if let Some(rest) = input.strip_prefix("tidal://") {
@@ -249,6 +254,7 @@ pub fn parse_tidal_uri(input: &str) -> Option<Route> {
         "artist" => Route::Artist(model::ArtistId(numeric_id(id)?)),
         "playlist" => Route::Playlist(model::PlaylistId(token_id(id)?)),
         "mix" => Route::Mix(model::MixId(token_id(id)?)),
+        "video" => Route::Video(model::VideoId(numeric_id(id)?)),
         _ => return None,
     })
 }

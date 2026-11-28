@@ -540,6 +540,9 @@ pub struct Player {
     /// fila guarda; o painel é a Task 11 — por ora, o campo existe para
     /// o envelope).
     now_playing_open: bool,
+    /// (F8) O vídeo corrente, marcado por um card de vídeo: streaming
+    /// apenas, sem offline. A tela de vídeo lê daqui.
+    video_now: Option<model::Video>,
     /// (regra 9) A conta dona da sessão de fila corrente; `None` sem
     /// conta (nada é gravado nem restaurado fora dela).
     queue_account: Option<String>,
@@ -800,6 +803,25 @@ impl Player {
             return;
         };
         self.resolve_and_play(api, era, ids.to_vec(), cx);
+    }
+
+    /// Marca o vídeo corrente (F8): o card de vídeo toca por aqui —
+    /// streaming apenas, sem guardar para offline (ruling da F8). A tela
+    /// de vídeo (`Route::Video`) lê daqui; o som do vídeo segue a trilha
+    /// do engine ([`tidalgpui_engine::video`]).
+    pub fn play_video(&mut self, video: &model::Video, cx: &mut Context<Self>) {
+        self.video_now = Some(video.clone());
+        cx.notify();
+    }
+
+    /// O vídeo corrente, se um card de vídeo tocou.
+    pub fn current_video(&self) -> Option<model::VideoId> {
+        self.video_now.as_ref().map(|video| video.id)
+    }
+
+    /// Os dados do vídeo corrente, para a tela de vídeo.
+    pub fn current_video_full(&self) -> Option<model::Video> {
+        self.video_now.clone()
     }
 
     /// O [`Self::play_context_from`] de um contexto que já vai inteiro.
@@ -1263,6 +1285,7 @@ impl Player {
             _library: library_observe,
             resolver_restoring,
             now_playing_open: false,
+            video_now: None,
             queue_account: None,
             queue_save: None,
             shuffle: false,

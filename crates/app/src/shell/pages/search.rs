@@ -396,7 +396,7 @@ impl SearchView {
                 playlist.creator_name.clone().unwrap_or_default(),
                 Some(Route::Playlist(playlist.id.clone())),
             ),
-            // Tocar vídeo é F8: o card mostra, sem rota nem play.
+            // O vídeo abre a tela de vídeo (F8): rota com o id.
             model::SearchTopHit::Video(video) => (
                 messages::VIDEO.text(),
                 video.cover.as_ref().map(cards::cover_url),
@@ -407,7 +407,7 @@ impl SearchView {
                     .map(|a| a.name.as_str())
                     .collect::<Vec<_>>()
                     .join(", "),
-                None,
+                Some(Route::Video(video.id)),
             ),
         };
         let mut el = h_flex()

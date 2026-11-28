@@ -453,8 +453,7 @@ impl ArtistView {
                     )),
             );
         }
-        // Os vídeos: cards SEM botão de tocar (vídeo é F8) — o card de
-        // vídeo não tem rota nem menu.
+        // Os vídeos: cards com rota e play (F8) pelo card de vídeo.
         if !data.videos.is_empty() {
             let cards: Vec<CardView> = data.videos.iter().map(cards::video_card).collect();
             column = column.child(

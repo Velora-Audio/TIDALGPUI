@@ -1,0 +1,828 @@
+//! A tela de vídeo (F8): a estrutura do now playing (`shell/now_playing`)
+//! com o quadro 16:9 no lugar da capa — título, artistas, duração, os
+//! créditos e o PiP. O PiP ([`VideoPip`]) nunca toca sozinho: fecha/pausa
+//! com a sessão e descarta gerações velhas. Sem download offline (ruling
+//! da F8: streaming apenas).
+//!
+//! Sem `videoId` no catálogo do crate `tidal`, a tela lê o vídeo corrente
+//! do player (marcado pelo card que tocou) atrás de geração — como o now
+//! playing faz com a faixa.
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, AnyWindowHandle, AppContext, Context, Entity, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, Render, Styled, StyledImage, Subscription, WeakEntity, Window,
+    WindowKind, WindowOptions, div, img, px, size,
+};
+use tidalgpui_model as model;
+
+use super::cards;
+use crate::messages;
+use crate::player::Player;
+use crate::router::Router;
+use crate::session::{AuthState, Session};
+use crate::shell::{icon, with_text_style};
+use crate::theme::ActiveTidalTheme;
+use crate::theme::palette::Palette;
+use crate::theme::tokens::{radius, space, typography};
+
+/// O quadro do vídeo: 960×540 (16:9, como o PiP 400×225).
+const SCREEN_WIDTH: f32 = 960.0;
+const SCREEN_HEIGHT: f32 = 540.0;
+/// O PiP: 400×225, mínimo 240×135 (a referência do inventário).
+const PIP_WIDTH: f32 = 400.0;
+const PIP_HEIGHT: f32 = 225.0;
+const PIP_MIN: f32 = 240.0;
+const PIP_MIN_HEIGHT: f32 = 135.0;
+
+/// O título do vídeo: 27/32 w700 (o título da página de vídeos).
+const VIDEO_TITLE: typography::TextStyle = typography::TextStyle {
+    size: 27.0,
+    line_height: 32.0,
+    weight: 700,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+
+/// O PiP: só liveness com guarda de geração. Abrir grava a geração do
+/// dono; uma resposta atrasada (`note_generation` com outra geração) ou o
+/// fim da sessão fecha — o PiP nunca toca sozinho.
+pub struct VideoPip {
+    generation: u64,
+    open: bool,
+    playing: bool,
+}
+
+impl VideoPip {
+    /// O PiP fechado.
+    pub fn new() -> Self {
+        Self {
+            generation: 0,
+            open: false,
+            playing: false,
+        }
+    }
+
+    /// Abre o PiP na geração dada (o dono a numera por vídeo).
+    pub fn open(&mut self, generation: u64) {
+        self.generation = generation;
+        self.open = true;
+        self.playing = true;
+    }
+
+    /// Fecha o PiP.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.playing = false;
+    }
+
+    /// A geração aberta (seam de teste).
+    #[cfg(test)]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// O PiP está aberto?
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// O PiP está tocando (com áudio)?
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// A sessão acabou: o PiP fecha junto (nunca toca sozinho).
+    pub fn on_session_ended(&mut self) {
+        self.close();
+    }
+
+    /// Uma resposta de outra geração: geração velha não reabre nem mantém
+    /// o PiP.
+    pub fn note_generation(&mut self, generation: u64) {
+        if generation != self.generation {
+            self.close();
+        }
+    }
+
+    /// O áudio parou: o PiP pausa junto; voltando, retoma se aberto.
+    pub fn tick(&mut self, audio_playing: bool) {
+        if !audio_playing {
+            self.playing = false;
+        } else if self.open {
+            self.playing = true;
+        }
+    }
+}
+
+/// As opções da janela do PiP: pequena, sempre no topo (`PopUp`), sem
+/// foco ao abrir (a referência a mantém inativa).
+pub fn pip_window_options() -> WindowOptions {
+    WindowOptions {
+        kind: WindowKind::PopUp,
+        focus: false,
+        is_movable: true,
+        window_min_size: Some(size(px(PIP_MIN), px(PIP_MIN_HEIGHT))),
+        ..Default::default()
+    }
+}
+
+/// A tela de vídeo, despachada em `Route::Video`.
+pub struct VideoView {
+    session: Entity<Session>,
+    router: Entity<Router>,
+    player: Entity<Player>,
+    /// O vídeo à vista (o corrente do player, atrás de geração).
+    video: Option<model::Video>,
+    /// A geração do vídeo: a resposta de outro vídeo é descartada.
+    generation: u64,
+    pip: VideoPip,
+    /// A janela do PiP aberta, se há.
+    pip_window: Option<AnyWindowHandle>,
+    _player: Subscription,
+    _session: Subscription,
+}
+
+impl VideoView {
+    /// A tela sobre a sessão, o roteador e o player.
+    pub fn new(
+        session: Entity<Session>,
+        router: Entity<Router>,
+        player: Entity<Player>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let _player = cx.observe(&player, |this, _, cx| this.sync_player(cx));
+        let _session = cx.observe(&session, |this, _, cx| this.session_changed(cx));
+        let mut this = Self {
+            session,
+            router,
+            player,
+            video: None,
+            generation: 0,
+            pip: VideoPip::new(),
+            pip_window: None,
+            _player,
+            _session,
+        };
+        this.sync_player(cx);
+        this
+    }
+
+    /// O PiP, para os testes.
+    #[cfg(test)]
+    pub fn pip(&self) -> &VideoPip {
+        &self.pip
+    }
+
+    /// O vídeo à vista (seam de teste).
+    #[cfg(test)]
+    pub fn video(&self) -> Option<model::VideoId> {
+        self.video.as_ref().map(|video| video.id)
+    }
+
+    /// O player marcou outro vídeo: a tela o assume (geração nova; o PiP
+    /// de outro vídeo cai pela guarda).
+    fn sync_player(&mut self, cx: &mut Context<Self>) {
+        if self.player.read(cx).current_video() != self.video.as_ref().map(|video| video.id) {
+            self.video = self.player.read(cx).current_video_full();
+            self.generation = self.generation.wrapping_add(1);
+            self.pip.note_generation(self.generation);
+            if !self.pip.is_open() {
+                self.close_pip_window(cx);
+            }
+            cx.notify();
+        }
+        if self.pip.is_open() {
+            let audio = self.player.read(cx).is_playing();
+            let before = self.pip.is_playing();
+            self.pip.tick(audio);
+            if self.pip.is_playing() != before {
+                cx.notify();
+            }
+        }
+    }
+
+    /// A sessão caiu: o PiP fecha junto (nunca toca sozinho).
+    fn session_changed(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.session.read(cx).state(), AuthState::SignedIn { .. }) {
+            self.pip.on_session_ended();
+            self.close_pip_window(cx);
+            cx.notify();
+        }
+    }
+
+    /// Liga/desliga o PiP na geração corrente.
+    fn toggle_pip(&mut self, cx: &mut Context<Self>) {
+        if self.pip.is_open() {
+            self.pip.close();
+            self.close_pip_window(cx);
+            cx.notify();
+            return;
+        }
+        let Some(video) = self.video.clone() else {
+            return;
+        };
+        self.pip.open(self.generation);
+        let player = self.player.clone();
+        let weak = cx.entity().downgrade();
+        let opened = gpui_kit::open_window(pip_window_options(), cx, |_, cx| {
+            cx.new(|_| PipView::new(video, player, weak))
+        });
+        match opened {
+            Ok((handle, _)) => self.pip_window = Some(handle),
+            Err(error) => {
+                log::warn!("o PiP não abriu: {error}");
+                self.pip.close();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Fecha a janela do PiP, se há.
+    fn close_pip_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.pip_window.take() {
+            let _ = handle.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        }
+    }
+
+    /// Volta (o X da referência fecha a tela cheia).
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.router.read(cx).can_back() {
+            self.router.update(cx, |router, cx| {
+                router.back(cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// A fileira do topo: fechar, tela cheia e o PiP.
+    fn header(&self, tidal: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let full = window.is_fullscreen();
+        h_flex()
+            .id("video-header")
+            .test_support()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(
+                Button::new("video-close")
+                    .ghost()
+                    .tooltip(messages::CLOSE.text())
+                    .icon(icon("arrow-down-to-line", 20.0).text_color(tidal.text_20))
+                    .h(px(30.0))
+                    .w(px(30.0))
+                    .p_0()
+                    .rounded_full()
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(space::SCALE[2]))
+                    .child(
+                        Button::new("video-pip")
+                            .ghost()
+                            .tooltip(messages::PICTURE_IN_PICTURE.text())
+                            .icon(icon("picture-in-picture", 16.0).text_color(tidal.text_20))
+                            .h(px(30.0))
+                            .w(px(30.0))
+                            .p_0()
+                            .rounded_full()
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_pip(cx))),
+                    )
+                    .child(
+                        Button::new("video-fullscreen")
+                            .ghost()
+                            .tooltip(if full {
+                                messages::LEAVE_FULL_SCREEN.text()
+                            } else {
+                                messages::FULL_SCREEN.text()
+                            })
+                            .icon(
+                                icon(if full { "shrink" } else { "expand" }, 16.0)
+                                    .text_color(tidal.text_20),
+                            )
+                            .h(px(30.0))
+                            .w(px(30.0))
+                            .p_0()
+                            .rounded_full()
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                window.toggle_fullscreen();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// O quadro 16:9: a capa do vídeo (o GPUI não decodifica o quadro).
+    fn screen(&self, tidal: &Palette) -> AnyElement {
+        let art: AnyElement = match self
+            .video
+            .as_ref()
+            .and_then(|video| video.cover.as_ref())
+            .map(cards::cover_url)
+        {
+            Some(url) => img(url)
+                .w(px(SCREEN_WIDTH))
+                .h(px(SCREEN_HEIGHT))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => div()
+                .w(px(SCREEN_WIDTH))
+                .h(px(SCREEN_HEIGHT))
+                .rounded(px(radius::EXTRA_SMALL))
+                .bg(tidal.image_placeholder)
+                .into_any_element(),
+        };
+        div()
+            .id("video-screen")
+            .test_support()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(div().w(px(SCREEN_WIDTH)).max_w_full().child(art))
+            .into_any_element()
+    }
+
+    /// Título, artistas e duração sob o quadro.
+    fn titles(&self, tidal: &Palette) -> AnyElement {
+        let (title, subtitle, duration) = match &self.video {
+            Some(video) => (
+                video.title.clone(),
+                video
+                    .artists
+                    .iter()
+                    .map(|artist| artist.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                format_duration(video.duration_secs),
+            ),
+            None => (
+                messages::VIDEOS_TITLE.text().into(),
+                String::new(),
+                String::new(),
+            ),
+        };
+        v_flex()
+            .id("video-titles")
+            .test_support()
+            .w_full()
+            .items_center()
+            .gap(px(space::SCALE[1]))
+            .child(
+                with_text_style(
+                    div().id("video-title").test_support().child(title),
+                    VIDEO_TITLE,
+                )
+                .text_color(tidal.text_10),
+            )
+            .child(
+                with_text_style(div().child(subtitle), typography::PARAGRAPH_10)
+                    .text_color(tidal.text_30),
+            )
+            .child(
+                with_text_style(div().child(duration), typography::PARAGRAPH_10)
+                    .text_color(tidal.text_30),
+            )
+            .into_any_element()
+    }
+
+    /// Os créditos: os artistas e o lançamento (o que o `model::Video`
+    /// tem — sem endpoint de similares nesta fase).
+    fn credits(&self, tidal: &Palette) -> AnyElement {
+        let mut column = v_flex()
+            .id("video-credits")
+            .test_support()
+            .w_full()
+            .max_w(px(560.0))
+            .mx_auto()
+            .gap(px(space::SCALE[3]))
+            .child(
+                with_text_style(div().child(messages::CREDITS.text()), VIDEO_TITLE)
+                    .text_color(tidal.text_10),
+            );
+        if let Some(video) = &self.video {
+            for artist in &video.artists {
+                column = column.child(
+                    with_text_style(div().child(artist.name.clone()), typography::PARAGRAPH_10)
+                        .text_color(tidal.text_10),
+                );
+            }
+            if let Some(date) = video.release_date.as_deref() {
+                column = column.child(
+                    h_flex()
+                        .gap(px(space::SCALE[2]))
+                        .child(
+                            with_text_style(
+                                div().child(messages::RELEASED.text()),
+                                typography::PARAGRAPH_10,
+                            )
+                            .text_color(tidal.text_30),
+                        )
+                        .child(
+                            with_text_style(
+                                div().child(date.to_string()),
+                                typography::PARAGRAPH_10,
+                            )
+                            .text_color(tidal.text_10),
+                        ),
+                );
+            }
+        }
+        column.into_any_element()
+    }
+}
+
+impl Render for VideoView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        v_flex()
+            .id("video-page")
+            .test_support()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(self.header(&tidal, window, cx))
+            .child(self.screen(&tidal))
+            .child(self.titles(&tidal))
+            .child(self.credits(&tidal))
+            .into_any_element()
+    }
+}
+
+/// A janela do PiP: o mínimo — a arte, o título e o fechar.
+struct PipView {
+    video: model::Video,
+    player: Entity<Player>,
+    owner: WeakEntity<VideoView>,
+}
+
+impl PipView {
+    fn new(video: model::Video, player: Entity<Player>, owner: WeakEntity<VideoView>) -> Self {
+        Self {
+            video,
+            player,
+            owner,
+        }
+    }
+}
+
+impl Render for PipView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        let _ = self.player.read(cx).is_playing();
+        let cover = self
+            .video
+            .cover
+            .as_ref()
+            .map(cards::cover_url)
+            .map(|url| {
+                img(url)
+                    .w(px(PIP_WIDTH))
+                    .h(px(PIP_HEIGHT))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
+            })
+            .unwrap_or_else(|| {
+                div()
+                    .w(px(PIP_WIDTH))
+                    .h(px(PIP_HEIGHT))
+                    .bg(tidal.image_placeholder)
+                    .into_any_element()
+            });
+        let owner = self.owner.clone();
+        v_flex()
+            .id("video-pip")
+            .test_support()
+            .size_full()
+            .child(cover)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .p(px(space::SCALE[2]))
+                    .child(
+                        with_text_style(
+                            div().child(self.video.title.clone()),
+                            typography::PARAGRAPH_10,
+                        )
+                        .text_color(tidal.text_10)
+                        .text_ellipsis(),
+                    )
+                    .child(
+                        Button::new("video-pip-close")
+                            .ghost()
+                            .tooltip(messages::CLOSE.text())
+                            .icon(
+                                Icon::new(IconName::Close)
+                                    .with_size(px(16.0))
+                                    .text_color(tidal.text_20),
+                            )
+                            .h(px(30.0))
+                            .w(px(30.0))
+                            .p_0()
+                            .rounded_full()
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    view.pip.close();
+                                    view.pip_window = None;
+                                    cx.notify();
+                                });
+                                window.remove_window();
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// A duração em `m:ss`.
+fn format_duration(total_secs: u32) -> String {
+    format!("{}:{:02}", total_secs / 60, total_secs % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use desktop_platform::paths::AppDirs;
+    use desktop_platform::secrets::{MemoryStore, SecretStore};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, point,
+        px, size,
+    };
+    use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+    use audio_out::{Output, OutputError, OutputFactory};
+
+    use super::*;
+    use crate::player::Player;
+    use crate::router::Route;
+    use crate::session::tests::{USER_JSON, endpoints, local_server};
+    use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+    use crate::settings::{ProxyMode, Settings};
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("relógio do sistema")
+            .as_secs()
+    }
+
+    /// O grant no cofre, válido por uma hora: o restore não refresca.
+    fn grant_json() -> String {
+        format!(
+            r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#,
+            now_secs() + 3600
+        )
+    }
+
+    /// A sessão logada no servidor local — a conta 12345678 do `USER_JSON`.
+    async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(VAULT_KEY, &grant_json())
+            .expect("grant no cofre de teste");
+        let session = cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        });
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+        .await;
+        session
+    }
+
+    /// A fábrica de saída falsa do teste (nada é tocado aqui).
+    struct FakeFactory;
+
+    impl OutputFactory for FakeFactory {
+        fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+            let (output, _stats) = audio_out::fake::FakeOutput::shared();
+            Ok(output)
+        }
+
+        fn name(&self) -> &'static str {
+            "teste"
+        }
+    }
+
+    /// Um fetch que não serve nada (nada é tocado nestes testes).
+    struct NoFetch;
+
+    impl tidalgpui_engine::Fetch for NoFetch {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, tidalgpui_engine::FetchError> {
+            Err(tidalgpui_engine::FetchError::Permanent(
+                "sem stream nos testes".into(),
+            ))
+        }
+    }
+
+    /// O player sobre a sessão, com saída e fetch falsos.
+    fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) -> Entity<Player> {
+        cx.update(|cx| {
+            cx.new(|cx| {
+                Player::with_parts(
+                    Box::new(FakeFactory),
+                    Arc::new(NoFetch),
+                    session.clone(),
+                    tidalgpui_model::AudioQuality::Lossless,
+                    cx,
+                )
+            })
+        })
+    }
+
+    fn test_video() -> model::Video {
+        model::Video {
+            id: model::VideoId(113_264),
+            title: "Around the World".to_string(),
+            artists: vec![model::ArtistRef {
+                id: model::ArtistId(8847),
+                name: "Daft Punk".to_string(),
+            }],
+            cover: None,
+            duration_secs: 244,
+            release_date: Some("2007-05-14".to_string()),
+        }
+    }
+
+    /// O card de vídeo da Coleção toca: o card carrega o alvo (rota +
+    /// vídeo) e o player o marca como corrente (streaming, sem guardar).
+    #[gpui_kit::test]
+    async fn video_card_plays_from_collection(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let video = test_video();
+
+        let card = cards::video_card(&video);
+        assert_eq!(card.route, Some(Route::Video(video.id)));
+        assert_eq!(card.video, Some(video.clone()));
+
+        player.update(cx, |player, cx| player.play_video(&video, cx));
+        player.read_with(cx, |player, _| {
+            assert_eq!(player.current_video(), Some(video.id));
+            assert_eq!(player.current_video_full(), Some(video.clone()));
+        });
+    }
+
+    /// O PiP fecha com a sessão e descarta a geração velha: nunca toca
+    /// sozinho.
+    #[test]
+    fn pip_closes_with_session() {
+        let mut pip = VideoPip::new();
+        pip.open(3);
+        assert!(pip.is_open());
+        assert_eq!(pip.generation(), 3);
+        // A sessão caiu: fecha junto.
+        pip.on_session_ended();
+        assert!(!pip.is_open(), "o PiP fecha com a sessão");
+        assert!(!pip.is_playing(), "fechado não toca");
+
+        // Reabriu na geração 4; a resposta atrasada da 3 não volta.
+        pip.open(4);
+        pip.note_generation(3);
+        assert!(!pip.is_open(), "geração velha não reabre o PiP");
+
+        // Aberto, o áudio parou: o PiP pausa junto, nunca sozinho.
+        pip.open(5);
+        pip.tick(false);
+        assert!(!pip.is_playing(), "sem áudio o PiP não toca");
+        assert!(pip.is_open(), "pausado continua aberto");
+        pip.tick(true);
+        assert!(pip.is_open() && pip.is_playing());
+        pip.close();
+        assert!(!pip.is_open());
+    }
+
+    /// A janela do PiP é sempre no topo e pequena.
+    #[test]
+    fn pip_window_is_small_and_on_top() {
+        let options = pip_window_options();
+        assert_eq!(options.kind, WindowKind::PopUp);
+        assert!(!options.focus, "o PiP abre inativo");
+        assert!(options.is_movable);
+        let min = options.window_min_size.expect("mínimo do PiP");
+        assert_eq!(
+            (f32::from(min.width), f32::from(min.height)),
+            (PIP_MIN, PIP_MIN_HEIGHT)
+        );
+    }
+
+    /// Diretórios de teste isolados por teste.
+    fn test_dirs() -> (tempfile::TempDir, AppDirs) {
+        let dir = tempfile::tempdir().expect("diretório temporário");
+        let dirs = AppDirs::under(dir.path());
+        (dir, dirs)
+    }
+
+    /// Liga o kit uma vez, abre a janela real com o `Shell`.
+    fn open_shell(
+        cx: &mut TestAppContext,
+        session: Entity<Session>,
+        player: Entity<Player>,
+        dirs: AppDirs,
+    ) -> (AnyWindowHandle, Entity<crate::shell::Shell>) {
+        let settings = cx.update(|cx| cx.new(|_| Settings::default()));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+        cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(1200.), px(800.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        crate::shell::Shell::new(session, player, settings, Some(dirs), window, cx)
+                    })
+                },
+            )
+        })
+        .expect("janela de teste")
+    }
+
+    /// Espera o elemento com o id dado aparecer na janela.
+    async fn until_visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        for _ in 0..500 {
+            let found = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find(id.clone()).is_some()
+                })
+                .unwrap();
+            if found {
+                return;
+            }
+            cx.executor()
+                .timer(std::time::Duration::from_millis(10))
+                .await;
+        }
+        panic!("o elemento {id} não apareceu na janela");
+    }
+
+    /// A rota de vídeo abre a tela: o quadro 16:9, o título e o PiP —
+    /// com o vídeo marcado pelo `open_video`.
+    #[gpui_kit::test]
+    async fn video_screen_opens_from_route(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let video = test_video();
+
+        let view = shell.read_with(cx, |shell, _| shell.video_view().clone());
+        player.update(cx, |player, cx| player.play_video(&video, cx));
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| router.open(Route::Video(video.id), cx));
+
+        until_visible(cx, window, "video-page").await;
+        until_visible(cx, window, "video-title").await;
+        until_visible(cx, window, "video-pip").await;
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.video(), Some(video.id));
+            assert!(!view.pip().is_open(), "o PiP nasce fechado");
+        });
+    }
+}

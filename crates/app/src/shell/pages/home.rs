@@ -606,6 +606,7 @@ impl HomeView {
                     .unwrap_or_else(|| messages::PLAYLIST.text().into()),
                 route: Some(Route::Playlist(playlist.id)),
                 play: None,
+                video: None,
             })
             .collect()
     }
