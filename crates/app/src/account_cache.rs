@@ -56,6 +56,17 @@ pub struct HomeSnapshot {
     pub shelves: Vec<model::Shelf>,
 }
 
+/// O Feed lido por último de uma conta e o estado do badge: `feed.unseen`
+/// é o número mostrado (0 = a conta já viu).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FeedSnapshot {
+    pub feed: model::Feed,
+    /// As linhas já vieram alguma vez (`false`: só a contagem é conhecida).
+    pub loaded: bool,
+    /// O TIDAL ainda não soube que a conta viu o Feed.
+    pub owes_seen: bool,
+}
+
 /// O cache em disco de UMA conta TIDAL: o snapshot da Home
 /// (`cache/home/`) e o da coleção de playlists (`cache/library/`), cada
 /// um no seu arquivo `<hex(id da conta)>.json` dentro do diretório de
@@ -130,10 +141,32 @@ impl AccountCache {
         );
     }
 
+    /// O Feed gravado, com a mesma conferência do envelope.
+    pub fn load_feed(&self) -> Option<FeedSnapshot> {
+        read_snapshot(&self.snapshot_path("feed"), &self.account_id)
+    }
+
+    /// Grava o Feed desta conta; o futuro termina com o arquivo no disco,
+    /// para quem grava em sequência manter a ordem.
+    pub fn save_feed(&self, feed: &FeedSnapshot) -> impl Future<Output = ()> + use<> {
+        let write = crate::runtime::spawn(write_snapshot(
+            self.snapshot_path("feed"),
+            self.account_id.clone(),
+            feed.clone(),
+        ));
+        async move {
+            match write.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => log::warn!("o Feed da conta não gravou: {error}"),
+                Err(error) => log::warn!("a gravação do Feed caiu: {error}"),
+            }
+        }
+    }
+
     /// Apaga os snapshots desta conta (saída da conta): quem entrar
     /// depois não vê nada dela — e o que é de outra conta fica no lugar.
     pub fn purge(&self) {
-        let paths = vec![self.snapshot_path("home"), self.snapshot_path("library")];
+        let paths = ["home", "library", "feed"].map(|kind| self.snapshot_path(kind));
         crate::runtime::spawn(async move {
             tokio::task::spawn_blocking(move || {
                 for path in &paths {
@@ -278,7 +311,10 @@ mod tests {
         };
         a.save_home(&home_a);
         a.save_library(&[playlist("11111111-aaaa-4bbb-8ccc-000000000003")]);
+        crate::runtime::runtime().block_on(a.save_feed(&FeedSnapshot::default()));
         wait_for(|| a.load_home().is_some() && a.load_library().is_some());
+        assert_eq!(b.load_feed(), None, "B não lê o Feed de A");
+        assert_eq!(a.load_feed(), Some(FeedSnapshot::default()));
 
         // Login B: o envelope confere o dono — B não vê o que A gravou.
         assert_eq!(b.load_home(), None, "B não lê a Home de A");
@@ -297,7 +333,9 @@ mod tests {
 
         // Logout de A: o purge apaga o cache de A — e só o de A.
         a.purge();
-        wait_for(|| a.load_home().is_none() && a.load_library().is_none());
+        wait_for(|| {
+            a.load_home().is_none() && a.load_library().is_none() && a.load_feed().is_none()
+        });
         assert_eq!(
             b.load_home(),
             Some(home_b),

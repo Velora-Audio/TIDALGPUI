@@ -4,6 +4,7 @@
 pub(crate) mod account;
 pub(crate) mod catalog;
 pub(crate) mod collection;
+pub(crate) mod feed;
 pub(crate) mod lyrics;
 pub(crate) mod pages;
 pub(crate) mod playback;

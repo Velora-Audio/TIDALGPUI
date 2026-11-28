@@ -580,6 +580,15 @@ messages! {
     SIDEBAR_NEEDS_ROOM = "sidebar.needs-room" => "Widen the window to show the sidebar";
     NAV_MUSIC = "sidebar.music" => "Music";
     NAV_COLLECTION = "sidebar.collection" => "Collection";
+    NAV_EXPLORE = "sidebar.explore" => "Explore";
+    NAV_FEED = "sidebar.feed" => "Feed";
+    FEED_EMPTY = "feed.empty" => "New releases from artists you follow will show up here.";
+    FEED_THIS_MONTH = "feed.this-month" => "This month";
+    FEED_LAST_MONTH = "feed.last-month" => "Last month";
+    FEED_OLDER = "feed.older" => "Older";
+    FEED_SINGLE_BY = "feed.single-by" => "Single by {artists}";
+    FEED_EP_BY = "feed.ep-by" => "EP by {artists}";
+    FEED_ALBUM_BY = "feed.album-by" => "Album · {artists}";
     ALL_PLAYLISTS = "sidebar.all-playlists" => "All playlists";
     SORT_PLAYLISTS = "sidebar.sort" => "Sort playlists";
     SIDEBAR_EMPTY = "sidebar.empty" => "Nothing here yet.";

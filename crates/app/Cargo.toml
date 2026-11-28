@@ -19,6 +19,7 @@ audio-out = { workspace = true }
 desktop-platform = { workspace = true }
 env_logger = { workspace = true } # backend da fachada `log` (o GPUI-KIT só carrega `tracing`)
 log = { workspace = true }
+jiff = { workspace = true } # o mês de hoje, para os grupos do Feed
 async-channel = { workspace = true } # os eventos do motor chegam à entidade por ele
 serde = { workspace = true }
 serde_json = { workspace = true }

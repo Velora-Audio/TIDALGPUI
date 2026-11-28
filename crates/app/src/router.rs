@@ -44,6 +44,10 @@ impl RadioSeed {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Route {
     Home,
+    /// A página Explore do TIDAL (`pages/explore`).
+    Explore,
+    /// O Feed da conta: lançamentos e mixes novos.
+    Feed,
     Search {
         query: String,
     },
@@ -87,6 +91,8 @@ impl Route {
     pub fn encode(&self) -> String {
         match self {
             Route::Home => "home".into(),
+            Route::Explore => "explore".into(),
+            Route::Feed => "feed".into(),
             Route::Search { query } => format!("search:{query}"),
             Route::Collection => "collection".into(),
             Route::Album(id) => format!("album:{id}"),

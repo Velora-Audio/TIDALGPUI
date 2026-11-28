@@ -24,6 +24,10 @@ pub enum ShelfLayout {
     Compact,
     Shortcuts,
     List,
+    /// Links de página numa fileira de pílulas (`PAGE_LINKS_CLOUD`).
+    Pills,
+    /// Links de página numa grade com ícone (`PAGE_LINKS`).
+    Links,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +47,14 @@ pub enum ShelfItem {
         title: String,
         image: Option<Image>,
         path: String,
+    },
+    /// Um link para outra página do TIDAL (gênero, humor, década, "New").
+    PageLink {
+        title: String,
+        /// O caminho da página, para o `page_shelves`.
+        path: String,
+        /// O nome do ícone que o TIDAL manda, quando manda.
+        icon: Option<String>,
     },
     Unknown,
 }

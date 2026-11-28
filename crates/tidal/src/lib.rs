@@ -10,6 +10,7 @@ pub mod download;
 mod dto;
 pub mod error;
 pub mod events;
+pub mod feed;
 pub mod http;
 pub mod lyrics;
 pub mod pages;

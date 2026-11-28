@@ -40,6 +40,9 @@ use crate::session::{AuthState, Session};
 #[cfg(test)]
 mod tests;
 
+/// A página Explore na API.
+const EXPLORE_PATH: &str = "pages/explore";
+
 /// A janela pedida ao abrir cada página de lista; o scroll fundo pede as
 /// outras (o `playlist_items` da API cala em 100).
 const WINDOW: u32 = 100;
@@ -962,6 +965,9 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
         Route::Shelf { path, .. } => Ok(PageData::Shelf(ShelfData {
             shelves: api.page_shelves(path).await?,
         })),
+        Route::Explore => Ok(PageData::Shelf(ShelfData {
+            shelves: api.page_shelves(EXPLORE_PATH).await?,
+        })),
         Route::Search { query } => Ok(PageData::Search(SearchData {
             // A consulta vazia nem sai daqui (a busca v2 devolve
             // resultados vazios sem requisição).
@@ -973,7 +979,8 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
                 tracks: windowed(tracks),
             }))
         }
-        Route::Collection
+        Route::Feed
+        | Route::Collection
         | Route::Radio(_)
         | Route::Video(_)
         | Route::Downloads
@@ -1011,7 +1018,8 @@ async fn load_window(
 fn has_page(route: &Route) -> bool {
     !matches!(
         route,
-        Route::Collection
+        Route::Feed
+            | Route::Collection
             | Route::Radio(_)
             | Route::Video(_)
             | Route::Downloads
@@ -1123,8 +1131,13 @@ fn bucket_of(route: &Route) -> Option<Bucket> {
         Route::Artist(_) | Route::ArtistTopTracks(_) => Some(Bucket::Artist),
         Route::Mix(_) => Some(Bucket::Mix),
         Route::Shelf { .. } => Some(Bucket::Shelf),
-        Route::Home | Route::Search { .. } | Route::Collection | Route::LikedSongs => None,
-        Route::Radio(_)
+        Route::Home
+        | Route::Explore
+        | Route::Search { .. }
+        | Route::Collection
+        | Route::LikedSongs => None,
+        Route::Feed
+        | Route::Radio(_)
         | Route::Video(_)
         | Route::Downloads
         | Route::History

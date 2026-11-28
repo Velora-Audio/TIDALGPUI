@@ -1754,6 +1754,42 @@ msgctxt "sidebar.music"
 msgid "Music"
 msgstr "Música"
 
+msgctxt "sidebar.explore"
+msgid "Explore"
+msgstr "Explorar"
+
+msgctxt "sidebar.feed"
+msgid "Feed"
+msgstr "Feed"
+
+msgctxt "feed.empty"
+msgid "New releases from artists you follow will show up here."
+msgstr "Os lançamentos dos artistas que você segue aparecerão aqui."
+
+msgctxt "feed.this-month"
+msgid "This month"
+msgstr "Este mês"
+
+msgctxt "feed.last-month"
+msgid "Last month"
+msgstr "Mês passado"
+
+msgctxt "feed.older"
+msgid "Older"
+msgstr "Mais antigos"
+
+msgctxt "feed.single-by"
+msgid "Single by {artists}"
+msgstr "Single de {artists}"
+
+msgctxt "feed.ep-by"
+msgid "EP by {artists}"
+msgstr "EP de {artists}"
+
+msgctxt "feed.album-by"
+msgid "Album · {artists}"
+msgstr "Álbum · {artists}"
+
 msgctxt "sidebar.collection"
 msgid "Collection"
 msgstr "Coleção"

@@ -10,6 +10,8 @@
 mod audio_output;
 mod compact;
 mod dialogs;
+#[cfg(test)]
+mod explore_feed_tests;
 mod item_menu;
 mod keys;
 #[cfg(test)]
@@ -40,6 +42,7 @@ pub use pages::blocked::BlockedView;
 pub use pages::collection::{CollectionView, LikedSongsView};
 pub use pages::downloads::DownloadsView;
 pub use pages::equalizer::EqualizerView;
+pub use pages::feed::FeedView;
 pub use pages::history::HistoryView;
 pub use pages::home::HomeView;
 pub use pages::mix::MixView;
@@ -77,6 +80,7 @@ use gpui_kit::{
 
 use crate::blocks::ContentFilter;
 use crate::favorites::{self, Favorites};
+use crate::feed::{self, FeedStore};
 use crate::handoff::{self, Handoff};
 use crate::i18n::{self, Locale};
 use crate::pages::store::{Loadable, Pages};
@@ -213,6 +217,11 @@ pub struct Shell {
     radio: Entity<RadioView>,
     /// A tela de vídeo (F8), despachada em `Route::Video`.
     video: Entity<VideoView>,
+    /// O Feed da conta ([`feed::shared`]): a shell diz quando a página
+    /// dele está aberta.
+    feed: Entity<FeedStore>,
+    /// A página do Feed, despachada em `Route::Feed`.
+    feed_page: Entity<FeedView>,
     /// A rolagem do conteúdo, por rota (a chave é [`Route::encode`]): o
     /// handle mora na SHELL porque o estado de scroll do GPUI morre com o
     /// elemento ausente — voltar para uma rota reatacha o handle DELA e a
@@ -441,7 +450,9 @@ impl Shell {
             log::warn!("sem diretórios do app; o cache de conta usa o temporário");
             AppDirs::under(std::env::temp_dir().join("tidalgpui").as_path())
         });
-        let pages = cx.new(|cx| Pages::new(session.clone(), page_dirs, cx));
+        let pages = cx.new(|cx| Pages::new(session.clone(), page_dirs.clone(), cx));
+        // O Feed e o badge dele, antes da sidebar que o observa.
+        let feed = feed::install(session.clone(), page_dirs.clone(), cx);
         // As playlists da conta: a sidebar, os menus e os diálogos as leem.
         let playlists = playlists::install(
             session.clone(),
@@ -526,6 +537,15 @@ impl Shell {
             settings: settings.clone(),
             dirs: dirs.clone(),
         };
+        let feed_page = cx.new(|cx| {
+            FeedView::new(
+                feed.clone(),
+                router.clone(),
+                player.clone(),
+                offline.clone(),
+                cx,
+            )
+        });
         let history = cx.new(|cx| HistoryView::new(router.clone(), player.clone(), cx));
         let downloads = cx.new(|cx| {
             DownloadsView::new(
@@ -627,6 +647,8 @@ impl Shell {
             shelf,
             radio,
             video,
+            feed,
+            feed_page,
             scroll_handles: HashMap::new(),
             scroll_order: VecDeque::new(),
             handoff: None,
@@ -710,6 +732,8 @@ impl Shell {
         let current = self.router.read(cx).current().clone();
         self.pages
             .update(cx, |pages, cx| pages.ensure_loaded(&current, cx));
+        self.feed
+            .update(cx, |feed, cx| feed.set_visiting(current == Route::Feed, cx));
         // Ids de favoritos que não vieram se pedem de novo.
         self.favorites
             .update(cx, |favorites, cx| favorites.refresh(cx));
@@ -826,7 +850,8 @@ impl Shell {
             Route::Collection => self.collection.clone().into_any_element(),
             Route::LikedSongs => self.liked_songs.clone().into_any_element(),
             Route::Search { .. } => self.search_page.clone().into_any_element(),
-            Route::Shelf { .. } => self.shelf.clone().into_any_element(),
+            Route::Explore | Route::Shelf { .. } => self.shelf.clone().into_any_element(),
+            Route::Feed => self.feed_page.clone().into_any_element(),
             Route::Radio(_) => self.radio.clone().into_any_element(),
             Route::Video(_) => self.video.clone().into_any_element(),
             Route::Downloads => self.downloads.clone().into_any_element(),

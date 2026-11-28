@@ -3,6 +3,7 @@ mod blocks;
 mod downloads;
 mod error_text;
 mod favorites;
+mod feed;
 mod handoff;
 mod http;
 mod i18n;

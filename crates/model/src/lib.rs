@@ -3,6 +3,7 @@
 mod account;
 mod catalog;
 mod collection;
+mod feed;
 mod ids;
 mod image;
 mod lyrics;
@@ -15,6 +16,7 @@ mod windowed;
 pub use account::*;
 pub use catalog::*;
 pub use collection::*;
+pub use feed::*;
 pub use ids::*;
 pub use image::*;
 pub use lyrics::*;

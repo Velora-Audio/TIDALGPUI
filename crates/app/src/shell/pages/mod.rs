@@ -11,6 +11,8 @@ pub mod cards;
 pub mod collection;
 pub mod downloads;
 pub mod equalizer;
+pub mod explore;
+pub mod feed;
 mod grid;
 pub mod header;
 pub mod history;

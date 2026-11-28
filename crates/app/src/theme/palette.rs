@@ -57,6 +57,16 @@ pub struct Palette {
     pub pill_label: Hsla,
     /// A pílula de qualidade MAX.
     pub quality_max: Hsla,
+    /// O contador do Feed na sidebar e o número nele.
+    pub counter: Hsla,
+    pub counter_ink: Hsla,
+    /// O selo "E" e a letra dele.
+    pub explicit_fill: Hsla,
+    pub explicit_ink: Hsla,
+    /// As pílulas do Explore.
+    pub link_pill: Hsla,
+    pub link_pill_hover: Hsla,
+    pub link_pill_ink: Hsla,
 }
 
 /// A paleta de um módulo de tokens: os dois temas têm os mesmos papéis (um
@@ -97,6 +107,13 @@ macro_rules! palette {
             pill_fill: hsla(color::$theme::PILL_FILL),
             pill_label: hsla(color::$theme::PILL_LABEL),
             quality_max: hsla(color::$theme::QUALITY_MAX),
+            counter: hsla(color::$theme::COUNTER),
+            counter_ink: hsla(color::$theme::COUNTER_INK),
+            explicit_fill: hsla(color::$theme::EXPLICIT_FILL),
+            explicit_ink: hsla(color::$theme::EXPLICIT_INK),
+            link_pill: hsla(color::$theme::LINK_PILL),
+            link_pill_hover: hsla(color::$theme::LINK_PILL_HOVER),
+            link_pill_ink: hsla(color::$theme::LINK_PILL_INK),
         }
     };
 }

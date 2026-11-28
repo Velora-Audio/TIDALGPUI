@@ -79,6 +79,16 @@ pub mod color {
         pub const PILL_FILL: u32 = 0xffffffff;
         pub const PILL_LABEL: u32 = 0x000000ff;
         pub const QUALITY_MAX: u32 = YELLOW;
+        /// O contador do Feed na sidebar e o número nele.
+        pub const COUNTER: u32 = 0xcc0023ff;
+        pub const COUNTER_INK: u32 = 0xffffffff;
+        /// O selo "E" e a letra dele.
+        pub const EXPLICIT_FILL: u32 = 0xe6e6e6ff;
+        pub const EXPLICIT_INK: u32 = 0x101010ff;
+        /// As pílulas do Explore.
+        pub const LINK_PILL: u32 = 0x323232ff;
+        pub const LINK_PILL_HOVER: u32 = 0x404040ff;
+        pub const LINK_PILL_INK: u32 = 0xeaeaeaff;
     }
 
     /// Tema claro: os mesmos papéis do escuro (os que a paleta e o tema do
@@ -125,6 +135,13 @@ pub mod color {
         pub const PILL_FILL: u32 = 0x101012ff;
         pub const PILL_LABEL: u32 = 0xffffffff;
         pub const QUALITY_MAX: u32 = 0x7a5d00ff;
+        pub const COUNTER: u32 = 0xcc0023ff;
+        pub const COUNTER_INK: u32 = 0xffffffff;
+        pub const EXPLICIT_FILL: u32 = 0x55555cff;
+        pub const EXPLICIT_INK: u32 = 0xffffffff;
+        pub const LINK_PILL: u32 = 0xececefff;
+        pub const LINK_PILL_HOVER: u32 = 0xe0e0e5ff;
+        pub const LINK_PILL_INK: u32 = 0x101012ff;
     }
 
     /// Cores sobre capas e vídeo: iguais nos dois temas, porque o fundo é a

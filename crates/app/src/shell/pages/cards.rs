@@ -619,7 +619,8 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             video: None,
             subject: None,
         }),
-        model::ShelfItem::Unknown => None,
+        // Links são pílulas e grade da página (`explore`), nunca cards.
+        model::ShelfItem::PageLink { .. } | model::ShelfItem::Unknown => None,
     }
 }
 
@@ -880,6 +881,13 @@ pub(crate) fn shelf_section(
     player: &Entity<Player>,
     tidal: &Palette,
 ) -> Option<AnyElement> {
+    // Pílulas e grades de links são das páginas de módulos (`explore`).
+    if matches!(
+        shelf.layout,
+        model::ShelfLayout::Pills | model::ShelfLayout::Links
+    ) {
+        return None;
+    }
     let slug = slugify(shelf.title.as_deref().unwrap_or("untitled"));
     if shelf.items.is_empty() {
         return shelf

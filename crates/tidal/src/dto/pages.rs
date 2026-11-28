@@ -421,6 +421,35 @@ fn items_of(module: &Value) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
+/// Um módulo de links (`PAGE_LINKS_CLOUD`, pílulas; `PAGE_LINKS`, grade com
+/// ícone); link sem título ou sem caminho é pulado.
+fn links_shelf(layout: model::ShelfLayout, module: &Value) -> Option<model::Shelf> {
+    let items: Vec<model::ShelfCard> = items_of(module)
+        .into_iter()
+        .filter_map(|value| {
+            Some(model::ShelfCard {
+                item: model::ShelfItem::PageLink {
+                    title: non_empty(value.get("title"))?,
+                    path: normalize_path(&non_empty(value.get("apiPath"))?),
+                    icon: non_empty(value.get("icon")),
+                },
+                marks: Vec::new(),
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let more = non_empty(module.get("showMore").and_then(|more| more.get("apiPath")))
+        .or_else(|| non_empty(module.get("viewAll")));
+    Some(model::Shelf {
+        title: non_empty(module.get("title")),
+        layout,
+        items,
+        more: more.map(|path| normalize_path(&path)),
+    })
+}
+
 /// Os tipos de módulo de lista que este cliente mostra.
 const LIST_MODULES: &[&str] = &[
     "ALBUM_LIST",
@@ -441,6 +470,11 @@ const LIST_MODULES: &[&str] = &[
 /// (só o `more`, que é de onde o app busca os cards).
 fn module_shelf(module: &Value) -> Option<model::Shelf> {
     let kind = module.get("type")?.as_str()?;
+    match kind {
+        "PAGE_LINKS_CLOUD" => return links_shelf(model::ShelfLayout::Pills, module),
+        "PAGE_LINKS" => return links_shelf(model::ShelfLayout::Links, module),
+        _ => {}
+    }
     if !LIST_MODULES.contains(&kind) {
         return None;
     }
@@ -661,6 +695,43 @@ mod tests {
         assert_eq!(v2_path("v2/home/pages/x"), "v2/home/pages/x");
         assert_eq!(v2_path("pages/data/x"), "pages/data/x");
         assert_eq!(v2_path("https://tidal.com/v2/x"), "https://tidal.com/v2/x");
+    }
+
+    #[test]
+    fn page_links_become_pill_rows_and_icon_grids() {
+        let page: Value = serde_json::from_str(
+            r#"{"title": "Explore", "rows": [
+                {"modules": [{"type": "PAGE_LINKS_CLOUD", "title": "Genres",
+                    "showMore": {"apiPath": "pages/genre_page"},
+                    "pagedList": {"items": [
+                        {"title": "Hip-Hop", "icon": "", "apiPath": "/v1/pages/genre_hip_hop"},
+                        {"title": "", "apiPath": "pages/genre_blank"},
+                        {"title": "Sem caminho"}
+                    ]}}]},
+                {"modules": [{"type": "PAGE_LINKS", "title": "",
+                    "pagedList": {"items": [{"title": "New", "icon": "new", "apiPath": "pages/new"}]}}]},
+                {"modules": [{"type": "PAGE_LINKS", "title": "Vazio", "pagedList": {"items": []}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let shelves = shelves_of(&page);
+        assert_eq!(shelves.len(), 2);
+        assert_eq!(shelves[0].layout, model::ShelfLayout::Pills);
+        assert_eq!(shelves[0].title.as_deref(), Some("Genres"));
+        assert_eq!(shelves[0].more.as_deref(), Some("pages/genre_page"));
+        let links: Vec<_> = shelves[0].items.iter().map(|card| &card.item).collect();
+        assert_eq!(
+            links,
+            [&model::ShelfItem::PageLink {
+                title: "Hip-Hop".into(),
+                path: "pages/genre_hip_hop".into(),
+                icon: None,
+            }]
+        );
+        assert_eq!(shelves[1].layout, model::ShelfLayout::Links);
+        assert_eq!(shelves[1].title, None);
+        assert!(matches!(&shelves[1].items[0].item,
+            model::ShelfItem::PageLink { icon: Some(icon), .. } if icon == "new"));
     }
 
     #[test]

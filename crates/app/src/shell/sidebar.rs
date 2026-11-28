@@ -28,6 +28,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 use tidalgpui_model::PlaylistId;
 
+use crate::feed;
 use crate::library::{Entry, LIKED_KEY, LibraryPrefs, SidebarSort, sidebar_entries};
 use crate::messages;
 use crate::pages::store::Loadable;
@@ -43,6 +44,7 @@ use crate::theme::tokens::{layout, radius, space, typography};
 use super::dialogs::{self, Request};
 use super::pages::cards::ContextPlay;
 use super::pages::collection::{self, CollectionSection};
+use super::pages::explore;
 use super::{icon, is_narrow, playlist_menu, with_text_style};
 
 #[cfg(test)]
@@ -119,6 +121,8 @@ pub struct Sidebar {
     over_collection: bool,
     over_flyout: bool,
     _subscriptions: [Subscription; 4],
+    /// O badge do Feed (`None` fora da shell).
+    _feed: Option<Subscription>,
 }
 
 impl Sidebar {
@@ -136,6 +140,7 @@ impl Sidebar {
             cx.observe(&settings, |_, _, cx| cx.notify()),
             cx.observe(&player, |this, _, cx| this.player_changed(cx)),
         ];
+        let _feed = feed::shared(cx).map(|feed| cx.observe(&feed, |_, _, cx| cx.notify()));
         let playing = Playing::of(player.read(cx));
         let account = playlists.read(cx).account().map(str::to_string);
         Self {
@@ -149,6 +154,7 @@ impl Sidebar {
             over_collection: false,
             over_flyout: false,
             _subscriptions,
+            _feed,
         }
     }
 
@@ -238,6 +244,7 @@ impl Sidebar {
     fn render_panel(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.router.read(cx).current().clone();
         let liked = self.liked_menu(cx);
+        let unseen = unseen(cx);
         v_flex()
             .id("sidebar-panel")
             .test_support()
@@ -296,6 +303,29 @@ impl Sidebar {
                         &self.router,
                         tidal,
                     ))
+                    .child(nav_row(
+                        "nav-explore",
+                        icon("globe", 18.0),
+                        messages::NAV_EXPLORE.text(),
+                        Route::Explore,
+                        explore::is_explore(&current),
+                        &self.router,
+                        tidal,
+                    ))
+                    .child(
+                        nav_row(
+                            "nav-feed",
+                            icon("bell", 18.0),
+                            messages::NAV_FEED.text(),
+                            Route::Feed,
+                            current == Route::Feed,
+                            &self.router,
+                            tidal,
+                        )
+                        .when(unseen > 0, |row| {
+                            row.child(div().flex_1()).child(counter(unseen, tidal))
+                        }),
+                    )
                     .child(nav_row(
                         "nav-search",
                         Icon::new(IconName::Search).with_size(px(18.0)),
@@ -877,6 +907,40 @@ impl Sidebar {
                 tidal,
             ))
             .child(rail_row(
+                "nav-explore",
+                icon("globe", 18.0),
+                messages::NAV_EXPLORE.text(),
+                Route::Explore,
+                explore::is_explore(&current),
+                &self.router,
+                tidal,
+            ))
+            .child(
+                rail_row(
+                    "nav-feed",
+                    icon("bell", 18.0),
+                    messages::NAV_FEED.text(),
+                    Route::Feed,
+                    current == Route::Feed,
+                    &self.router,
+                    tidal,
+                )
+                .relative()
+                .when(unseen(cx) > 0, |row| {
+                    row.child(
+                        div()
+                            .id("nav-feed-dot")
+                            .absolute()
+                            .top(px(9.0))
+                            .right(px(9.0))
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(tidal.counter)
+                            .test_support(),
+                    )
+                }),
+            )
+            .child(rail_row(
                 "nav-search",
                 Icon::new(IconName::Search).with_size(px(18.0)),
                 messages::SEARCH.text(),
@@ -1221,6 +1285,34 @@ fn playlist_cover(playlist: &model::Playlist, tidal: &Palette) -> AnyElement {
 /// "1 item", "3 items".
 fn items_count(count: usize) -> String {
     messages::ITEMS.fill(count as u64, &[])
+}
+
+/// Quantas atividades do Feed a conta ainda não viu.
+fn unseen(cx: &gpui_kit::App) -> u32 {
+    feed::shared(cx).map_or(0, |feed| feed.read(cx).unseen())
+}
+
+/// O contador vermelho à direita da linha do Feed.
+fn counter(count: u32, tidal: &Palette) -> impl IntoElement {
+    let text = count.to_string();
+    div()
+        .id("nav-feed-count")
+        .aria_label(text.clone())
+        .flex()
+        .h(px(18.0))
+        .min_w(px(18.0))
+        .px(px(4.0))
+        .mr(px(8.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.0))
+        .bg(tidal.counter)
+        .text_size(px(12.0))
+        .line_height(px(18.0))
+        .text_color(tidal.counter_ink)
+        .child(text)
+        .test_support()
 }
 
 /// Uma linha do submenu da Coleção.
