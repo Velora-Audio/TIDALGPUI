@@ -157,6 +157,46 @@ pub(super) fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) ->
     })
 }
 
+/// Um fetch que fica preso até o portão fechar (o `Sender` cair): a faixa
+/// pedida segue em `Loading`, sem o motor a tocar até o fim num instante.
+struct GatedFetch {
+    gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Fetch for GatedFetch {
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        let gate = self.gate.lock().expect("portão do fetch");
+        // Sem nada a enviar: só retorna quando o dono larga o portão.
+        let _ = gate.recv();
+        Err(FetchError::Permanent("portão fechado".into()))
+    }
+}
+
+/// O player sobre a sessão cujo stream fica preso: a faixa tocada pelo
+/// teste fica em `Loading` de forma estável (o motor não corre até o fim
+/// sob carga). O `Sender` devolvido solta o stream quando cai — largue-o
+/// no fim do teste.
+pub(super) fn gated_player(
+    cx: &mut TestAppContext,
+    session: &Entity<Session>,
+) -> (Entity<Player>, std::sync::mpsc::Sender<()>) {
+    let (open, gate) = std::sync::mpsc::channel();
+    let player = cx.update(|cx| {
+        cx.new(|cx| {
+            Player::with_parts(
+                Box::new(FakeFactory),
+                Arc::new(GatedFetch {
+                    gate: std::sync::Mutex::new(gate),
+                }),
+                session.clone(),
+                AudioQuality::Lossless,
+                cx,
+            )
+        })
+    });
+    (player, open)
+}
+
 /// Abre a janela real com o `Shell` (que observa sessão, roteador e
 /// configurações) sobre a sessão e o player dados.
 pub(super) fn open_shell(

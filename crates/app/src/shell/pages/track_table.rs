@@ -17,6 +17,17 @@
 //! com aviso no player; a página não trava. As janelas que chegam depois
 //! juntam à fila por `Player::extend_context`.
 //!
+//! **Filtro, ordem e volumes** (opt-in: [`TrackTable::enable_filter`],
+//! [`TrackTable::enable_sorting`]): o filtro casa título, artista e álbum;
+//! o cabeçalho cicla ascendente → descendente → ordem da lista. Uma vista
+//! ativa pede ao `Pages` TODAS as janelas (como o `LoadMore` do TidalFast)
+//! e vale sobre as linhas carregadas enquanto elas chegam — por isso a
+//! vista pode crescer durante o carregamento. Tocar de uma vista toca na
+//! ordem exibida, sem as faixas indisponíveis/bloqueadas, e a linha
+//! clicada começa na ocorrência clicada (queue.md "Views"); uma vista sem
+//! faixa tocável desliga Play/Shuffle. Um álbum completo de vários
+//! volumes mostra "Volume N" (linha de altura fixa) e numera por volume.
+//!
 //! **Scroll fundo**: no layout [`TableLayout::Virtual`] a tabela é uma
 //! [`page_list`](super::page_list) sobre a lista janelada ([`WindowedList`])
 //! da rota no [`Pages`], rolando junto com a página; a cada quadro o trecho à
@@ -26,16 +37,20 @@
 //! vez e a resposta só entra na geração que a pediu. Linhas de janelas
 //! ainda desconhecidas renderizam como placeholder da mesma altura.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::base::{InteractiveElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
-    div, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::WindowedList;
@@ -116,6 +131,156 @@ struct ContextFeed {
     fed: usize,
 }
 
+/// A coluna pela qual a tabela ordena (`Album` só vale para dados: a
+/// tabela não desenha coluna de álbum, então não tem cabeçalho clicável).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortColumn {
+    Title,
+    Artist,
+    #[allow(dead_code)]
+    Album,
+    Duration,
+}
+
+/// A direção da ordem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortDir {
+    Asc,
+    Desc,
+}
+
+/// A ordem ativa da tabela (`None` = a ordem da lista).
+pub type Sort = (SortColumn, SortDir);
+
+/// O clique no cabeçalho de `column`: ascendente → descendente → a ordem
+/// da lista (collection.rs:2574-2603); outra coluna começa ascendente.
+pub fn next_sort(current: Option<Sort>, column: SortColumn) -> Option<Sort> {
+    match current {
+        Some((active, SortDir::Asc)) if active == column => Some((column, SortDir::Desc)),
+        Some((active, SortDir::Desc)) if active == column => None,
+        _ => Some((column, SortDir::Asc)),
+    }
+}
+
+/// O filtro casa título, artista ou álbum, sem distinguir caixa
+/// (`needle` já em minúsculas; vazio casa tudo).
+pub fn matches_filter(track: &model::Track, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    track.title.to_lowercase().contains(needle)
+        || track
+            .artists
+            .iter()
+            .any(|artist| artist.name.to_lowercase().contains(needle))
+        || track
+            .album
+            .as_ref()
+            .is_some_and(|album| album.title.to_lowercase().contains(needle))
+}
+
+fn compare(column: SortColumn, a: &model::Track, b: &model::Track) -> Ordering {
+    let first_artist = |track: &model::Track| {
+        track
+            .artists
+            .first()
+            .map(|artist| artist.name.to_lowercase())
+            .unwrap_or_default()
+    };
+    let album = |track: &model::Track| {
+        track
+            .album
+            .as_ref()
+            .map(|album| album.title.to_lowercase())
+            .unwrap_or_default()
+    };
+    match column {
+        SortColumn::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+        SortColumn::Artist => first_artist(a).cmp(&first_artist(b)),
+        SortColumn::Album => album(a).cmp(&album(b)),
+        SortColumn::Duration => a.duration_secs.cmp(&b.duration_secs),
+    }
+}
+
+/// Uma linha da tabela exibida: o título de um volume ("Volume 2") ou uma
+/// faixa (índice na lista da fonte + o número mostrado na 1ª coluna).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Heading(u32),
+    Track { source: usize, number: usize },
+}
+
+/// A vista exibida das faixas carregadas `rows` (índice da fonte, faixa):
+/// filtra, ordena (estável) e, sem filtro nem ordem, divide um álbum
+/// completo de vários volumes com títulos. `None` = a vista é a própria
+/// lista (sem títulos de volume a mostrar).
+pub fn build_items(
+    mut rows: Vec<(usize, model::Track)>,
+    filter: &str,
+    sort: Option<Sort>,
+    volumes: bool,
+) -> Option<Vec<Item>> {
+    let needle = filter.trim().to_lowercase();
+    if !needle.is_empty() || sort.is_some() {
+        rows.retain(|(_, track)| matches_filter(track, &needle));
+        if let Some((column, dir)) = sort {
+            rows.sort_by(|a, b| {
+                let order = compare(column, &a.1, &b.1);
+                if dir == SortDir::Desc {
+                    order.reverse()
+                } else {
+                    order
+                }
+            });
+        }
+        return Some(
+            rows.into_iter()
+                .enumerate()
+                .map(|(position, (source, _))| Item::Track {
+                    source,
+                    number: position + 1,
+                })
+                .collect(),
+        );
+    }
+    let volume_of = |track: &model::Track| track.volume_number.max(1);
+    let multi = volumes
+        && rows
+            .first()
+            .is_some_and(|(_, first)| rows.iter().any(|(_, t)| volume_of(t) != volume_of(first)));
+    if !multi {
+        return None;
+    }
+    let mut items = Vec::with_capacity(rows.len() + 4);
+    let mut current = 0;
+    let mut number = 0;
+    for (source, track) in &rows {
+        let volume = volume_of(track);
+        if volume != current {
+            current = volume;
+            number = 0;
+            items.push(Item::Heading(volume));
+        }
+        number += 1;
+        items.push(Item::Track {
+            source: *source,
+            number,
+        });
+    }
+    Some(items)
+}
+
+/// O filtro e a ordem da tabela, e o que ela desenha deles.
+#[derive(Default)]
+struct ViewState {
+    /// Desenha o cabeçalho de colunas clicável.
+    header: bool,
+    /// O texto do placeholder do campo de filtro, quando a tabela tem um.
+    filter_placeholder: Option<&'static str>,
+    filter: String,
+    sort: Option<Sort>,
+}
+
 /// A tabela de faixas compartilhada.
 pub struct TrackTable {
     pages: Entity<Pages>,
@@ -134,11 +299,24 @@ pub struct TrackTable {
     more_focus: HashMap<usize, FocusHandle>,
     /// A linha com o menu `…` aberto.
     menu_open: Option<usize>,
+    /// Filtro, ordem e cabeçalho de colunas (ver [`Self::enable_sorting`]).
+    view: ViewState,
+    /// A vista exibida quando difere da lista (filtro, ordem ou títulos de
+    /// volume); `None` = a própria lista. Refeita a cada mudança dos dados
+    /// ou do filtro/ordem ([`Self::refresh_view`]).
+    shown: Option<Rc<Vec<Item>>>,
+    /// O campo de filtro (criado no 1º quadro: precisa de janela).
+    filter_input: Option<Entity<InputState>>,
+    /// A rota para a qual `view` vale: outra rota zera filtro e ordem.
+    view_route: Option<Route>,
+    /// O texto do campo precisa voltar a vazio no próximo quadro.
+    clear_input: bool,
     handle: WeakEntity<Self>,
     _pages: Subscription,
     _player: Subscription,
     _router: Subscription,
     _favorites: Option<Subscription>,
+    _filter: Option<Subscription>,
 }
 
 impl TrackTable {
@@ -152,15 +330,23 @@ impl TrackTable {
     ) -> Self {
         let _pages = cx.observe(&pages, |table, _, cx| {
             table.feed_late_windows(cx);
+            table.refresh_view(cx);
             cx.notify();
         });
         let _player = cx.observe(&player, |_, _, cx| cx.notify());
         let _router = cx.observe(&router, |table, _, cx| {
             // O menu que a navegação desmontou não avisa que fechou.
             table.menu_open = None;
+            table.refresh_view(cx);
             cx.notify();
         });
         Self {
+            view: ViewState::default(),
+            shown: None,
+            filter_input: None,
+            view_route: None,
+            clear_input: false,
+            _filter: None,
             pages,
             player,
             router,
@@ -183,7 +369,196 @@ impl TrackTable {
     /// re-renderiza com as faixas dadas.
     pub fn set_owned(&mut self, tracks: Vec<model::Track>, cx: &mut Context<Self>) {
         self.owned = Some(tracks);
+        self.refresh_view(cx);
         cx.notify();
+    }
+
+    /// Liga o cabeçalho de colunas clicável (ordem por título, artista e
+    /// duração; `#` volta à ordem da lista).
+    pub fn enable_sorting(&mut self) {
+        self.view.header = true;
+    }
+
+    /// Liga o campo de filtro (título, artista ou álbum) acima da tabela.
+    pub fn enable_filter(&mut self, placeholder: &'static str) {
+        self.view.filter_placeholder = Some(placeholder);
+    }
+
+    #[cfg(test)]
+    /// A ordem ativa.
+    pub fn sort(&self) -> Option<Sort> {
+        self.view.sort
+    }
+
+    /// Filtro ou ordem ativos: a tabela mostra uma vista, não a lista.
+    pub fn view_active(&self) -> bool {
+        !self.view.filter.trim().is_empty() || self.view.sort.is_some()
+    }
+
+    /// Clique no cabeçalho de `column`.
+    pub fn sort_by(&mut self, column: SortColumn, cx: &mut Context<Self>) {
+        self.view.sort = next_sort(self.view.sort, column);
+        self.view_changed(cx);
+    }
+
+    /// `#`: volta à ordem da lista.
+    pub fn reset_sort(&mut self, cx: &mut Context<Self>) {
+        self.view.sort = None;
+        self.view_changed(cx);
+    }
+
+    /// O texto novo do filtro.
+    pub fn set_filter(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.view.filter = text.into();
+        self.view_changed(cx);
+    }
+
+    /// A vista mudou por ação do usuário. Uma vista precisa da lista toda
+    /// para ser fiel: as janelas que faltam são pedidas agora (o TidalFast
+    /// faz `LoadMore` ao ordenar, collection.rs:2596) e a vista vale sobre
+    /// as linhas carregadas enquanto elas chegam.
+    fn view_changed(&mut self, cx: &mut Context<Self>) {
+        // A fila que o play anterior alimenta tem outra ordem agora.
+        self.feed = None;
+        self.refresh_view(cx);
+        if self.view_active() {
+            let total = self.source_total(cx);
+            self.request_windows_for_range(0..total, cx);
+        }
+        cx.notify();
+    }
+
+    /// As faixas carregadas da fonte com o índice delas.
+    fn loaded_rows(&self, cx: &App) -> Vec<(usize, model::Track)> {
+        match self.source {
+            TableSource::CurrentRoute | TableSource::Route(_) => self
+                .with_list(cx, |list| {
+                    (0..self.row_limit(list.total() as usize))
+                        .filter_map(|index| list.item_at(index).map(|t| (index, t.clone())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            TableSource::Owned => self
+                .owned
+                .iter()
+                .flatten()
+                .cloned()
+                .enumerate()
+                .take(self.row_limit(usize::MAX))
+                .collect(),
+        }
+    }
+
+    fn row_limit(&self, total: usize) -> usize {
+        self.config
+            .row_cap
+            .map_or(total, |cap| total.min(cap as usize))
+    }
+
+    /// Refaz [`Self::shown`] dos dados, do filtro e da ordem; outra rota
+    /// primeiro zera filtro e ordem.
+    fn refresh_view(&mut self, cx: &App) {
+        if matches!(self.source, TableSource::CurrentRoute) {
+            let route = self.route(cx);
+            if self.view_route != route {
+                if self.view_route.is_some() {
+                    self.view.filter.clear();
+                    self.view.sort = None;
+                    self.clear_input = self.filter_input.is_some();
+                }
+                self.view_route = route;
+            }
+        }
+        // Títulos de volume só no álbum, e só com ele inteiro carregado
+        // (collection.rs:3837-3841).
+        let is_album = matches!(self.route(cx), Some(Route::Album(_)));
+        if !self.view_active() && !is_album {
+            self.shown = None;
+            return;
+        }
+        let rows = self.loaded_rows(cx);
+        let complete = rows.len() == self.source_total(cx);
+        self.shown = build_items(
+            rows,
+            &self.view.filter,
+            self.view.sort,
+            is_album && complete,
+        )
+        .map(Rc::new);
+    }
+
+    /// O item exibido no índice.
+    fn item_at(&self, index: usize) -> Option<&Item> {
+        self.shown.as_ref()?.get(index)
+    }
+
+    /// O índice da fonte da linha exibida (`None` num título de volume).
+    fn source_index(&self, index: usize) -> Option<usize> {
+        match &self.shown {
+            None => Some(index),
+            Some(items) => match items.get(index)? {
+                Item::Track { source, .. } => Some(*source),
+                Item::Heading(_) => None,
+            },
+        }
+    }
+
+    #[cfg(test)]
+    /// As faixas na ordem exibida (as linhas ainda não carregadas ficam
+    /// de fora).
+    pub fn displayed_tracks(&self, cx: &App) -> Vec<model::Track> {
+        (0..self.total(cx))
+            .filter_map(|index| self.track_at(index, cx))
+            .collect()
+    }
+
+    /// Os ids tocáveis da vista, na ordem exibida, cada um com o índice da
+    /// linha exibida (queue.md "Views": faixa indisponível, bloqueada ou
+    /// barrada pelos filtros fica fora do pedido de play).
+    fn playable_view(&self, cx: &App) -> Vec<(usize, model::TrackId)> {
+        let player = self.player.read(cx);
+        (0..self.total(cx))
+            .filter_map(|index| {
+                let track = self.track_at(index, cx)?;
+                (track.streamable && !player.row_greyed(&track) && !player.is_blocked(&track))
+                    .then_some((index, track.id))
+            })
+            .collect()
+    }
+
+    /// O Play da página liga? Uma vista (filtrada ou ordenada) sem faixa
+    /// tocável o desliga em vez de tocar a lista sem filtro (queue.md).
+    pub fn can_play(&self, cx: &App) -> bool {
+        if self.view_active() {
+            !self.playable_view(cx).is_empty()
+        } else {
+            self.total(cx) > 0
+        }
+    }
+
+    #[cfg(test)]
+    /// A linha exibida da faixa que está tocando (ou carregando), se ela
+    /// está na vista.
+    pub fn playing_row(&self, cx: &App) -> Option<usize> {
+        let playing = match self.player.read(cx).state() {
+            PlayerState::Playing { id, .. } | PlayerState::Loading { id } => *id,
+            _ => return None,
+        };
+        (0..self.total(cx)).find(|&index| {
+            self.track_at(index, cx)
+                .is_some_and(|track| track.id == playing)
+        })
+    }
+
+    /// Shuffle: liga o modo aleatório do player e toca o contexto da
+    /// página (a vista exibida, se houver).
+    pub fn shuffle_all(&mut self, cx: &mut Context<Self>) {
+        if !self.can_play(cx) {
+            return;
+        }
+        self.player
+            .update(cx, |player, cx| player.set_shuffle(true, cx));
+        self.play_all(cx);
     }
 
     /// As faixas próprias da tabela (os testes das seções conferem por
@@ -230,21 +605,33 @@ impl TrackTable {
         self.total(cx)
     }
 
-    /// O total de linhas da tabela (o teto de linhas, quando há).
-    fn total(&self, cx: &App) -> usize {
+    /// O total de linhas da lista da fonte (o teto de linhas, quando há).
+    fn source_total(&self, cx: &App) -> usize {
         let total = match self.source {
             TableSource::CurrentRoute | TableSource::Route(_) => self
                 .with_list(cx, |list| list.total() as usize)
                 .unwrap_or(0),
             TableSource::Owned => self.owned.as_ref().map_or(0, Vec::len),
         };
-        self.config
-            .row_cap
-            .map_or(total, |cap| total.min(cap as usize))
+        self.row_limit(total)
     }
 
-    /// A faixa no índice, ou `None` (janela ainda desconhecida).
+    /// O total de linhas exibidas (a vista, quando há).
+    fn total(&self, cx: &App) -> usize {
+        match &self.shown {
+            Some(items) => items.len(),
+            None => self.source_total(cx),
+        }
+    }
+
+    /// A faixa da linha exibida, ou `None` (janela ainda desconhecida ou
+    /// título de volume).
     fn track_at(&self, index: usize, cx: &App) -> Option<model::Track> {
+        self.source_track(self.source_index(index)?, cx)
+    }
+
+    /// A faixa no índice da fonte, ou `None` (janela ainda desconhecida).
+    fn source_track(&self, index: usize, cx: &App) -> Option<model::Track> {
         match self.source {
             TableSource::CurrentRoute | TableSource::Route(_) => self
                 .with_list(cx, |list| list.item_at(index).cloned())
@@ -282,7 +669,11 @@ impl TrackTable {
     /// chega por `Place` (§21-44). A janela em voo não entra — as que
     /// chegarem depois juntam por `extend_context` (`feed`).
     pub fn play_all(&mut self, cx: &mut Context<Self>) {
-        self.play_from_at(StartAt::Beginning, cx);
+        if self.view_active() {
+            self.play_view(0, cx);
+        } else {
+            self.play_from_at(StartAt::Beginning, cx);
+        }
     }
 
     /// Toca a partir da linha `index`: a ocorrência clicada começa na
@@ -293,13 +684,33 @@ impl TrackTable {
     /// (regra 14) A linha cinza (explícita/IA barrada pelos filtros) não
     /// toca no duplo clique nem no Play do menu: o pedido não sai.
     pub fn play_from(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self
-            .track_at(index, cx)
-            .is_some_and(|track| self.player.read(cx).row_greyed(&track))
-        {
+        let Some(track) = self.track_at(index, cx) else {
+            return;
+        };
+        if self.player.read(cx).row_greyed(&track) {
             return;
         }
-        self.play_from_at(StartAt::Index(index), cx);
+        if self.view_active() {
+            self.play_view(index, cx);
+        } else if let Some(source) = self.source_index(index) {
+            self.play_from_at(StartAt::Index(source), cx);
+        }
+    }
+
+    /// Toca a vista filtrada/ordenada na ordem exibida, começando na
+    /// ocorrência clicada (`start` = linha exibida; `None` = a 1ª tocável).
+    /// O contexto é o da página (uma vista não é um contexto novo), mas só
+    /// os ids da vista entram: o resto da lista não toca.
+    fn play_view(&mut self, start: usize, cx: &mut Context<Self>) {
+        let playable = self.playable_view(cx);
+        let Some(position) = playable.iter().position(|(row, _)| *row >= start) else {
+            return;
+        };
+        let ids: Vec<model::TrackId> = playable.iter().map(|(_, id)| *id).collect();
+        let (context, name) = self.play_context_for(cx);
+        self.play_context_with(context, name, &ids, StartAt::Index(position), cx);
+        // A vista não alimenta janelas tardias: a ordem delas é outra.
+        self.feed = None;
     }
 
     /// O play de verdade: o contexto da rota + os ids carregados.
@@ -419,10 +830,17 @@ impl TrackTable {
         let Some(route) = self.route(cx) else {
             return;
         };
-        let total = self.total(cx) as u32;
+        let total = self.source_total(cx) as u32;
         if total == 0 {
             return;
         }
+        // Uma vista (filtro, ordem, volumes) mistura as janelas: o trecho
+        // exibido não diz quais pedir, então pede-se a lista toda.
+        let range = if self.shown.is_some() {
+            0..total as usize
+        } else {
+            range
+        };
         let start = u32::try_from(range.start).unwrap_or(u32::MAX);
         let end = u32::try_from(range.end)
             .unwrap_or(u32::MAX)
@@ -448,6 +866,31 @@ impl TrackTable {
     ) -> AnyElement {
         let prefix = self.config.prefix;
         let id = format!("{prefix}-row-{index}");
+        if let Some(Item::Heading(volume)) = self.item_at(index) {
+            // "Volume N": uma linha de altura fixa, o texto na base.
+            return div()
+                .id(format!("{prefix}-volume-{volume}"))
+                .test_support()
+                .w_full()
+                .h(px(ROW_HEIGHT))
+                .px(px(space::SCALE[2]))
+                .flex()
+                .items_end()
+                .pb(px(space::SCALE[1]))
+                .child(
+                    with_text_style(
+                        div().child(format!("Volume {volume}")),
+                        typography::HEADING_20,
+                    )
+                    .text_color(tidal.text_10),
+                )
+                .into_any_element();
+        }
+        let number = match self.item_at(index) {
+            Some(Item::Track { number, .. }) => *number,
+            _ => index + 1,
+        };
+        let source = self.source_index(index).unwrap_or(index);
         let Some(track) = self.track_at(index, cx) else {
             // A janela ainda não é conhecida: placeholder da mesma altura.
             return div()
@@ -498,16 +941,15 @@ impl TrackTable {
             row = row.child(cover_image(&cover, ROW_COVER, false, tidal));
         } else {
             row = row.child(div().w(px(32.0)).flex_shrink_0().child(if playing {
-                icon("audio-lines", 16.0)
-                    .text_color(tidal.accent)
+                div()
+                    .id(format!("{id}-playing"))
+                    .test_support()
+                    .child(icon("audio-lines", 16.0).text_color(tidal.accent))
                     .into_any_element()
             } else {
-                with_text_style(
-                    div().child(format!("{}", index + 1)),
-                    typography::PARAGRAPH_10,
-                )
-                .text_color(tidal.text_30)
-                .into_any_element()
+                with_text_style(div().child(format!("{number}")), typography::PARAGRAPH_10)
+                    .text_color(tidal.text_30)
+                    .into_any_element()
             }));
         }
         // Título (com a versão) + a tag explícita.
@@ -583,7 +1025,7 @@ impl TrackTable {
             player: self.player.clone(),
             router: self.router.clone(),
             offer_block: false,
-            playlist_row: self.playlist_row(index, cx),
+            playlist_row: self.playlist_row(source, cx),
         };
         row = row.child(self.row_more(&id, index, group, menu.clone(), tidal, window, cx));
         track_menu::on_right_click(row, menu).into_any_element()
@@ -693,9 +1135,180 @@ impl TrackTable {
     }
 }
 
+impl TrackTable {
+    /// O campo de filtro nasce no 1º quadro (precisa de janela); depois de
+    /// a rota mudar o texto volta a vazio.
+    fn sync_filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(placeholder) = self.view.filter_placeholder else {
+            return;
+        };
+        if self.filter_input.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            self._filter = Some(cx.subscribe(&input, |table, input, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    if text != table.view.filter {
+                        table.set_filter(text, cx);
+                    }
+                }
+            }));
+            self.filter_input = Some(input);
+        }
+        if self.clear_input
+            && let Some(input) = &self.filter_input
+        {
+            self.clear_input = false;
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+    }
+
+    /// O campo de filtro: largo, 40 de altura, borda 12 (b-paginas §6).
+    fn filter_field(&self, tidal: &Palette) -> Option<AnyElement> {
+        let input = self.filter_input.as_ref()?;
+        Some(
+            div()
+                .id(format!("{}-filter", self.config.prefix))
+                .test_support()
+                .w_full()
+                .child(
+                    Input::new(input)
+                        .id(format!("{}-filter-input", self.config.prefix))
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .with_size(px(16.0))
+                                .text_color(tidal.text_30),
+                        )
+                        .cleanable(true),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// O cabeçalho de colunas: `#`, Title, Artist e Duration, com a seta
+    /// da ordem ativa.
+    fn column_header(&self, tidal: &Palette) -> AnyElement {
+        let prefix = self.config.prefix;
+        let sort = self.view.sort;
+        let cell = |slug: &'static str,
+                    label: &'static str,
+                    column: Option<SortColumn>,
+                    handle: WeakEntity<Self>| {
+            let arrow = match (sort, column) {
+                (Some((active, dir)), Some(column)) if active == column => Some(dir),
+                _ => None,
+            };
+            let lit = arrow.is_some() || (column.is_none() && sort.is_none());
+            let mut cell = h_flex()
+                .id(format!("{prefix}-sort-{slug}"))
+                .test_support()
+                .items_center()
+                .gap(px(space::SCALE[1]))
+                .cursor_pointer()
+                .child(
+                    with_text_style(div().child(label), typography::PARAGRAPH_10)
+                        .text_color(if lit { tidal.text_10 } else { tidal.text_30 }),
+                );
+            if let Some(dir) = arrow {
+                cell = cell.child(
+                    icon(
+                        if dir == SortDir::Asc {
+                            "arrow-up"
+                        } else {
+                            "arrow-down"
+                        },
+                        12.0,
+                    )
+                    .text_color(tidal.text_10),
+                );
+            }
+            cell.on_click(move |_, _, cx| {
+                handle
+                    .update(cx, |table, cx| match column {
+                        Some(column) => table.sort_by(column, cx),
+                        None => table.reset_sort(cx),
+                    })
+                    .ok();
+            })
+        };
+        let handle = self.handle.clone();
+        h_flex()
+            .id(format!("{prefix}-header"))
+            .test_support()
+            .w_full()
+            .h(px(32.0))
+            .items_center()
+            .px(px(space::SCALE[2]))
+            .gap(px(space::SCALE[4]))
+            .child(div().w(px(32.0)).flex_shrink_0().child(cell(
+                "index",
+                "#",
+                None,
+                handle.clone(),
+            )))
+            .child(div().flex_1().min_w_0().child(cell(
+                "title",
+                "Title",
+                Some(SortColumn::Title),
+                handle.clone(),
+            )))
+            .child(div().w(px(ARTIST_COL)).flex_shrink_0().child(cell(
+                "artist",
+                "Artist",
+                Some(SortColumn::Artist),
+                handle.clone(),
+            )))
+            .child(div().w(px(28.0)).flex_shrink_0())
+            .child(
+                h_flex()
+                    .w(px(56.0))
+                    .flex_shrink_0()
+                    .justify_end()
+                    .child(cell("duration", "Time", Some(SortColumn::Duration), handle)),
+            )
+            .child(div().w(px(28.0)).flex_shrink_0())
+            .into_any_element()
+    }
+}
+
 impl Render for TrackTable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_filter_input(window, cx);
         let tidal = cx.tidal().clone();
+        let list = self.list(&tidal, window, cx);
+        let field = self.filter_field(&tidal);
+        if field.is_none() && !self.view.header {
+            return list;
+        }
+        let empty = self.view_active() && self.total(cx) == 0;
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[2]))
+            .children(field)
+            .when(self.view.header, |column| {
+                column.child(self.column_header(&tidal))
+            })
+            .child(if empty {
+                with_text_style(
+                    div()
+                        .id(format!("{}-no-match", self.config.prefix))
+                        .test_support()
+                        .py(px(space::SCALE[6]))
+                        .child("No tracks match your filter"),
+                    typography::PARAGRAPH_20,
+                )
+                .text_color(tidal.text_30)
+                .into_any_element()
+            } else {
+                list
+            })
+            .into_any_element()
+    }
+}
+
+impl TrackTable {
+    /// As linhas da tabela, virtualizadas ou no fluxo.
+    fn list(&mut self, tidal: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tidal = tidal.clone();
         let total = self.total(cx);
         match self.config.layout {
             TableLayout::Virtual => {

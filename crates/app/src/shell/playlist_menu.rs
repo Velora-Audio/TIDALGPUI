@@ -5,14 +5,8 @@
 //! *Make private*/*Make public* só aparece quando se sabe o que a playlist é;
 //! sem saber, o menu pergunta ao TIDAL e se refaz com a resposta.
 
-use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::{
-    ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem,
-};
-use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
-    Window, px,
-};
+use gpui_kit::component::menu::{ContextMenu, ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::{App, Context, Entity, InteractiveElement, ParentElement, Styled, Window, px};
 use tidalgpui_model::PlaylistId;
 
 use super::dialogs::{self, Request};
@@ -25,7 +19,7 @@ const SUBMENU_WIDTH: f32 = 200.0;
 /// Quantas pastas o "Recent" mostra.
 const RECENT_FOLDERS: usize = 4;
 
-fn fill(
+pub(super) fn fill(
     menu: PopupMenu,
     id: &PlaylistId,
     window: &mut Window,
@@ -193,12 +187,4 @@ where
     E: InteractiveElement + ParentElement + Styled,
 {
     element.context_menu(move |menu, window, cx| fill(menu, &id, window, cx))
-}
-
-/// O mesmo menu, ancorado no botão `trigger`.
-pub(super) fn more_button(trigger: Button, id: PlaylistId) -> AnyElement {
-    trigger
-        .tooltip("More")
-        .dropdown_menu(move |menu, window, cx| fill(menu, &id, window, cx))
-        .into_any_element()
 }

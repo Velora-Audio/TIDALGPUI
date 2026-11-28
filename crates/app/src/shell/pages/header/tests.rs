@@ -1,0 +1,486 @@
+//! Os cabeçalhos de página, o filtro, a ordem e os volumes: as regras puras
+//! (filtro, ordem, títulos de volume) e os caminhos numa janela real da
+//! shell — o Shuffle, o Refresh do More e a faixa tocando que sobrevive ao
+//! filtro — contra o servidor HTTP local do `tidal`.
+
+use std::time::Duration;
+
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
+use tidalgpui_model as model;
+use tidalgpui_model::{AlbumId, AlbumRef, ArtistId, ArtistRef, TrackId};
+use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+use crate::pages::store::{Loadable, Pages};
+use crate::player::{Player, PlayerState};
+use crate::router::Route;
+use crate::session::tests::{USER_JSON, local_server, until};
+use crate::shell::Shell;
+use crate::shell::pages::track_table::{
+    Item, SortColumn, SortDir, TrackTable, build_items, matches_filter, next_sort,
+};
+use crate::shell::tests::{gated_player, open_shell, signed_in_session};
+
+const IDS: &str = "/v1/users/12345678/favorites/ids";
+
+fn track(id: u64, title: &str, artist: &str, album: &str, secs: u32, volume: u32) -> model::Track {
+    model::Track {
+        id: TrackId(id),
+        title: title.into(),
+        version: None,
+        duration_secs: secs,
+        track_number: 1,
+        volume_number: volume,
+        explicit: false,
+        ai: false,
+        artists: vec![ArtistRef {
+            id: ArtistId(1),
+            name: artist.into(),
+        }],
+        album: Some(AlbumRef {
+            id: AlbumId(1),
+            title: album.into(),
+            cover: None,
+        }),
+        quality: None,
+        streamable: true,
+        isrc: None,
+    }
+}
+
+/// Quatro faixas em dois volumes, de durações diferentes.
+fn rows() -> Vec<(usize, model::Track)> {
+    vec![
+        track(71, "Alpha", "Ana", "Primeiro", 300, 1),
+        track(72, "Bravo", "Beto", "Primeiro", 100, 1),
+        track(73, "Charlie", "Ana", "Segundo", 200, 2),
+        track(74, "Delta", "Caio", "Segundo", 50, 2),
+    ]
+    .into_iter()
+    .enumerate()
+    .collect()
+}
+
+fn sources(items: &[Item]) -> Vec<usize> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Track { source, .. } => Some(*source),
+            Item::Heading(_) => None,
+        })
+        .collect()
+}
+
+/// O filtro casa título, artista e álbum, sem distinguir caixa.
+#[test]
+fn filter_matches_title_artist_album() {
+    let all = rows();
+    let matching = |needle: &str| -> Vec<usize> {
+        let items = build_items(all.clone(), needle, None, false).expect("filtro ativo");
+        sources(&items)
+    };
+    assert_eq!(matching("brav"), vec![1], "título");
+    assert_eq!(matching("ANA"), vec![0, 2], "artista, sem caixa");
+    assert_eq!(matching("segundo"), vec![2, 3], "álbum");
+    assert!(matching("zzz").is_empty(), "nada casa");
+    assert!(matches_filter(&all[0].1, ""), "vazio casa tudo");
+    // Os espaços das pontas não contam e a numeração é da vista.
+    let items = build_items(all, "  ana ", None, false).unwrap();
+    assert_eq!(
+        items,
+        vec![
+            Item::Track {
+                source: 0,
+                number: 1
+            },
+            Item::Track {
+                source: 2,
+                number: 2
+            },
+        ]
+    );
+}
+
+/// Dois volumes viram dois títulos, cada um com a numeração própria; uma
+/// ordem ativa ou um álbum de um volume só não os mostram.
+#[test]
+fn disc_headings_split_multi_disc() {
+    let items = build_items(rows(), "", None, true).expect("dois volumes");
+    assert_eq!(
+        items,
+        vec![
+            Item::Heading(1),
+            Item::Track {
+                source: 0,
+                number: 1
+            },
+            Item::Track {
+                source: 1,
+                number: 2
+            },
+            Item::Heading(2),
+            Item::Track {
+                source: 2,
+                number: 1
+            },
+            Item::Track {
+                source: 3,
+                number: 2
+            },
+        ]
+    );
+    let sorted = build_items(rows(), "", Some((SortColumn::Title, SortDir::Asc)), true).unwrap();
+    assert!(
+        sorted.iter().all(|item| matches!(item, Item::Track { .. })),
+        "ordenado não tem títulos de volume"
+    );
+    let single: Vec<_> = rows()
+        .into_iter()
+        .map(|(index, mut track)| {
+            track.volume_number = 1;
+            (index, track)
+        })
+        .collect();
+    assert_eq!(build_items(single, "", None, true), None, "um volume só");
+    assert_eq!(
+        build_items(rows(), "", None, false),
+        None,
+        "álbum incompleto não divide"
+    );
+}
+
+struct Harness {
+    /// O servidor vive até o fim do teste.
+    server: TestServer,
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+    player: Entity<Player>,
+    /// O stream preso do player: cai com o teste.
+    _gate: std::sync::mpsc::Sender<()>,
+}
+
+fn bts_playbackinfo(id: u64) -> String {
+    let manifest = format!(
+        r#"{{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["https://cdn-teste/{id}.mp4?token=t"]}}"#
+    );
+    let escaped = manifest.replace('"', "\\\"");
+    format!(
+        r#"{{"trackId":{id},"assetPresentation":"FULL","audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{escaped}"}}"#
+    )
+}
+
+fn album_script(server: &TestServer) {
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        IDS,
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/7",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":7,"title":"Dois Discos","artists":[{"id":8847,"name":"Ana"}],"numberOfTracks":4,"duration":650}"#,
+        ),
+    );
+    let item = |id: u64, title: &str, secs: u32, volume: u32| {
+        format!(
+            r#"{{"id":{id},"title":"{title}","duration":{secs},"volumeNumber":{volume},"trackNumber":1,"allowStreaming":{},"artists":[{{"id":8847,"name":"Ana"}}],"album":{{"id":7,"title":"Dois Discos"}}}}"#,
+            // "Alpha" é indisponível: fica fora do play das vistas.
+            id != 71
+        )
+    };
+    let items = [
+        item(71, "Alpha", 300, 1),
+        item(72, "Bravo", 100, 1),
+        item(73, "Charlie", 200, 2),
+        item(74, "Delta", 50, 2),
+    ]
+    .join(",");
+    server.on(
+        "GET",
+        "/v1/albums/7/tracks",
+        ScriptedResponse::json(
+            200,
+            &format!(r#"{{"limit":100,"offset":0,"totalNumberOfItems":4,"items":[{items}]}}"#),
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/7/review",
+        ScriptedResponse::json(404, "{}"),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/7/credits",
+        ScriptedResponse::json(200, "[]"),
+    );
+    for (id, title, secs, volume) in [
+        (71, "Alpha", 300, 1),
+        (72, "Bravo", 100, 1),
+        (73, "Charlie", 200, 2),
+        (74, "Delta", 50, 2),
+    ] {
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}"),
+            ScriptedResponse::json(200, &item(id, title, secs, volume)),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+            ScriptedResponse::json(200, &bts_playbackinfo(id)),
+        );
+    }
+}
+
+/// A shell logada na página do álbum de dois volumes, com as linhas prontas.
+async fn on_album_page(cx: &mut TestAppContext) -> Harness {
+    cx.executor().allow_parking();
+    let server = local_server();
+    album_script(&server);
+    let session = signed_in_session(cx, &server).await;
+    let (player, gate) = gated_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player.clone());
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Album(AlbumId(7)), cx));
+    for _ in 0..300 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("album-row-1").is_some()
+            })
+            .unwrap();
+        if found {
+            return Harness {
+                server,
+                window,
+                shell,
+                player,
+                _gate: gate,
+            };
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("a tabela do álbum não apareceu");
+}
+
+fn table(cx: &mut TestAppContext, app: &Harness) -> Entity<TrackTable> {
+    let view = app
+        .shell
+        .read_with(cx, |shell, _| shell.album_view().clone());
+    view.read_with(cx, |view, _| view.table().clone())
+}
+
+fn titles(cx: &mut TestAppContext, table: &Entity<TrackTable>) -> Vec<String> {
+    table.read_with(cx, |table, cx| {
+        table
+            .displayed_tracks(cx)
+            .into_iter()
+            .map(|track| track.title)
+            .collect()
+    })
+}
+
+fn render(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+fn visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id.to_string()).is_some()
+    })
+    .unwrap()
+}
+
+/// O player carrega ou toca a faixa `id`.
+fn on_track(player: &Player, id: u64) -> bool {
+    matches!(
+        player.state(),
+        PlayerState::Loading { id: now } | PlayerState::Playing { id: now, .. } if now.0 == id
+    )
+}
+
+fn album_gets(server: &TestServer) -> usize {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| {
+            request.method == "GET" && request.path.split('?').next() == Some("/v1/albums/7")
+        })
+        .count()
+}
+
+/// O álbum de dois volumes mostra os dois títulos na janela.
+#[gpui_kit::test]
+async fn album_page_shows_volume_headings(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    render(cx, app.window);
+    assert!(visible(cx, app.window, "album-volume-1"));
+    assert!(visible(cx, app.window, "album-volume-2"));
+}
+
+/// Clicar no cabeçalho Time ordena ascendente, de novo descendente, e uma
+/// terceira vez volta à ordem da lista (e aos títulos de volume).
+#[gpui_kit::test]
+async fn sort_by_duration_toggles_direction(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    let table = table(cx, &app);
+    let click = |cx: &mut TestAppContext| {
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("album-sort-duration", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click(cx);
+    assert_eq!(
+        titles(cx, &table),
+        ["Delta", "Bravo", "Charlie", "Alpha"],
+        "ascendente"
+    );
+    assert_eq!(
+        table.read_with(cx, |table, _| table.sort()),
+        Some((SortColumn::Duration, SortDir::Asc))
+    );
+    click(cx);
+    assert_eq!(
+        titles(cx, &table),
+        ["Alpha", "Charlie", "Bravo", "Delta"],
+        "descendente"
+    );
+    click(cx);
+    assert_eq!(
+        titles(cx, &table),
+        ["Alpha", "Bravo", "Charlie", "Delta"],
+        "a ordem da lista"
+    );
+    assert_eq!(table.read_with(cx, |table, _| table.sort()), None);
+    // A regra pura: outra coluna recomeça ascendente.
+    assert_eq!(
+        next_sort(
+            Some((SortColumn::Duration, SortDir::Desc)),
+            SortColumn::Title
+        ),
+        Some((SortColumn::Title, SortDir::Asc))
+    );
+}
+
+/// Shuffle liga o modo aleatório do player e toca o contexto do álbum.
+#[gpui_kit::test]
+async fn shuffle_button_plays_context_shuffled(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    assert!(!app.player.read_with(cx, |player, _| player.shuffle()));
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("album-shuffle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    until(cx, Duration::from_secs(10), || {
+        app.player.read_with(cx, |player, _| {
+            player.shuffle()
+                && matches!(
+                    player.state(),
+                    PlayerState::Loading { .. } | PlayerState::Playing { .. }
+                )
+        })
+    })
+    .await;
+}
+
+/// More → Refresh relê a página UMA vez, e a página fica pronta.
+#[gpui_kit::test]
+async fn refresh_reloads_page_once(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    assert_eq!(album_gets(&app.server), 1, "a abertura leu a página");
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("album-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let label = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .within("popup-menu")
+                .try_find(0usize)
+                .and_then(|item| item.label().map(str::to_string))
+        })
+        .unwrap();
+    assert_eq!(label.as_deref(), Some("Refresh"));
+    cx.update_window(app.window, |_, window, cx| {
+        window.within("popup-menu").click(0usize, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    until(cx, Duration::from_secs(3), || album_gets(&app.server) >= 2).await;
+    cx.executor().timer(Duration::from_millis(200)).await;
+    cx.run_until_parked();
+    assert_eq!(album_gets(&app.server), 2, "uma releitura só");
+    let pages: Entity<Pages> = app.shell.read_with(cx, |shell, _| shell.pages().clone());
+    pages.read_with(cx, |pages, _| {
+        assert!(matches!(
+            pages.page(&Route::Album(AlbumId(7))),
+            Some(Loadable::Ready { .. })
+        ));
+    });
+}
+
+/// A faixa tocando continua marcada quando o filtro a mantém na vista, e
+/// o play da vista toca na ordem exibida.
+#[gpui_kit::test]
+async fn playing_row_survives_filter(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    let table = table(cx, &app);
+    // Toca "Charlie" (linha 4: título do volume 1, 2 faixas, título do 2).
+    table.update(cx, |table, cx| table.play_from(4, cx));
+    until(cx, Duration::from_secs(10), || {
+        app.player.read_with(cx, |player, _| on_track(player, 73))
+    })
+    .await;
+    render(cx, app.window);
+    assert!(visible(cx, app.window, "album-row-4-playing"));
+    // Um filtro que exclui os vizinhos mas mantém a tocando.
+    table.update(cx, |table, cx| table.set_filter("charl", cx));
+    render(cx, app.window);
+    assert_eq!(titles(cx, &table), ["Charlie"]);
+    assert_eq!(
+        table.read_with(cx, |table, cx| table.playing_row(cx)),
+        Some(0)
+    );
+    assert!(visible(cx, app.window, "album-row-0-playing"));
+    // Um filtro que a exclui tira a marca; limpar o filtro a devolve.
+    table.update(cx, |table, cx| table.set_filter("delta", cx));
+    assert_eq!(table.read_with(cx, |table, cx| table.playing_row(cx)), None);
+    table.update(cx, |table, cx| table.set_filter("", cx));
+    render(cx, app.window);
+    assert!(visible(cx, app.window, "album-row-4-playing"));
+    // Filtrada, a linha clicada toca na ordem exibida: "ana" casa as
+    // quatro; ordenadas por duração desc (Alpha, Charlie, Bravo, Delta) a
+    // linha 2 é "Bravo". "Alpha" está indisponível e fica fora do pedido:
+    // Bravo é o 2º tocável, não o 3º.
+    assert!(
+        table.read_with(cx, |table, cx| table.can_play(cx)),
+        "a vista toda tem faixa tocável"
+    );
+    table.update(cx, |table, cx| {
+        table.set_filter("ana", cx);
+        table.sort_by(SortColumn::Duration, cx);
+        table.sort_by(SortColumn::Duration, cx);
+        table.play_from(2, cx);
+    });
+    until(cx, Duration::from_secs(10), || {
+        app.player.read_with(cx, |player, _| on_track(player, 72))
+    })
+    .await;
+}

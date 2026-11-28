@@ -26,6 +26,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 
 use super::cards::{self, CardView};
+use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
 use crate::pages::store::{ArtistData, ArtistTopTracksData, Loadable, PageData, Pages};
@@ -197,9 +198,10 @@ impl ArtistView {
                         )
                     }),
             );
-        // Ações: o Play toca as top tracks carregadas (da 1ª linha ao
-        // fim do carregado) — "Play top tracks" é este mesmo botão.
-        let top10 = self.top10.clone();
+        // Ações (b-paginas §12): Play e Shuffle tocam as top tracks
+        // carregadas; Radio abre o rádio do artista; Follow; Share; More.
+        let route = Route::Artist(id);
+        let radio_router = self.router.clone();
         let actions = h_flex()
             .id("artist-actions")
             .test_support()
@@ -207,14 +209,27 @@ impl ArtistView {
             .items_center()
             .gap(px(space::SCALE[3]))
             .pt(px(space::SCALE[4]))
+            .child(header::play_button("artist-play", &self.top10, cx))
+            .child(header::shuffle_button("artist-shuffle", &self.top10, cx))
             .child(
-                Button::new("artist-play")
-                    .primary()
-                    .label("Play")
-                    .icon(icon("play-filled", 14.0))
-                    .on_click(move |_, _, cx| top10.update(cx, |table, cx| table.play_all(cx))),
+                Button::new("artist-radio")
+                    .ghost()
+                    .icon(icon("radio", 16.0))
+                    .label("Artist radio")
+                    .on_click(move |_, _, cx| {
+                        radio_router.update(cx, |router, cx| {
+                            router.open(Route::Radio(crate::router::RadioSeed::Artist(id)), cx)
+                        })
+                    }),
             )
-            .child(like::follow_button(id, cx));
+            .child(like::follow_button(id, cx))
+            .children(header::share_button("artist-share", &route))
+            .child(header::more_button(
+                "artist-more",
+                route,
+                self.pages.clone(),
+                None,
+            ));
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[6]))

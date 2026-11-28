@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 
 use super::cards::cover_image;
+use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
 use crate::pages::store::{Loadable, MixData, PageData, Pages};
@@ -44,6 +45,7 @@ pub struct MixView {
     /// A tabela de faixas do mix (janelada; ela guarda o player para o
     /// play da página).
     table: Entity<TrackTable>,
+    _table: Subscription,
     _router: Subscription,
     _pages: Subscription,
     _favorites: Option<Subscription>,
@@ -71,12 +73,18 @@ impl MixView {
                 cx,
             )
         });
+        table.update(cx, |table, _| {
+            table.enable_sorting();
+            table.enable_filter("Filter tracks");
+        });
+        let _table = cx.observe(&table, |_, _, cx| cx.notify());
         let _router = cx.observe(&router, |_, _, cx| cx.notify());
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         Self {
             router,
             pages,
             table,
+            _table,
             _router,
             _pages,
             _favorites: favorites::observe(cx),
@@ -132,7 +140,7 @@ impl MixView {
                         .text_color(tidal.text_30),
                     ),
             );
-        let table = self.table.clone();
+        let route = self.router.read(cx).current().clone();
         let actions = h_flex()
             .id("mix-actions")
             .test_support()
@@ -140,20 +148,23 @@ impl MixView {
             .items_center()
             .gap(px(space::SCALE[3]))
             .pt(px(space::SCALE[4]))
-            .child(
-                Button::new("mix-play")
-                    .primary()
-                    .label("Play")
-                    .icon(icon("play-filled", 14.0))
-                    .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_all(cx))),
-            );
-        let actions = match self.router.read(cx).current() {
+            .child(header::play_button("mix-play", &self.table, cx))
+            .child(header::shuffle_button("mix-shuffle", &self.table, cx));
+        let actions = match &route {
             Route::Mix(id) => {
                 let item = tidalgpui_model::FavoriteItem::Mix(id.clone());
                 actions.child(like::header_heart("mix-like", item, cx))
             }
             _ => actions,
         };
+        let actions = actions
+            .children(header::share_button("mix-share", &route))
+            .child(header::more_button(
+                "mix-more",
+                route,
+                self.pages.clone(),
+                None,
+            ));
         v_flex()
             .id("mix-page-body")
             .w_full()

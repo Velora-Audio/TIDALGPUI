@@ -3,10 +3,10 @@
 //! Play e a tabela de faixas virtualizada ([`TrackTable`]).
 //!
 //! **Tocar da página**: o pill Play e o duplo clique numa linha chamam
-//! `Player::play_ids` com as faixas carregadas (da linha clicada ao fim
-//! do carregado) — uma faixa morta pula com aviso no player (Review
-//! Focus 1) e a página segue viva. O botão Shuffle NÃO entra: o motor
-//! não tem shuffle nesta fase e não é falsificado aqui.
+//! `Player::play_context` com a vista exibida (ver [`TrackTable`]) — uma
+//! faixa morta pula com aviso no player (Review Focus 1) e a página segue
+//! viva. O Shuffle liga o modo aleatório do player e toca o mesmo
+//! contexto; Share copia o link e More tem o Refresh ([`super::header`]).
 //!
 //! As seções de **review** (texto) e **créditos** (lista `Credit`) vêm
 //! dos extras do álbum (T4: `albums/{id}/review` e `albums/{id}/credits`),
@@ -27,6 +27,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 
 use super::cards::cover_image;
+use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::favorites;
 use crate::pages::store::{AlbumData, Loadable, PageData, Pages};
@@ -58,6 +59,7 @@ pub struct AlbumView {
     /// O álbum cujos extras já foram pedidos (não repete por notify).
     extras_for: Option<model::AlbumId>,
     _tasks: Vec<Task<()>>,
+    _table: Subscription,
     _router: Subscription,
     _pages: Subscription,
     _session: Subscription,
@@ -93,6 +95,12 @@ impl AlbumView {
                 cx,
             )
         });
+        table.update(cx, |table, _| {
+            table.enable_sorting();
+            table.enable_filter("Filter tracks");
+        });
+        // O Play liga e desliga com a vista da tabela (filtro, ordem).
+        let _table = cx.observe(&table, |_, _, cx| cx.notify());
         let _router = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _session = cx.observe(&session, |this, _, cx| this.route_changed(cx));
@@ -105,6 +113,7 @@ impl AlbumView {
             era: 0,
             extras_for: None,
             _tasks: Vec::new(),
+            _table,
             _router,
             _pages,
             _session,
@@ -225,9 +234,9 @@ impl AlbumView {
                             .text_color(tidal.text_30),
                     ),
             );
-        // Ações: o pill Play toca as faixas carregadas (da 1ª linha ao fim
-        // do carregado). Shuffle não entra (o motor não tem; não falsificar).
-        let table = self.table.clone();
+        // Ações: Play e Shuffle tocam a vista exibida (b-paginas §4); o
+        // Play/Shuffle desligam numa vista sem faixa tocável.
+        let route = Route::Album(album.id);
         let actions = h_flex()
             .id("album-actions")
             .test_support()
@@ -235,17 +244,19 @@ impl AlbumView {
             .items_center()
             .gap(px(space::SCALE[3]))
             .pt(px(space::SCALE[4]))
-            .child(
-                Button::new("album-play")
-                    .primary()
-                    .label("Play")
-                    .icon(icon("play-filled", 14.0))
-                    .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_all(cx))),
-            )
+            .child(header::play_button("album-play", &self.table, cx))
+            .child(header::shuffle_button("album-shuffle", &self.table, cx))
             .child(like::header_heart(
                 "album-like",
                 model::FavoriteItem::Album(album.id),
                 cx,
+            ))
+            .children(header::share_button("album-share", &route))
+            .child(header::more_button(
+                "album-more",
+                route,
+                self.pages.clone(),
+                None,
             ));
         let mut column = v_flex()
             .w_full()

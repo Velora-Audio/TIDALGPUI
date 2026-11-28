@@ -24,6 +24,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 
 use super::cards::{self, CardView};
+use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages};
@@ -469,6 +470,10 @@ impl LikedSongsView {
                 cx,
             )
         });
+        table.update(cx, |table, _| {
+            table.enable_sorting();
+            table.enable_filter("Filter tracks");
+        });
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
         Self {
@@ -542,6 +547,17 @@ impl Render for LikedSongsView {
                             )
                             .text_color(tidal.text_30),
                         ),
+                )
+                .child(
+                    // Só os pills, como o TidalFast (b-paginas §8).
+                    h_flex()
+                        .id("liked-actions")
+                        .test_support()
+                        .w_full()
+                        .items_center()
+                        .gap(px(space::SCALE[3]))
+                        .child(header::play_button("liked-play", &self.table, cx))
+                        .child(header::shuffle_button("liked-shuffle", &self.table, cx)),
                 )
                 .child(self.table.clone())
                 .into_any_element(),

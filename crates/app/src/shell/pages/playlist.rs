@@ -15,7 +15,7 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -24,6 +24,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 
 use super::cards::cover_image;
+use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages, PlaylistData};
@@ -31,7 +32,7 @@ use crate::player::Player;
 use crate::playlists;
 use crate::router::{Route, Router};
 use crate::session::Session;
-use crate::shell::{icon, like, playlist_menu, with_text_style};
+use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -58,6 +59,7 @@ pub struct PlaylistView {
     /// A geração das recomendações em voo.
     era: u64,
     _tasks: Vec<Task<()>>,
+    _table: Subscription,
     _router: Subscription,
     _pages: Subscription,
     _session: Subscription,
@@ -106,6 +108,11 @@ impl PlaylistView {
                 cx,
             )
         });
+        table.update(cx, |table, _| {
+            table.enable_sorting();
+            table.enable_filter("Filter playlist on title, artist or album");
+        });
+        let _table = cx.observe(&table, |_, _, cx| cx.notify());
         let _router = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _session = cx.observe(&session, |this, _, cx| this.route_changed(cx));
@@ -119,6 +126,7 @@ impl PlaylistView {
             recs_for: None,
             era: 0,
             _tasks: Vec::new(),
+            _table,
             _router,
             _pages,
             _session,
@@ -245,9 +253,10 @@ impl PlaylistView {
                         .text_color(tidal.text_30),
                 ),
             );
-        // Ações: o pill Play toca os itens carregados (do 1º ao fim do
-        // carregado). Shuffle não entra (o motor não tem; não falsificar).
-        let table = self.table.clone();
+        // Ações: Play e Shuffle tocam a vista exibida (b-paginas §4); o
+        // coração só nas playlists alheias; o More tem Refresh e, nas
+        // playlists da conta, o menu delas.
+        let route = Route::Playlist(playlist.id.clone());
         let actions = h_flex()
             .id("playlist-actions")
             .test_support()
@@ -255,13 +264,8 @@ impl PlaylistView {
             .items_center()
             .gap(px(space::SCALE[3]))
             .pt(px(space::SCALE[4]))
-            .child(
-                Button::new("playlist-play")
-                    .primary()
-                    .label("Play")
-                    .icon(icon("play-filled", 14.0))
-                    .on_click(move |_, _, cx| table.update(cx, |table, cx| table.play_all(cx))),
-            );
+            .child(header::play_button("playlist-play", &self.table, cx))
+            .child(header::shuffle_button("playlist-shuffle", &self.table, cx));
         // A playlist da própria conta já é dela: sem coração.
         let owned =
             favorites::shared(cx).is_some_and(|favorites| favorites.read(cx).owns(&playlist.id));
@@ -272,15 +276,16 @@ impl PlaylistView {
                 cx,
             ))
         });
-        // O menu da playlist (editar, apagar, pasta) é das da conta.
         let editable =
             playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(&playlist.id));
-        let actions = actions.when(editable, |actions| {
-            let trigger = Button::new("playlist-more")
-                .ghost()
-                .icon(Icon::new(IconName::Ellipsis).with_size(px(20.0)));
-            actions.child(playlist_menu::more_button(trigger, playlist.id.clone()))
-        });
+        let actions = actions
+            .children(header::share_button("playlist-share", &route))
+            .child(header::more_button(
+                "playlist-more",
+                route,
+                self.pages.clone(),
+                editable.then(|| playlist.id.clone()),
+            ));
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))

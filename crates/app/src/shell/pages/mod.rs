@@ -8,6 +8,7 @@ pub mod album;
 pub mod artist;
 pub mod cards;
 pub mod collection;
+pub mod header;
 pub mod home;
 pub mod mix;
 mod page_list;
