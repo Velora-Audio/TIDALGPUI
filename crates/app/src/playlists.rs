@@ -880,6 +880,7 @@ impl Playlists {
             id: pending.clone(),
             name: name.clone(),
             parent: None,
+            playlists: playlist.iter().cloned().collect(),
         });
         toast::info("Folder created", cx);
         let work = async move {

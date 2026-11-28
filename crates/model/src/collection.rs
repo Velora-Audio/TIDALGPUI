@@ -49,6 +49,9 @@ pub struct PlaylistFolder {
     pub name: String,
     /// A pasta em que ela está; `None` no nível raiz.
     pub parent: Option<String>,
+    /// As playlists dela, na ordem do TIDAL.
+    #[serde(default)]
+    pub playlists: Vec<PlaylistId>,
 }
 
 /// Um item do recentemente tocado (`me/player/recently-played`): o que

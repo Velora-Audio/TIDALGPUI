@@ -26,6 +26,8 @@ const FOLDERS_PAGE_LIMIT: u32 = 50;
 /// Leituras de pasta no máximo ao andar a árvore (uma resposta cíclica
 /// não trava o cliente).
 const FOLDER_READS_CAP: u32 = 200;
+/// O teto do `limit` de `favorites/mixes`.
+const MIXES_LIMIT_CAP: u32 = 50;
 /// O `limit` de cada página das listas de bloqueio.
 const BLOCKS_PAGE_LIMIT: u32 = 100;
 /// Teto de ids lidos de uma lista de bloqueio (uma resposta patológica não
@@ -114,6 +116,29 @@ impl TidalApi {
             limit,
             dto::catalog::ArtistDto::into_artist,
         ))
+    }
+
+    /// Uma página dos mixes e rádios da coleção (v2 `favorites/mixes`), do
+    /// mais recente ao mais antigo; o teto do TIDAL é 50 por página.
+    pub async fn favorite_mixes(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> Result<model::Page<model::Mix>, ApiError> {
+        let limit = limit.min(MIXES_LIMIT_CAP);
+        let page: dto::catalog::PageDto<dto::pages::MixDto> = self
+            .get_json(
+                Base::V2,
+                "favorites/mixes",
+                &[
+                    ("limit", limit.to_string()),
+                    ("offset", offset.to_string()),
+                    ("order", "DATE".to_string()),
+                    ("orderDirection", "DESC".to_string()),
+                ],
+            )
+            .await?;
+        Ok(page.into_page(limit, dto::pages::MixDto::into_mix))
     }
 
     /// Os ids de todos os favoritos de um tipo, numa lista só
@@ -467,6 +492,14 @@ impl TidalApi {
                     .get_json(Base::V2, "my-collection/playlists/folders", &query)
                     .await?;
                 let next = page.next_cursor().map(str::to_string);
+                // A raiz não é pasta: as playlists dela ficam soltas.
+                if let Some(folder) = folders.iter_mut().find(|folder| folder.id == folder_id) {
+                    for playlist in page.playlists() {
+                        if !folder.playlists.contains(&playlist) {
+                            folder.playlists.push(playlist);
+                        }
+                    }
+                }
                 for child in page.folders() {
                     if folders.iter().any(|folder| folder.id == child.id)
                         || pending.contains(&child.id)
@@ -479,6 +512,7 @@ impl TidalApi {
                         id: child.id,
                         name: child.name,
                         parent,
+                        playlists: Vec::new(),
                     });
                 }
                 match next {
@@ -682,6 +716,10 @@ mod tests {
     /// Sintética (o TidalFast não tem fixture do `me/toptracks`): a
     /// página v1 das faixas mais ouvidas da conta.
     const TOP_TRACKS_USER: &str = include_str!("../tests/fixtures/top_tracks_user.json");
+
+    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/favorites_mixes.json`
+    /// (dados): um mix em cada uma das duas formas.
+    const FAVORITES_MIXES: &str = include_str!("../tests/fixtures/favorites_mixes.json");
 
     /// O caminho do usuário das fixtures.
     fn user_path(rest: &str) -> String {
@@ -961,6 +999,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn favorite_mixes_page() {
+        let server = TestServer::start().await;
+        let path = "/v2/favorites/mixes";
+        server.on("GET", path, ScriptedResponse::json(200, FAVORITES_MIXES));
+        let (_tokens, api) = testing::api(&server);
+        let page = api.favorite_mixes(0, 200).await.expect("mixes");
+
+        assert_eq!(page.total, 2);
+        assert_eq!(page.limit, 50);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(
+            page.items[0],
+            model::Mix {
+                id: model::MixId("0011a3f1f4f6d36dd5a4c2e9a1c6b0".into()),
+                title: "My Mix 1".into(),
+                subtitle: Some("Daft Punk, Justice and more".into()),
+                image_url: Some("https://images.tidal.com/mix/large.jpg".into()),
+                mix_type: Some("DISCOVERY_MIX".into()),
+            }
+        );
+        assert_eq!(page.items[1].title, "Get Lucky Radio");
+        assert_eq!(page.items[1].mix_type.as_deref(), Some("TRACK_MIX"));
+
+        let gets = testing::gets_to(&server, path);
+        for part in ["limit=50", "offset=0", "order=DATE", "orderDirection=DESC"] {
+            assert!(gets[0].path.contains(part), "{part}: {}", gets[0].path);
+        }
+    }
+
+    #[tokio::test]
     async fn playlist_folders_map() {
         let server = TestServer::start().await;
         let folders_path = "/v2/my-collection/playlists/folders";
@@ -1005,16 +1073,19 @@ mod tests {
                     id: "f-1".into(),
                     name: "Road trip".into(),
                     parent: None,
+                    playlists: vec![model::PlaylistId("pl-1".into())],
                 },
                 model::PlaylistFolder {
                     id: "f-2".into(),
                     name: "Home".into(),
                     parent: None,
+                    playlists: Vec::new(),
                 },
                 model::PlaylistFolder {
                     id: "f-3".into(),
                     name: "Vinyl".into(),
                     parent: Some("f-1".into()),
+                    playlists: Vec::new(),
                 },
             ]
         );

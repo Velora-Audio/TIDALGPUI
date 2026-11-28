@@ -84,6 +84,9 @@ pub struct Mix {
     pub title: String,
     pub subtitle: Option<String>,
     pub image_url: Option<String>,
+    /// O tipo como o TIDAL o nomeia (`DISCOVERY_MIX`, `TRACK_MIX`, …).
+    #[serde(default)]
+    pub mix_type: Option<String>,
 }
 
 /// Uma linha dos créditos de um lançamento: quem fez o quê; o papel vem

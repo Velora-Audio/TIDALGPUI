@@ -135,6 +135,7 @@ impl MixDto {
             title,
             subtitle,
             image_url,
+            mix_type: present(&self.mix_type).or_else(|| present(&self.kind)),
         }
     }
 }

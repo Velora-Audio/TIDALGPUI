@@ -127,6 +127,25 @@ impl FolderPageDto {
         text(&self.cursor)
     }
 
+    /// As playlists da página (`itemType` `PLAYLIST`): o uuid sai de
+    /// `data.uuid` ou `data.id`.
+    pub(crate) fn playlists(&self) -> Vec<model::PlaylistId> {
+        self.items
+            .iter()
+            .filter(|item| {
+                item.get("itemType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("playlist"))
+            })
+            .filter_map(|item| {
+                let data = item.get("data").unwrap_or(item);
+                id_text(data.get("uuid")).or_else(|| id_text(data.get("id")))
+            })
+            .filter(|id| !id.is_empty())
+            .map(model::PlaylistId)
+            .collect()
+    }
+
     /// As pastas da página (`itemType` `FOLDER`): o id sai de `data.id`,
     /// de `item.id` ou do último trecho do `trn` (`trn:folder:<id>`); o
     /// nome, de `data.name` ou de `item.name`. Entrada de pasta sem id
