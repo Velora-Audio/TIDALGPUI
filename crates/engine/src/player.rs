@@ -1235,7 +1235,9 @@ impl Engine {
     /// faixa (o hold resolve de novo no prazo); definitiva pula.
     fn on_resolve_failed(&mut self, track: &Track, error: FetchError) {
         match error {
-            FetchError::Transient => {
+            // Link expirado e limite de requisições seguram como a rede:
+            // o hold resolve de novo (a URL nova vem no manifesto novo).
+            FetchError::Transient | FetchError::Expired | FetchError::RateLimited => {
                 let attempt = 1;
                 self.hold = Some(Hold {
                     track: track.clone(),
@@ -2250,7 +2252,7 @@ impl Engine {
             Some(manifest) => manifest,
             None => match self.resolver.resolve(&track) {
                 Ok(manifest) => manifest,
-                Err(FetchError::Transient) => {
+                Err(FetchError::Transient | FetchError::Expired | FetchError::RateLimited) => {
                     let attempt = attempt + 1;
                     self.hold = Some(Hold {
                         track,

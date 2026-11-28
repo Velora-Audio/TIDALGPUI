@@ -94,6 +94,55 @@ pub trait Resolver: Send + Sync {
 pub trait Fetch: Send + Sync {
     /// Baixa todos os bytes da URL.
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError>;
+
+    /// Baixa `url` em pedaços a partir de `offset`, chamando `sink` por
+    /// pedaço com o total do recurso (quando o servidor o disse). O `sink`
+    /// devolve `false` para parar antes do fim.
+    ///
+    /// O padrão (para os fetches antigos e os de teste) baixa tudo com
+    /// `get_bytes`: com `offset == 0` alimenta o `sink` e volta
+    /// `resumed: true`; com `offset > 0` dentro do corpo alimenta a cauda
+    /// e volta `resumed: true`, e além do fim volta `resumed: false` sem
+    /// chamar o `sink` (o baixador recomeça do zero). O fetch de verdade
+    /// (streaming com `Range`) implementa de novo.
+    fn get_range(
+        &self,
+        url: &str,
+        offset: u64,
+        sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+    ) -> Result<RangeDone, FetchError> {
+        let bytes = self.get_bytes(url)?;
+        let start = offset as usize;
+        if start > bytes.len() {
+            return Ok(RangeDone {
+                resumed: false,
+                complete: false,
+                total: Some(bytes.len() as u64),
+            });
+        }
+        if !bytes[start..].is_empty() {
+            sink(&bytes[start..], Some(bytes.len() as u64));
+        }
+        Ok(RangeDone {
+            resumed: true,
+            complete: true,
+            total: Some(bytes.len() as u64),
+        })
+    }
+}
+
+/// O resultado de um [`Fetch::get_range`]. Não carrega a URL — o `Debug`
+/// é seguro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RangeDone {
+    /// A resposta começa no `offset` pedido (sempre `true` com
+    /// `offset == 0`; `false` é um 200 de servidor que ignorou o Range).
+    pub resumed: bool,
+    /// O `sink` recebeu tudo que a resposta mandou (`false` é o `sink`
+    /// pedindo para parar antes do fim).
+    pub complete: bool,
+    /// O tamanho total do recurso, quando conhecido.
+    pub total: Option<u64>,
 }
 
 /// Erro de busca. `Display` nunca mostra a URL — só a razão.
@@ -102,6 +151,14 @@ pub enum FetchError {
     /// Rede caiu, 5xx, 429: tenta de novo com backoff.
     #[error("falha de rede")]
     Transient,
+    /// O link do stream expirou (401/403 na URL assinada): tenta de novo
+    /// com um manifesto novo (o motor de reprodução segura a faixa e
+    /// resolve de novo; o baixador pede um manifesto fresco).
+    #[error("o link do stream expirou")]
+    Expired,
+    /// O TIDAL está limitando as requisições: tenta de novo com recuo.
+    #[error("o TIDAL está limitando as requisições; aguarde um pouco")]
+    RateLimited,
     /// Recusa definitiva (4xx, DRM, manifesto protegido): a razão, sem URL.
     #[error("{0}")]
     Permanent(String),
@@ -443,6 +500,10 @@ fn open_source(
 fn fetch_error(error: FetchError) -> LoadError {
     match error {
         FetchError::Transient => LoadError::Transient("falha de rede".to_string()),
+        FetchError::Expired => LoadError::Transient("o link do stream expirou".to_string()),
+        FetchError::RateLimited => {
+            LoadError::Transient("o TIDAL está limitando as requisições".to_string())
+        }
         FetchError::Permanent(reason) => LoadError::Permanent(reason),
     }
 }
@@ -592,11 +653,47 @@ mod tests {
     fn fetch_error_display_never_shows_the_url() {
         let transient = FetchError::Transient.to_string();
         assert_eq!(transient, "falha de rede");
+        let expired = FetchError::Expired.to_string();
+        assert_eq!(expired, "o link do stream expirou");
+        let limited = FetchError::RateLimited.to_string();
+        assert!(limited.contains("limitando"), "{limited}");
         let permanent = FetchError::Permanent("HTTP 404".to_string()).to_string();
         assert_eq!(permanent, "HTTP 404");
-        for text in [transient, permanent] {
+        for text in [transient, expired, limited, permanent] {
             assert!(!text.contains("http"), "URL vazou: {text}");
             assert!(!text.contains('?'), "query vazou: {text}");
         }
+    }
+
+    /// O `get_range` padrão fatia o corpo do `get_bytes`: o que já veio
+    /// não é buscado de novo.
+    #[test]
+    fn default_get_range_slices_from_the_offset() {
+        struct Whole(Vec<u8>);
+        impl Fetch for Whole {
+            fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+                Ok(self.0.clone())
+            }
+        }
+        let fetch = Whole(vec![1, 2, 3, 4]);
+        let mut seen = Vec::new();
+        let mut sink = |data: &[u8], _total: Option<u64>| -> bool {
+            seen.extend_from_slice(data);
+            true
+        };
+        let done = fetch.get_range("url", 2, &mut sink).expect("fatia");
+        assert!(done.resumed);
+        assert!(done.complete);
+        assert_eq!(done.total, Some(4));
+        assert_eq!(seen, vec![3, 4]);
+
+        let mut calls = 0u32;
+        let mut sink = |_: &[u8], _: Option<u64>| -> bool {
+            calls += 1;
+            true
+        };
+        let done = fetch.get_range("url", 9, &mut sink).expect("além do fim");
+        assert!(!done.resumed);
+        assert_eq!(calls, 0);
     }
 }
