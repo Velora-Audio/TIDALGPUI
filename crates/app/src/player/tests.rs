@@ -12,7 +12,7 @@ use std::time::Duration;
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{App, AppContext, Entity, TestAppContext};
 use tidalgpui_engine::{Fetch, FetchError, SuggestedQuality};
-use tidalgpui_library::{CollectionKind, CollectionRef, LibraryHandle};
+use tidalgpui_library::{CollectionKind, CollectionRef, CollectionSlot, LibraryHandle};
 use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::auth::TidalGrant;
@@ -2257,7 +2257,7 @@ async fn local_store_with(
     title: &str,
     explicit: bool,
     ai: bool,
-    collection: CollectionRef,
+    collection: CollectionSlot,
 ) -> tidalgpui_library::DownloadStore {
     use tidalgpui_library::{DownloadMeta, DownloadStore, Library};
     use tidalgpui_library::{LibraryHandle, NewDownload};
@@ -2333,7 +2333,7 @@ async fn a_downloaded_track_resolves_without_any_request(cx: &mut TestAppContext
         "Local Title",
         false,
         false,
-        CollectionRef::new(CollectionKind::Track, "1"),
+        CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "1"), 0),
     )
     .await;
     let fetch = Arc::new(FakeFetch {
@@ -2426,7 +2426,7 @@ async fn a_missing_local_file_skips_instead_of_holding(cx: &mut TestAppContext) 
         "Local Title",
         false,
         false,
-        CollectionRef::new(CollectionKind::Track, "1"),
+        CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "1"), 0),
     )
     .await;
     let entry = crate::runtime::spawn({
@@ -2518,7 +2518,7 @@ async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
         "Explicit Local",
         true,
         false,
-        CollectionRef::new(CollectionKind::Track, "1"),
+        CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "1"), 0),
     )
     .await;
     let (factory, _stats) = pacing_factory();
@@ -2573,10 +2573,10 @@ async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
     );
 }
 
-/// Sem rede, o contexto toca o que está guardado dele, na ordem: o álbum 9
-/// tem 1..=4 no catálogo, mas só 4 e 2 estão baixados (nessa ordem de
-/// guarda) — a fila do motor recebe [4, 2], sem nenhum socket. Depois, o
-/// contexto "todos os downloads" toca tudo que está guardado.
+/// Sem rede, o contexto toca o que está guardado dele, na ordem da lista:
+/// o álbum 9 tem 1..=4 no catálogo, mas só 4 e 2 estão baixados (o 4
+/// terminou primeiro) — a fila do motor recebe [2, 4], sem nenhum socket.
+/// Depois, o contexto "todos os downloads" toca tudo que está guardado.
 #[gpui_kit::test]
 async fn an_unreachable_context_plays_what_is_downloaded_in_its_order(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -2590,8 +2590,9 @@ async fn an_unreachable_context_plays_what_is_downloaded_in_its_order(cx: &mut T
     let state = tempfile::tempdir().unwrap();
     let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
     let album = CollectionRef::new(CollectionKind::Album, "9");
-    // Guarda o 4 antes do 2: a ordem que a loja conhece é [4, 2].
-    for (id, title) in [(4u64, "Quarta"), (2u64, "Segunda")] {
+    // Guarda o 4 antes do 2, mas na lista o 2 vem antes: a ordem que a loja
+    // conhece é a da lista [2, 4], não a de conclusão.
+    for (id, title, position) in [(4u64, "Quarta", 1), (2u64, "Segunda", 0)] {
         local_store_with(
             state.path(),
             id,
@@ -2600,7 +2601,7 @@ async fn an_unreachable_context_plays_what_is_downloaded_in_its_order(cx: &mut T
             title,
             false,
             false,
-            album.clone(),
+            CollectionSlot::new(album.clone(), position),
         )
         .await;
     }
@@ -2612,7 +2613,7 @@ async fn an_unreachable_context_plays_what_is_downloaded_in_its_order(cx: &mut T
         "Sétima avulsa",
         false,
         false,
-        CollectionRef::new(CollectionKind::Track, "7"),
+        CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "7"), 0),
     )
     .await;
     let (factory, _stats) = pacing_factory();
@@ -2634,20 +2635,20 @@ async fn an_unreachable_context_plays_what_is_downloaded_in_its_order(cx: &mut T
         player.api().expect("sessão de pé").set_offline_mode(true);
     });
 
-    // O álbum inteiro, sem rede: só o guardado, na ordem da loja.
+    // O álbum inteiro, sem rede: só o guardado, na ordem da lista.
     player.update(cx, |player, cx| {
         player.play_whole_context(PlayContext::Album(AlbumId(9)), "Álbum Nove".to_string(), cx)
     });
     until(cx, Duration::from_secs(5), || {
         player.read_with(cx, |player, _| {
             let view = player.queue_view();
-            view.current.as_ref().is_some_and(|track| track.id == 4)
+            view.current.as_ref().is_some_and(|track| track.id == 2)
                 && view
                     .next_up
                     .iter()
                     .map(|track| track.id)
                     .collect::<Vec<_>>()
-                    == vec![2]
+                    == vec![4]
         })
     })
     .await;
@@ -2685,7 +2686,7 @@ async fn an_unreachable_context_plays_what_is_downloaded_in_its_order(cx: &mut T
 /// O restore sem rede (ou o contexto dos guardados) sai da loja: `list:`
 /// na ordem dos ids, o `tidal:offline` com tudo, as curtidas com as
 /// favoritas baixadas e o álbum com o guardado dele (página aberta manda,
-/// sem ela a entrada da loja).
+/// sem ela a ordem da lista guardada).
 #[gpui_kit::test]
 async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -2693,12 +2694,12 @@ async fn offline_context_restore_uses_the_store(cx: &mut TestAppContext) {
     let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
     let album = CollectionRef::new(CollectionKind::Album, "9");
     for (id, title, collection) in [
-        (1u64, "Um", album.clone()),
-        (2u64, "Dois", album.clone()),
+        (1u64, "Um", CollectionSlot::new(album.clone(), 0)),
+        (2u64, "Dois", CollectionSlot::new(album.clone(), 1)),
         (
             3u64,
             "Três avulsa",
-            CollectionRef::new(CollectionKind::Track, "3"),
+            CollectionSlot::new(CollectionRef::new(CollectionKind::Track, "3"), 0),
         ),
     ] {
         local_store_with(

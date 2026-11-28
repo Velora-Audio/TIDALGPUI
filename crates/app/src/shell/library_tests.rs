@@ -24,8 +24,9 @@ use gpui_kit::{
 };
 use tidalgpui_engine::{Fetch, FetchError};
 use tidalgpui_library::{
-    CollectionKind, CollectionRef, Container, DownloadJob, DownloadMeta, DownloadStore, JobState,
-    KeptCollection, Library, LibraryHandle, ListenSource, NewDownload, NewListen, PauseReason,
+    CollectionKind, CollectionRef, CollectionSlot, Container, DownloadJob, DownloadMeta,
+    DownloadStore, JobState, KeptCollection, Library, LibraryHandle, ListenSource, NewDownload,
+    NewListen, PauseReason,
 };
 use tidalgpui_model::{AlbumId, AudioQuality, TrackId};
 use tidalgpui_tidal::config::Endpoints;
@@ -183,29 +184,33 @@ async fn open_disk(state: &Path) -> (LibraryHandle, DownloadStore) {
     (library, store)
 }
 
-async fn keep_copy(store: &DownloadStore, id: u64, collection: CollectionRef) {
-    keep_quality(store, id, collection, AudioQuality::Lossless).await;
+async fn keep_copy(store: &DownloadStore, id: u64, collection: CollectionRef, position: i64) {
+    keep_quality(store, id, collection, position, AudioQuality::Lossless).await;
 }
 
 async fn keep_quality(
     store: &DownloadStore,
     id: u64,
     collection: CollectionRef,
+    position: i64,
     quality: AudioQuality,
 ) {
-    use std::io::Write as _;
-    let mut part = store.begin(&id.to_string()).expect("parte");
-    part.write_all(&fixture()).expect("bytes");
+    // O caminho da produção: o baixador escreve no `staging`, renomeia sem o
+    // `.part` e a loja adota o arquivo pronto.
+    let staging = store.staging(&id.to_string(), "t").expect("staging");
+    std::fs::write(&staging, fixture()).expect("bytes");
+    let finished = staging.with_extension("");
+    std::fs::rename(&staging, &finished).expect("renome");
     let new = NewDownload {
         track_id: id.to_string(),
         container: Container::Mp4,
         codec: "mp4a.40.2".into(),
         quality,
         meta: meta(id),
-        contexts: vec![collection],
+        contexts: vec![CollectionSlot::new(collection, position)],
     };
     let store = store.clone();
-    crate::runtime::spawn(async move { store.commit(part, new).await })
+    crate::runtime::spawn(async move { store.adopt(&finished, new).await })
         .await
         .expect("tarefa do runtime")
         .expect("cópia");
@@ -408,12 +413,12 @@ fn online(server: &TestServer) -> Launch {
     }
 }
 
-/// O disco com um álbum baixado (faixas 4 e 2, nessa ordem) por um processo
-/// anterior.
+/// O disco com um álbum baixado (a faixa 2 terminou antes da 4, mas na
+/// lista a 4 vem antes) por um processo anterior.
 async fn downloaded_album(dirs: &AppDirs) {
     let (_library, store) = open_disk(&dirs.state).await;
-    keep_copy(&store, 4, album()).await;
-    keep_copy(&store, 2, album()).await;
+    keep_copy(&store, 2, album(), 1).await;
+    keep_copy(&store, 4, album(), 0).await;
 }
 
 fn queue_ids(cx: &TestAppContext, player: &Entity<Player>) -> Vec<u64> {
@@ -521,7 +526,7 @@ async fn offline_plays_a_copy_below_the_streaming_quality(cx: &mut TestAppContex
     let (_dir, dirs) = disk();
     {
         let (_library, store) = open_disk(&dirs.state).await;
-        keep_quality(&store, 4, album(), AudioQuality::High).await;
+        keep_quality(&store, 4, album(), 0, AudioQuality::High).await;
     }
     Settings {
         offline_mode: true,
@@ -555,7 +560,7 @@ async fn rows_not_downloaded_are_greyed_offline(cx: &mut TestAppContext) {
     let (_dir, dirs) = disk();
     {
         let (_library, store) = open_disk(&dirs.state).await;
-        keep_copy(&store, 1, album()).await;
+        keep_copy(&store, 1, album(), 0).await;
     }
     let server = account_server();
     server.on(
@@ -615,7 +620,7 @@ async fn queue_rows_not_downloaded_are_greyed_offline(cx: &mut TestAppContext) {
     let (_dir, dirs) = disk();
     {
         let (_library, store) = open_disk(&dirs.state).await;
-        keep_copy(&store, 1, album()).await;
+        keep_copy(&store, 1, album(), 0).await;
     }
     let server = account_server();
     let app = launch(cx, &dirs, online(&server)).await;
@@ -654,8 +659,8 @@ async fn removing_all_downloads_empties_the_store_and_the_queue(cx: &mut TestApp
     let (_dir, dirs) = disk();
     {
         let (_library, store) = open_disk(&dirs.state).await;
-        keep_copy(&store, 4, album()).await;
-        keep_copy(&store, 2, album()).await;
+        keep_copy(&store, 4, album(), 0).await;
+        keep_copy(&store, 2, album(), 1).await;
         let seeded = store.clone();
         crate::runtime::spawn(async move {
             seeded
@@ -670,7 +675,10 @@ async fn removing_all_downloads_empties_the_store_and_the_queue(cx: &mut TestApp
                 .save_jobs(vec![DownloadJob {
                     track_id: "3".into(),
                     quality: AudioQuality::Lossless,
-                    contexts: vec![CollectionRef::new(CollectionKind::Track, "3")],
+                    contexts: vec![CollectionSlot::new(
+                        CollectionRef::new(CollectionKind::Track, "3"),
+                        0,
+                    )],
                     state: JobState::Waiting,
                     attempts: 0,
                     error: None,

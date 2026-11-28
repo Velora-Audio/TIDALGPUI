@@ -8,7 +8,9 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use tidalgpui_model::AudioQuality;
 
-use crate::{CollectionKind, CollectionRef, DownloadMeta, DownloadStore, LibraryError};
+use crate::{
+    CollectionKind, CollectionRef, CollectionSlot, DownloadMeta, DownloadStore, LibraryError,
+};
 
 /// A marca em `meta` de que a fila inteira está parada, e por quê.
 const PAUSED_KEY: &str = "downloads.paused";
@@ -116,8 +118,9 @@ pub struct DownloadJob {
     pub track_id: String,
     /// A qualidade pedida.
     pub quality: AudioQuality,
-    /// As coleções (ou a faixa avulsa) que a pedem.
-    pub contexts: Vec<CollectionRef>,
+    /// As coleções (ou a faixa avulsa) que a pedem, cada uma com a posição
+    /// da faixa na lista dela.
+    pub contexts: Vec<CollectionSlot>,
     pub state: JobState,
     pub attempts: u32,
     pub error: Option<JobError>,
@@ -135,19 +138,39 @@ pub struct KeptCollection {
     pub synced_ms: i64,
 }
 
-fn contexts_json(contexts: &[CollectionRef]) -> String {
-    let pairs: Vec<(&str, &str)> = contexts
+fn contexts_json(contexts: &[CollectionSlot]) -> String {
+    let triples: Vec<(&str, &str, i64)> = contexts
         .iter()
-        .map(|context| (context.kind.tag(), context.id.as_str()))
+        .map(|slot| {
+            (
+                slot.collection.kind.tag(),
+                slot.collection.id.as_str(),
+                slot.position,
+            )
+        })
         .collect();
-    serde_json::to_string(&pairs).unwrap_or_else(|_| "[]".into())
+    serde_json::to_string(&triples).unwrap_or_else(|_| "[]".into())
 }
 
-fn contexts_of(json: &str) -> Vec<CollectionRef> {
+fn slot_of(kind: &str, id: String, position: i64) -> Option<CollectionSlot> {
+    Some(CollectionSlot::new(
+        CollectionRef::new(CollectionKind::from_tag(kind)?, id),
+        position,
+    ))
+}
+
+fn contexts_of(json: &str) -> Vec<CollectionSlot> {
+    if let Ok(triples) = serde_json::from_str::<Vec<(String, String, i64)>>(json) {
+        return triples
+            .into_iter()
+            .filter_map(|(kind, id, position)| slot_of(&kind, id, position))
+            .collect();
+    }
+    // Linhas de antes da posição: tudo na posição 0.
     serde_json::from_str::<Vec<(String, String)>>(json)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|(kind, id)| Some(CollectionRef::new(CollectionKind::from_tag(&kind)?, id)))
+        .filter_map(|(kind, id)| slot_of(&kind, id, 0))
         .collect()
 }
 
@@ -358,8 +381,8 @@ mod tests {
             track_id: track.into(),
             quality: AudioQuality::Lossless,
             contexts: vec![
-                CollectionRef::new(CollectionKind::Album, "9"),
-                CollectionRef::new(CollectionKind::Playlist, "p"),
+                CollectionSlot::new(CollectionRef::new(CollectionKind::Album, "9"), 0),
+                CollectionSlot::new(CollectionRef::new(CollectionKind::Playlist, "p"), 1),
             ],
             state: JobState::Waiting,
             attempts: 0,

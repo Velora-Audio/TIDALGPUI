@@ -14,8 +14,8 @@ mod testing;
 
 pub use db::{Library, LibraryHandle};
 pub use downloads::{
-    CollectionKind, CollectionRef, Container, DownloadEntry, DownloadMeta, DownloadStore,
-    NewDownload, PartFile,
+    CollectionKind, CollectionRef, CollectionSlot, Container, DownloadEntry, DownloadMeta,
+    DownloadStore, NewDownload, PartFile,
 };
 pub use error::LibraryError;
 pub use favorites::{FavoriteRow, FavoritesState, FavoritesSync};

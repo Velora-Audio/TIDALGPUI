@@ -586,7 +586,11 @@ impl DownloadsView {
                         .or_else(|| {
                             queue
                                 .iter()
-                                .filter(|job| job.contexts.contains(&kept.collection))
+                                .filter(|job| {
+                                    job.contexts
+                                        .iter()
+                                        .any(|slot| slot.collection == kept.collection)
+                                })
                                 .find_map(|job| job.meta.cover.clone())
                         });
                     card(&kept.collection, &kept.title, subtitle, cover)
@@ -660,7 +664,12 @@ fn counts(collection: &CollectionRef, held: &[String], queue: &[DownloadJob]) ->
     let held: HashSet<&str> = held.iter().map(String::as_str).collect();
     let waiting = queue
         .iter()
-        .filter(|job| job.contexts.contains(collection) && !held.contains(job.track_id.as_str()))
+        .filter(|job| {
+            job.contexts
+                .iter()
+                .any(|slot| slot.collection == *collection)
+                && !held.contains(job.track_id.as_str())
+        })
         .count();
     (held.len(), held.len() + waiting)
 }

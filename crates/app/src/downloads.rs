@@ -29,8 +29,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use desktop_platform::diskspace::available_space;
 use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use tidalgpui_library::{
-    CollectionKind, CollectionRef, DownloadEntry, DownloadJob, DownloadMeta, DownloadStore,
-    JobError, JobState, KeptCollection, LibraryError, LibraryHandle, NewDownload, PauseReason,
+    CollectionKind, CollectionRef, CollectionSlot, DownloadEntry, DownloadJob, DownloadMeta,
+    DownloadStore, JobError, JobState, KeptCollection, LibraryError, LibraryHandle, NewDownload,
+    PauseReason,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::AudioQuality;
@@ -100,7 +101,7 @@ pub struct Stored {
 #[derive(Default)]
 struct Changes {
     jobs: HashSet<String>,
-    keep: Vec<(String, CollectionRef)>,
+    keep: Vec<(String, CollectionSlot)>,
     added: usize,
 }
 
@@ -621,7 +622,8 @@ impl Downloads {
                 continue;
             }
             let context = CollectionRef::new(CollectionKind::Track, track.id.to_string());
-            self.request(track, &context, wanted, true, &mut index, &mut changes);
+            let slot = CollectionSlot::new(context, 0);
+            self.request(track, &slot, wanted, true, &mut index, &mut changes);
         }
         if changes.added > 0 {
             toast::info("Download started", cx);
@@ -841,37 +843,53 @@ impl Downloads {
             .collect()
     }
 
-    /// Pede a faixa para `context`. `asked` é um clique do usuário: ele quer
-    /// a qualidade escolhida e tenta de novo o que parou; a sincronização só
-    /// busca o que falta (ou o que é com perdas num pedido sem perdas).
+    /// Pede a faixa para o `slot` (a coleção e a posição dela na lista; 0 =
+    /// primeira, a ordem que uma retomada sem rede toca). `asked` é um clique
+    /// do usuário: ele quer a qualidade escolhida e tenta de novo o que
+    /// parou; a sincronização só busca o que falta (ou o que é com perdas
+    /// num pedido sem perdas).
     fn request(
         &mut self,
         track: &model::Track,
-        context: &CollectionRef,
+        slot: &CollectionSlot,
         wanted: AudioQuality,
         asked: bool,
         index: &mut HashMap<String, usize>,
         changes: &mut Changes,
     ) {
         let id = track.id.to_string();
+        let slot = slot.clone();
         let satisfied = self
             .copies
             .get(&track.id.0)
             .is_some_and(|have| *have >= wanted || (!asked && *have >= AudioQuality::Lossless));
         if satisfied {
-            changes.keep.push((id, context.clone()));
+            changes.keep.push((id, slot));
             return;
         }
         // A cópia que já há fica também para quem pede agora.
         if self.copies.contains_key(&track.id.0) {
-            changes.keep.push((id.clone(), context.clone()));
+            changes.keep.push((id.clone(), slot.clone()));
         }
         match index.get(&id) {
             Some(&at) => {
                 let job = &mut self.queue[at];
-                if !job.contexts.contains(context) {
-                    job.contexts.push(context.clone());
-                    changes.jobs.insert(id.clone());
+                match job
+                    .contexts
+                    .iter_mut()
+                    .find(|held| held.collection == slot.collection)
+                {
+                    Some(existing) => {
+                        // A lista mudou desde o pedido: a posição acompanha.
+                        if existing.position != slot.position {
+                            existing.position = slot.position;
+                            changes.jobs.insert(id.clone());
+                        }
+                    }
+                    None => {
+                        job.contexts.push(slot);
+                        changes.jobs.insert(id.clone());
+                    }
                 }
                 if asked && matches!(job.state, JobState::Paused | JobState::Failed) {
                     job.state = JobState::Waiting;
@@ -888,7 +906,7 @@ impl Downloads {
                 self.queue.push(DownloadJob {
                     track_id: id.clone(),
                     quality: wanted,
-                    contexts: vec![context.clone()],
+                    contexts: vec![slot],
                     state: JobState::Waiting,
                     attempts: 0,
                     error: None,
@@ -929,14 +947,15 @@ impl Downloads {
         }
     }
 
-    /// Anota as coleções que também mantêm faixas já guardadas.
-    fn keep(&mut self, keep: Vec<(String, CollectionRef)>) {
+    /// Anota as coleções que também mantêm faixas já guardadas (com a posição
+    /// de cada uma na lista dela).
+    fn keep(&mut self, keep: Vec<(String, CollectionSlot)>) {
         if keep.is_empty() {
             return;
         }
         self.with_store(|store| async move {
-            for (track, collection) in keep {
-                if let Err(error) = store.keep(&track, &collection).await {
+            for (track, slot) in keep {
+                if let Err(error) = store.keep(&track, &slot.collection, slot.position).await {
                     log::warn!("a coleção não foi anotada na faixa: {error}");
                 }
             }
@@ -983,10 +1002,15 @@ impl Downloads {
         let mut changed = Vec::new();
         let mut orphaned = HashSet::new();
         for job in &mut self.queue {
-            if !tracks.contains(&job.track_id) || !job.contexts.contains(collection) {
+            if !tracks.contains(&job.track_id)
+                || !job
+                    .contexts
+                    .iter()
+                    .any(|slot| slot.collection == *collection)
+            {
                 continue;
             }
-            job.contexts.retain(|context| context != collection);
+            job.contexts.retain(|slot| slot.collection != *collection);
             if job.contexts.is_empty() {
                 orphaned.insert(job.track_id.clone());
             } else {
@@ -1394,10 +1418,11 @@ impl Downloads {
             .filter(|kept| {
                 kept.collection.kind != CollectionKind::Album
                     || kept.synced_ms == 0
-                    || self
-                        .queue
-                        .iter()
-                        .any(|job| job.contexts.contains(&kept.collection))
+                    || self.queue.iter().any(|job| {
+                        job.contexts
+                            .iter()
+                            .any(|slot| slot.collection == kept.collection)
+                    })
             })
             .map(|kept| kept.collection.clone())
             .collect();
@@ -1477,7 +1502,11 @@ impl Downloads {
         held.extend(
             self.queue
                 .iter()
-                .filter(|job| job.contexts.contains(&collection))
+                .filter(|job| {
+                    job.contexts
+                        .iter()
+                        .any(|slot| slot.collection == collection)
+                })
                 .map(|job| job.track_id.clone()),
         );
         let fresh = kept.synced_ms == 0 && held.is_empty();
@@ -1552,8 +1581,9 @@ impl Downloads {
             return;
         }
         let mut changes = Changes::default();
-        for track in &playable {
-            self.request(track, &collection, wanted, false, &mut index, &mut changes);
+        for (position, track) in playable.iter().enumerate() {
+            let slot = CollectionSlot::new(collection.clone(), position as i64);
+            self.request(track, &slot, wanted, false, &mut index, &mut changes);
         }
         if kept.synced_ms == 0 && changes.added > 0 {
             toast::info("Download started", cx);

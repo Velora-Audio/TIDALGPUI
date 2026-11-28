@@ -90,6 +90,25 @@ impl CollectionRef {
     }
 }
 
+/// Uma coleção que mantém a faixa, e a posição dela na lista da coleção
+/// (0 = primeira). Os downloads terminam fora de ordem (dois de cada vez, e
+/// as novas tentativas por último): sem a posição, uma retomada sem rede
+/// tocaria na ordem de conclusão, não na da coleção.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionSlot {
+    pub collection: CollectionRef,
+    pub position: i64,
+}
+
+impl CollectionSlot {
+    pub fn new(collection: CollectionRef, position: i64) -> Self {
+        Self {
+            collection,
+            position,
+        }
+    }
+}
+
 /// O que a tela precisa para mostrar a faixa sem rede.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DownloadMeta {
@@ -113,8 +132,9 @@ pub struct NewDownload {
     pub codec: String,
     pub quality: AudioQuality,
     pub meta: DownloadMeta,
-    /// As coleções que pedem esta faixa.
-    pub contexts: Vec<CollectionRef>,
+    /// As coleções que pedem esta faixa, cada uma com a posição da faixa na
+    /// lista dela (a ordem que uma retomada sem rede toca).
+    pub contexts: Vec<CollectionSlot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -467,11 +487,17 @@ impl DownloadStore {
                         i64::from(row.meta.ai),
                     ],
                 )?;
-                for ctx in &contexts {
+                for slot in &contexts {
                     tx.execute(
-                        "INSERT OR IGNORE INTO download_contexts (kind, id, track_id) \
-                         VALUES (?1, ?2, ?3)",
-                        params![ctx.kind.tag(), ctx.id, row.track_id],
+                        "INSERT INTO download_contexts (kind, id, track_id, position) \
+                         VALUES (?1, ?2, ?3, ?4) \
+                         ON CONFLICT(kind, id, track_id) DO UPDATE SET position = excluded.position",
+                        params![
+                            slot.collection.kind.tag(),
+                            slot.collection.id,
+                            row.track_id,
+                            slot.position
+                        ],
                     )?;
                 }
                 tx.commit()
@@ -564,14 +590,15 @@ impl DownloadStore {
         self.record(new, size, &dest).await
     }
 
-    /// As faixas guardadas que a coleção mantém, na ordem de entrada (a
-    /// ordem em que a sincronização as anotou — a melhor ordem sem rede).
+    /// As faixas guardadas que a coleção mantém, na ordem da lista dela (a
+    /// posição que a sincronização anotou; a de entrada desempatava antes da
+    /// posição existir).
     pub async fn tracks_of(&self, collection: &CollectionRef) -> Result<Vec<String>, LibraryError> {
         let (kind, cid) = (collection.kind.tag(), collection.id.clone());
         self.lib
             .call(move |c| {
                 let mut stmt = c.prepare(
-                    "SELECT track_id FROM download_contexts WHERE kind = ?1 AND id = ?2 ORDER BY rowid",
+                    "SELECT track_id FROM download_contexts WHERE kind = ?1 AND id = ?2 ORDER BY position, rowid",
                 )?;
                 stmt.query_map(params![kind, cid], |r| r.get(0))?.collect()
             })
@@ -629,12 +656,14 @@ impl DownloadStore {
         ids
     }
 
-    /// Anota que `collection` também mantém a faixa. `false` se a faixa não
-    /// está baixada.
+    /// Anota que `collection` também mantém a faixa, na `position` dela na
+    /// lista (a sincronização repete a chamada e move a faixa se a lista
+    /// mudou). `false` se a faixa não está baixada.
     pub async fn keep(
         &self,
         track_id: &str,
         collection: &CollectionRef,
+        position: i64,
     ) -> Result<bool, LibraryError> {
         let (id, kind, cid) = (
             track_id.to_owned(),
@@ -644,9 +673,10 @@ impl DownloadStore {
         self.lib
             .call(move |c| {
                 c.execute(
-                    "INSERT OR IGNORE INTO download_contexts (kind, id, track_id) \
-                     SELECT ?1, ?2, track_id FROM downloads WHERE track_id = ?3",
-                    params![kind, cid, id],
+                    "INSERT INTO download_contexts (kind, id, track_id, position) \
+                     SELECT ?1, ?2, track_id, ?4 FROM downloads WHERE track_id = ?3 \
+                     ON CONFLICT(kind, id, track_id) DO UPDATE SET position = excluded.position",
+                    params![kind, cid, id, position],
                 )?;
                 c.query_row(
                     "SELECT EXISTS (SELECT 1 FROM download_contexts \
@@ -694,7 +724,7 @@ mod tests {
         (lib, store)
     }
 
-    fn new(track: &str, quality: AudioQuality, ctx: &[CollectionRef]) -> NewDownload {
+    fn new(track: &str, quality: AudioQuality, ctx: &[CollectionSlot]) -> NewDownload {
         NewDownload {
             track_id: track.into(),
             container: Container::Mp4,
@@ -714,12 +744,16 @@ mod tests {
         }
     }
 
+    fn at(collection: CollectionRef, position: i64) -> CollectionSlot {
+        CollectionSlot::new(collection, position)
+    }
+
     fn put(
         store: &DownloadStore,
         track: &str,
         bytes: &[u8],
         quality: AudioQuality,
-        ctx: &[CollectionRef],
+        ctx: &[CollectionSlot],
     ) -> DownloadEntry {
         let mut part = store.begin(track).unwrap();
         part.write_all(bytes).unwrap();
@@ -728,6 +762,76 @@ mod tests {
 
     fn album(id: &str) -> CollectionRef {
         CollectionRef::new(CollectionKind::Album, id)
+    }
+
+    /// O caminho da produção: o baixador escreve no `staging`, renomeia sem
+    /// o `.part` e a loja adota o arquivo pronto.
+    fn adopt(
+        store: &DownloadStore,
+        track: &str,
+        bytes: &[u8],
+        quality: AudioQuality,
+        ctx: &[CollectionSlot],
+    ) -> DownloadEntry {
+        let staging = store.staging(track, "t").unwrap();
+        fs::write(&staging, bytes).unwrap();
+        let finished = staging.with_extension("");
+        fs::rename(&staging, &finished).unwrap();
+        block_on(store.adopt(&finished, new(track, quality, ctx))).unwrap()
+    }
+
+    #[test]
+    fn tracks_of_follow_collection_order_not_commit_order() {
+        let root = tempfile::tempdir().unwrap();
+        let (_lib, store) = open(root.path(), "42");
+        let collection = album("a");
+        // A faixa 2 termina (e é adotada) antes da 1; na lista, a 1 vem antes.
+        adopt(
+            &store,
+            "2",
+            b"audio",
+            AudioQuality::High,
+            &[at(collection.clone(), 1)],
+        );
+        adopt(
+            &store,
+            "1",
+            b"audio",
+            AudioQuality::High,
+            &[at(collection.clone(), 0)],
+        );
+        assert_eq!(
+            block_on(store.tracks_of(&collection)).unwrap(),
+            vec!["1".to_string(), "2".to_string()],
+        );
+    }
+
+    #[test]
+    fn a_sync_refresh_moves_a_kept_track_to_its_new_position() {
+        let root = tempfile::tempdir().unwrap();
+        let (_lib, store) = open(root.path(), "42");
+        let collection = album("a");
+        adopt(
+            &store,
+            "1",
+            b"a",
+            AudioQuality::High,
+            &[at(collection.clone(), 0)],
+        );
+        adopt(
+            &store,
+            "2",
+            b"b",
+            AudioQuality::High,
+            &[at(collection.clone(), 1)],
+        );
+        // A lista mudou: a 1 passou para o fim (a sincronização repete o
+        // `keep` com a posição nova).
+        assert!(block_on(store.keep("1", &collection, 2)).unwrap());
+        assert_eq!(
+            block_on(store.tracks_of(&collection)).unwrap(),
+            vec!["2".to_string(), "1".to_string()],
+        );
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -743,9 +847,27 @@ mod tests {
     fn an_entry_is_kept_only_when_the_file_matches_its_size() {
         let root = tempfile::tempdir().unwrap();
         let (lib, store) = open(root.path(), "42");
-        let a = put(&store, "1", b"hello", AudioQuality::Lossless, &[album("a")]);
-        let b = put(&store, "2", b"hello", AudioQuality::Lossless, &[album("a")]);
-        let c = put(&store, "3", b"hello", AudioQuality::Lossless, &[album("a")]);
+        let a = put(
+            &store,
+            "1",
+            b"hello",
+            AudioQuality::Lossless,
+            &[at(album("a"), 0)],
+        );
+        let b = put(
+            &store,
+            "2",
+            b"hello",
+            AudioQuality::Lossless,
+            &[at(album("a"), 1)],
+        );
+        let c = put(
+            &store,
+            "3",
+            b"hello",
+            AudioQuality::Lossless,
+            &[at(album("a"), 2)],
+        );
         assert_eq!(block_on(store.total_size()).unwrap(), 15);
         let (pa, pb) = (store.path_of(&a), store.path_of(&b));
         drop((lib, store));
@@ -767,7 +889,13 @@ mod tests {
     fn partial_and_orphan_files_are_swept_on_open() {
         let root = tempfile::tempdir().unwrap();
         let (lib, store) = open(root.path(), "42");
-        let kept = put(&store, "1", b"audio", AudioQuality::High, &[album("a")]);
+        let kept = put(
+            &store,
+            "1",
+            b"audio",
+            AudioQuality::High,
+            &[at(album("a"), 0)],
+        );
         let dir = store.path_of(&kept).parent().unwrap().to_path_buf();
         let mut writing = store.begin("2").unwrap();
         writing.write_all(b"meio").unwrap();
@@ -789,10 +917,22 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (_lib, store) = open(root.path(), "42");
         let playlist = CollectionRef::new(CollectionKind::Playlist, "p");
-        let shared = put(&store, "1", b"abc", AudioQuality::High, &[album("a")]);
-        let only = put(&store, "2", b"abcd", AudioQuality::High, &[album("a")]);
-        assert!(block_on(store.keep("1", &playlist)).unwrap());
-        assert!(!block_on(store.keep("404", &playlist)).unwrap());
+        let shared = put(
+            &store,
+            "1",
+            b"abc",
+            AudioQuality::High,
+            &[at(album("a"), 0)],
+        );
+        let only = put(
+            &store,
+            "2",
+            b"abcd",
+            AudioQuality::High,
+            &[at(album("a"), 1)],
+        );
+        assert!(block_on(store.keep("1", &playlist, 0)).unwrap());
+        assert!(!block_on(store.keep("404", &playlist, 0)).unwrap());
 
         let gone = block_on(store.release(&album("a"))).unwrap();
         assert_eq!(gone, vec!["2".to_string()]);
@@ -813,7 +953,13 @@ mod tests {
     fn a_lossy_copy_never_satisfies_a_lossless_request() {
         let root = tempfile::tempdir().unwrap();
         let (_lib, store) = open(root.path(), "42");
-        put(&store, "1", b"aac", AudioQuality::High, &[album("a")]);
+        put(
+            &store,
+            "1",
+            b"aac",
+            AudioQuality::High,
+            &[at(album("a"), 0)],
+        );
         let best = |q| block_on(store.best_for("1", q)).unwrap();
         assert!(best(AudioQuality::Lossless).is_none());
         assert!(best(AudioQuality::HiResLossless).is_none());
@@ -825,7 +971,7 @@ mod tests {
 
         let mut flac = store.begin("1").unwrap();
         flac.write_all(b"flac-in-mp4").unwrap();
-        let mut n = new("1", AudioQuality::Lossless, &[album("a")]);
+        let mut n = new("1", AudioQuality::Lossless, &[at(album("a"), 0)]);
         n.container = Container::Mp4;
         block_on(store.commit(flac, n)).unwrap();
         let got = best(AudioQuality::Lossless).unwrap();
@@ -852,7 +998,7 @@ mod tests {
             "1",
             b"audio",
             AudioQuality::Lossless,
-            &[album("a")],
+            &[at(album("a"), 0)],
         );
         let a_dir = store_a.path_of(&entry).parent().unwrap().to_path_buf();
         drop((lib_a, store_a)); // sair: o dono compartilhado solta a loja
@@ -904,9 +1050,11 @@ mod tests {
         let finished = staging.with_extension("");
         fs::rename(&staging, &finished).unwrap();
 
-        let entry =
-            block_on(store.adopt(&finished, new("1", AudioQuality::Lossless, &[album("a")])))
-                .unwrap();
+        let entry = block_on(store.adopt(
+            &finished,
+            new("1", AudioQuality::Lossless, &[at(album("a"), 0)]),
+        ))
+        .unwrap();
         assert_eq!(entry.size, 5);
         assert!(!finished.exists());
         assert_eq!(fs::read(store.path_of(&entry)).unwrap(), b"bytes");
@@ -935,21 +1083,21 @@ mod tests {
             "1",
             b"a",
             AudioQuality::High,
-            std::slice::from_ref(&playlist),
+            &[at(playlist.clone(), 0)],
         );
         let two = put(
             &store,
             "2",
             b"b",
             AudioQuality::High,
-            &[playlist.clone(), album("a")],
+            &[at(playlist.clone(), 1), at(album("a"), 0)],
         );
         put(
             &store,
             "3",
             b"c",
             AudioQuality::High,
-            std::slice::from_ref(&playlist),
+            &[at(playlist.clone(), 2)],
         );
         let mut kept = block_on(store.tracks_of(&playlist)).unwrap();
         kept.sort();

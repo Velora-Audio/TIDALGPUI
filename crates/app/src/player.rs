@@ -2472,9 +2472,8 @@ impl Player {
                     _ => {
                         let tracks = loaded.unwrap_or_default();
                         if tracks.is_empty() {
-                            // Sem a página aberta, a ordem de entrada da
-                            // loja (a sincronização a anota na ordem da
-                            // coleção).
+                            // Sem a página aberta, a ordem é a da lista: a
+                            // sincronização anota a posição de cada faixa.
                             match download_collection(&offline_context) {
                                 Some(collection) => match store.tracks_of(&collection).await {
                                     Ok(ids) => ids
@@ -3859,7 +3858,7 @@ async fn fetch_context(
 
 /// O contexto para o restore sem rede (ou o dos guardados): as faixas
 /// baixadas na ordem salva — `list:` na ordem dos ids; páginas, na ordem
-/// da página aberta, e sem ela na ordem de entrada da loja; curtidas, na
+/// da página aberta, e sem ela na ordem da lista guardada; curtidas, na
 /// ordem dos favoritos. `loaded` é a página aberta, quando há. Sem loja,
 /// volta vazio sem falhar (o retrato segura a faixa na posição).
 async fn fetch_context_offline(
