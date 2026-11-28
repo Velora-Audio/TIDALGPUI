@@ -9,6 +9,7 @@ mod mpris;
 mod pages;
 mod play_report;
 mod player;
+mod playlists;
 mod power;
 mod queue_session;
 mod router;

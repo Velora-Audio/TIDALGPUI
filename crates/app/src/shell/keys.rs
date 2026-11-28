@@ -2,8 +2,8 @@
 //! cartão que os lista.
 //!
 //! As teclas que um campo de texto usa (Space, letras, `/`, `?`, setas com
-//! Ctrl ou Shift, Escape) só valem no contexto `Shell && !Input`: com um
-//! campo focado elas são dele. As combinações que não escrevem nada (Ctrl+F,
+//! Ctrl ou Shift, Escape) só valem no contexto `Shell && !Input && !Dialog`:
+//! com um campo focado elas são dele, e com um diálogo aberto, dele. As combinações que não escrevem nada (Ctrl+F,
 //! Ctrl+Q…) valem sempre; onde o campo liga a mesma tecla, o contexto dele,
 //! mais fundo, vence.
 //!
@@ -33,7 +33,7 @@ mod tests;
 /// O contexto de teclado da raiz da shell (principal e compacta).
 pub(super) const CONTEXT: &str = "Shell";
 /// Onde valem as teclas que um campo de texto também usa.
-const OUTSIDE_TEXT: &str = "Shell && !Input";
+const OUTSIDE_TEXT: &str = "Shell && !Input && !Dialog";
 
 /// O passo do volume, em pontos percentuais, e o do seek, em segundos.
 const VOLUME_STEP: i8 = 5;
@@ -181,6 +181,10 @@ impl Shell {
             this.now_playing.update(cx, |now, cx| now.toggle_lyrics(cx));
         }))
         .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+            // A busca fica atrás do diálogo aberto: o foco é dele.
+            if this.dialogs.read(cx).is_open() {
+                return;
+            }
             this.close_now_playing(cx);
             this.search
                 .update(cx, |search, cx| search.focus(window, cx));

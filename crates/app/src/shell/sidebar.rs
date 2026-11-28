@@ -1,9 +1,8 @@
 //! Sidebar viva do app desktop do TIDAL (spec §3 + referência
 //! `labs/TidalFast/src/ui/sidebar.rs`): as linhas de navegação (Music,
 //! Search, Collection, Liked Songs) abrem rotas no [`Router`], a seção
-//! "Playlists" mostra as playlists DO USUÁRIO (cache-first: o snapshot da
-//! conta em disco pinta na hora e a resposta viva entra por cima, atrás de
-//! geração — resposta atrasada nunca sobrescreve) e o botão recolher
+//! "Playlists" mostra as playlists DO USUÁRIO (de [`crate::playlists`],
+//! cache-first) e o botão recolher
 //! (Ctrl+B, persistido em [`Settings::sidebar_collapsed`]) vira a barra em
 //! um rail de ícones (72px, como o TidalFast).
 //!
@@ -12,6 +11,8 @@
 //! nesta entidade.
 
 use desktop_platform::paths::AppDirs;
+#[cfg(test)]
+use gpui_kit::App;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -19,16 +20,13 @@ use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img, px,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, px,
 };
 use tidalgpui_model as model;
-use tidalgpui_tidal::error::ApiError;
 
-use crate::account_cache::AccountCache;
-use crate::favorites;
 use crate::pages::store::Loadable;
+use crate::playlists::Playlists;
 use crate::router::{Route, Router};
-use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -75,253 +73,51 @@ const RAIL_WIDTH: f32 = 72.0;
 /// Quantas linhas esqueleto enquanto as playlists carregam.
 const SKELETON_ROWS: usize = 6;
 
-/// Página do `users/{id}/playlists` (o teto do TIDAL é 50).
-const PLAYLISTS_PAGE: u32 = 50;
-
-/// Teto de playlists carregadas de uma vez (resposta cíclica não trava).
-const PLAYLISTS_FETCH_CAP: usize = 500;
-
-/// Aviso de uma tarefa do runtime que morreu (pânico): genérico, sem ecoar
-/// a mensagem do pânico.
-const CRASH_NOTICE: &str = "algo deu errado ao falar com o TIDAL; tente de novo";
-
-/// Conta aos favoritos quais playlists são da conta.
-fn note_own(playlists: &[model::Playlist], cx: &mut Context<Sidebar>) {
-    if let Some(favorites) = favorites::shared(cx) {
-        favorites.update(cx, |favorites, cx| {
-            favorites.note_own_playlists(playlists, cx)
-        });
-    }
-}
-
 /// A sidebar da janela: marca, botão recolher, navegação viva e as
-/// playlists do usuário (cache-first).
+/// playlists do usuário ([`crate::playlists`]).
 pub struct Sidebar {
-    session: Entity<Session>,
+    playlists: Entity<Playlists>,
     router: Entity<Router>,
     settings: Entity<Settings>,
-    /// Os diretórios do app (o cache de conta mora no de cache); `None`
+    /// Os diretórios do app (a gravação das configurações usa); `None`
     /// quando o sistema não deu diretórios.
     dirs: Option<AppDirs>,
-    /// As playlists do usuário: cache pintado na hora, resposta viva por
-    /// cima (geração), esqueleto enquanto carrega, aviso com retry na
-    /// falha.
-    playlists: Loadable<Vec<model::Playlist>>,
-    /// A geração do fluxo de playlists: resposta de geração velha é
-    /// descartada.
-    era: u64,
-    /// O id da conta corrente (o dono do cache em disco).
-    account_id: Option<String>,
-    /// Observa a sessão (entra/sai da conta: cache entra, purge e limpa).
-    _session: Subscription,
+    /// Re-renderiza quando as playlists mudam.
+    _playlists: Subscription,
     /// Re-renderiza ao mudar de rota (a linha selecionada segue o
     /// roteador).
     _router: Subscription,
     /// Re-renderiza ao recolher/expandir (o settings persiste).
     _settings: Subscription,
-    /// As pontes das respostas em voo.
-    _tasks: Vec<Task<()>>,
 }
 
 impl Sidebar {
     pub fn new(
-        session: Entity<Session>,
+        playlists: Entity<Playlists>,
         router: Entity<Router>,
         settings: Entity<Settings>,
         dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let session_sub = cx.observe(&session, |this, _, cx| this.session_changed(cx));
+        let playlists_sub = cx.observe(&playlists, |_, _, cx| cx.notify());
         let router_sub = cx.observe(&router, |_, _, cx| cx.notify());
         let settings_sub = cx.observe(&settings, |_, _, cx| cx.notify());
-        let mut this = Self {
-            session,
+        Self {
+            playlists,
             router,
             settings,
             dirs,
-            playlists: Loadable::Loading,
-            era: 0,
-            account_id: None,
-            _session: session_sub,
+            _playlists: playlists_sub,
             _router: router_sub,
             _settings: settings_sub,
-            _tasks: Vec::new(),
-        };
-        this.session_changed(cx);
-        this
-    }
-
-    /// A sessão mudou: no `SignedIn` o cache da conta pinta as playlists na
-    /// hora e a resposta viva é pedida atrás de uma geração nova; fora
-    /// dele, a lista volta ao estado inicial (a próxima conta não vê nada
-    /// desta — o purge do cache é do `AccountCache`).
-    fn session_changed(&mut self, cx: &mut Context<Self>) {
-        let account = match self.session.read(cx).state() {
-            AuthState::SignedIn { user } => Some(user.id.to_string()),
-            _ => None,
-        };
-        match account {
-            // A mesma conta seguida: nada a fazer.
-            Some(id) if self.account_id.as_deref() == Some(id.as_str()) => {}
-            Some(id) => {
-                self.era = self.era.wrapping_add(1);
-                let era = self.era;
-                self.account_id = Some(id.clone());
-                self.playlists = Loadable::Loading;
-                // Cache-first, com a leitura no FUNDO (nada de disco na
-                // thread da UI): o snapshot da conta pinta quando chega e
-                // a resposta viva, atrás da MESMA geração, entra por cima.
-                self.load_cache(era, id.clone(), cx);
-                self.fetch(era, cx);
-            }
-            None => {
-                // Saiu (ou nunca entrou): generation nova mata as
-                // respostas em voo e a lista volta ao esqueleto.
-                self.era = self.era.wrapping_add(1);
-                self.account_id = None;
-                self.playlists = Loadable::Loading;
-            }
         }
-    }
-
-    /// Lê o snapshot da biblioteca da conta no runtime — a leitura de
-    /// disco fica FORA da thread da UI — e pinta ATRÁS DA GERAÇÃO: só se
-    /// a lista ainda está a caminho; a resposta viva, quando chega, vem
-    /// por cima (e grava o snapshot novo).
-    fn load_cache(&mut self, era: u64, id: String, cx: &mut Context<Self>) {
-        let Some(dirs) = self.dirs.clone() else {
-            return;
-        };
-        let task = cx.spawn(async move |this, cx| {
-            let read = crate::runtime::spawn(async move {
-                let cache = AccountCache::new(&dirs, &id);
-                tokio::task::spawn_blocking(move || cache.load_library()).await
-            })
-            .await;
-            // Leitura morta é o mesmo que ausente: o esqueleto segue até
-            // a resposta viva.
-            let snapshot = match read {
-                Ok(Ok(snapshot)) => snapshot,
-                _ => None,
-            };
-            let _ = this.update(cx, |this, cx| this.apply_cache(era, snapshot, cx));
-        });
-        self._tasks.push(task);
-    }
-
-    /// O snapshot leu no fundo: pinta o cache SE a lista ainda está a
-    /// caminho — a resposta viva (mesma geração) vence por cima.
-    fn apply_cache(
-        &mut self,
-        era: u64,
-        snapshot: Option<Vec<model::Playlist>>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.era != era || !matches!(self.playlists, Loadable::Loading) {
-            return;
-        }
-        if let Some(library) = snapshot {
-            note_own(&library, cx);
-            self.playlists = Loadable::Ready {
-                data: library,
-                generation: era,
-            };
-            cx.notify();
-        }
-    }
-
-    /// O "tentar de novo" da linha de falha: geração nova + pedido novo.
-    fn retry(&mut self, cx: &mut Context<Self>) {
-        self.era = self.era.wrapping_add(1);
-        let era = self.era;
-        self.playlists = Loadable::Loading;
-        self.fetch(era, cx);
-    }
-
-    /// Pede as playlists do usuário no runtime (paginado até o fim, com
-    /// teto) e aplica pela geração.
-    fn fetch(&mut self, era: u64, cx: &mut Context<Self>) {
-        let Some(api) = self.session.read(cx).api() else {
-            // Sem sessão não há o que buscar; a tela re-age no SignedIn.
-            return;
-        };
-        let load = crate::runtime::spawn(async move {
-            let mut all: Vec<model::Playlist> = Vec::new();
-            loop {
-                let page = api.user_playlists(all.len() as u32, PLAYLISTS_PAGE).await?;
-                let more = page.has_more();
-                all.extend(page.items);
-                if !more || all.len() >= PLAYLISTS_FETCH_CAP {
-                    break;
-                }
-            }
-            Ok::<_, tidalgpui_tidal::error::ApiError>(all)
-        });
-        let account_id = self.account_id.clone();
-        let dirs = self.dirs.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let result = load
-                .await
-                .map_err(|_| (CRASH_NOTICE.to_string(), false))
-                .and_then(|page| {
-                    page.map_err(|error| {
-                        let offline = matches!(error, ApiError::Network(_));
-                        (error.to_string(), offline)
-                    })
-                });
-            // A entidade pode ter sumido; a resposta morre com ela.
-            let _ = this.update(cx, |this, cx| {
-                this.apply_playlists(era, result, account_id, dirs, cx)
-            });
-        });
-        self._tasks.push(task);
-    }
-
-    /// A resposta chegou: SE a geração ainda é a corrente, a lista viva
-    /// entra (e vira o novo snapshot da conta); geração velha é descartada
-    /// — dado ou falha. Falha com a lista em `Loading` vira `Failed` com
-    /// o aviso legível (a linha avisa e o clique tenta de novo); com o
-    /// cache pintado, o cache fica (como a Home offline).
-    fn apply_playlists(
-        &mut self,
-        era: u64,
-        result: Result<Vec<model::Playlist>, (String, bool)>,
-        account_id: Option<String>,
-        dirs: Option<AppDirs>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.era != era {
-            return;
-        }
-        match result {
-            Ok(list) => {
-                if let (Some(dirs), Some(id)) = (&dirs, &account_id) {
-                    AccountCache::new(dirs, id).save_library(&list);
-                }
-                note_own(&list, cx);
-                self.playlists = Loadable::Ready {
-                    data: list,
-                    generation: era,
-                };
-            }
-            Err((notice, offline)) => {
-                if matches!(self.playlists, Loadable::Loading) {
-                    self.playlists = Loadable::Failed {
-                        notice,
-                        offline,
-                        generation: era,
-                    };
-                }
-            }
-        }
-        cx.notify();
     }
 
     /// As playlists do usuário, por estado (cache pintado, carregando,
     /// falha com retry) — os testes conferem o cache-first por aqui.
     #[cfg(test)]
-    pub fn playlists(&self) -> &Loadable<Vec<model::Playlist>> {
-        &self.playlists
+    pub fn playlists<'a>(&self, cx: &'a App) -> &'a Loadable<Vec<model::Playlist>> {
+        self.playlists.read(cx).list()
     }
 
     /// Recolhe/expande a sidebar (o botão dela; o Ctrl+B chama o mesmo
@@ -541,7 +337,7 @@ impl Sidebar {
     /// As linhas da seção "Playlists", por estado: prontas (as da conta),
     /// esqueleto (carregando) ou o aviso com retry (falhou).
     fn playlist_rows(&self, cx: &mut Context<Self>, tidal: &Palette) -> Vec<gpui_kit::AnyElement> {
-        match &self.playlists {
+        match self.playlists.read(cx).list().clone() {
             Loadable::Ready { data, .. } => {
                 if data.is_empty() {
                     return vec![
@@ -582,7 +378,10 @@ impl Sidebar {
                 })
                 .collect(),
             Loadable::Failed { notice, .. } => {
-                let retry = cx.listener(|this, _, _, cx| this.retry(cx));
+                let retry = cx.listener(|this, _, _, cx| {
+                    this.playlists
+                        .update(cx, |playlists, cx| playlists.retry(cx));
+                });
                 vec![
                     v_flex()
                         .id("playlists-failed")

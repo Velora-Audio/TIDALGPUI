@@ -353,6 +353,167 @@ impl Pages {
         self.fetch_window(route.clone(), era, offset, limit, api, cx);
     }
 
+    /// Relê uma página já pedida sem tirá-la da tela: a pronta fica até a
+    /// resposta nova entrar (e fica se ela falhar).
+    pub fn refresh(&mut self, route: &Route, cx: &mut Context<Self>) {
+        if !self.pages.contains_key(route) {
+            return;
+        }
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        self.next_era = self.next_era.wrapping_add(1);
+        let era = self.next_era;
+        self.era_of.insert(route.clone(), era);
+        if !matches!(self.pages.get(route), Some(Loadable::Ready { .. })) {
+            self.pages.insert(route.clone(), Loadable::Loading);
+        }
+        self.fetch_page(route.clone(), api, era, cx);
+        cx.notify();
+    }
+
+    fn ready_playlist(&self, id: &model::PlaylistId) -> Option<&PlaylistData> {
+        match self.pages.get(&Route::Playlist(id.clone())) {
+            Some(Loadable::Ready {
+                data: PageData::Playlist(page),
+                ..
+            }) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// O cabeçalho da página da playlist, se ela está pronta.
+    pub fn playlist_header(&self, id: &model::PlaylistId) -> Option<&model::Playlist> {
+        self.ready_playlist(id).map(|page| &page.playlist)
+    }
+
+    /// Os ids de todos os itens, se a página tem a playlist inteira.
+    pub fn whole_playlist(&self, id: &model::PlaylistId) -> Option<Vec<model::TrackId>> {
+        let list = &self.ready_playlist(id)?.tracks;
+        (0..list.total() as usize)
+            .map(|index| list.item_at(index).map(|track| track.id))
+            .collect()
+    }
+
+    /// A faixa na linha `index` e quantas vezes ela aparece antes (entre as
+    /// linhas carregadas).
+    pub fn playlist_row(
+        &self,
+        id: &model::PlaylistId,
+        index: usize,
+    ) -> Option<(model::Track, usize)> {
+        let list = &self.ready_playlist(id)?.tracks;
+        let track = list.item_at(index)?.clone();
+        let before = (0..index)
+            .filter(|row| list.item_at(*row).is_some_and(|other| other.id == track.id))
+            .count();
+        Some((track, before))
+    }
+
+    /// Mexe na página da playlist pronta. A releitura que estava em voo é
+    /// descartada: ela saiu antes desta mudança.
+    fn edit_playlist(
+        &mut self,
+        id: &model::PlaylistId,
+        edit: impl FnOnce(&mut PlaylistData),
+        cx: &mut Context<Self>,
+    ) {
+        let route = Route::Playlist(id.clone());
+        let Some(Loadable::Ready {
+            data: PageData::Playlist(page),
+            ..
+        }) = self.pages.get_mut(&route)
+        else {
+            return;
+        };
+        edit(page);
+        self.next_era = self.next_era.wrapping_add(1);
+        self.era_of.insert(route, self.next_era);
+        cx.notify();
+    }
+
+    pub fn set_playlist_header(&mut self, header: model::Playlist, cx: &mut Context<Self>) {
+        let id = header.id.clone();
+        self.edit_playlist(&id, |page| page.playlist = header, cx);
+    }
+
+    /// As faixas entram no fim; com a lista incompleta, só o total cresce e
+    /// as linhas vêm na releitura.
+    pub fn append_to_playlist(
+        &mut self,
+        id: &model::PlaylistId,
+        tracks: Vec<model::Track>,
+        cx: &mut Context<Self>,
+    ) {
+        let whole = self.whole_playlist(id).is_some();
+        self.edit_playlist(
+            id,
+            |page| {
+                let end = page.tracks.total();
+                let total = end + tracks.len() as u32;
+                if whole {
+                    page.tracks.absorb(end, tracks, total);
+                } else {
+                    page.tracks.absorb(end, Vec::new(), total);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Desfaz um [`Self::append_to_playlist`]: tira a última ocorrência de
+    /// cada uma das faixas.
+    pub fn take_last_from_playlist(
+        &mut self,
+        id: &model::PlaylistId,
+        tracks: &[model::TrackId],
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_playlist(
+            id,
+            |page| {
+                for track in tracks.iter().rev() {
+                    let last = (0..page.tracks.total() as usize).rev().find(|index| {
+                        page.tracks
+                            .item_at(*index)
+                            .is_some_and(|row| row.id == *track)
+                    });
+                    if let Some(index) = last {
+                        page.tracks = without(&page.tracks, index as u32);
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    pub fn remove_from_playlist(
+        &mut self,
+        id: &model::PlaylistId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_playlist(
+            id,
+            |page| page.tracks = without(&page.tracks, index as u32),
+            cx,
+        );
+    }
+
+    pub fn insert_into_playlist(
+        &mut self,
+        id: &model::PlaylistId,
+        index: usize,
+        track: model::Track,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_playlist(
+            id,
+            |page| page.tracks = with(&page.tracks, index as u32, track),
+            cx,
+        );
+    }
+
     /// O estado da página da rota (a tela observa: `Loading` esqueleto,
     /// `Failed` o aviso legível com o tentar-de-novo da revisita,
     /// `Ready` os dados).
@@ -772,6 +933,56 @@ fn windowed(page: model::Page<model::Track>) -> WindowedList<model::Track> {
     let mut list = WindowedList::new();
     list.absorb(0, page.items, page.total);
     list
+}
+
+/// A lista sem o item `index`: o que vem depois sobe uma posição.
+fn without(list: &WindowedList<model::Track>, index: u32) -> WindowedList<model::Track> {
+    let total = list.total().saturating_sub(1);
+    let mut next = WindowedList::new();
+    next.absorb(0, Vec::new(), total);
+    for (&start, items) in list.windows() {
+        let mut items = items.clone();
+        if let Some(inside) = index.checked_sub(start)
+            && (inside as usize) < items.len()
+        {
+            items.remove(inside as usize);
+        }
+        let start = if start > index { start - 1 } else { start };
+        next.absorb(start, items, total);
+    }
+    next
+}
+
+/// A lista com `track` na posição `index`: o que estava dali em diante desce
+/// uma posição.
+fn with(
+    list: &WindowedList<model::Track>,
+    index: u32,
+    track: model::Track,
+) -> WindowedList<model::Track> {
+    let total = list.total() + 1;
+    let mut track = Some(track);
+    let mut next = WindowedList::new();
+    next.absorb(0, Vec::new(), total);
+    for (&start, items) in list.windows() {
+        let mut items = items.clone();
+        let end = start + items.len() as u32;
+        let start = if start <= index && index <= end {
+            if let Some(track) = track.take() {
+                items.insert((index - start) as usize, track);
+            }
+            start
+        } else if start > index {
+            start + 1
+        } else {
+            start
+        };
+        next.absorb(start, items, total);
+    }
+    if let Some(track) = track {
+        next.absorb(index, vec![track], total);
+    }
+    next
 }
 
 /// A lista de faixas da página, se o tipo tem uma (para o scroll fundo).

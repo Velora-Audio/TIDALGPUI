@@ -1102,6 +1102,7 @@ impl NowPlaying {
             player: self.player.clone(),
             router: self.router.clone(),
             offer_block: false,
+            playlist_row: None,
         };
         let cover = track.album.as_ref().and_then(|album| album.cover.as_ref());
         let cover: AnyElement = match cover {

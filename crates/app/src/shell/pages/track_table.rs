@@ -46,7 +46,7 @@ use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages};
 use crate::player::{PlayContext, Player, PlayerState, StartAt};
 use crate::router::{Route, Router};
-use crate::shell::track_menu::{self, TrackMenu};
+use crate::shell::track_menu::{self, PlaylistRow, TrackMenu};
 use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -583,9 +583,25 @@ impl TrackTable {
             player: self.player.clone(),
             router: self.router.clone(),
             offer_block: false,
+            playlist_row: self.playlist_row(index, cx),
         };
         row = row.child(self.row_more(&id, index, group, menu.clone(), tidal, window, cx));
         track_menu::on_right_click(row, menu).into_any_element()
+    }
+
+    /// A linha na playlist que a página mostra (para o "Remove from
+    /// playlist").
+    fn playlist_row(&self, index: usize, cx: &App) -> Option<PlaylistRow> {
+        if self.source != TableSource::CurrentRoute {
+            return None;
+        }
+        match self.router.read(cx).current() {
+            Route::Playlist(id) => Some(PlaylistRow {
+                playlist: id.clone(),
+                index,
+            }),
+            _ => None,
+        }
     }
 
     /// O coração da linha: curte e descurte a faixa; aparece com o

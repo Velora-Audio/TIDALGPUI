@@ -50,6 +50,7 @@ fn facts() -> Facts {
         liked: false,
         route: Route::Home,
         block: None,
+        removable: false,
     }
 }
 
@@ -62,6 +63,7 @@ fn menu_orders_queue_actions_first() {
         vec![
             Entry::PlayNext,
             Entry::AddToQueue,
+            Entry::AddToPlaylist,
             Entry::Like { liked: false },
             Entry::TrackRadio,
             Entry::GoToAlbum(AlbumId(1)),
@@ -108,6 +110,17 @@ fn go_to_album_hidden_on_own_album() {
         ..facts()
     };
     assert!(entries(&track(7), None, &other).contains(&Entry::GoToAlbum(AlbumId(1))));
+}
+
+/// "Remove from playlist" só na linha de uma playlist da conta.
+#[test]
+fn remove_from_playlist_only_when_editable() {
+    assert!(!entries(&track(7), None, &facts()).contains(&Entry::RemoveFromPlaylist));
+    let editable = Facts {
+        removable: true,
+        ..facts()
+    };
+    assert!(entries(&track(7), None, &editable).contains(&Entry::RemoveFromPlaylist));
 }
 
 /// "Remove from queue" só nas linhas da fila manual.

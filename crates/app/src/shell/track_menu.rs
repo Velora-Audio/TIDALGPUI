@@ -4,8 +4,9 @@
 //!
 //! A ordem e as condições são as do menu de faixa do TidalFast
 //! (`menus.rs:1084-1136`): *Play next*, *Add to queue*, *Remove from queue*,
-//! o coração da coleção, *Go to track radio*, *Go to album*, *Credits*,
-//! *Go to artist* (submenu com vários artistas) e *Copy link*.
+//! *Add to playlist* (submenu), *Remove from playlist*, o coração da coleção,
+//! *Go to track radio*, *Go to album*, *Credits*, *Go to artist* (submenu com
+//! vários artistas) e *Copy link*.
 //!
 //! - A faixa que está tocando não tem *Play next* (o menu "tocando").
 //! - Faixa bloqueada ou barrada pelo filtro de conteúdo não tem *Play next*
@@ -13,10 +14,11 @@
 //! - *Remove from queue* só em linha da fila manual (*Playing next*).
 //! - *Go to album* some na página do próprio álbum.
 //! - *Credits* fala da faixa em reprodução: só nela.
+//! - *Remove from playlist* só na linha de uma playlist da conta.
 //!
 //! [`entries`] decide a lista a partir de fatos já lidos ([`Facts`]) e não
-//! desenha nada; [`fill`] a transforma em `PopupMenu`. Add to playlist
-//! (Task 5), Save for later e Download (F6) ainda não entram.
+//! desenha nada; [`fill`] a transforma em `PopupMenu`. Save for later e
+//! Download (F6) ainda não entram.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{
@@ -28,10 +30,11 @@ use gpui_kit::{
     Window, px,
 };
 use tidalgpui_model as model;
-use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, TrackId};
+use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, PlaylistId, TrackId};
 
-use super::{icon, like, now_playing, toast};
+use super::{icon, like, now_playing, playlist_picker, toast};
 use crate::player::Player;
+use crate::playlists;
 use crate::router::{RadioSeed, Route, Router};
 use crate::theme::palette::Palette;
 
@@ -48,6 +51,9 @@ pub(super) enum Entry {
     AddToQueue,
     /// A `n`-ésima linha de *Playing next* (a ocorrência que o motor remove).
     RemoveFromQueue(usize),
+    /// O submenu "Add to playlist".
+    AddToPlaylist,
+    RemoveFromPlaylist,
     /// O coração da coleção; `liked` decide o rótulo.
     Like {
         liked: bool,
@@ -78,6 +84,8 @@ pub(super) struct Facts {
     pub route: Route,
     /// `Some(blocked)` quando o menu oferece o bloqueio da faixa.
     pub block: Option<bool>,
+    /// A linha é de uma playlist da conta: dá para tirá-la de lá.
+    pub removable: bool,
 }
 
 impl Facts {
@@ -94,6 +102,7 @@ impl Facts {
             liked,
             route,
             block: offer_block.then(|| player.track_blocked(track.id)),
+            removable: false,
         }
     }
 }
@@ -110,6 +119,10 @@ pub(super) fn entries(track: &model::Track, queue_row: Option<usize>, facts: &Fa
     }
     if let Some(occurrence) = queue_row {
         list.push(Entry::RemoveFromQueue(occurrence));
+    }
+    list.push(Entry::AddToPlaylist);
+    if facts.removable {
+        list.push(Entry::RemoveFromPlaylist);
     }
     list.push(Entry::Like { liked: facts.liked });
     list.push(Entry::TrackRadio);
@@ -147,6 +160,15 @@ pub(super) struct TrackMenu {
     pub router: Entity<Router>,
     /// Oferece "Don't play this" (o menu da player bar).
     pub offer_block: bool,
+    /// A linha é da página de uma playlist.
+    pub playlist_row: Option<PlaylistRow>,
+}
+
+/// A linha `index` da página da playlist.
+#[derive(Clone)]
+pub(super) struct PlaylistRow {
+    pub playlist: PlaylistId,
+    pub index: usize,
 }
 
 impl TrackMenu {
@@ -154,13 +176,16 @@ impl TrackMenu {
     /// ao abrir).
     fn fill(&self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let track = &self.track;
-        let facts = Facts::read(
+        let mut facts = Facts::read(
             track,
             self.player.read(cx),
             self.router.read(cx).current().clone(),
             like::is_liked(&FavoriteItem::Track(track.id), cx),
             self.offer_block,
         );
+        facts.removable = self.playlist_row.as_ref().is_some_and(|row| {
+            playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(&row.playlist))
+        });
         let list = entries(track, self.queue_row, &facts);
         let mut menu = menu.min_w(px(MENU_WIDTH)).max_w(px(MENU_WIDTH));
         let mut previous = None;
@@ -171,6 +196,16 @@ impl TrackMenu {
             }
             previous = Some(group);
             menu = match entry {
+                Entry::AddToPlaylist => {
+                    let tracks = vec![track.clone()];
+                    menu.submenu_with_icon(
+                        Some(icon("list-plus", 16.0)),
+                        "Add to playlist",
+                        window,
+                        cx,
+                        move |sub, _, cx| playlist_picker::submenu(sub, &tracks, cx),
+                    )
+                }
                 Entry::GoToArtist(artists) if artists.len() > 1 => {
                     let router = self.router.clone();
                     menu.submenu_with_icon(
@@ -220,6 +255,21 @@ impl TrackMenu {
                 .on_click(move |_, _, cx| {
                     player.update(cx, |player, cx| player.remove_queued(id.0, occurrence, cx));
                 }),
+            // O submenu é montado no `fill`.
+            Entry::AddToPlaylist => PopupMenuItem::new("Add to playlist"),
+            Entry::RemoveFromPlaylist => {
+                let row = self.playlist_row.clone();
+                PopupMenuItem::new("Remove from playlist")
+                    .icon(icon("list-x", 16.0))
+                    .on_click(move |_, _, cx| {
+                        let (Some(row), Some(playlists)) = (&row, playlists::shared(cx)) else {
+                            return;
+                        };
+                        playlists.update(cx, |playlists, cx| {
+                            playlists.remove(row.playlist.clone(), row.index, cx)
+                        });
+                    })
+            }
             Entry::Like { liked } => PopupMenuItem::new(like::heart_hint(liked))
                 .icon(like::heart_icon(liked, 16.0))
                 .on_click(move |_, _, cx| like::toggle(FavoriteItem::Track(id), cx)),
@@ -266,7 +316,7 @@ impl TrackMenu {
 fn group_of(entry: &Entry) -> u8 {
     match entry {
         Entry::PlayNext | Entry::AddToQueue | Entry::RemoveFromQueue(_) => 0,
-        Entry::Like { .. } => 1,
+        Entry::AddToPlaylist | Entry::RemoveFromPlaylist | Entry::Like { .. } => 1,
         Entry::TrackRadio | Entry::GoToAlbum(_) | Entry::Credits | Entry::GoToArtist(_) => 2,
         Entry::CopyLink => 3,
         Entry::Block { .. } => 4,

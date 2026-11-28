@@ -150,7 +150,7 @@ struct Shared(Entity<Toasts>);
 
 impl Global for Shared {}
 
-/// Publica a pilha da shell para [`info`].
+/// Publica a pilha da shell para [`info`] e [`error`].
 pub fn install(toasts: &Entity<Toasts>, cx: &mut App) {
     cx.set_global(Shared(toasts.clone()));
 }
@@ -159,6 +159,13 @@ pub fn install(toasts: &Entity<Toasts>, cx: &mut App) {
 pub fn info(message: impl Into<SharedString>, cx: &mut App) {
     if let Some(shared) = cx.try_global::<Shared>().map(|shared| shared.0.clone()) {
         shared.update(cx, |toasts, cx| toasts.info(message, cx));
+    }
+}
+
+/// Conta uma falha na pilha publicada; sem shell, não faz nada.
+pub fn error(message: impl Into<SharedString>, cx: &mut App) {
+    if let Some(shared) = cx.try_global::<Shared>().map(|shared| shared.0.clone()) {
+        shared.update(cx, |toasts, cx| toasts.error(message, cx));
     }
 }
 

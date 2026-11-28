@@ -385,6 +385,7 @@ impl PlayerBar {
                 player: self.player.clone(),
                 router: self.router.clone(),
                 offer_block: true,
+                playlist_row: None,
             },
             |_, _| {},
         )

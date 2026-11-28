@@ -24,7 +24,7 @@ use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 use audio_out::{Output, OutputError, OutputFactory};
 
 use crate::account_cache::AccountCache;
-use crate::pages::store::Loadable;
+use crate::pages::store::{Loadable, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
@@ -562,14 +562,17 @@ async fn sidebar_playlists_cache_first(cx: &mut TestAppContext) {
 
     let settings = cx.update(|cx| cx.new(|_| Settings::default()));
     let router = cx.new(|cx| Router::new(Route::Home, cx));
-    let sidebar = cx.new(|cx| Sidebar::new(session, router, settings, Some(dirs), cx));
+    let pages = cx.new(|cx| Pages::new(session.clone(), dirs.clone(), cx));
+    let playlists =
+        cx.update(|cx| crate::playlists::install(session, pages, Some(dirs.clone()), cx));
+    let sidebar = cx.new(|cx| Sidebar::new(playlists, router, settings, Some(dirs), cx));
 
     // O cache pinta quando a LEITURA DE FUNDO do disco chega (ms) — a
     // resposta viva (atrasada 800 ms no servidor) ainda não veio,
     // embora o pedido já tenha saído.
     until(cx, Duration::from_secs(2), || {
-        sidebar.read_with(cx, |sidebar, _| {
-            matches!(sidebar.playlists(), Loadable::Ready { data, .. } if data[0].title == "Do cache")
+        sidebar.read_with(cx, |sidebar, cx| {
+            matches!(sidebar.playlists(cx), Loadable::Ready { data, .. } if data[0].title == "Do cache")
         })
     })
     .await;
@@ -581,8 +584,8 @@ async fn sidebar_playlists_cache_first(cx: &mut TestAppContext) {
 
     // A resposta viva chega e troca por cima (geração certa), uma vez só.
     until(cx, Duration::from_secs(5), || {
-        sidebar.read_with(cx, |sidebar, _| {
-            matches!(sidebar.playlists(), Loadable::Ready { data, .. } if data[0].title == "Ao vivo")
+        sidebar.read_with(cx, |sidebar, cx| {
+            matches!(sidebar.playlists(cx), Loadable::Ready { data, .. } if data[0].title == "Ao vivo")
         })
     })
     .await;

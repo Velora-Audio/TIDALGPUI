@@ -9,18 +9,20 @@
 
 mod audio_output;
 mod compact;
+mod dialogs;
 mod keys;
 mod like;
 mod login;
 mod now_playing;
 mod pages;
 mod player_bar;
+mod playlist_picker;
 pub mod quality_pill;
 mod queue_panel;
 mod sidebar;
 #[cfg(test)]
 mod tests;
-mod toast;
+pub(crate) mod toast;
 mod top_bar;
 mod track_menu;
 mod window;
@@ -47,6 +49,7 @@ use std::collections::{HashMap, VecDeque};
 
 use desktop_platform::instance::Guard;
 use desktop_platform::paths::AppDirs;
+use dialogs::Dialogs;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::base::{InteractiveElementExt, ScrollBounce};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -62,6 +65,7 @@ use crate::favorites::{self, Favorites};
 use crate::handoff::{self, Handoff};
 use crate::pages::store::Pages;
 use crate::player::Player;
+use crate::playlists;
 use crate::power;
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
@@ -83,6 +87,7 @@ const SCROLL_HANDLES_CAP: usize = 60;
 /// `gpui_kit::init` e antes de abrir janelas — como `router::init`.
 pub fn init(cx: &mut App) {
     keys::init(cx);
+    dialogs::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-shift-m", ToggleCompact, None),
@@ -134,6 +139,8 @@ pub struct Shell {
     search: Entity<SearchBar>,
     /// Os avisos das ações, por cima de tudo na janela.
     toasts: Entity<Toasts>,
+    /// Os diálogos de playlist, por cima da janela.
+    dialogs: Entity<Dialogs>,
     /// O que a conta curte e segue ([`favorites::shared`]).
     favorites: Entity<Favorites>,
     /// O armazenamento de páginas por rota (T8): a shell garante a página
@@ -210,6 +217,8 @@ pub struct Shell {
     /// Re-renderiza a coluna principal quando o painel da fila abre/fecha
     /// (a página recua `PAGE_RESERVE` com ele aberto).
     _queue_panel_subscription: Subscription,
+    /// Re-renderiza o shell quando um diálogo abre ou fecha.
+    _dialogs_subscription: Subscription,
     /// Re-renderiza o shell (top bar e sidebar) quando a rota muda.
     _router_subscription: Subscription,
     /// Re-renderiza o shell quando as configurações mudam (sidebar
@@ -272,6 +281,7 @@ impl Shell {
     /// Passa a shell para a janela recém-aberta de uma troca: os campos de
     /// texto são presos à janela (foco, cursor) e renascem nela.
     fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialogs.update(cx, |dialogs, cx| dialogs.close(cx));
         self.login = cx.new(|cx| LoginView::new(self.session.clone(), window, cx));
         self.search =
             cx.new(|cx| SearchBar::new(self.session.clone(), self.router.clone(), window, cx));
@@ -369,17 +379,8 @@ impl Shell {
                 cx,
             )
         });
-        // A chrome viva (T9): sidebar (playlists do usuário, cache-first)
-        // e a busca do topo (sugestões com debounce).
-        let sidebar = cx.new(|cx| {
-            Sidebar::new(
-                session.clone(),
-                router.clone(),
-                settings.clone(),
-                dirs.clone(),
-                cx,
-            )
-        });
+        // A chrome viva (T9): a busca do topo (sugestões com debounce); a
+        // sidebar nasce depois das playlists dela.
         let search = cx.new(|cx| SearchBar::new(session.clone(), router.clone(), window, cx));
         let toasts = cx.new(|_| Toasts::default());
         toast::install(&toasts, cx);
@@ -391,6 +392,19 @@ impl Shell {
             AppDirs::under(std::env::temp_dir().join("tidalgpui").as_path())
         });
         let pages = cx.new(|cx| Pages::new(session.clone(), page_dirs, cx));
+        // As playlists da conta: a sidebar, os menus e os diálogos as leem.
+        let playlists = playlists::install(session.clone(), pages.clone(), dirs.clone(), cx);
+        let sidebar = cx.new(|cx| {
+            Sidebar::new(
+                playlists.clone(),
+                router.clone(),
+                settings.clone(),
+                dirs.clone(),
+                cx,
+            )
+        });
+        let dialogs = cx.new(|cx| Dialogs::new(playlists.clone(), cx));
+        dialogs::install(&dialogs, cx);
         let home = cx.new(|cx| {
             HomeView::new(
                 session.clone(),
@@ -456,6 +470,7 @@ impl Shell {
         });
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
+        let dialogs_subscription = cx.observe(&dialogs, |_, _, cx| cx.notify());
         let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
         // A energia: inibidor de sono enquanto toca e salvamento da sessão
         // quando o sistema avisa que vai dormir (o ack é a sessão de fila).
@@ -487,6 +502,7 @@ impl Shell {
             sidebar,
             search,
             toasts,
+            dialogs,
             favorites,
             pages,
             home,
@@ -510,6 +526,7 @@ impl Shell {
             _session_subscription: session_subscription,
             _player_subscription: player_subscription,
             _queue_panel_subscription: queue_panel_subscription,
+            _dialogs_subscription: dialogs_subscription,
             _router_subscription: router_subscription,
             _settings_subscription: settings_subscription,
             _power,
@@ -769,6 +786,9 @@ impl Render for Shell {
             // O painel da fila flutua sobre a coluna, à direita.
             .child(self.queue_panel.clone())
             .children(shortcuts)
+            .when(self.dialogs.read(cx).is_open(), |root| {
+                root.child(self.dialogs.clone())
+            })
             .child(self.toasts.clone())
             .into_any_element()
     }
