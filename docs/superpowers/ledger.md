@@ -117,3 +117,4 @@
 | 2026-11-27 | F3.5/T1 escrita na API | claude2/claude-haiku-5-5#medium | 1 | BOM | favoritos, follow, criar/renomear/apagar playlist, pastas; cache de ids atualizado |
 | 2026-11-28 | F3.5/T2 avisos, título, atalhos | claude2/claude-sonnet-5-5#medium | 1 | BOM | 7 pinos; atalhos não roubam digitação; spec = inventário a-shell §2/§22 |
 | 2026-11-28 | F3.5/T3 curtir e seguir | claude2/claude-sonnet-5-5#medium | 1 | BOM | otimista c/ rollback e geração por item; tecla B; achou bug antigo de tabela com altura 0 |
+| 2026-11-28 | F3.5/diagnóstico | claude2/claude-sonnet-5-5#medium | 1 | BOM | bug REAL da F3: tabelas de faixa sem altura (páginas sem faixas) + painel da fila travando rolagem — corrigidos; 404 era id velho da fixture |
