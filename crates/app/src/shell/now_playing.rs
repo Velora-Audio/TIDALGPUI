@@ -38,7 +38,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Context, Entity, Hsla,
+    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, Context, Entity, Global, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
     Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, StyledImage,
     Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, point, px,
@@ -56,6 +56,7 @@ use crate::theme::hsla;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
+use super::track_menu::{self, TrackMenu};
 use super::{icon, with_text_style};
 
 /// A capa sozinha ocupa 2/3 da altura útil (720 num view de 1079).
@@ -140,6 +141,32 @@ const LYRIC_ROW_HEIGHT: f32 = 40.0;
 const LYRIC_TOP_PAD: f32 = 20.0;
 /// A transição da linha: .46 s após 90 ms (a curva da referência).
 const LYRIC_TRANSITION: Duration = Duration::from_millis(550);
+
+/// O now playing publicado para os itens de menu (*Credits*).
+struct Shared(Entity<NowPlaying>);
+
+impl Global for Shared {}
+
+/// Publica o now playing da shell para [`show_credits`].
+pub(super) fn install(now_playing: &Entity<NowPlaying>, cx: &mut App) {
+    cx.set_global(Shared(now_playing.clone()));
+}
+
+/// O item *Credits* do menu da faixa: abre o now playing na aba Credits.
+pub(super) fn show_credits(cx: &mut App) {
+    let Some(shared) = cx.try_global::<Shared>().map(|shared| shared.0.clone()) else {
+        return;
+    };
+    shared.update(cx, |now, cx| {
+        if now.player.read(cx).current_track().is_none() {
+            return;
+        }
+        now.tab = NowPlayingTab::Credits;
+        now.player
+            .update(cx, |player, cx| player.set_now_playing_open(true, cx));
+        cx.notify();
+    });
+}
 
 /// As três abas do now playing (a Lyrics pode não existir na faixa).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1069,6 +1096,13 @@ impl NowPlaying {
         let ids = ids.to_vec();
         let add_track = track.clone();
         let add_player = self.player.clone();
+        let menu = TrackMenu {
+            track: track.clone(),
+            queue_row: None,
+            player: self.player.clone(),
+            router: self.router.clone(),
+            offer_block: false,
+        };
         let cover = track.album.as_ref().and_then(|album| album.cover.as_ref());
         let cover: AnyElement = match cover {
             Some(cover) => img(cover.url(160, 160))
@@ -1086,7 +1120,7 @@ impl NowPlaying {
                 .bg(tidal.image_placeholder)
                 .into_any_element(),
         };
-        h_flex()
+        let row = h_flex()
             .id(format!("np-suggested-{index}"))
             .test_support()
             .w_full()
@@ -1144,7 +1178,14 @@ impl NowPlaying {
                         });
                     }),
             )
-            .into_any_element()
+            .child(track_menu::more_button(
+                track_menu::row_trigger(format!("np-suggested-more-{index}"), tidal, 16.0)
+                    .h(px(32.0))
+                    .w(px(32.0)),
+                menu.clone(),
+                |_, _| {},
+            ));
+        track_menu::on_right_click(row, menu).into_any_element()
     }
 
     fn credits_panel(&self, tidal: &Palette) -> AnyElement {

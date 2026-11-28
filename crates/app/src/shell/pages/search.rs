@@ -119,7 +119,6 @@ impl SearchView {
                     prefix: "search-tracks",
                     layout: TableLayout::Compact,
                     covers: true,
-                    album_links: true,
                     row_cap: None,
                 },
                 cx,

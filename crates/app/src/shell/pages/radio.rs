@@ -152,7 +152,6 @@ impl RadioView {
                     prefix: "radio",
                     layout: TableLayout::Virtual,
                     covers: true,
-                    album_links: true,
                     row_cap: None,
                 },
                 cx,

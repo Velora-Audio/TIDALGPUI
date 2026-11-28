@@ -88,7 +88,6 @@ impl AlbumView {
                     prefix: "album",
                     layout: TableLayout::Virtual,
                     covers: false,
-                    album_links: false,
                     row_cap: None,
                 },
                 cx,

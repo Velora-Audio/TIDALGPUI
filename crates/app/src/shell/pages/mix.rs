@@ -66,7 +66,6 @@ impl MixView {
                     prefix: "mix",
                     layout: TableLayout::Virtual,
                     covers: true,
-                    album_links: true,
                     row_cap: None,
                 },
                 cx,

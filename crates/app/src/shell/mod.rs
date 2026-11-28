@@ -22,6 +22,7 @@ mod sidebar;
 mod tests;
 mod toast;
 mod top_bar;
+mod track_menu;
 mod window;
 
 pub use login::LoginView;
@@ -352,6 +353,7 @@ impl Shell {
             PlayerBar::new(
                 player.clone(),
                 queue_panel.clone(),
+                router.clone(),
                 settings.clone(),
                 dirs.clone(),
                 cx,
@@ -380,6 +382,8 @@ impl Shell {
         });
         let search = cx.new(|cx| SearchBar::new(session.clone(), router.clone(), window, cx));
         let toasts = cx.new(|_| Toasts::default());
+        toast::install(&toasts, cx);
+        now_playing::install(&now_playing, cx);
         // O armazenamento de páginas (T8) e a Home (T10). Sem diretórios
         // do app, o cache de conta cai num diretório temporário.
         let page_dirs = dirs.clone().unwrap_or_else(|| {

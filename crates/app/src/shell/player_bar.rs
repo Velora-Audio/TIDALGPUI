@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -34,12 +33,14 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px, relative,
 };
 
+use tidalgpui_model as model;
 use tidalgpui_model::{AudioQuality, FavoriteItem, TrackId};
 
 use desktop_platform::paths::AppDirs;
 
 use crate::favorites;
 use crate::player::{Player, PlayerState};
+use crate::router::Router;
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -49,6 +50,7 @@ use super::ToggleCompact;
 use super::audio_output::{AudioOutputMenu, output_button};
 use super::quality_pill::quality_pill;
 use super::queue_panel::{QueueDrag, QueuePanel};
+use super::track_menu::{self, TrackMenu};
 use super::{icon, like, with_text_style};
 
 /// Título da faixa no player: 14/20 w600 (spec §11).
@@ -86,6 +88,8 @@ const VOLUME_WIDTH: f32 = 80.0;
 /// guardar o preview do arraste e os bounds dos sliders entre os eventos.
 pub struct PlayerBar {
     player: Entity<Player>,
+    /// O roteador: os itens de navegação do menu `…` da faixa.
+    router: Entity<Router>,
     /// O painel da fila: o botão Queue o alterna e recebe o drop quando
     /// *Playing next* está vazio (regra 10).
     queue_panel: Entity<QueuePanel>,
@@ -119,7 +123,6 @@ struct Playing {
 #[derive(Clone, Copy)]
 struct CurrentTrack {
     id: Option<TrackId>,
-    blocked: bool,
     liked: bool,
 }
 
@@ -136,6 +139,7 @@ impl PlayerBar {
     pub fn new(
         player: Entity<Player>,
         queue_panel: Entity<QueuePanel>,
+        router: Entity<Router>,
         settings: Entity<Settings>,
         dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
@@ -144,6 +148,7 @@ impl PlayerBar {
         let output_menu = cx.new(|_| AudioOutputMenu::new(player.clone(), settings, dirs));
         Self {
             player,
+            router,
             queue_panel,
             output_menu,
             seek_drag: None,
@@ -185,7 +190,6 @@ impl Render for PlayerBar {
             .map(|(title, artist)| (title.to_owned(), artist.to_owned()));
         let volume = self.player.read(cx).volume_level();
         let current = self.player.read(cx).current_track();
-        let blocked = current.is_some_and(|id| self.player.read(cx).track_blocked(id));
         let liked = current.is_some_and(|id| like::is_liked(&FavoriteItem::Track(id), cx));
 
         let playing = match &state {
@@ -262,11 +266,8 @@ impl Render for PlayerBar {
                 &title,
                 &artist,
                 playing.is_some(),
-                CurrentTrack {
-                    id: current,
-                    blocked,
-                    liked,
-                },
+                CurrentTrack { id: current, liked },
+                self.player.read(cx).current_catalog_track(),
             ))
             .child(self.transport(window, cx, &tidal, view))
             .child(self.utilities(window, cx, &tidal, view, volume))
@@ -278,10 +279,10 @@ impl PlayerBar {
     /// depois `heart` e "..." 20px `TEXT_20` (spec §11). No `Notice` a linha
     /// de aviso toma o lugar do título.
     ///
-    /// (regra 13) O menu `...` traz **Don't play this** na faixa que toca
-    /// (bloqueia e passa na hora) — ou **Allow this track**, quando ela já
-    /// está bloqueada. O diálogo Settings > Blocked completo é da F7; o
-    /// menu daqui é o atalho desta fase.
+    /// (regra 13) O menu `...` é o menu de contexto da faixa
+    /// ([`super::track_menu`]) com **Don't play this** (bloqueia e passa
+    /// na hora) — ou **Allow this track**, quando ela já está bloqueada. O
+    /// diálogo Settings > Blocked completo é da F7.
     fn track_info(
         &self,
         tidal: &Palette,
@@ -289,14 +290,10 @@ impl PlayerBar {
         artist: &str,
         enabled: bool,
         track: CurrentTrack,
+        menu_track: Option<model::Track>,
     ) -> AnyElement {
-        let CurrentTrack {
-            id: current,
-            blocked,
-            liked,
-        } = track;
+        let CurrentTrack { id: current, liked } = track;
         let player = self.player.clone();
-        let menu_id = "track-menu";
         let cover_player = player.clone();
         h_flex()
             .flex_shrink_0()
@@ -358,51 +355,41 @@ impl PlayerBar {
                             }
                         }),
                     ))
-                    .child(
-                        Popover::new(menu_id)
-                            .trigger(player_button(
-                                "track-menu",
-                                Icon::new(IconName::Ellipsis)
-                                    .with_size(px(20.0))
-                                    .text_color(tidal.text_20),
-                                "More",
-                                !enabled,
-                            ))
-                            .content(move |_, _, _cx| {
-                                let mut menu = v_flex().w(px(200.0));
-                                if let Some(id) = current {
-                                    let player = player.clone();
-                                    let (label, unblock) = if blocked {
-                                        ("Allow this track", true)
-                                    } else {
-                                        ("Don't play this", false)
-                                    };
-                                    menu = menu.child(
-                                        Button::new(format!("{menu_id}-block"))
-                                            .ghost()
-                                            .label(label)
-                                            .w_full()
-                                            .on_click(move |_, _, cx| {
-                                                player.update(cx, |player, cx| {
-                                                    if unblock {
-                                                        player.unblock_track(id, cx)
-                                                    } else {
-                                                        player.dont_play_this(cx)
-                                                    }
-                                                });
-                                            }),
-                                    );
-                                }
-                                menu
-                            })
-                            .into_any_element(),
-                    ),
+                    .child(self.more_menu(tidal, enabled, menu_track)),
             )
             .into_any_element()
     }
 }
 
 impl PlayerBar {
+    /// O `…` da faixa: o menu de contexto compartilhado, com "Don't play
+    /// this" / "Allow this track" (regra 13). Sem faixa o botão fica
+    /// desabilitado.
+    fn more_menu(&self, tidal: &Palette, enabled: bool, track: Option<model::Track>) -> AnyElement {
+        let trigger = player_button(
+            "track-menu",
+            Icon::new(IconName::Ellipsis)
+                .with_size(px(20.0))
+                .text_color(tidal.text_20),
+            "More",
+            !enabled,
+        );
+        let Some(track) = track.filter(|_| enabled) else {
+            return trigger.into_any_element();
+        };
+        track_menu::more_button(
+            trigger,
+            TrackMenu {
+                track,
+                queue_row: None,
+                player: self.player.clone(),
+                router: self.router.clone(),
+                offer_block: true,
+            },
+            |_, _| {},
+        )
+    }
+
     /// Centro (coluna): transporte shuffle/previous/play/next/repeat com gap
     /// 12 — play é ícone branco simples de 32px, os demais 24px `TEXT_20` —
     /// e, abaixo, a linha de progresso com os tempos dos dois lados

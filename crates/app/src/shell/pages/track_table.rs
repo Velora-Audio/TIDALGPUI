@@ -4,7 +4,8 @@
 //!
 //! Colunas: # (ou capa, nos itens de playlist/seções da Home), título com
 //! a tag explícita, artista (cada nome abre a rota do artista), duração
-//! m:ss e o menu `…` (Play, Go to album, Go to artist, Copy link). O ícone
+//! m:ss e o menu `…` (o menu de contexto da faixa, também no clique
+//! direito: [`crate::shell::track_menu`]). O ícone
 //! de tocando marca a faixa em curso (`Player`).
 //!
 //! **Tocar da página**: duplo clique (ou Play no menu) chama
@@ -30,12 +31,11 @@ use std::ops::Range;
 
 use gpui_kit::base::{InteractiveElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, px,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    div, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::WindowedList;
@@ -46,6 +46,7 @@ use crate::favorites;
 use crate::pages::store::{Loadable, PageData, Pages};
 use crate::player::{PlayContext, Player, PlayerState, StartAt};
 use crate::router::{Route, Router};
+use crate::shell::track_menu::{self, TrackMenu};
 use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -101,9 +102,6 @@ pub struct TableConfig {
     /// A 1ª coluna mostra a capa (itens de playlist, seções da Home) em
     /// vez do número.
     pub covers: bool,
-    /// O menu `…` traz "Go to album" (contexto de playlist/Home — na
-    /// página de álbum as linhas já são o álbum).
-    pub album_links: bool,
     /// Quantas linhas a tabela mostra no máximo (as 10 primeiras das top
     /// tracks do artista); `None` = a lista inteira.
     pub row_cap: Option<u32>,
@@ -132,6 +130,8 @@ pub struct TrackTable {
     /// O foco do coração de cada linha já desenhada: com ele (ou o
     /// ponteiro, ou o menu aberto) o coração aparece.
     heart_focus: HashMap<usize, FocusHandle>,
+    /// O foco do `…` de cada linha (mesma regra do coração).
+    more_focus: HashMap<usize, FocusHandle>,
     /// A linha com o menu `…` aberto.
     menu_open: Option<usize>,
     handle: WeakEntity<Self>,
@@ -169,6 +169,7 @@ impl TrackTable {
             owned: None,
             feed: None,
             heart_focus: HashMap::new(),
+            more_focus: HashMap::new(),
             menu_open: None,
             handle: cx.weak_entity(),
             _pages,
@@ -564,7 +565,7 @@ impl TrackTable {
             );
         }
         row = row.child(artist_cell);
-        row = row.child(self.row_heart(&id, index, &track, group, tidal, window, cx));
+        row = row.child(self.row_heart(&id, index, &track, group.clone(), tidal, window, cx));
         // Duração, à direita.
         row = row.child(
             h_flex().w(px(56.0)).flex_shrink_0().justify_end().child(
@@ -575,9 +576,16 @@ impl TrackTable {
                 .text_color(tidal.text_30),
             ),
         );
-        // O menu `…` da linha.
-        row = row.child(self.row_menu(&id, index, &track, tidal));
-        row.into_any_element()
+        // O menu de contexto da faixa: o `…` e o clique direito abrem o mesmo.
+        let menu = TrackMenu {
+            track: track.clone(),
+            queue_row: None,
+            player: self.player.clone(),
+            router: self.router.clone(),
+            offer_block: false,
+        };
+        row = row.child(self.row_more(&id, index, group, menu.clone(), tidal, window, cx));
+        track_menu::on_right_click(row, menu).into_any_element()
     }
 
     /// O coração da linha: curte e descurte a faixa; aparece com o
@@ -627,106 +635,44 @@ impl TrackTable {
             .into_any_element()
     }
 
-    /// O menu `…` da linha: Play (da linha), Go to album (no contexto de
-    /// playlist/Home), Go to artist e Copy link
-    /// (`tidal.com/browse/track/<id>`, via clipboard do gpui).
-    fn row_menu(
+    /// O `…` da linha ("More"): abre o menu de contexto da faixa
+    /// ancorado nele. Aparece com o ponteiro na linha, com o menu aberto
+    /// ou com o foco.
+    #[allow(clippy::too_many_arguments)]
+    fn row_more(
         &mut self,
         row_id: &str,
         index: usize,
-        track: &model::Track,
+        group: SharedString,
+        menu: TrackMenu,
         tidal: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let menu_id = format!("{row_id}-menu");
-        let table = self
-            .handle
-            .upgrade()
-            .expect("a tabela vive enquanto a página");
-        let router = self.router.clone();
-        let album_route = if self.config.album_links {
-            track.album.as_ref().map(|album| Route::Album(album.id))
-        } else {
-            None
-        };
-        let artist_route = track.artists.first().map(|artist| Route::Artist(artist.id));
-        let track_id = track.id;
-        let owner = table.clone();
-        Popover::new(menu_id.clone())
-            .on_open_change(move |open, _, cx| {
-                let open = *open;
-                owner.update(cx, |this, cx| {
-                    this.menu_open = open.then_some(index);
-                    cx.notify();
-                });
-            })
-            .trigger(
-                Button::new(format!("{menu_id}-button"))
-                    .ghost()
-                    .icon(
-                        Icon::new(IconName::Ellipsis)
-                            .with_size(px(16.0))
-                            .text_color(tidal.text_30),
-                    )
-                    .h(px(28.0))
-                    .w(px(28.0))
-                    .p_0()
-                    .rounded_full(),
-            )
-            .content(move |_, _, _cx| {
-                let mut column = v_flex().w(px(200.0));
-                // Play: toca da linha (os ids carregados dela ao fim).
-                column = column.child(
-                    Button::new(format!("{menu_id}-play"))
-                        .ghost()
-                        .label("Play")
-                        .w_full()
-                        .on_click({
-                            let table = table.clone();
-                            move |_, _, cx| table.update(cx, |this, cx| this.play_from(index, cx))
-                        }),
-                );
-                if let Some(route) = album_route.clone() {
-                    column = column.child(
-                        Button::new(format!("{menu_id}-album"))
-                            .ghost()
-                            .label("Go to album")
-                            .w_full()
-                            .on_click({
-                                let router = router.clone();
-                                move |_, _, cx| {
-                                    router.update(cx, |router, cx| router.open(route.clone(), cx))
-                                }
-                            }),
-                    );
-                }
-                if let Some(route) = artist_route.clone() {
-                    column = column.child(
-                        Button::new(format!("{menu_id}-artist"))
-                            .ghost()
-                            .label("Go to artist")
-                            .w_full()
-                            .on_click({
-                                let router = router.clone();
-                                move |_, _, cx| {
-                                    router.update(cx, |router, cx| router.open(route.clone(), cx))
-                                }
-                            }),
-                    );
-                }
-                column = column.child(
-                    Button::new(format!("{menu_id}-copy"))
-                        .ghost()
-                        .label("Copy link")
-                        .w_full()
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                "https://tidal.com/browse/track/{}",
-                                track_id.0
-                            )));
-                        }),
-                );
-                column
-            })
+        let focus = self
+            .more_focus
+            .entry(index)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        let shown = self.menu_open == Some(index) || focus.contains_focused(window, cx);
+        let owner = self.handle.clone();
+        div()
+            .track_focus(&focus)
+            .flex_shrink_0()
+            .opacity(if shown { 1.0 } else { 0.0 })
+            .group_hover(group, |style| style.opacity(1.0))
+            .child(track_menu::more_button(
+                track_menu::row_trigger(format!("{row_id}-menu-button"), tidal, 16.0),
+                menu,
+                move |open, cx| {
+                    owner
+                        .update(cx, |this, cx| {
+                            this.menu_open = open.then_some(index);
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            ))
             .into_any_element()
     }
 }
@@ -1018,7 +964,6 @@ mod tests {
                     prefix: "album",
                     layout: TableLayout::Virtual,
                     covers: false,
-                    album_links: false,
                     row_cap: None,
                 },
                 cx,
@@ -1175,7 +1120,6 @@ mod tests {
                     prefix: "album",
                     layout: TableLayout::Virtual,
                     covers: false,
-                    album_links: false,
                     row_cap: None,
                 },
                 cx,

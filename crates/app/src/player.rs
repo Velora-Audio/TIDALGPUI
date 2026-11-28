@@ -201,6 +201,9 @@ struct TrackMeta {
     cover: Option<model::Image>,
     duration_secs: u32,
     actual_quality: AudioQuality,
+    /// A faixa do catálogo inteira (ids de álbum e artistas), quando o
+    /// pedido a trouxe: o menu de contexto da barra a usa.
+    catalog: Option<model::Track>,
 }
 
 impl TrackMeta {
@@ -218,6 +221,7 @@ impl TrackMeta {
             cover: track.album.as_ref().and_then(|album| album.cover.clone()),
             duration_secs: track.duration_secs,
             actual_quality,
+            catalog: Some(track.clone()),
         }
     }
 
@@ -231,6 +235,7 @@ impl TrackMeta {
             cover: None,
             duration_secs,
             actual_quality,
+            catalog: None,
         }
     }
 }
@@ -2040,7 +2045,6 @@ impl Player {
     }
 
     /// (regra 13) A faixa é bloqueada para a conta (id ou artista).
-    #[allow(dead_code)] // o painel da fila (Task 10) e o diálogo da F7 usam
     pub fn is_blocked(&self, track: &model::Track) -> bool {
         self.blocks.blocks_track(track)
     }
@@ -2055,6 +2059,51 @@ impl Player {
     #[allow(dead_code)] // os testes e o diálogo da F7 conferem
     pub fn blocked(&self) -> &BlockedSet {
         &self.blocked_sent
+    }
+
+    /// A faixa da barra como o catálogo a descreve (o menu de contexto da
+    /// barra precisa dos ids de álbum e artistas). Sem o catálogo à mão
+    /// (fila restaurada ou enfileirada pelo motor), uma faixa leve com o
+    /// que se sabe; sem faixa, `None`.
+    pub fn current_catalog_track(&self) -> Option<model::Track> {
+        let id = self.current_track()?;
+        let meta = self.meta.get(&id.0)?;
+        if let Some(track) = &meta.catalog {
+            return Some(track.clone());
+        }
+        let ids: Vec<u64> = self
+            .queue_view
+            .current
+            .as_ref()
+            .filter(|current| current.id == id.0)
+            .map(|current| current.artist_ids.clone())
+            .unwrap_or_default();
+        let artists = if ids.len() == meta.artists.len() {
+            ids.iter()
+                .zip(&meta.artists)
+                .map(|(id, name)| model::ArtistRef {
+                    id: ArtistId(*id),
+                    name: name.clone(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Some(model::Track {
+            id,
+            title: meta.title.clone(),
+            version: None,
+            duration_secs: meta.duration_secs,
+            track_number: 0,
+            volume_number: 0,
+            explicit: false,
+            ai: false,
+            artists,
+            album: None,
+            quality: None,
+            streamable: true,
+            isrc: None,
+        })
     }
 
     /// A faixa da barra (tocando ou carregando).
@@ -2104,8 +2153,18 @@ impl Player {
     /// conteúdo vale no caminho — explícita/IA desligadas não entram; o
     /// bloqueio NÃO tira a faixa da fila (ela é passada na vez, regra 13).
     pub fn queue_track(&mut self, track: &model::Track, cx: &mut Context<Self>) {
+        self.enqueue_track(track, false, cx);
+    }
+
+    /// "Play next": a faixa entra na CABEÇA de *Playing next* (regra 2),
+    /// pelo mesmo portão do filtro de conteúdo.
+    pub fn play_next(&mut self, track: &model::Track, cx: &mut Context<Self>) {
+        self.enqueue_track(track, true, cx);
+    }
+
+    fn enqueue_track(&mut self, track: &model::Track, front: bool, cx: &mut Context<Self>) {
         let allowed = self.content.allows(track);
-        self.queue_engine_track(
+        self.enqueue_engine_track(
             EngineTrack {
                 id: track.id.0,
                 title: track.title.clone(),
@@ -2115,6 +2174,7 @@ impl Player {
                 artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
             },
             allowed,
+            front,
             cx,
         );
         // A faixa leve do motor não leva álbum nem capa: o catálogo os dá.
@@ -2134,6 +2194,16 @@ impl Player {
         allowed: bool,
         cx: &mut Context<Self>,
     ) {
+        self.enqueue_engine_track(track, allowed, false, cx);
+    }
+
+    fn enqueue_engine_track(
+        &mut self,
+        track: EngineTrack,
+        allowed: bool,
+        front: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !allowed {
             return;
         }
@@ -2148,7 +2218,11 @@ impl Player {
                 self.quality,
             ),
         );
-        self.handle.send(Command::AddToQueue(track));
+        self.handle.send(if front {
+            Command::InsertNext(track)
+        } else {
+            Command::AddToQueue(track)
+        });
         cx.notify();
     }
 

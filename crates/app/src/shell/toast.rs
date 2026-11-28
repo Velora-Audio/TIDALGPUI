@@ -16,8 +16,9 @@ use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, point, px,
+    App, BoxShadow, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    point, px,
 };
 
 use crate::theme::ActiveTidalTheme;
@@ -144,6 +145,23 @@ fn appearance(age: Duration, life: Duration, reduced: bool) -> (f32, f32) {
     )
 }
 
+/// A pilha publicada para quem age fora da shell (os itens de menu).
+struct Shared(Entity<Toasts>);
+
+impl Global for Shared {}
+
+/// Publica a pilha da shell para [`info`].
+pub fn install(toasts: &Entity<Toasts>, cx: &mut App) {
+    cx.set_global(Shared(toasts.clone()));
+}
+
+/// Confirma uma ação na pilha publicada; sem shell, não faz nada.
+pub fn info(message: impl Into<SharedString>, cx: &mut App) {
+    if let Some(shared) = cx.try_global::<Shared>().map(|shared| shared.0.clone()) {
+        shared.update(cx, |toasts, cx| toasts.info(message, cx));
+    }
+}
+
 /// A pilha de avisos: uma entidade da shell, desenhada por cima de tudo.
 #[derive(Default)]
 pub struct Toasts {
@@ -156,7 +174,6 @@ pub struct Toasts {
 
 impl Toasts {
     /// Confirma uma ação.
-    #[allow(dead_code)] // as ações de curtir, fila e playlists avisam por aqui
     pub fn info(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.show(Toast::info(message), cx);
     }
