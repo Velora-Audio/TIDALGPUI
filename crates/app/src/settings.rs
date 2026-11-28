@@ -16,6 +16,7 @@ use audio_out::OutputOptions;
 use desktop_platform::fs::write_private;
 use desktop_platform::paths::AppDirs;
 use serde::{Deserialize, Serialize};
+use tidalgpui_engine::EqSettings;
 use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::config::ClientIds;
 use tidalgpui_tidal::http::{HttpConfig, ProxyConfig};
@@ -149,6 +150,10 @@ pub struct Settings {
     /// A arrumação da biblioteca de cada conta (chave: o id do usuário).
     #[serde(default)]
     pub library: BTreeMap<String, LibraryPrefs>,
+    /// O equalizador de cada conta (chave: o id do usuário): bandas,
+    /// preamp e liga/desliga (F7/T2). Sem nada gravado, flat desligado.
+    #[serde(default)]
+    pub equalizer: BTreeMap<String, EqSettings>,
     /// A qualidade dos downloads (minúscula no arquivo); `None` = a mesma
     /// do streaming.
     #[serde(default, with = "optional_quality_json")]
@@ -219,6 +224,7 @@ impl Default for Settings {
             compact: false,
             compact_size: None,
             library: BTreeMap::new(),
+            equalizer: BTreeMap::new(),
             download_quality: None,
             download_concurrency: default_download_concurrency(),
             offline_mode: false,
@@ -265,6 +271,7 @@ impl fmt::Debug for Settings {
             .field("compact", &self.compact)
             .field("compact_size", &self.compact_size)
             .field("library_accounts", &self.library.len())
+            .field("equalizer_accounts", &self.equalizer.len())
             .field("download_quality", &self.download_quality)
             .field("download_concurrency", &self.download_concurrency)
             .field("offline_mode", &self.offline_mode)
@@ -415,6 +422,29 @@ impl Settings {
         edit: impl FnOnce(&mut LibraryPrefs),
     ) -> io::Result<()> {
         edit(self.library.entry(account.to_string()).or_default());
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// O equalizador da conta (o flat desligado, sem nada gravado).
+    pub fn eq_of(&self, account: Option<&str>) -> EqSettings {
+        account
+            .and_then(|account| self.equalizer.get(account))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Muda o equalizador da conta e grava o arquivo. Sem diretórios, só
+    /// a memória muda.
+    pub fn edit_eq(
+        &mut self,
+        account: &str,
+        dirs: Option<&AppDirs>,
+        edit: impl FnOnce(&mut EqSettings),
+    ) -> io::Result<()> {
+        edit(self.equalizer.entry(account.to_string()).or_default());
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -767,8 +797,7 @@ mod tests {
         assert_eq!(loaded.compact_size, Some([340.0, 330.0]));
     }
 
-    /// O crossfade nasce DESLIGADO (0, o padrão do TidalFast), sobrevive a
-    /// um arquivo antigo (sem o campo) e grava o valor pedido — o motor
+    /// O crossfade nasce DESLIGADO (0, o padrão do TidalFast), sobrevive a    /// um arquivo antigo (sem o campo) e grava o valor pedido — o motor
     /// segura no teto de 12 s ([`MAX_CROSSFADE_SECS`]).
     #[test]
     fn crossfade_defaults_off_and_persists() {
@@ -830,6 +859,38 @@ mod tests {
         assert!(json.contains("\"theme\": \"light\""), "{json}");
         settings.set_theme(ThemeChoice::Dark, None).unwrap();
         assert_eq!(settings.theme, ThemeChoice::Dark, "só a memória");
+    }
+
+    /// O EQ nasce flat desligado por conta, arquivo antigo sem o campo usa
+    /// o padrão e a edição de uma conta não toca na outra.
+    #[test]
+    fn equalizer_defaults_flat_and_persists_per_account() {
+        use tidalgpui_engine::EqSettings;
+
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert!(!Settings::default().eq_of(Some("123")).enabled());
+        assert!(Settings::default().eq_of(Some("123")).is_flat());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert!(!Settings::load(&dirs).eq_of(Some("123")).enabled());
+
+        let mut settings = Settings::load(&dirs);
+        settings
+            .edit_eq("123", Some(&dirs), |eq| {
+                *eq = EqSettings::new().with_enabled(true).with_band(0, 4.0)
+            })
+            .unwrap();
+        let loaded = Settings::load(&dirs);
+        assert_eq!(loaded.eq_of(Some("123")).band(0), 4.0);
+        assert!(loaded.eq_of(Some("123")).enabled());
+        assert!(
+            loaded.eq_of(Some("456")).is_flat(),
+            "a outra conta segue flat"
+        );
+        assert!(!loaded.eq_of(Some("456")).enabled());
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"equalizer\""), "{json}");
     }
 
     #[test]

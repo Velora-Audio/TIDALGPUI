@@ -980,6 +980,7 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
         | Route::Downloads
         | Route::History
         | Route::SaveForLater
+        | Route::Equalizer
         | Route::Settings => unreachable!("rota sem página: o ensure_loaded não dispara"),
     }
 }
@@ -1015,6 +1016,7 @@ fn has_page(route: &Route) -> bool {
             | Route::Downloads
             | Route::History
             | Route::SaveForLater
+            | Route::Equalizer
             | Route::Settings
     )
 }
@@ -1124,6 +1126,7 @@ fn bucket_of(route: &Route) -> Option<Bucket> {
         | Route::Downloads
         | Route::History
         | Route::SaveForLater
+        | Route::Equalizer
         | Route::Settings => None,
     }
 }

@@ -9,6 +9,7 @@ pub mod artist;
 pub mod cards;
 pub mod collection;
 pub mod downloads;
+pub mod equalizer;
 mod grid;
 pub mod header;
 pub mod history;

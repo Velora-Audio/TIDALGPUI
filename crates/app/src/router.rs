@@ -67,6 +67,9 @@ pub enum Route {
     History,
     /// O "Save for Later" da conta.
     SaveForLater,
+    /// A página do equalizador (F7/T2): bandas, presets e AutoEq por
+    /// modelo, persistidos por conta. Como os Ajustes, sem catálogo.
+    Equalizer,
     /// A tela de ajustes do app.
     Settings,
 }
@@ -92,6 +95,7 @@ impl Route {
             Route::Downloads => "downloads".into(),
             Route::History => "history".into(),
             Route::SaveForLater => "save-for-later".into(),
+            Route::Equalizer => "equalizer".into(),
             Route::Settings => "settings".into(),
         }
     }

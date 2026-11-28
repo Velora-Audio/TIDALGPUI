@@ -62,6 +62,26 @@ messages! {
         "TidalGPUI is not affiliated with TIDAL.";
     KEYBOARD_SHORTCUTS = "settings.about.shortcuts" => "Keyboard shortcuts";
     SIDEBAR_NEEDS_ROOM = "sidebar.needs-room" => "Widen the window to show the sidebar";
+    EQUALIZER = "equalizer.title" => "Equalizer";
+    EQUALIZER_OPEN = "settings.audio.equalizer.open" => "Open equalizer";
+    EQUALIZER_HELP = "settings.audio.equalizer.help" =>
+        "Bands, presets and headphone curves. Off or flat passes audio through untouched.";
+    EQ_ENABLE = "equalizer.enable" => "Equalizer";
+    EQ_ENABLE_HELP = "equalizer.enable.help" =>
+        "When off, or with every gain at zero, audio passes through untouched.";
+    EQ_BANDS = "equalizer.bands" => "Bands";
+    EQ_PREAMP = "equalizer.preamp" => "Preamp";
+    EQ_PRESETS = "equalizer.presets" => "Presets";
+    EQ_PRESET_FLAT = "equalizer.preset.flat" => "Flat";
+    EQ_PRESET_BASS_BOOST = "equalizer.preset.bass-boost" => "Bass boost";
+    EQ_PRESET_TREBLE_BOOST = "equalizer.preset.treble-boost" => "Treble boost";
+    EQ_PRESET_VOCAL = "equalizer.preset.vocal" => "Vocal";
+    EQ_PRESET_LOUDNESS = "equalizer.preset.loudness" => "Loudness";
+    EQ_AUTOEQ = "equalizer.autoeq" => "Headphones";
+    EQ_AUTOEQ_HELP = "equalizer.autoeq.help" =>
+        "Built-in starter curves, one per headphone model.";
+    EQ_CUSTOM = "equalizer.custom" => "Custom";
+    EQ_RESET = "equalizer.reset" => "Reset";
 }
 
 #[cfg(test)]

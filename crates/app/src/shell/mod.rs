@@ -38,6 +38,7 @@ pub use pages::album::AlbumView;
 pub use pages::artist::ArtistView;
 pub use pages::collection::{CollectionView, LikedSongsView};
 pub use pages::downloads::DownloadsView;
+pub use pages::equalizer::EqualizerView;
 pub use pages::history::HistoryView;
 pub use pages::home::HomeView;
 pub use pages::mix::MixView;
@@ -180,6 +181,8 @@ pub struct Shell {
     save_later: Entity<SaveLaterView>,
     /// Os Ajustes, despachados em `Route::Settings`.
     settings_page: Entity<SettingsView>,
+    /// O equalizador, despachado em `Route::Equalizer`.
+    equalizer: Entity<EqualizerView>,
     /// O tema aplicado (o das configurações, no último aviso delas).
     theme: ThemeChoice,
     /// O modo offline: o aviso, o estado vazio e a saída dele.
@@ -528,6 +531,15 @@ impl Shell {
                 cx,
             )
         });
+        let equalizer = cx.new(|cx| {
+            EqualizerView::new(
+                player.clone(),
+                session.clone(),
+                settings.clone(),
+                dirs.clone(),
+                cx,
+            )
+        });
         let theme = settings.read(cx).theme;
         theme::apply(theme, cx);
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
@@ -584,6 +596,7 @@ impl Shell {
             downloads,
             save_later,
             settings_page,
+            equalizer,
             theme,
             offline,
             artist,
@@ -619,6 +632,12 @@ impl Shell {
     #[cfg(test)]
     pub fn router(&self) -> &Entity<Router> {
         &self.router
+    }
+
+    /// O player da shell (os testes conferem o EQ em vigor nele).
+    #[cfg(test)]
+    pub fn player_for_test(&self) -> &Entity<Player> {
+        &self.player
     }
 
     /// O armazenamento de páginas da shell (os testes conferem por ele).
@@ -770,6 +789,7 @@ impl Shell {
             Route::Radio(_) => self.radio.clone().into_any_element(),
             Route::Downloads => self.downloads.clone().into_any_element(),
             Route::History => self.history.clone().into_any_element(),
+            Route::Equalizer => self.equalizer.clone().into_any_element(),
             Route::SaveForLater => self.save_later.clone().into_any_element(),
             Route::Settings => self.settings_page.clone().into_any_element(),
         };

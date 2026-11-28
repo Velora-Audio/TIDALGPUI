@@ -136,9 +136,10 @@ impl SettingsView {
     }
 
     fn audio(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let router = self.router.clone();
         v_flex()
             .w_full()
-            .gap(px(space::SCALE[3]))
+            .gap(px(space::SCALE[4]))
             .child(label(
                 messages::OUTPUT_DEVICE.text(),
                 Some(messages::OUTPUT_DEVICE_HELP),
@@ -149,6 +150,16 @@ impl SettingsView {
                     .w(px(OUTPUT_LIST_WIDTH))
                     .max_w_full(),
             )
+            .child(setting(
+                messages::EQUALIZER.text(),
+                Some(messages::EQUALIZER_HELP),
+                Button::new("settings-open-equalizer")
+                    .label(messages::EQUALIZER_OPEN.text())
+                    .on_click(move |_, _, cx| {
+                        router.update(cx, |router, cx| router.open(Route::Equalizer, cx))
+                    }),
+                tidal,
+            ))
             .into_any_element()
     }
 

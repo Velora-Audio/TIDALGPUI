@@ -22,8 +22,9 @@ use gpui_kit::{App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
 use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::player::EngineSnapshot;
 use tidalgpui_engine::{
-    BlockedSet, Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Origin, QueueView,
-    RangeDone, RepeatMode, Resolver, Start, SuggestedQuality, Track as EngineTrack, start_engine,
+    BlockedSet, Command, EngineHandle, EqSettings, Event, Fetch, FetchError, ManifestSpec, Origin,
+    QueueView, RangeDone, RepeatMode, Resolver, Start, SuggestedQuality, Track as EngineTrack,
+    start_engine,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::{ArtistId, AudioQuality, TrackId};
@@ -566,6 +567,9 @@ pub struct Player {
     /// O crossfade das configurações (o status o conta como motivo de não
     /// ser bit-perfect, e o restart do motor o reenvia).
     crossfade_secs: u32,
+    /// O EQ da conta em vigor (a página do equalizador e a troca de conta
+    /// o atualizam; o restart do motor o reenvia).
+    eq: EqSettings,
 }
 
 /// Monta a fábrica de saída de um dispositivo exclusivo (`Some`) ou do
@@ -670,6 +674,11 @@ impl Player {
         let options = settings.output_options();
         let output_report = SharedReport::default();
         let factory = outputs(audio_device.as_deref(), options, Arc::clone(&output_report));
+        let eq = settings.eq_of(
+            signed_in_user(session.read(cx))
+                .map(|id| id.to_string())
+                .as_deref(),
+        );
         Self::start(
             factory,
             fetch,
@@ -679,6 +688,7 @@ impl Player {
             ContentFilter::from_settings(settings),
             settings.report_plays,
             settings.crossfade_secs,
+            eq,
             state_dir,
             OutputSetup {
                 maker: outputs,
@@ -725,6 +735,7 @@ impl Player {
             ContentFilter::default(),
             true,
             0,
+            EqSettings::default(),
             state_dir,
             OutputSetup {
                 maker: Arc::new(system_outputs),
@@ -1111,6 +1122,7 @@ impl Player {
         content: ContentFilter,
         report_plays: bool,
         crossfade_secs: u32,
+        eq: EqSettings,
         state_dir: Option<PathBuf>,
         output: OutputSetup,
         cx: &mut Context<Self>,
@@ -1154,6 +1166,11 @@ impl Player {
         // qualquer faixa: o motor nasce com ele desligado).
         if crossfade_secs > 0 {
             handle.send(Command::SetCrossfade(crossfade_secs));
+        }
+        // O EQ da conta vai junto (flat/desligado é o padrão do motor, e
+        // o `is_active` falso nem entra no caminho do áudio).
+        if eq.is_active() {
+            handle.send(Command::SetEq(eq.clone()));
         }
         // A bomba de eventos: cada evento do motor vira estado da entidade,
         // aplicado na thread da UI pelo `WeakEntity::update` + `notify`.
@@ -1239,6 +1256,7 @@ impl Player {
             audio_device: output.device,
             output_options: output.options,
             crossfade_secs,
+            eq,
         };
         // (regra 13) Sessão já de pé ao abrir: as listas de bloqueio são
         // lidas UMA vez agora; fora do `SignedIn`, o `session_changed` as
@@ -2082,6 +2100,9 @@ impl Player {
         if self.crossfade_secs > 0 {
             self.handle.send(Command::SetCrossfade(self.crossfade_secs));
         }
+        if self.eq.is_active() {
+            self.handle.send(Command::SetEq(self.eq.clone()));
+        }
         self.handle.send(Command::SetVolume(self.volume));
         if self.blocked_sent != BlockedSet::default() {
             self.handle
@@ -2138,6 +2159,12 @@ impl Player {
     #[cfg(test)]
     pub(crate) fn pending_for_test(&self) -> Option<Vec<TrackId>> {
         self.pending.clone()
+    }
+
+    /// O EQ em vigor (só testes: a página o aplica por conta).
+    #[cfg(test)]
+    pub(crate) fn eq_for_test(&self) -> &EqSettings {
+        &self.eq
     }
 
     /// Alimenta o play report com um retrato (o que o motor mandaria).
@@ -2383,6 +2410,17 @@ impl Player {
         self.volume = value;
         self.volume_before_mute = None;
         self.handle.send(Command::SetVolume(value));
+        cx.notify();
+    }
+
+    /// Aplica o ajuste do EQ da conta (a página do equalizador e a troca
+    /// de conta chamam): sem mudança, nada é mandado ao motor.
+    pub fn apply_eq(&mut self, eq: EqSettings, cx: &mut Context<Self>) {
+        if self.eq == eq {
+            return;
+        }
+        self.eq = eq.clone();
+        self.handle.send(Command::SetEq(eq));
         cx.notify();
     }
 
