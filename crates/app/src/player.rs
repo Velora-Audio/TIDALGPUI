@@ -25,7 +25,6 @@ use tidalgpui_engine::{
     BlockedSet, Command, EngineHandle, Event, Fetch, FetchError, ManifestSpec, Origin, QueueView,
     RepeatMode, Resolver, Start, SuggestedQuality, Track as EngineTrack, start_engine,
 };
-use tidalgpui_library::LibraryHandle;
 use tidalgpui_model as model;
 use tidalgpui_model::{ArtistId, AudioQuality, TrackId};
 use tidalgpui_tidal::api::TidalApi;
@@ -41,6 +40,7 @@ use crate::queue_session::{self, Saved};
 use crate::router::Route;
 use crate::session::{AuthState, Session};
 use crate::settings::Settings;
+use crate::shared_library::{self, SharedLibrary};
 
 /// Intervalo do tique que atualiza a posição ouvida da faixa em curso.
 const POSITION_TICK: Duration = Duration::from_millis(250);
@@ -501,15 +501,9 @@ pub struct Player {
     /// O dir de state do app (o arquivo da sessão de fila mora nele);
     /// `None` (testes) não grava nada.
     state_dir: Option<PathBuf>,
-    /// A biblioteca da conta da sessão (escutas, histórico); aberta no
-    /// login e solta no logout.
-    library: Option<LibraryHandle>,
-    /// A conta cuja biblioteca está aberta (ou abrindo).
-    library_user: Option<u64>,
-    /// Cada troca de conta é outra era: a abertura atrasada de uma conta
-    /// que já saiu nunca vira a biblioteca da atual.
-    library_era: u64,
-    library_open: Option<Task<()>>,
+    /// Observa o dono da biblioteca ([`crate::shared_library`]): o banco
+    /// novo (ou o seu fim) vai ao reporter das escutas.
+    _library: Option<Subscription>,
     /// (regra 9) A janela da restauração, vista pelo resolve: aberta do
     /// `Restore` até o `Place` do contexto (ou a falha dele) — uma
     /// recusa definitiva do catálogo nesse intervalo segura a faixa em
@@ -1097,6 +1091,11 @@ impl Player {
         let observe = cx.observe(&session, |player, _session, cx| {
             player.session_changed(cx);
         });
+        let library_observe = shared_library::shared(cx).map(|library| {
+            cx.observe(&library, |player, library, cx| {
+                player.library_changed(library, cx);
+            })
+        });
         // O play report: fila em disco no dir de state (sem dir — testes —
         // fica só em RAM, sem arquivo); o flush do quit manda o que espera.
         let reporter =
@@ -1138,10 +1137,7 @@ impl Player {
             _observe: observe,
             _on_quit: on_quit,
             state_dir,
-            library: None,
-            library_user: None,
-            library_era: 0,
-            library_open: None,
+            _library: library_observe,
             resolver_restoring,
             now_playing_open: false,
             queue_account: None,
@@ -1170,7 +1166,6 @@ impl Player {
         // `session_changed`).
         player.queue_account = user.map(|id| id.to_string());
         player.restore_queue_session(cx);
-        player.sync_library(user, cx);
         player
     }
 
@@ -1515,54 +1510,17 @@ impl Player {
         }
     }
 
-    /// Segue a conta da sessão: a biblioteca dela abre no login e é solta no
-    /// logout ou na troca de conta (o play report encerra a listen em curso
-    /// antes: o canal dele é FIFO). Sem `state_dir` (testes) não há banco.
-    fn sync_library(&mut self, user: Option<u64>, cx: &mut Context<Self>) {
-        if user == self.library_user {
-            return;
-        }
-        self.library_user = user;
-        self.library_era += 1;
-        self.library_open = None;
-        self.library = None;
+    /// O dono da biblioteca trocou o banco. Soltá-lo (logout ou troca de
+    /// conta) encerra a listen em curso antes: o canal do reporter é FIFO,
+    /// então a escuta entra no banco da conta de antes.
+    fn library_changed(&mut self, library: Entity<SharedLibrary>, cx: &mut Context<Self>) {
+        let handle = library.read(cx).handle();
         if let Some(reporter) = &self.reporter {
-            reporter.finish_listen();
-            reporter.set_library(None);
+            if handle.is_none() {
+                reporter.finish_listen();
+            }
+            reporter.set_library(handle);
         }
-        let (Some(user), Some(state_dir)) = (user, self.state_dir.clone()) else {
-            return;
-        };
-        let era = self.library_era;
-        self.library_open = Some(cx.spawn(async move |this, cx| {
-            let opened = crate::runtime::spawn(async move {
-                crate::listen_library::open(&state_dir, user).await
-            })
-            .await;
-            let library = match opened {
-                Ok(Ok(library)) => library,
-                Ok(Err(error)) => {
-                    log::warn!("não foi possível abrir a biblioteca da conta: {error}");
-                    return;
-                }
-                Err(_) => return,
-            };
-            let _ = this.update(cx, |player, _| {
-                if player.library_era != era {
-                    return;
-                }
-                if let Some(reporter) = &player.reporter {
-                    reporter.set_library(Some(library.clone()));
-                }
-                player.library = Some(library);
-            });
-        }));
-    }
-
-    /// A biblioteca aberta da conta da sessão (testes).
-    #[cfg(test)]
-    pub(crate) fn library_for_test(&self) -> Option<LibraryHandle> {
-        self.library.clone()
     }
 
     /// A sessão mudou: sincroniza a API do slot, desata o play pendente
@@ -1592,7 +1550,6 @@ impl Player {
                 self.start_block_read(cx);
             }
         }
-        self.sync_library(user, cx);
         if let Some(reporter) = &self.reporter {
             if signed_in {
                 reporter.set_account(self.api());

@@ -10,8 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use desktop_platform::secrets::{MemoryStore, SecretStore};
-use gpui_kit::{AppContext, Entity, TestAppContext};
+use gpui_kit::{App, AppContext, Entity, TestAppContext};
 use tidalgpui_engine::{Fetch, FetchError, SuggestedQuality};
+use tidalgpui_library::LibraryHandle;
 use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::auth::TidalGrant;
@@ -28,6 +29,7 @@ use crate::blocks::{BlockTarget, ContentFilter};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
+use crate::shared_library;
 use crate::shell::toast::Toasts;
 
 /// O id da faixa que os testes pedem.
@@ -235,6 +237,11 @@ async fn signed_in_player(
     cx.new(|cx| Player::with_parts(factory, fetch, session, AudioQuality::Lossless, cx))
 }
 
+/// A biblioteca que o app abriu para a conta da sessão.
+fn owned_library(cx: &App) -> Option<LibraryHandle> {
+    shared_library::shared(cx).and_then(|library| library.read(cx).handle())
+}
+
 /// A biblioteca segue a conta: abre no login (no banco dela), recebe as
 /// escutas da sessão e é solta no logout, depois de a listen em curso entrar.
 #[gpui_kit::test]
@@ -251,6 +258,9 @@ async fn the_library_follows_the_signed_in_account(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (factory, _stats) = pacing_factory();
     let state = dir.path().to_path_buf();
+    cx.update(|cx| {
+        shared_library::install(session.clone(), Some(state.clone()), cx);
+    });
     let player = cx.new(|cx| {
         Player::with_parts_in(
             Box::new(factory),
@@ -266,11 +276,11 @@ async fn the_library_follows_the_signed_in_account(cx: &mut TestAppContext) {
     });
 
     until(cx, Duration::from_secs(5), || {
-        player.read_with(cx, |player, _| player.library_for_test().is_some())
+        player.read_with(cx, |_, cx| owned_library(cx).is_some())
     })
     .await;
     let library = player
-        .read_with(cx, |player, _| player.library_for_test())
+        .read_with(cx, |_, cx| owned_library(cx))
         .expect("biblioteca aberta");
     assert_eq!(library.account_id(), "12345678");
     assert!(dir.path().join("library/bc614e.sqlite").exists());
@@ -299,7 +309,7 @@ async fn the_library_follows_the_signed_in_account(cx: &mut TestAppContext) {
     });
     session.update(cx, |session, cx| session.sign_out(cx));
     until(cx, Duration::from_secs(5), || {
-        player.read_with(cx, |player, _| player.library_for_test().is_none())
+        player.read_with(cx, |_, cx| owned_library(cx).is_none())
     })
     .await;
 

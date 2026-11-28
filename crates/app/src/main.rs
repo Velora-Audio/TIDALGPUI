@@ -18,6 +18,7 @@ mod router;
 mod runtime;
 mod session;
 mod settings;
+mod shared_library;
 mod shell;
 mod theme;
 #[cfg(target_os = "linux")]
@@ -137,14 +138,11 @@ fn main() {
             // faixas — a resolução espera o `SignedIn` da restauração.
             // O dir de state alimenta a memória de recentes do shuffle
             // (queue.md §71-73).
-            let player = cx.new(|cx| {
-                Player::new(
-                    session.clone(),
-                    &settings,
-                    dirs.as_ref().map(|dirs| dirs.state.clone()),
-                    cx,
-                )
-            });
+            let state_dir = dirs.as_ref().map(|dirs| dirs.state.clone());
+            // A biblioteca da conta: uma só para o app, antes do player (que
+            // segue o banco dela) e da shell (que o favorito lê).
+            shared_library::install(session.clone(), state_dir.clone(), cx);
+            let player = cx.new(|cx| Player::new(session.clone(), &settings, state_dir, cx));
             player.update(cx, |player, cx| player.play_ids(&play_ids, cx));
 
             // Abre a janela que o app deixou (principal ou compacta) com um
