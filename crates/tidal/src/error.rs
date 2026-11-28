@@ -24,6 +24,10 @@ pub enum ApiError {
     /// A rede falhou (DNS, conexão recusada, resposta cortada no meio).
     #[error("erro de rede: {0}")]
     Network(String),
+    /// O modo offline está ligado: nenhuma requisição sai (nem socket é
+    /// aberto) — a sessão resolve do que está guardado.
+    #[error("Offline mode is on")]
+    Offline,
     /// A resposta não decodificou como o tipo esperado.
     #[error("resposta ilegível: {0}")]
     Decode(String),
@@ -45,6 +49,7 @@ mod tests {
             ApiError::SignInExpired,
             ApiError::RateLimited,
             ApiError::Network("conexão recusada".into()),
+            ApiError::Offline,
             ApiError::Decode("EOF while parsing".into()),
             ApiError::StreamProtected,
             ApiError::Status {

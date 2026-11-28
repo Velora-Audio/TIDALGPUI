@@ -72,6 +72,9 @@ impl TidalApi {
         &self,
         build: impl Fn(&str) -> Vec<(String, String)> + Send,
     ) -> Result<EventReply, ApiError> {
+        if let Some(refused) = self.refuse_if_offline() {
+            return Err(refused);
+        }
         let tokens = self.tokens();
         let url = format!(
             "{}/{}",

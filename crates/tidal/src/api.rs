@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -50,6 +51,10 @@ pub struct TidalApi {
     limiter: tokio::sync::Semaphore,
     /// Espera armada pelo último 429, comum a todas as requisições.
     cooldown: Mutex<Option<tokio::time::Instant>>,
+    /// A guarda de modo offline: ligada, TODA requisição falha na hora com
+    /// [`ApiError::Offline`] sem abrir socket. Liga/desliga em runtime (o
+    /// ajuste do app + a detecção da sessão mandam).
+    offline: AtomicBool,
     /// Os ids de favoritos lidos (ver `collection::FavoriteCache`).
     pub(crate) favorites: Mutex<crate::collection::FavoriteCache>,
 }
@@ -63,8 +68,25 @@ impl TidalApi {
             tokens,
             limiter: tokio::sync::Semaphore::new(MAX_IN_FLIGHT),
             cooldown: Mutex::new(None),
+            offline: AtomicBool::new(false),
             favorites: Mutex::new(crate::collection::FavoriteCache::default()),
         }
+    }
+
+    /// Liga/desliga a guarda de modo offline (vale na hora, para a sessão
+    /// inteira que divide este `TidalApi`).
+    pub fn set_offline_mode(&self, offline: bool) {
+        self.offline.store(offline, Ordering::SeqCst);
+    }
+
+    /// A guarda de modo offline está ligada?
+    pub fn is_offline(&self) -> bool {
+        self.offline.load(Ordering::SeqCst)
+    }
+
+    /// A recusa rápida da guarda: `Some(Offline)` quando ligada.
+    pub(crate) fn refuse_if_offline(&self) -> Option<ApiError> {
+        self.is_offline().then_some(ApiError::Offline)
     }
 
     /// Instala o cliente dos downloads (sem timeout total — ver
@@ -95,6 +117,9 @@ impl TidalApi {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<T, ApiError> {
+        if let Some(refused) = self.refuse_if_offline() {
+            return Err(refused);
+        }
         let url = self.url(base, path);
         let bare = url.split('?').next().unwrap_or_default().to_string();
         let mut attempt = 1u32;
@@ -233,6 +258,9 @@ impl TidalApi {
     /// A URL carrega token na query: nunca logada. Sem retentativa — quem
     /// classifica transitório/definitivo e retenta é o motor.
     pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        if let Some(refused) = self.refuse_if_offline() {
+            return Err(refused);
+        }
         let response = self
             .http
             .get(url)
@@ -358,6 +386,9 @@ impl TidalApi {
         headers: &[(&str, String)],
         body: Option<WriteBody>,
     ) -> Result<RawReply, ApiError> {
+        if let Some(refused) = self.refuse_if_offline() {
+            return Err(refused);
+        }
         let url = self.url(base, path);
         let bare = url.split('?').next().unwrap_or_default().to_string();
         let mut attempt = 1u32;
@@ -496,6 +527,9 @@ impl TidalApi {
         content_type: &str,
         bytes: &[u8],
     ) -> Result<(), ApiError> {
+        if let Some(refused) = self.refuse_if_offline() {
+            return Err(refused);
+        }
         let method = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|_| ApiError::Decode("o método do link de upload".into()))?;
         let mut request = self
@@ -1090,5 +1124,59 @@ mod tests {
         );
         assert_eq!(gets_to(&server, "/v1/slow").len(), 2);
         assert_eq!(gets_to(&server, "/v1/flaky").len(), 2);
+    }
+
+    /// A guarda de modo offline: ligada, TODA requisição falha na hora com
+    /// `Offline` sem abrir socket; desligada, a API volta a falar.
+    #[tokio::test]
+    async fn offline_mode_refuses_every_request_until_turned_off() {
+        let server = TestServer::start().await;
+        server.on("GET", "/v1/ping", ScriptedResponse::json(200, ANSWER));
+        let api = api(&server);
+
+        api.set_offline_mode(true);
+        assert!(api.is_offline(), "a guarda liga");
+        for _ in 0..2 {
+            let error = api
+                .get_json::<Value>(Base::V1, "ping", &[])
+                .await
+                .expect_err("com a guarda ligada nada sai");
+            assert_eq!(error, ApiError::Offline, "{error:?}");
+            assert!(error.to_string().contains("Offline"), "{error}");
+        }
+        // O GET, a escrita e os bytes do stream recusam sem socket.
+        let write = api
+            .send_write(
+                reqwest::Method::POST,
+                Base::V1,
+                "ping",
+                &[],
+                &[],
+                None,
+            )
+            .await;
+        assert!(
+            matches!(write, Err(ApiError::Offline)),
+            "a escrita também recusa"
+        );
+        let stream = api
+            .get_bytes(&format!("{}/stream/a.mp4", server.base_url()))
+            .await
+            .expect_err("o stream também recusa");
+        assert_eq!(stream, ApiError::Offline);
+        assert!(
+            server.requests().is_empty(),
+            "nenhum socket com a guarda ligada: {:?}",
+            server.requests()
+        );
+
+        api.set_offline_mode(false);
+        assert!(!api.is_offline(), "a guarda desliga");
+        let answer: Value = api
+            .get_json(Base::V1, "ping", &[])
+            .await
+            .expect("desligada, a API volta a falar");
+        assert_eq!(answer["ok"], Value::Bool(true));
+        assert_eq!(gets_to(&server, "/v1/ping").len(), 1);
     }
 }

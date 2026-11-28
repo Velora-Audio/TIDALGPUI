@@ -55,6 +55,9 @@ impl TidalApi {
         idle_timeout: Duration,
         sink: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<RangeDone, ApiError> {
+        if let Some(refused) = self.refuse_if_offline() {
+            return Err(refused);
+        }
         let client = self.download_client();
         let mut request = client.get(url);
         if offset > 0 {
