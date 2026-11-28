@@ -32,6 +32,7 @@ fn outcome<T>(result: &Result<T, ApiError>, title: impl FnOnce(&T) -> String) ->
         Err(ApiError::SignInExpired) => "ApiError::SignInExpired".into(),
         Err(ApiError::RateLimited) => "ApiError::RateLimited".into(),
         Err(ApiError::Network(_)) => "ApiError::Network".into(),
+        Err(ApiError::Offline) => "ApiError::Offline".into(),
         Err(ApiError::Decode(_)) => "ApiError::Decode".into(),
         Err(ApiError::StreamProtected) => "ApiError::StreamProtected".into(),
     }

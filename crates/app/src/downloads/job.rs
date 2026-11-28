@@ -162,6 +162,10 @@ pub(super) fn job_error(error: &ApiError) -> JobError {
         }
         ApiError::StreamProtected => JobError::Protected,
         ApiError::Status { status, .. } if (400..500).contains(status) => JobError::Unavailable,
-        ApiError::Status { .. } | ApiError::Network(_) | ApiError::Decode(_) => JobError::Network,
+        // Offline é transitório como a rede: a fila retenta depois.
+        ApiError::Offline
+        | ApiError::Status { .. }
+        | ApiError::Network(_)
+        | ApiError::Decode(_) => JobError::Network,
     }
 }
