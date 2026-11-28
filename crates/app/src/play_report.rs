@@ -1000,6 +1000,9 @@ enum Msg {
     #[allow(dead_code)] // só os testes (e a UI de ajustes, próxima fase) usam
     Flush,
     Shutdown(tokio::sync::oneshot::Sender<()>),
+    /// Responde quando chega a vez dele: o que veio antes já foi processado.
+    #[cfg(test)]
+    Ping(tokio::sync::oneshot::Sender<()>),
 }
 
 /// O núcleo: fila em disco + log local + envios. A tarefa do runtime dono
@@ -1167,6 +1170,11 @@ impl PlayReporter {
         crate::runtime::spawn(async move {
             let mut tick = tokio::time::interval(FLUSH_EVERY);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // O primeiro tique é imediato: o que sobrou da execução anterior
+            // sai ANTES das mensagens. Dentro do `select!` a ordem era
+            // sorteada, e uma listen recém-enfileirada podia sair na hora.
+            tick.tick().await;
+            core.flush(now_ms()).await;
             loop {
                 tokio::select! {
                     message = receiver.recv() => match message {
@@ -1184,6 +1192,10 @@ impl PlayReporter {
                             core.queue.save();
                             let _ = done.send(());
                             break;
+                        }
+                        #[cfg(test)]
+                        Some(Msg::Ping(done)) => {
+                            let _ = done.send(());
                         }
                     },
                     _ = tick.tick() => core.flush(now_ms()).await,
@@ -1237,6 +1249,15 @@ impl PlayReporter {
     #[allow(dead_code)] // só os testes (e a UI de ajustes, próxima fase) usam
     pub fn flush(&self) {
         let _ = self.sender.send(Msg::Flush);
+    }
+
+    /// Espera a tarefa processar tudo o que foi mandado até aqui (o canal é
+    /// FIFO).
+    #[cfg(test)]
+    async fn settled(&self) {
+        let (done, wait) = tokio::sync::oneshot::channel();
+        assert!(self.sender.send(Msg::Ping(done)).is_ok(), "reporter parado");
+        wait.await.expect("o reporter respondeu");
     }
 
     /// Encerra a listen em curso e envia o que espera, por até alguns

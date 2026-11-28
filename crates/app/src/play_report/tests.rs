@@ -570,14 +570,10 @@ async fn quit_flushes_pending() {
     ));
     reporter.observe(&report(2, None, Playback::Stopped, 0, 0, ctx));
 
-    // Espera a fila em disco aparecer (a tarefa do runtime grava).
+    // Espera a tarefa do runtime processar a listen (sem prazo de relógio).
+    reporter.settled().await;
     let queue_path = dir.path().join(QUEUE_FILE);
-    let mut waited = 0;
-    while !queue_path.exists() {
-        assert!(waited < 5_000, "a fila em disco não apareceu");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        waited += 10;
-    }
+    assert!(queue_path.exists(), "a fila em disco não apareceu");
     assert!(dir.path().join(LISTENS_FILE).exists(), "o log local também");
 
     reporter.shutdown().await;
