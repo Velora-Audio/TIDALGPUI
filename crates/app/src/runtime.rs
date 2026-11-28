@@ -9,10 +9,16 @@
 use std::future::Future;
 use std::sync::LazyLock;
 
-/// O runtime de todas as tarefas de rede (multi-thread, 2 workers).
+/// O runtime de todas as tarefas de rede (multi-thread).
+/// Produção usa 2 workers (rede leve); testes usam 8 porque ~20 testes
+/// de UI rodam em paralelo no mesmo processo e cada um sobe o seu
+/// `test_server` + cliente nesse runtime compartilhado — com 2 workers a
+/// rede atrasa sob `cargo test --workspace` com carga e os timeouts de
+/// 3–5 s estouram (flake `sticky_bar_on_radio_page` 1/20).
 static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    let workers = if cfg!(test) { 8 } else { 2 };
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(workers)
         .thread_name("tidalgpui-runtime")
         .enable_all()
         .build()
@@ -50,16 +56,16 @@ mod tests {
     }
 
     #[test]
-    fn runtime_workers_are_two_and_named() {
-        // Duas tarefas simultâneas provam os 2 workers; o nome da thread
-        // confere o `thread_name` do builder.
-        let one = spawn(thread_name_of_worker());
-        let two = spawn(thread_name_of_worker());
+    fn runtime_workers_are_named() {
+        // Tarefas simultâneas provam os workers; o nome da thread confere
+        // o `thread_name` do builder (2 em produção, 8 em teste).
+        let tasks: Vec<_> = (0..8).map(|_| spawn(thread_name_of_worker())).collect();
         let names = runtime().block_on(async {
-            [
-                one.await.expect("tarefa do runtime"),
-                two.await.expect("tarefa do runtime"),
-            ]
+            let mut names = Vec::with_capacity(tasks.len());
+            for task in tasks {
+                names.push(task.await.expect("tarefa do runtime"));
+            }
+            names
         });
         assert!(
             names.iter().all(|name| name == "tidalgpui-runtime"),
