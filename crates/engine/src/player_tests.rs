@@ -2839,6 +2839,36 @@ fn bit_perfect_disables_crossfade_and_limiter() {
     assert_eq!(out, expected, "bit-perfect: bytes idênticos ao anel");
 }
 
+/// O EQ na cadeia do motor (F7/T2): com um boost, a saída difere do anel
+/// (o EQ é audível) e sobe de nível sem estourar — o limiter segura o teto
+/// depois dele. Sem EQ, os mesmos bytes passam bit-exatos (o
+/// `full_volume_is_passthrough` cobre: o padrão é flat desligado).
+#[test]
+fn eq_chain_applies_before_limiter() {
+    use crate::eq::EqSettings;
+    let bytes = fixture("gapless.mp4");
+    let (_, expected_pcm, _) = decoded(bytes.clone(), Container::Mp4);
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new().mp4s(&[3], URL_A);
+    let (harness, record) = Harness::on_recording(fetch, resolver);
+    harness.send(Command::SetEq(
+        EqSettings::new().with_enabled(true).with_band(2, 6.0),
+    ));
+    harness.send(load(&[3]));
+    wait_for(&harness.events, queue_ended);
+    let record = record.lock().expect("mutex");
+    assert_ne!(record.bytes, expected_pcm, "o boost do EQ mudou a saída");
+    let peak = |bytes: &[u8]| {
+        pcm16(bytes)
+            .iter()
+            .fold(0i32, |loudest, sample| loudest.max(sample.abs() as i32))
+    };
+    assert!(
+        peak(&record.bytes) >= peak(&expected_pcm),
+        "o boost de +6 dB não baixou o nível"
+    );
+}
+
 /// O limiter `catch_overs` na cadeia do motor: abaixo do fundo de escala
 /// a saída continua bit-exata (o volume de software, a sobreposição e o
 /// atraso do look-ahead são as únicas mudanças) — nenhum sample reescrito

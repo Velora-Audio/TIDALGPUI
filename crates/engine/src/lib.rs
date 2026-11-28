@@ -15,6 +15,7 @@ pub mod dash;
 pub mod decode;
 pub mod dedupe;
 pub mod download;
+pub mod eq;
 pub mod limiter;
 pub mod player;
 pub mod queue;
@@ -24,6 +25,7 @@ pub mod source;
 
 pub use adaptive::{Meter, SuggestedQuality, Window};
 pub use crossfade::{MAX_CROSSFADE_MS, MIN_CROSSFADE_MS, gains};
+pub use eq::EqSettings;
 pub use player::{Command, EngineHandle, Event, start_engine};
 pub use queue::{Advance, BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
 pub use source::{Fetch, FetchError, ManifestSpec, RangeDone, Resolver};

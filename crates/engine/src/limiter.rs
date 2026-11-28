@@ -1,6 +1,6 @@
 //! Limitador com look-ahead para a saída final: só os overs do `catch_overs`.
 //!
-//! A cadeia é anel → volume → limiter → saída (F4). Nada na frente desta
+//! A cadeia é anel → volume → EQ → limiter → saída (F4/F7). Nada na frente
 //! fase pode estourar o fundo de escala além do que o próprio caminho soma
 //! (o crossfade, dois sinais no mesmo instante): por isso o modo usado é
 //! `catch_overs` — sem knee, sem headroom, **passthrough bit-exato** para

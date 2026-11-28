@@ -31,6 +31,7 @@ use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, Stream
 
 use crate::adaptive::{Meter, SuggestedQuality, Window};
 use crate::crossfade::{MAX_CROSSFADE_MS, MIN_CROSSFADE_MS};
+use crate::eq::{EqSettings, Processor};
 use crate::limiter::Limiter;
 use crate::queue::{Advance, BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
 use crate::source::{
@@ -65,11 +66,12 @@ const QUEUE_VIEW_LIMIT: usize = 100;
 /// queue.md §71-73).
 const RECENT_PLAYS_FILE: &str = "recent_plays.json";
 
-/// O limiter precisa rodar neste bloco? Com o crossfade configurado, há
-/// soma para corrigir enquanto o volume não é 1.0 OU enquanto a faixa que
-/// sai continua misturando — mesmo com o volume de volta em 1.0, a antiga
-/// carrega o fator do início do fade e a soma ainda pode passar do fundo
-/// de escala (M3).
+/// O limiter precisa rodar neste bloco pelo crossfade? Com o crossfade
+/// configurado, há soma para corrigir enquanto o volume não é 1.0 OU
+/// enquanto a faixa que sai continua misturando — mesmo com o volume de
+/// volta em 1.0, a antiga carrega o fator do início do fade e a soma ainda
+/// pode passar do fundo de escala (M3). O EQ ativo força o limiter por fora
+/// (o boost também pode passar do fundo de escala).
 fn limiter_needed(crossfade_ms: u32, volume: f32, fading: bool) -> bool {
     crossfade_ms > 0 && ((volume - 1.0).abs() > f32::EPSILON || fading)
 }
@@ -180,6 +182,9 @@ pub enum Command {
     /// Duração do crossfade em segundos (0 = desligado); o motor segura o
     /// valor em `[0, MAX_CROSSFADE_MS/1000]`.
     SetCrossfade(u32),
+    /// O ajuste do equalizador (F7/T2): preamp + 5 bandas antes do limiter.
+    /// Flat/desligado é passthrough bit-exato (o motor nem decodifica).
+    SetEq(EqSettings),
     /// (regra 9) Traz a sessão de volta: a barra espera PAUSADA na
     /// posição salva, com a fila manual (duplicatas mantidas) e os modos
     /// shuffle/repeat; o nome do contexto desde já ("Playing from"
@@ -725,13 +730,19 @@ struct Engine {
     /// (crossfade de potência igual).
     outgoing: Option<crate::crossfade::Crossfade>,
     /// O limitador `catch_overs` da cadeia, vivo enquanto o crossfade
-    /// está configurado (o único caminho que pode estourar o fundo de
-    /// escala). O estado do look-ahead atravessa os blocos — criar um
-    /// por bloco cortaria os 8 ms dele em cada um.
+    /// está configurado ou o EQ está ativo (os dois caminhos que podem
+    /// passar do fundo de escala). O estado do look-ahead atravessa os
+    /// blocos — criar um por bloco cortaria os 8 ms dele em cada um.
     limiter: Option<Limiter>,
     /// Os params do fluxo a que o limitador pertence (troca de taxa =
     /// limitador novo).
     limiter_params: Option<StreamParams>,
+    /// O ajuste do equalizador (F7/T2): preamp + 5 bandas ANTES do
+    /// limiter (cadeia anel → volume → EQ → limiter → saída). Flat ou
+    /// desligado nem entra no caminho do áudio.
+    eq: EqSettings,
+    /// O processador do EQ, com os coeficientes da taxa corrente.
+    eq_proc: Processor,
     /// (adaptativo) Mede a busca de cada faixa e sugere a direção da
     /// qualidade da próxima; a contagem de folga atravessa faixas.
     meter: Meter,
@@ -784,6 +795,8 @@ impl Engine {
             outgoing: None,
             limiter: None,
             limiter_params: None,
+            eq_proc: Processor::new(EqSettings::new(), 44_100.0),
+            eq: EqSettings::new(),
             meter: Meter::new(),
         }
     }
@@ -993,6 +1006,13 @@ impl Engine {
                 if self.crossfade_ms == 0 {
                     self.outgoing = None;
                 }
+            }
+            Command::SetEq(eq) => {
+                // ajuste novo: o estado dos filtros zera (sem estalo) e os
+                // coeficientes seguem a taxa corrente na próxima passada
+                self.eq = eq.clone();
+                self.eq_proc.apply(eq);
+                self.eq_proc.reset();
             }
             Command::Restore(snapshot) => self.restore_session(snapshot),
             Command::Place { tracks, at } => self.context_arrived(tracks, at),
@@ -1204,6 +1224,8 @@ impl Engine {
         self.position.clear();
         // uma faixa nova: uma exaustão futura pode pedir a rádio de novo
         self.need_autoplay_asked = false;
+        // os filtros não carregam a cauda da faixa anterior (sem estalo)
+        self.eq_proc.reset();
         self.status = if play {
             Status::Playing
         } else {
@@ -2400,12 +2422,18 @@ impl Engine {
                 self.outgoing = None; // o Drop cancela a decodificação dela
             }
         }
-        // limiter (`catch_overs`): anel → volume → crossfade → limiter →
-        // saída. Só roda quando o crossfade está configurado (o único
-        // caminho que pode passar do fundo de escala; sem ele, nada muda e
-        // o custo por sample não existe). O estado do look-ahead atravessa
-        // os blocos: um limitador por bloco cortaria 8 ms em cada um.
-        if limiter_needed(self.crossfade_ms, volume, self.outgoing.is_some()) {
+        // EQ (F7/T2) + limiter (`catch_overs`): anel → volume → crossfade →
+        // EQ → limiter → saída. O EQ só entra ATIVO (flat ou desligado nem
+        // decodifica: passthrough bit-exato, sem math nem cópia); ativo, o
+        // limiter sempre roda junto — qualquer boost que passe do fundo de
+        // escala é segurado, o teto continua valendo. O estado do look-ahead
+        // (e o dos filtros) atravessa os blocos: um por bloco cortaria 8 ms
+        // em cada um.
+        let eq_on = self.eq.is_active();
+        if eq_on {
+            self.eq_proc.set_sample_rate(f64::from(params.sample_rate));
+        }
+        if eq_on || limiter_needed(self.crossfade_ms, volume, self.outgoing.is_some()) {
             let limiter = match self.limiter.as_mut() {
                 Some(limiter) if self.limiter_params == Some(params) => limiter,
                 _ => {
@@ -2415,6 +2443,9 @@ impl Engine {
                 }
             };
             let mut samples = decode_samples(&self.scratch, params.format);
+            if eq_on {
+                self.eq_proc.process_in_place(&mut samples);
+            }
             limiter.catch_overs(&mut samples, 1.0);
             encode_samples(&mut self.scratch, params.format, &samples);
         }
