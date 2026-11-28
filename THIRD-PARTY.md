@@ -67,6 +67,19 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
   build; nenhum crate novo entra no `Cargo.lock`. Licenças MIT/Apache-2.0 —
   uso por dependência do Cargo. Copyright The md-5 Developers.
 
+### rusqlite (MIT)
+
+- Crate `rusqlite` 0.43 (feature `bundled`): SQLite por conta no
+  `tidalgpui-library`. `bundled` compila o SQLite (domínio público) junto, via
+  `libsqlite3-sys` e o compilador C do ambiente — nenhuma biblioteca de SQLite
+  do sistema é necessária (nem entra no `flake.nix`). Uso por dependência do
+  Cargo. Copyright The rusqlite developers.
+
+### rusqlite_migration (Apache-2.0)
+
+- Crate `rusqlite_migration` 2.9: migrações versionadas por `user_version` no
+  `tidalgpui-library`. Uso por dependência do Cargo.
+
 ## Código e dados de referência
 
 ### TidalFast (MIT)
