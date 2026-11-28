@@ -4,16 +4,21 @@
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
+use std::collections::HashSet;
+
+use gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
+use tidalgpui_library::{FavoriteRow, FavoritesState, Library, LibraryHandle};
 use tidalgpui_model as model;
 use tidalgpui_model::{AudioQuality, FavoriteItem, TrackId};
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
 use crate::favorites::Favorites;
+use crate::listen_library::LIBRARY_DIR;
 use crate::player::{Player, PlayerState};
 use crate::router::Route;
 use crate::session::Session;
 use crate::session::tests::{USER_JSON, local_server, until};
+use crate::shared_library;
 use crate::shell::Shell;
 use crate::shell::tests::{open_shell, signed_in_session, test_player};
 
@@ -32,6 +37,8 @@ struct Harness {
     player: Entity<Player>,
     favorites: Entity<Favorites>,
     server: TestServer,
+    /// O dir de state da conta: vive enquanto a shell (e o banco) vivem.
+    _state: tempfile::TempDir,
 }
 
 fn ok() -> ScriptedResponse {
@@ -77,6 +84,9 @@ async fn harness(cx: &mut TestAppContext, script: impl FnOnce(&TestServer)) -> H
     );
     script(&server);
     let session = signed_in_session(cx, &server).await;
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path().to_path_buf();
+    cx.update(|cx| shared_library::install(session.clone(), Some(root), cx));
     let player = test_player(cx, &session);
     let (window, shell) = open_shell(cx, session.clone(), player.clone());
     let favorites = shell.read_with(cx, |shell, _| shell.favorites.clone());
@@ -87,6 +97,7 @@ async fn harness(cx: &mut TestAppContext, script: impl FnOnce(&TestServer)) -> H
         player,
         favorites,
         server,
+        _state: state,
     };
     until(cx, Duration::from_secs(3), || {
         liked(cx, &app.favorites, FavoriteItem::Track(TrackId(7)))
@@ -421,6 +432,96 @@ async fn open(cx: &mut TestAppContext, app: &Harness, route: Route, id: &'static
         cx.executor().timer(Duration::from_millis(10)).await;
     }
     panic!("o elemento {id} não apareceu na janela");
+}
+
+/// Sem rede, o coração sai do cache da conta: a faixa 7 curtida de antes
+/// aparece sem nenhuma resposta do TIDAL, e a leitura que falha não a tira.
+#[gpui_kit::test]
+async fn favorites_load_from_cache_without_network(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let state = tempfile::tempdir().unwrap();
+    let library = Library::open(&state.path().join(LIBRARY_DIR), "12345678").unwrap();
+    let mut sync = library.favorites_sync();
+    sync.read(
+        "track",
+        vec![FavoriteRow {
+            item: FavoriteItem::Track(TrackId(7)),
+            title: "Rosewood".into(),
+            subtitle: String::new(),
+            cover: None,
+            added_ms: 1,
+        }],
+    );
+    sync.commit_detached();
+    library.favorites().await.unwrap();
+    drop(library);
+
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    // A rede cai depois do login: nenhuma leitura de favoritos chega.
+    drop(server);
+    let root = state.path().to_path_buf();
+    cx.update(|cx| shared_library::install(session.clone(), Some(root), cx));
+    let player = test_player(cx, &session);
+    let (_window, shell) = open_shell(cx, session.clone(), player.clone());
+    let favorites = shell.read_with(cx, |shell, _| shell.favorites.clone());
+
+    until(cx, Duration::from_secs(3), || {
+        liked(cx, &favorites, FavoriteItem::Track(TrackId(7)))
+    })
+    .await;
+    cx.executor().timer(Duration::from_millis(100)).await;
+    cx.run_until_parked();
+    assert!(liked(cx, &favorites, FavoriteItem::Track(TrackId(7))));
+    assert!(!liked(cx, &favorites, FavoriteItem::Track(TrackId(8))));
+}
+
+/// Cada escrita confirmada chega ao cache da conta; a sincronização deixou
+/// nele as faixas, álbuns e artistas que a conta já tinha.
+#[gpui_kit::test]
+async fn confirmed_writes_reach_the_cache(cx: &mut TestAppContext) {
+    let app = harness(cx, |server| {
+        server.on("POST", TRACKS, ok());
+        server.on("DELETE", &format!("{TRACKS}/7"), ok());
+    })
+    .await;
+    until(cx, Duration::from_secs(3), || {
+        app.shell.read_with(cx, |_, cx| owned_library(cx).is_some())
+    })
+    .await;
+    seed(cx, &app.player, 42);
+    click(cx, app.window, "like");
+    settled(cx, &app.favorites).await;
+    seed(cx, &app.player, 7);
+    click(cx, app.window, "like");
+    settled(cx, &app.favorites).await;
+
+    let library = app
+        .shell
+        .read_with(cx, |_, cx| owned_library(cx))
+        .expect("biblioteca aberta");
+    let FavoritesState::Known(rows) = library.favorites().await.unwrap() else {
+        panic!("a conta já foi sincronizada");
+    };
+    let items: HashSet<FavoriteItem> = rows.into_iter().map(|row| row.item).collect();
+    assert_eq!(
+        items,
+        HashSet::from([
+            FavoriteItem::Track(TrackId(42)),
+            FavoriteItem::Album(model::AlbumId(1)),
+            FavoriteItem::Artist(model::ArtistId(8847)),
+        ])
+    );
+}
+
+/// A biblioteca aberta da conta da sessão.
+fn owned_library(cx: &App) -> Option<LibraryHandle> {
+    shared_library::shared(cx).and_then(|owner| owner.read(cx).handle())
 }
 
 /// Sair da conta apaga o que se sabia dela, e a escrita no ar morre calada.

@@ -14,16 +14,23 @@
 //!
 //! Tudo é de UMA conta: sair ou trocar zera o estado, e a geração da conta
 //! descarta as respostas que ainda estavam no ar.
+//!
+//! O que a conta tem em faixas, álbuns e artistas também fica no cache da
+//! biblioteca: a tela abre com ele (sem rede), a sincronização do TIDAL o
+//! troca, e cada escrita confirmada entra nele.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription};
+use tidalgpui_library::{FavoriteRow, FavoritesState, LibraryHandle};
 use tidalgpui_model as model;
 use tidalgpui_model::{FavoriteItem, FavoriteKind};
 use tidalgpui_tidal::api::TidalApi;
 
 use crate::session::{AuthState, Session};
+use crate::shared_library;
 
 /// O TIDAL recusou uma escrita e o coração voltou atrás; a mensagem é a do
 /// aviso.
@@ -60,7 +67,11 @@ pub struct Favorites {
     wanted: HashMap<FavoriteItem, Wish>,
     /// As playlists criadas pela conta.
     own: HashSet<model::PlaylistId>,
+    /// O cache da conta já foi lido (uma vez por conta).
+    cached: bool,
     _session: Subscription,
+    /// Observa o dono da biblioteca: o banco que abre põe o cache na tela.
+    _library: Option<Subscription>,
 }
 
 impl EventEmitter<Refused> for Favorites {}
@@ -89,6 +100,8 @@ pub fn observe<V: 'static>(cx: &mut Context<V>) -> Option<Subscription> {
 impl Favorites {
     fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         let _session = cx.observe(&session, |this, _, cx| this.session_changed(cx));
+        let _library = shared_library::shared(cx)
+            .map(|library| cx.observe(&library, |this, _, cx| this.library_changed(cx)));
         let mut this = Self {
             session,
             account: None,
@@ -99,7 +112,9 @@ impl Favorites {
             written: HashMap::new(),
             wanted: HashMap::new(),
             own: HashSet::new(),
+            cached: false,
             _session,
+            _library,
         };
         this.session_changed(cx);
         this
@@ -190,41 +205,140 @@ impl Favorites {
                     this.ids = Ids::Missing;
                     return;
                 };
-                let all = [
-                    this.absorb(tracks, |id| FavoriteItem::Track(model::TrackId(id))),
-                    this.absorb(albums, |id| FavoriteItem::Album(model::AlbumId(id))),
-                    this.absorb(artists, |id| FavoriteItem::Artist(model::ArtistId(id))),
-                ];
-                this.ids = if all.contains(&false) {
-                    Ids::Missing
-                } else {
-                    Ids::Loaded
-                };
+                let mut fresh = Vec::new();
+                let complete = [
+                    gather(
+                        tracks,
+                        |id| FavoriteItem::Track(model::TrackId(id)),
+                        &mut fresh,
+                    ),
+                    gather(
+                        albums,
+                        |id| FavoriteItem::Album(model::AlbumId(id)),
+                        &mut fresh,
+                    ),
+                    gather(
+                        artists,
+                        |id| FavoriteItem::Artist(model::ArtistId(id)),
+                        &mut fresh,
+                    ),
+                ]
+                .into_iter()
+                .all(|ok| ok);
+                // Uma leitura que falhou não muda nada, nem o cache: a próxima
+                // troca de rota tenta de novo.
+                if !complete {
+                    this.ids = Ids::Missing;
+                    return;
+                }
+                this.set_synced(fresh);
+                this.ids = Ids::Loaded;
+                this.commit_synced(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Junta uma lista de ids ao estado; `false` se a leitura falhou.
-    fn absorb(
-        &mut self,
-        ids: Result<model::FavoriteIds, tidalgpui_tidal::error::ApiError>,
-        item: impl Fn(u64) -> FavoriteItem,
-    ) -> bool {
-        match ids {
-            Ok(ids) => {
-                for item in ids.ids.into_iter().map(item) {
-                    if self.written.get(&item) != Some(&false) {
-                        self.liked.insert(item);
-                    }
+    /// Põe no estado o que a conta tem em faixas, álbuns e artistas: `fresh`
+    /// troca o que havia. As escritas feitas aqui valem por cima, porque o
+    /// TIDAL pode ainda não as ter.
+    fn set_synced(&mut self, fresh: Vec<FavoriteItem>) {
+        self.liked.retain(|item| !is_synced(item));
+        self.liked.extend(fresh);
+        for (item, liked) in &self.written {
+            if !is_synced(item) {
+                continue;
+            }
+            if *liked {
+                self.liked.insert(item.clone());
+            } else {
+                self.liked.remove(item);
+            }
+        }
+    }
+
+    /// O banco da conta da sessão, se o dono já o abriu para ela.
+    fn library_of(&self, cx: &App) -> Option<LibraryHandle> {
+        let account = self.account?.to_string();
+        shared_library::shared(cx)?
+            .read(cx)
+            .handle()
+            .filter(|handle| handle.account_id() == account)
+    }
+
+    /// Lê o cache da conta, uma vez, quando o banco dela está aberto. A
+    /// resposta do TIDAL, se já chegou, é mais nova e vence.
+    fn load_cache(&mut self, cx: &mut Context<Self>) {
+        if self.cached {
+            return;
+        }
+        let Some(library) = self.library_of(cx) else {
+            return;
+        };
+        self.cached = true;
+        let era = self.era;
+        cx.spawn(async move |this, cx| {
+            let state = library.favorites().await;
+            let _ = this.update(cx, |this, cx| {
+                if this.era != era || this.ids == Ids::Loaded {
+                    return;
                 }
-                true
-            }
-            Err(error) => {
-                log::warn!("os favoritos da conta não foram lidos: {error}");
-                false
-            }
+                match state {
+                    Ok(FavoritesState::Known(rows)) => {
+                        this.set_synced(rows.into_iter().map(|row| row.item).collect());
+                        cx.notify();
+                    }
+                    Ok(FavoritesState::Unknown) => {}
+                    Err(error) => log::warn!("o cache dos favoritos não foi lido: {error}"),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Grava no cache da conta o estado das faixas, álbuns e artistas, que
+    /// acaba de vir completo do TIDAL.
+    fn commit_synced(&self, cx: &App) {
+        let Some(library) = self.library_of(cx) else {
+            return;
+        };
+        let mut sync = library.favorites_sync();
+        for kind in ["track", "album", "artist"] {
+            let rows = self
+                .liked
+                .iter()
+                .filter(|item| kind_tag(item) == Some(kind))
+                .map(|item| favorite_row(item.clone(), 0))
+                .collect();
+            sync.read(kind, rows);
+        }
+        sync.commit_detached();
+    }
+
+    /// Leva uma escrita confirmada ao cache da conta. Vai pela fila do banco,
+    /// na ordem em que foi confirmada.
+    fn write_through(&self, item: &FavoriteItem, liked: bool, cx: &App) {
+        if !is_synced(item) {
+            return;
+        }
+        let Some(library) = self.library_of(cx) else {
+            return;
+        };
+        if liked {
+            library.put_favorite_detached(favorite_row(item.clone(), now_ms()));
+        } else {
+            library.drop_favorite_detached(item);
+        }
+    }
+
+    /// O banco da conta abriu (ou fechou). Se o TIDAL já respondeu antes,
+    /// o cache recebe o estado que ele deu; senão, lê o cache.
+    fn library_changed(&mut self, cx: &mut Context<Self>) {
+        if self.ids == Ids::Loaded {
+            self.commit_synced(cx);
+        } else {
+            self.load_cache(cx);
         }
     }
 
@@ -272,6 +386,7 @@ impl Favorites {
             } else {
                 self.liked.remove(&item);
             }
+            self.write_through(&item, sent.liked, cx);
         } else if wish.generation == sent.generation {
             self.wanted.remove(&item);
             cx.emit(Refused(refusal(&item)));
@@ -302,10 +417,65 @@ impl Favorites {
             self.written.clear();
             self.wanted.clear();
             self.own.clear();
+            self.cached = false;
             cx.notify();
         }
         self.refresh(cx);
+        self.load_cache(cx);
     }
+}
+
+/// O tipo de um item que a biblioteca guarda (as playlists e os mixes
+/// seguem só no app).
+fn kind_tag(item: &FavoriteItem) -> Option<&'static str> {
+    match item {
+        FavoriteItem::Track(_) => Some("track"),
+        FavoriteItem::Album(_) => Some("album"),
+        FavoriteItem::Artist(_) => Some("artist"),
+        FavoriteItem::Playlist(_) | FavoriteItem::Mix(_) => None,
+    }
+}
+
+fn is_synced(item: &FavoriteItem) -> bool {
+    kind_tag(item).is_some()
+}
+
+/// Uma linha do cache sem o que o TIDAL não mandou (o texto fica vazio e
+/// o banco guarda o que já tinha).
+fn favorite_row(item: FavoriteItem, added_ms: i64) -> FavoriteRow {
+    FavoriteRow {
+        item,
+        title: String::new(),
+        subtitle: String::new(),
+        cover: None,
+        added_ms,
+    }
+}
+
+/// Junta uma lista de ids em `into`; `false` se a leitura falhou.
+fn gather(
+    ids: Result<model::FavoriteIds, tidalgpui_tidal::error::ApiError>,
+    item: impl Fn(u64) -> FavoriteItem,
+    into: &mut Vec<FavoriteItem>,
+) -> bool {
+    match ids {
+        Ok(ids) => {
+            into.extend(ids.ids.into_iter().map(item));
+            true
+        }
+        Err(error) => {
+            log::warn!("os favoritos da conta não foram lidos: {error}");
+            false
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 fn refusal(item: &FavoriteItem) -> &'static str {
