@@ -33,6 +33,17 @@ fn migrations() -> Migrations<'static> {
             CREATE INDEX listens_history ON listens (streamed, started_ms DESC, id DESC);
             CREATE INDEX listens_track ON listens (track_id, started_ms);",
         ),
+        M::up(
+            "CREATE TABLE favorites (
+                kind TEXT NOT NULL CHECK (kind IN ('track', 'album', 'artist', 'playlist', 'mix')),
+                id TEXT NOT NULL,
+                added_ms INTEGER NOT NULL DEFAULT 0,
+                title TEXT NOT NULL DEFAULT '',
+                subtitle TEXT NOT NULL DEFAULT '',
+                cover TEXT,
+                PRIMARY KEY (kind, id)
+            ) STRICT;",
+        ),
     ])
 }
 
@@ -40,7 +51,7 @@ fn supported_version() -> u32 {
     // `Migrations` não expõe a contagem; o teste de idempotência confere que bate.
     MIGRATION_COUNT
 }
-const MIGRATION_COUNT: u32 = 2;
+const MIGRATION_COUNT: u32 = 3;
 
 /// Ponto de entrada: abre (e migra) o banco de uma conta.
 pub struct Library;
