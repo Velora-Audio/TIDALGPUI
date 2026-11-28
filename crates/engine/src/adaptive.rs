@@ -171,6 +171,24 @@ mod tests {
     const NEED: u64 = 1_000_000;
 
     #[test]
+    fn meter_ignores_zero_duration_samples() {
+        let mut meter = Meter::new();
+        meter.begin(NEED);
+        let zero = Window {
+            bytes: 245_000,
+            micros: 0,
+            finished: true,
+            stalled: false,
+        };
+        assert_eq!(meter.observe(zero), None);
+        assert_eq!(meter.observe(zero), None, "sem taxa, sem folga contada");
+        // 1 µs vale como taxa altíssima (saturada, sem NaN/overflow).
+        let instant = Window { micros: 1, ..zero };
+        assert_eq!(meter.observe(instant), None);
+        assert_eq!(meter.observe(instant), Some(SuggestedQuality::Up));
+    }
+
+    #[test]
     fn adaptive_suggests_down_on_stall() {
         let mut meter = Meter::new();
         meter.begin(NEED);

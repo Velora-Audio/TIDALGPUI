@@ -273,9 +273,13 @@ impl LoadShared {
     pub(crate) fn record_fetch(&self, bytes: usize, elapsed: Duration) {
         let mut stat = self.fetch.lock().expect("busca envenenada");
         stat.bytes = stat.bytes.saturating_add(bytes as u64);
-        stat.micros = stat
-            .micros
-            .saturating_add(u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX));
+        // Uma busca concluída levou ao menos 1 µs: o relógio trunca buscas
+        // em memória para 0 e a janela viraria "taxa indefinida" (descartada)
+        // em vez de "muito rápida".
+        let micros = u64::try_from(elapsed.as_micros())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        stat.micros = stat.micros.saturating_add(micros);
     }
 
     /// Não há mais bytes a buscar (a fonte foi lida até o fim).
@@ -573,6 +577,16 @@ fn push_chunk(shared: &Arc<LoadShared>, chunk: &[u8], frame_size: usize) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_fetch_counts_an_instant_fetch_as_at_least_one_micro() {
+        let shared = LoadShared::new(false);
+        shared.record_fetch(245_000, Duration::ZERO);
+        shared.mark_fetch_complete();
+        let stat = shared.fetch_stat();
+        assert_eq!(stat.micros, 1, "buscas truncadas a 0 µs não somem");
+        assert!(stat.complete);
+    }
 
     #[test]
     fn fetch_error_display_never_shows_the_url() {
