@@ -132,3 +132,4 @@
 | 2026-11-28 | F6/T1 library SQLite | claude1/claude-sonnet-5-5#medium | 1 | BOM | um banco por conta, migrações, thread própria, versão nova recusada sem tocar |
 | 2026-11-28 | F6/T0 pendências da F3.5 | claude2/claude-sonnet-5-5#medium | 1 | BOM | metadados da fila manual preservados; restauração de Liked com todas as páginas e aviso de página falha |
 | 2026-11-28 | F6/T2 escutas e estatísticas | claude1/claude-sonnet-5-5#medium | 1 | BOM | tabela listens, importação única do jsonl, dedupe local/remoto, report de estatísticas portado |
+| 2026-11-28 | F6/varredura de flakes | meta/muse-spark-1.3-contributor#xhigh | 1 | BOM | runtime de testes com 8 workers; teste da rádio espera a página pronta; 20/20 sob carga |
