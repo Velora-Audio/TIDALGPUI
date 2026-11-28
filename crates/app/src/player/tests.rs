@@ -793,6 +793,66 @@ async fn buffer_size_applies_to_engine(cx: &mut TestAppContext) {
     }
 }
 
+/// (F7-fix) Os Ajustes ao vivo: qualidade, crossfade e saída valem sem
+/// recriar o player; repetir o mesmo valor não reinicia o motor.
+#[gpui_kit::test]
+async fn settings_rows_apply_live_to_player(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let asked: Arc<Mutex<Vec<OutputOptions>>> = Arc::default();
+    let log = Arc::clone(&asked);
+    let player = cx.new(|cx| {
+        Player::from_settings(
+            Arc::new(move |_device, options, _report| {
+                log.lock().unwrap().push(options);
+                Box::new(pacing_factory().0)
+            }),
+            Arc::new(RejectingFetch),
+            Arc::default(),
+            session,
+            &Settings::default(),
+            None,
+            cx,
+        )
+    });
+
+    // A qualidade: o teto adaptativo recomeça no pedido.
+    player.update(cx, |player, cx| player.set_quality(AudioQuality::Low, cx));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.quality_for_test(), AudioQuality::Low)
+    });
+    // O crossfade: segurado no teto e mandado ao motor.
+    player.update(cx, |player, cx| player.set_crossfade_secs(99, cx));
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.output_state().crossfade_secs,
+            crate::settings::MAX_CROSSFADE_SECS
+        )
+    });
+    player.update(cx, |player, cx| player.set_crossfade_secs(0, cx));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.output_state().crossfade_secs, 0)
+    });
+
+    // A saída: as opções novas reiniciam o motor com a fila preservada;
+    // o mesmo valor não reinicia.
+    let next = OutputOptions {
+        buffer_ms: 200,
+        release_on_pause: false,
+    };
+    player.update(cx, |player, cx| player.set_output_options(next, cx));
+    assert_eq!(asked.lock().unwrap().len(), 2, "só um restart");
+    assert_eq!(asked.lock().unwrap()[1], next);
+    player.update(cx, |player, cx| player.set_output_options(next, cx));
+    assert_eq!(asked.lock().unwrap().len(), 2, "o mesmo valor não reinicia");
+}
+
 /// Sair do app para o som antes: a saída é drenada (e a placa exclusiva
 /// devolve o mixer) em vez de morrer com o processo.
 #[gpui_kit::test]

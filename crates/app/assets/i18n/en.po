@@ -56,6 +56,62 @@ msgctxt "settings.playback.blocked.open"
 msgid "View"
 msgstr "View"
 
+msgctxt "settings.playback.quality"
+msgid "Streaming quality"
+msgstr "Streaming quality"
+
+msgctxt "settings.playback.quality.help"
+msgid "The quality TIDAL sends. Lower uses less data."
+msgstr "The quality TIDAL sends. Lower uses less data."
+
+msgctxt "settings.playback.quality.low"
+msgid "Low"
+msgstr "Low"
+
+msgctxt "settings.playback.quality.high"
+msgid "High"
+msgstr "High"
+
+msgctxt "settings.playback.quality.lossless"
+msgid "Lossless"
+msgstr "Lossless"
+
+msgctxt "settings.playback.quality.max"
+msgid "Max"
+msgstr "Max"
+
+msgctxt "settings.playback.report"
+msgid "Report plays to TIDAL"
+msgstr "Report plays to TIDAL"
+
+msgctxt "settings.playback.report.help"
+msgid "When on, your plays are reported to TIDAL for history and recommendations. Turn it off to keep listening private."
+msgstr "When on, your plays are reported to TIDAL for history and recommendations. Turn it off to keep listening private."
+
+msgctxt "settings.playback.crossfade"
+msgid "Crossfade"
+msgstr "Crossfade"
+
+msgctxt "settings.playback.crossfade.help"
+msgid "Seconds of overlap between tracks. 0 is off. Full volume skips the mix to stay bit-perfect."
+msgstr "Seconds of overlap between tracks. 0 is off. Full volume skips the mix to stay bit-perfect."
+
+msgctxt "settings.playback.crossfade.off"
+msgid "Off"
+msgstr "Off"
+
+msgctxt "settings.playback.crossfade.value"
+msgid "{secs} s"
+msgstr "{secs} s"
+
+msgctxt "settings.playback.autostart"
+msgid "Start with the system"
+msgstr "Start with the system"
+
+msgctxt "settings.playback.autostart.help"
+msgid "Open TidalGPUI when you log in. Unavailable in Flatpak."
+msgstr "Open TidalGPUI when you log in. Unavailable in Flatpak."
+
 msgctxt "settings.audio"
 msgid "Audio"
 msgstr "Audio"
@@ -76,6 +132,26 @@ msgctxt "settings.audio.equalizer.help"
 msgid "Bands, presets and headphone curves. Off or flat passes audio through untouched."
 msgstr "Bands, presets and headphone curves. Off or flat passes audio through untouched."
 
+msgctxt "settings.audio.buffer"
+msgid "Audio buffer"
+msgstr "Audio buffer"
+
+msgctxt "settings.audio.buffer.help"
+msgid "Milliseconds of audio kept ready. Raise it on crackles; lower it for tighter seeking."
+msgstr "Milliseconds of audio kept ready. Raise it on crackles; lower it for tighter seeking."
+
+msgctxt "settings.audio.buffer.value"
+msgid "{ms} ms"
+msgstr "{ms} ms"
+
+msgctxt "settings.audio.release"
+msgid "Release device on pause"
+msgstr "Release device on pause"
+
+msgctxt "settings.audio.release.help"
+msgid "When on, the exclusive device is freed while paused so other apps can use it."
+msgstr "When on, the exclusive device is freed while paused so other apps can use it."
+
 msgctxt "settings.appearance"
 msgid "Appearance"
 msgstr "Appearance"
@@ -95,6 +171,14 @@ msgstr "Dark"
 msgctxt "settings.appearance.theme.light"
 msgid "Light"
 msgstr "Light"
+
+msgctxt "settings.appearance.background"
+msgid "Now playing background"
+msgstr "Now playing background"
+
+msgctxt "settings.appearance.background.help"
+msgid "Blurred cover or a flat color behind now playing."
+msgstr "Blurred cover or a flat color behind now playing."
 
 msgctxt "settings.language"
 msgid "Language"
@@ -279,6 +363,14 @@ msgstr "Custom"
 msgctxt "equalizer.reset"
 msgid "Reset"
 msgstr "Reset"
+
+msgctxt "equalizer.decrease-named"
+msgid "Decrease {name} by 0.5 dB"
+msgstr "Decrease {name} by 0.5 dB"
+
+msgctxt "equalizer.increase-named"
+msgid "Increase {name} by 0.5 dB"
+msgstr "Increase {name} by 0.5 dB"
 
 msgctxt "common.cancel"
 msgid "Cancel"
@@ -1607,6 +1699,10 @@ msgstr "volume below 100%"
 msgctxt "output.blocker.crossfade"
 msgid "crossfade on"
 msgstr "crossfade on"
+
+msgctxt "output.blocker.crossfade-hw"
+msgid "crossfade unavailable with hardware volume"
+msgstr "crossfade unavailable with hardware volume"
 
 msgctxt "output.blocker.lossy"
 msgid "lossy source, nothing to preserve"

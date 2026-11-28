@@ -3,6 +3,7 @@
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext, Keystroke, TestAppContext};
+use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::test_server::ScriptedResponse;
 
 use crate::i18n::{self, Locale};
@@ -61,7 +62,7 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
         player,
         Settings::default(),
         dirs.clone(),
-        (1200., 2400.),
+        (1200., 3600.),
     );
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
 
@@ -214,6 +215,109 @@ fn search_hint(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<Strin
             .and_then(|found| found.placeholder().map(str::to_string))
     })
     .unwrap()
+}
+
+/// (F7-fix) As fileiras dos ajustes persistidos: cada uma renderiza e o
+/// clique grava no `settings.json` (qualidade, report, crossfade, buffer,
+/// liberação da placa, autostart, fundo).
+#[gpui_kit::test]
+async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs.clone(),
+        (1200., 2400.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    // Todas as fileiras novas estão na tela.
+    for id in [
+        "settings-quality-low",
+        "settings-quality-high",
+        "settings-quality-lossless",
+        "settings-quality-max",
+        "settings-report",
+        "settings-crossfade-down",
+        "settings-crossfade-value",
+        "settings-crossfade-up",
+        "settings-autostart",
+        "settings-buffer-down",
+        "settings-buffer-value",
+        "settings-buffer-up",
+        "settings-release",
+        "settings-background-blur",
+        "settings-background-color",
+    ] {
+        assert!(shown(cx, window, id), "falta a fileira {id}");
+    }
+
+    // A qualidade: Max grava `hireslossless`.
+    click(cx, window, "settings-quality-max");
+    assert_eq!(
+        Settings::load(&dirs).tidal_quality,
+        AudioQuality::HiResLossless,
+        "a qualidade gravou"
+    );
+    click(cx, window, "settings-quality-low");
+    assert_eq!(Settings::load(&dirs).tidal_quality, AudioQuality::Low);
+
+    // O play report nasce LIGADO (privacidade: o padrão é reportar) e o
+    // usuário o desliga por aqui.
+    assert!(Settings::load(&dirs).report_plays, "o report nasce ligado");
+    click(cx, window, "settings-report");
+    assert!(
+        !Settings::load(&dirs).report_plays,
+        "desligar o report grava"
+    );
+    click(cx, window, "settings-report");
+    assert!(Settings::load(&dirs).report_plays, "religar grava");
+
+    // O crossfade: + sobe de 1 em 1 s, − desce (0 desliga).
+    click(cx, window, "settings-crossfade-up");
+    click(cx, window, "settings-crossfade-up");
+    assert_eq!(
+        Settings::load(&dirs).crossfade_secs,
+        2,
+        "o crossfade gravou"
+    );
+    click(cx, window, "settings-crossfade-down");
+    assert_eq!(Settings::load(&dirs).crossfade_secs, 1);
+
+    // O autostart: ligar grava (a entrada XDG é pulada nos testes).
+    click(cx, window, "settings-autostart");
+    assert!(Settings::load(&dirs).autostart, "o autostart gravou");
+    click(cx, window, "settings-autostart");
+    assert!(!Settings::load(&dirs).autostart);
+
+    // O buffer: + soma 10 ms; a liberação desliga.
+    click(cx, window, "settings-buffer-up");
+    assert_eq!(Settings::load(&dirs).audio_buffer_ms, 110);
+    click(cx, window, "settings-release");
+    assert!(
+        !Settings::load(&dirs).release_on_pause,
+        "a liberação gravou"
+    );
+
+    // O fundo: a cor grava.
+    click(cx, window, "settings-background-color");
+    assert_eq!(
+        Settings::load(&dirs).player_background,
+        crate::settings::PlayerBackground::Color
+    );
 }
 
 /// O idioma troca no clique, sem reiniciar (inclusive o campo de busca, que

@@ -115,16 +115,37 @@ messages! {
     ALLOW_AI = "settings.playback.ai" => "Allow AI content";
     ALLOW_AI_HELP = "settings.playback.ai.help" => "When off, songs labeled as AI-made are greyed out and left out of playback and the queue.";
     BLOCKED_OPEN = "settings.playback.blocked.open" => "View";
+    QUALITY = "settings.playback.quality" => "Streaming quality";
+    QUALITY_HELP = "settings.playback.quality.help" => "The quality TIDAL sends. Lower uses less data.";
+    QUALITY_LOW = "settings.playback.quality.low" => "Low";
+    QUALITY_HIGH = "settings.playback.quality.high" => "High";
+    QUALITY_LOSSLESS = "settings.playback.quality.lossless" => "Lossless";
+    QUALITY_MAX = "settings.playback.quality.max" => "Max";
+    REPORT_PLAYS = "settings.playback.report" => "Report plays to TIDAL";
+    REPORT_PLAYS_HELP = "settings.playback.report.help" => "When on, your plays are reported to TIDAL for history and recommendations. Turn it off to keep listening private.";
+    CROSSFADE = "settings.playback.crossfade" => "Crossfade";
+    CROSSFADE_HELP = "settings.playback.crossfade.help" => "Seconds of overlap between tracks. 0 is off. Full volume skips the mix to stay bit-perfect.";
+    CROSSFADE_OFF = "settings.playback.crossfade.off" => "Off";
+    CROSSFADE_VALUE = "settings.playback.crossfade.value" => "{secs} s";
+    AUTOSTART = "settings.playback.autostart" => "Start with the system";
+    AUTOSTART_HELP = "settings.playback.autostart.help" => "Open TidalGPUI when you log in. Unavailable in Flatpak.";
     AUDIO = "settings.audio" => "Audio";
     OUTPUT_DEVICE = "settings.audio.output" => "Output device";
     OUTPUT_DEVICE_HELP = "settings.audio.output.help" => "The speakers or headphones to play on.";
     EQUALIZER_OPEN = "settings.audio.equalizer.open" => "Open equalizer";
     EQUALIZER_HELP = "settings.audio.equalizer.help" => "Bands, presets and headphone curves. Off or flat passes audio through untouched.";
+    BUFFER = "settings.audio.buffer" => "Audio buffer";
+    BUFFER_HELP = "settings.audio.buffer.help" => "Milliseconds of audio kept ready. Raise it on crackles; lower it for tighter seeking.";
+    BUFFER_VALUE = "settings.audio.buffer.value" => "{ms} ms";
+    RELEASE = "settings.audio.release" => "Release device on pause";
+    RELEASE_HELP = "settings.audio.release.help" => "When on, the exclusive device is freed while paused so other apps can use it.";
     APPEARANCE = "settings.appearance" => "Appearance";
     THEME = "settings.appearance.theme" => "Theme";
     THEME_HELP = "settings.appearance.theme.help" => "Changes apply right away.";
     THEME_DARK = "settings.appearance.theme.dark" => "Dark";
     THEME_LIGHT = "settings.appearance.theme.light" => "Light";
+    BACKGROUND = "settings.appearance.background" => "Now playing background";
+    BACKGROUND_HELP = "settings.appearance.background.help" => "Blurred cover or a flat color behind now playing.";
     LANGUAGE = "settings.language" => "Language";
     LANGUAGE_SYSTEM = "settings.language.system" => "System language";
     LANGUAGE_HELP = "settings.language.help" => "Changes apply right away. A system language without a translation shows English.";
@@ -175,6 +196,8 @@ messages! {
     EQ_AUTOEQ_HELP = "equalizer.autoeq.help" => "Built-in starter curves, one per headphone model.";
     EQ_CUSTOM = "equalizer.custom" => "Custom";
     EQ_RESET = "equalizer.reset" => "Reset";
+    EQ_DECREASE_NAMED = "equalizer.decrease-named" => "Decrease {name} by 0.5 dB";
+    EQ_INCREASE_NAMED = "equalizer.increase-named" => "Increase {name} by 0.5 dB";
 
     // Comum
     CANCEL = "common.cancel" => "Cancel";
@@ -541,6 +564,7 @@ messages! {
     FALLBACK_UNSUPPORTED = "output.fallback.unsupported" => "device doesn't support this format";
     BLOCKER_VOLUME = "output.blocker.volume" => "volume below 100%";
     BLOCKER_CROSSFADE = "output.blocker.crossfade" => "crossfade on";
+    BLOCKER_CROSSFADE_HW = "output.blocker.crossfade-hw" => "crossfade unavailable with hardware volume";
     BLOCKER_LOSSY = "output.blocker.lossy" => "lossy source, nothing to preserve";
     BLOCKER_SHARED = "output.blocker.shared" => "shared mode";
     OUTPUT_SHARED = "output.status.shared" => "Shared output → {device} · not bit-perfect: {reasons}";

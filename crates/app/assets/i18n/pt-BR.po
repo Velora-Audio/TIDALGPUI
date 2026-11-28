@@ -58,6 +58,62 @@ msgctxt "settings.playback.blocked.open"
 msgid "View"
 msgstr "Exibir"
 
+msgctxt "settings.playback.quality"
+msgid "Streaming quality"
+msgstr "Qualidade do streaming"
+
+msgctxt "settings.playback.quality.help"
+msgid "The quality TIDAL sends. Lower uses less data."
+msgstr "A qualidade que o TIDAL envia. Mais baixa usa menos dados."
+
+msgctxt "settings.playback.quality.low"
+msgid "Low"
+msgstr "Baixa"
+
+msgctxt "settings.playback.quality.high"
+msgid "High"
+msgstr "Alta"
+
+msgctxt "settings.playback.quality.lossless"
+msgid "Lossless"
+msgstr "Sem perdas"
+
+msgctxt "settings.playback.quality.max"
+msgid "Max"
+msgstr "Máxima"
+
+msgctxt "settings.playback.report"
+msgid "Report plays to TIDAL"
+msgstr "Reportar reproduções ao TIDAL"
+
+msgctxt "settings.playback.report.help"
+msgid "When on, your plays are reported to TIDAL for history and recommendations. Turn it off to keep listening private."
+msgstr "Ativado, suas reproduções são reportadas ao TIDAL para histórico e recomendações. Desative para ouvir em privado."
+
+msgctxt "settings.playback.crossfade"
+msgid "Crossfade"
+msgstr "Crossfade"
+
+msgctxt "settings.playback.crossfade.help"
+msgid "Seconds of overlap between tracks. 0 is off. Full volume skips the mix to stay bit-perfect."
+msgstr "Segundos de sobreposição entre faixas. 0 desliga. No volume máximo a mistura é pulada para manter bit-perfect."
+
+msgctxt "settings.playback.crossfade.off"
+msgid "Off"
+msgstr "Desligado"
+
+msgctxt "settings.playback.crossfade.value"
+msgid "{secs} s"
+msgstr "{secs} s"
+
+msgctxt "settings.playback.autostart"
+msgid "Start with the system"
+msgstr "Iniciar com o sistema"
+
+msgctxt "settings.playback.autostart.help"
+msgid "Open TidalGPUI when you log in. Unavailable in Flatpak."
+msgstr "Abrir o TidalGPUI ao entrar. Indisponível no Flatpak."
+
 msgctxt "settings.audio"
 msgid "Audio"
 msgstr "Áudio"
@@ -78,6 +134,26 @@ msgctxt "settings.audio.equalizer.help"
 msgid "Bands, presets and headphone curves. Off or flat passes audio through untouched."
 msgstr "Bandas, predefinições e curvas para fones. Desligado ou plano, o áudio passa intacto."
 
+msgctxt "settings.audio.buffer"
+msgid "Audio buffer"
+msgstr "Buffer de áudio"
+
+msgctxt "settings.audio.buffer.help"
+msgid "Milliseconds of audio kept ready. Raise it on crackles; lower it for tighter seeking."
+msgstr "Milissegundos de áudio prontos. Aumente em estalos; diminua para uma busca mais rápida."
+
+msgctxt "settings.audio.buffer.value"
+msgid "{ms} ms"
+msgstr "{ms} ms"
+
+msgctxt "settings.audio.release"
+msgid "Release device on pause"
+msgstr "Liberar o dispositivo ao pausar"
+
+msgctxt "settings.audio.release.help"
+msgid "When on, the exclusive device is freed while paused so other apps can use it."
+msgstr "Ativado, o dispositivo exclusivo é liberado na pausa para outros apps usarem."
+
 msgctxt "settings.appearance"
 msgid "Appearance"
 msgstr "Aparência"
@@ -97,6 +173,14 @@ msgstr "Escuro"
 msgctxt "settings.appearance.theme.light"
 msgid "Light"
 msgstr "Claro"
+
+msgctxt "settings.appearance.background"
+msgid "Now playing background"
+msgstr "Fundo do tocando agora"
+
+msgctxt "settings.appearance.background.help"
+msgid "Blurred cover or a flat color behind now playing."
+msgstr "Capa desfocada ou cor chapada atrás do tocando agora."
 
 msgctxt "settings.language"
 msgid "Language"
@@ -281,6 +365,14 @@ msgstr "Personalizado"
 msgctxt "equalizer.reset"
 msgid "Reset"
 msgstr "Redefinir"
+
+msgctxt "equalizer.decrease-named"
+msgid "Decrease {name} by 0.5 dB"
+msgstr "Diminuir {name} em 0,5 dB"
+
+msgctxt "equalizer.increase-named"
+msgid "Increase {name} by 0.5 dB"
+msgstr "Aumentar {name} em 0,5 dB"
 
 msgctxt "common.cancel"
 msgid "Cancel"
@@ -1609,6 +1701,10 @@ msgstr "volume abaixo de 100%"
 msgctxt "output.blocker.crossfade"
 msgid "crossfade on"
 msgstr "crossfade ligado"
+
+msgctxt "output.blocker.crossfade-hw"
+msgid "crossfade unavailable with hardware volume"
+msgstr "crossfade indisponível no volume de hardware"
 
 msgctxt "output.blocker.lossy"
 msgid "lossy source, nothing to preserve"

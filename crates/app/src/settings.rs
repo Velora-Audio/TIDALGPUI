@@ -119,7 +119,7 @@ pub struct Settings {
     /// Iniciar com o sistema (autostart XDG). Padrão DESLIGADO; arquivos
     /// antigos, sem o campo, carregam com `false`. Aplicado a cada início:
     /// ligada, a entrada é atualizada (segue o executável); desligada, uma
-    /// entrada órfã é removida. A interface do interruptor chega na F7.
+    /// entrada órfã é removida. O interruptor mora nos Ajustes.
     #[serde(default)]
     pub autostart: bool,
     /// O dispositivo de saída escolhido no seletor (id de `devices()`, ex.:
@@ -193,9 +193,8 @@ fn default_buffer_ms() -> u32 {
 }
 
 /// Teto do crossfade em segundos (`MAX_CROSSFADE_MS`/1000 do motor): o
-/// valor gravado acima dele é segurado no motor (a UI de ajuste, se vier,
-/// usa este teto).
-#[cfg_attr(not(test), expect(dead_code))]
+/// valor gravado acima dele é segurado no motor (os Ajustes usam este
+/// teto no passo do controle).
 pub const MAX_CROSSFADE_SECS: u32 = tidalgpui_engine::MAX_CROSSFADE_MS / 1000;
 
 /// Padrão de `true` para os campos `bool` que nascem ligados.
@@ -392,6 +391,85 @@ impl Settings {
     /// Escolhe o tema e grava o arquivo.
     pub fn set_theme(&mut self, theme: ThemeChoice, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.theme = theme;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A qualidade pedida ao TIDAL e grava o arquivo.
+    pub fn set_tidal_quality(
+        &mut self,
+        quality: AudioQuality,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.tidal_quality = quality;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o play report e grava o arquivo (desligar com fila
+    /// não enviada só impede os próximos; o descarte é do reporter).
+    pub fn set_report_plays(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.report_plays = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// O crossfade em segundos (0 = desligado), segurado no teto do motor,
+    /// e grava o arquivo.
+    pub fn set_crossfade_secs(&mut self, secs: u32, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.crossfade_secs = secs.min(MAX_CROSSFADE_SECS);
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// O fundo do now playing e grava o arquivo.
+    pub fn set_player_background(
+        &mut self,
+        background: PlayerBackground,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.player_background = background;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o início com o sistema e grava o arquivo. Quem chama
+    /// aplica na entrada XDG (`autostart::sync`).
+    pub fn set_autostart(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.autostart = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// O buffer da saída em ms, já dentro da faixa válida, e grava.
+    pub fn set_audio_buffer_ms(&mut self, ms: u32, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.audio_buffer_ms =
+            ms.clamp(*AUDIO_BUFFER_MS_RANGE.start(), *AUDIO_BUFFER_MS_RANGE.end());
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Soltar a placa exclusiva ao pausar e grava o arquivo.
+    pub fn set_release_on_pause(
+        &mut self,
+        release: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.release_on_pause = release;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -934,6 +1012,38 @@ mod tests {
         assert!(!loaded.eq_of(Some("456")).enabled());
         let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
         assert!(json.contains("\"equalizer\""), "{json}");
+    }
+
+    /// As fileiras novas dos Ajustes gravam: qualidade, report,
+    /// crossfade (segurado no teto), fundo, autostart, buffer (na faixa) e
+    /// liberação da placa.
+    #[test]
+    fn new_rows_persist_and_clamp() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        let mut settings = Settings::default();
+        settings
+            .set_tidal_quality(AudioQuality::HiResLossless, Some(&dirs))
+            .unwrap();
+        settings.set_report_plays(false, Some(&dirs)).unwrap();
+        settings.set_crossfade_secs(99, Some(&dirs)).unwrap();
+        settings
+            .set_player_background(PlayerBackground::Color, Some(&dirs))
+            .unwrap();
+        settings.set_autostart(true, Some(&dirs)).unwrap();
+        settings.set_audio_buffer_ms(5_000, Some(&dirs)).unwrap();
+        settings.set_release_on_pause(false, Some(&dirs)).unwrap();
+        let loaded = Settings::load(&dirs);
+        assert_eq!(loaded.tidal_quality, AudioQuality::HiResLossless);
+        assert!(!loaded.report_plays);
+        assert_eq!(loaded.crossfade_secs, MAX_CROSSFADE_SECS);
+        assert_eq!(loaded.player_background, PlayerBackground::Color);
+        assert!(loaded.autostart);
+        assert_eq!(loaded.audio_buffer_ms, 500, "fora da faixa: ajustado");
+        assert!(!loaded.release_on_pause);
+        // Sem diretórios, só a memória muda.
+        settings.set_autostart(false, None).unwrap();
+        assert!(!settings.autostart);
     }
 
     #[test]

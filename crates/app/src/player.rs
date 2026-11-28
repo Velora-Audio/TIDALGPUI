@@ -102,6 +102,13 @@ impl AdaptiveQuality {
         }
         self.next != before
     }
+
+    /// A qualidade pedida nova (os Ajustes): o teto muda e a próxima
+    /// resolução já parte dela (o adaptativo recomeça no pedido).
+    fn set_requested(&mut self, requested: AudioQuality) {
+        self.requested = requested;
+        self.next = requested;
+    }
 }
 
 /// Um degrau abaixo, com piso em `Low` (a escada documentada acima).
@@ -450,6 +457,9 @@ pub struct Player {
     volume_before_mute: Option<f32>,
     /// A qualidade pedida ao TIDAL (das configurações).
     quality: AudioQuality,
+    /// O teto adaptativo que o resolver lê (o mesmo `Arc` do
+    /// `LibraryResolver`): os Ajustes o movem sem recriar o motor.
+    adaptive: Arc<Mutex<AdaptiveQuality>>,
     /// A geração do último `play_ids`: uma resolução de geração velha é
     /// descartada — o play mais novo vence.
     generation: u64,
@@ -1116,7 +1126,7 @@ impl Player {
     /// O `crossfade_secs` vem das configurações (`Settings::crossfade_secs`,
     /// 0 = desligado — o default do TidalFast): o motor o recebe UMA vez,
     /// no começo, com `Command::SetCrossfade` (ele mesmo segura o valor no
-    /// teto de 12 s). Sem UI de ajuste nesta fase: o valor vem do arquivo.
+    /// teto de 12 s); os Ajustes o trocam depois com `set_crossfade_secs`.
     #[allow(clippy::too_many_arguments)]
     fn start(
         factory: Box<dyn OutputFactory>,
@@ -1222,6 +1232,7 @@ impl Player {
             volume: 1.0,
             volume_before_mute: None,
             quality,
+            adaptive: Arc::clone(&adaptive),
             generation: 0,
             last_seek_secs: 0.0,
             pending: None,
@@ -2083,51 +2094,8 @@ impl Player {
         if device == self.audio_device {
             return;
         }
-        let snapshot = self.handle.snapshot();
-        // O motor novo relê o contexto inteiro: a leitura antiga acaba.
-        self.feed_era += 1;
-        self.audio_device = device;
-        *self.output_report.lock().expect("relatório da saída") = OutputReport::default();
-        let factory = (self.outputs)(
-            self.audio_device.as_deref(),
-            self.output_options,
-            Arc::clone(&self.output_report),
-        );
-        // O motor velho cai ANTES de o novo subir (a placa e os recentes
-        // em disco são dele até o fim): um motor de passagem, mudo, ocupa
-        // o lugar do handle nesse intervalo.
-        let interim = start_engine(
-            Box::new(NoAudio),
-            Arc::clone(&self.fetch),
-            Arc::clone(&self.resolver),
-            Box::new(|_| {}),
-            None,
-        );
-        drop(std::mem::replace(&mut self.handle, interim));
-        let (events_tx, events) = async_channel::unbounded();
-        self.handle = start_engine(
-            factory,
-            Arc::clone(&self.fetch),
-            Arc::clone(&self.resolver),
-            Box::new(move |event| {
-                let _ = events_tx.send_blocking(event);
-            }),
-            self.state_dir.clone(),
-        );
-        self.drain = Self::spawn_drain(events, cx);
-        if self.crossfade_secs > 0 {
-            self.handle.send(Command::SetCrossfade(self.crossfade_secs));
-        }
-        if self.eq.is_active() {
-            self.handle.send(Command::SetEq(self.eq.clone()));
-        }
-        self.handle.send(Command::SetVolume(self.volume));
-        if self.blocked_sent != BlockedSet::default() {
-            self.handle
-                .send(Command::SetBlocked(self.blocked_sent.clone()));
-        }
-        self.restore_snapshot(snapshot, cx);
-        cx.notify();
+        let options = self.output_options;
+        self.restart_output(device, options, cx);
     }
 
     /// (regra 9) O retrato do motor vai para o arquivo da conta, 3 s
@@ -2183,6 +2151,12 @@ impl Player {
     #[cfg(test)]
     pub(crate) fn eq_for_test(&self) -> &EqSettings {
         &self.eq
+    }
+
+    /// A qualidade pedida (só testes: os Ajustes a trocam em vivo).
+    #[cfg(test)]
+    pub(crate) fn quality_for_test(&self) -> AudioQuality {
+        self.quality
     }
 
     /// Alimenta o play report com um retrato (o que o motor mandaria).
@@ -2439,6 +2413,104 @@ impl Player {
         }
         self.eq = eq.clone();
         self.handle.send(Command::SetEq(eq));
+        cx.notify();
+    }
+
+    /// A qualidade pedida nova (os Ajustes): o teto adaptativo muda e a
+    /// próxima resolução já parte dela. Sem mudança, nada acontece.
+    pub fn set_quality(&mut self, quality: AudioQuality, cx: &mut Context<Self>) {
+        if self.quality == quality {
+            return;
+        }
+        self.quality = quality;
+        self.adaptive
+            .lock()
+            .expect("qualidade adaptativa")
+            .set_requested(quality);
+        cx.notify();
+    }
+
+    /// Liga/desliga o play report (os Ajustes): desligar não reenvia a
+    /// fila que espera — o reporter a descarta.
+    pub fn set_report_plays(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(reporter) = &self.reporter {
+            reporter.set_enabled(enabled);
+        }
+        cx.notify();
+    }
+
+    /// O crossfade novo em segundos (0 = desligado), segurado no teto do
+    /// motor: vai ao motor na hora e o status o conta.
+    pub fn set_crossfade_secs(&mut self, secs: u32, cx: &mut Context<Self>) {
+        let secs = secs.min(crate::settings::MAX_CROSSFADE_SECS);
+        if self.crossfade_secs == secs {
+            return;
+        }
+        self.crossfade_secs = secs;
+        self.handle.send(Command::SetCrossfade(secs));
+        cx.notify();
+    }
+
+    /// Buffer e política de pausa novos (os Ajustes): reinicia o motor com
+    /// a fila preservada, como na troca de dispositivo. Sem mudança, nada
+    /// a fazer.
+    pub fn set_output_options(&mut self, options: OutputOptions, cx: &mut Context<Self>) {
+        if self.output_options == options {
+            return;
+        }
+        self.restart_output(self.audio_device.clone(), options, cx);
+    }
+
+    /// Reinicia o motor com outro dispositivo e/ou outras opções de saída,
+    /// preservando a fila (pausado na posição): o retrato volta do
+    /// catálogo, como na sessão de fila.
+    fn restart_output(
+        &mut self,
+        device: Option<String>,
+        options: OutputOptions,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.handle.snapshot();
+        self.feed_era += 1;
+        self.audio_device = device;
+        self.output_options = options;
+        *self.output_report.lock().expect("relatório da saída") = OutputReport::default();
+        let factory = (self.outputs)(
+            self.audio_device.as_deref(),
+            self.output_options,
+            Arc::clone(&self.output_report),
+        );
+        let interim = start_engine(
+            Box::new(NoAudio),
+            Arc::clone(&self.fetch),
+            Arc::clone(&self.resolver),
+            Box::new(|_| {}),
+            None,
+        );
+        drop(std::mem::replace(&mut self.handle, interim));
+        let (events_tx, events) = async_channel::unbounded();
+        self.handle = start_engine(
+            factory,
+            Arc::clone(&self.fetch),
+            Arc::clone(&self.resolver),
+            Box::new(move |event| {
+                let _ = events_tx.send_blocking(event);
+            }),
+            self.state_dir.clone(),
+        );
+        self.drain = Self::spawn_drain(events, cx);
+        if self.crossfade_secs > 0 {
+            self.handle.send(Command::SetCrossfade(self.crossfade_secs));
+        }
+        if self.eq.is_active() {
+            self.handle.send(Command::SetEq(self.eq.clone()));
+        }
+        self.handle.send(Command::SetVolume(self.volume));
+        if self.blocked_sent != BlockedSet::default() {
+            self.handle
+                .send(Command::SetBlocked(self.blocked_sent.clone()));
+        }
+        self.restore_snapshot(snapshot, cx);
         cx.notify();
     }
 
