@@ -1,9 +1,12 @@
-#![allow(dead_code)]
 //! Design tokens do TIDAL (valores da especificação visual, §1, §2 e §11).
 //!
 //! Sem dependência de GPUI: cores são `u32` no formato `0xRRGGBBAA`.
-//! As constantes passam a ser usadas pelos temas e pela UI nas tarefas seguintes.
+//!
+//! Catálogo da spec: as entradas sem uso são reservadas para as tarefas
+//! seguintes (cada módulo carrega o `allow` com esta justificativa em vez
+//! do blanket do F0).
 
+#[allow(dead_code)] // catálogo da spec (ver acima)
 pub mod color {
     //! Cores no formato `0xRRGGBBAA`, agrupadas por tema.
 
@@ -143,6 +146,7 @@ pub mod color {
     }
 }
 
+#[allow(dead_code)] // catálogo da spec (ver o topo)
 pub mod radius {
     //! Raios de canto em pixels.
 
@@ -165,6 +169,7 @@ pub mod space {
     ];
 }
 
+#[allow(dead_code)] // catálogo da spec (ver o topo)
 pub mod typography {
     //! Tipografia: família, estilos de texto e pesos.
 
@@ -272,6 +277,7 @@ pub mod typography {
     };
 }
 
+#[allow(dead_code)] // catálogo da spec (ver o topo)
 pub mod layout {
     //! Dimensões de layout em pixels.
 
@@ -292,6 +298,7 @@ pub mod layout {
     pub const COMPACT_PLAYER_WIDTH: f32 = 1100.0;
 }
 
+#[allow(dead_code)] // catálogo da spec (ver o topo)
 pub mod motion {
     //! Curvas de aceleração e durações de animação.
 
@@ -311,6 +318,7 @@ pub mod motion {
 }
 
 /// Opacidade aplicada a controles desabilitados.
+#[allow(dead_code)] // catálogo da spec (ver o topo)
 pub const DISABLED_OPACITY: f32 = 0.4;
 
 #[cfg(test)]

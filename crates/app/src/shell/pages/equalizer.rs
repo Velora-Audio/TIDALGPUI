@@ -13,7 +13,7 @@ use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     Styled, Subscription, Window, div, px,
@@ -160,7 +160,8 @@ impl EqualizerView {
     }
 
     /// Uma linha de ganho: o nome e o valor à esquerda, −/+ à direita. Sem
-    /// `band` é o preamp.
+    /// `band` é o preamp. No teto (±12 dB) o botão correspondente mostra
+    /// `disabled` (não é um no-op silencioso).
     fn gain_row(
         &self,
         id: &str,
@@ -170,6 +171,8 @@ impl EqualizerView {
         band: Option<usize>,
         tidal: &Palette,
     ) -> AnyElement {
+        use tidalgpui_engine::eq::MAX_GAIN_DB;
+
         let down_id = format!("{id}-down");
         let up_id = format!("{id}-up");
         let down_account = account.to_string();
@@ -193,7 +196,10 @@ impl EqualizerView {
                     .child(
                         Button::new(down_id)
                             .label("-")
-                            .accessibility_label(format!("{name} -0.5 dB"))
+                            .accessibility_label(
+                                messages::EQ_DECREASE_NAMED.fill(&[("name", &name)]),
+                            )
+                            .disabled(gain <= -MAX_GAIN_DB)
                             .on_click(move |_, _, cx| {
                                 down_refs.commit(cx, &down_account, |eq| {
                                     *eq = match band {
@@ -223,7 +229,10 @@ impl EqualizerView {
                     .child(
                         Button::new(up_id)
                             .label("+")
-                            .accessibility_label(format!("{name} +0.5 dB"))
+                            .accessibility_label(
+                                messages::EQ_INCREASE_NAMED.fill(&[("name", &name)]),
+                            )
+                            .disabled(gain >= MAX_GAIN_DB)
                             .on_click(move |_, _, cx| {
                                 up_refs.commit(cx, &up_account, |eq| {
                                     *eq = match band {

@@ -2046,6 +2046,29 @@ fn hardware_volume_leaves_samples_untouched() {
     );
 }
 
+/// Com volume de hardware o crossfade pedido é PULADO (sem mistura): a
+/// saída é idêntica à sem crossfade — o status do app conta a
+/// indisponibilidade em vez de sugerir uma mistura.
+#[test]
+fn hardware_volume_skips_crossfade_mix() {
+    fn play_hw(crossfade_secs: u32) -> Vec<i16> {
+        let (harness, record) =
+            Harness::on_recording_paced(Arc::new(fade_pair()), fade_resolver(), crossfade_secs, 2);
+        record.lock().expect("mutex").mixer = true;
+        harness.send(Command::SetVolume(0.5));
+        harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
+        wait_for(&harness.events, started(2));
+        wait_for(&harness.events, queue_ended);
+        pcm16(&record.lock().expect("mutex").bytes)
+    }
+
+    assert_eq!(
+        play_hw(10),
+        play_hw(0),
+        "com o mixer do dispositivo, o fade não mistura"
+    );
+}
+
 /// O `resume` pergunta de novo: a saída pode ter mudado durante a pausa.
 #[test]
 fn volume_is_offered_again_after_resume() {

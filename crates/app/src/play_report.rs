@@ -1037,14 +1037,12 @@ impl ListenLog {
 
 enum Msg {
     Listen(Box<Listen>),
-    /// Liga/desliga o envio (o ajuste `report_plays` — a UI de ajustes é
-    /// quem manda; fora dos testes só o `Account` e o relógio usam o canal).
-    #[allow(dead_code)] // só os testes (e a UI de ajustes, próxima fase) usam
+    /// Liga/desliga o envio: o toggle `report_plays` dos Ajustes manda.
     Enabled(bool),
     Account(Option<Arc<TidalApi>>),
     /// A biblioteca da conta: aberta no login, solta no logout.
     Library(Option<LibraryHandle>),
-    #[allow(dead_code)] // só os testes (e a UI de ajustes, próxima fase) usam
+    #[allow(dead_code)] // só os testes usam
     Flush,
     Shutdown(tokio::sync::oneshot::Sender<()>),
     /// Responde quando chega a vez dele: o que veio antes já foi processado.
@@ -1299,9 +1297,8 @@ impl PlayReporter {
         }
     }
 
-    /// Liga/desliga o envio (desligar descarta a fila não enviada). A UI
-    /// de ajustes (próxima fase) é quem chama com o `report_plays` novo.
-    #[allow(dead_code)] // só os testes (e a UI de ajustes, próxima fase) usam
+    /// Liga/desliga o envio (desligar descarta a fila não enviada). O
+    /// toggle `report_plays` dos Ajustes chama com o valor novo.
     pub fn set_enabled(&self, enabled: bool) {
         let _ = self.sender.send(Msg::Enabled(enabled));
     }
@@ -1318,9 +1315,9 @@ impl PlayReporter {
         let _ = self.sender.send(Msg::Library(library));
     }
 
-    /// Pede um flush agora (além do a cada 30 s). A UI de ajustes (próxima
-    /// fase) é quem chama.
-    #[allow(dead_code)] // só os testes (e a UI de ajustes, próxima fase) usam
+    /// Pede um flush agora (além do a cada 30 s). Só os testes usam fora
+    /// do loop do reporter.
+    #[allow(dead_code)] // só os testes usam
     pub fn flush(&self) {
         let _ = self.sender.send(Msg::Flush);
     }

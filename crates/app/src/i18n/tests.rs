@@ -308,8 +308,6 @@ const ALLOWED: &[&str] = &[
     "{} Hz",
     "0.0 dB",
     "{gain:+.1} dB",
-    "{name} -0.5 dB",
-    "{name} +0.5 dB",
     "{}-bit / {rate} kHz",
     // Marcas em português que `audio-out` e `tidal` mandam e a tela troca.
     "Placa de som",

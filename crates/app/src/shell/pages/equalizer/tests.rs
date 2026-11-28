@@ -122,3 +122,64 @@ async fn equalizer_page_applies_preset_and_persists(cx: &mut TestAppContext) {
         assert_eq!(router.current(), &Route::Equalizer)
     });
 }
+
+/// No teto (±12 dB) o botão correspondente mostra `disabled` e o clique não
+/// muda nada; os rótulos acessíveis vêm do catálogo (com o nome da banda).
+#[gpui_kit::test]
+async fn gain_buttons_disable_at_cap_with_catalog_labels(cx: &mut TestAppContext) {
+    use tidalgpui_engine::eq::MAX_GAIN_DB;
+
+    let (window, _, dirs, _dir) = open_equalizer(cx).await;
+
+    // Sobe a banda de 60 Hz até o teto.
+    for _ in 0..30 {
+        click(cx, window, "eq-band-60-up");
+    }
+    assert_eq!(
+        Settings::load(&dirs).eq_of(Some(ACCOUNT)).band(0),
+        MAX_GAIN_DB,
+        "segurado no teto"
+    );
+    let (up_disabled, up_label) = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let found = window.find("eq-band-60-up".to_string());
+            (found.disabled(), found.label().map(str::to_string))
+        })
+        .unwrap();
+    assert_eq!(up_disabled, Some(true), "o + mostra disabled no teto");
+    assert_eq!(
+        up_label.as_deref(),
+        Some("Increase 60 Hz by 0.5 dB"),
+        "o rótulo vem do catálogo"
+    );
+    // No teto, outro clique não muda nada.
+    click(cx, window, "eq-band-60-up");
+    assert_eq!(
+        Settings::load(&dirs).eq_of(Some(ACCOUNT)).band(0),
+        MAX_GAIN_DB
+    );
+
+    // Desce até o piso: o − desabilita lá.
+    for _ in 0..60 {
+        click(cx, window, "eq-band-60-down");
+    }
+    assert_eq!(
+        Settings::load(&dirs).eq_of(Some(ACCOUNT)).band(0),
+        -MAX_GAIN_DB,
+        "segurado no piso"
+    );
+    let (down_disabled, down_label) = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let found = window.find("eq-band-60-down".to_string());
+            (found.disabled(), found.label().map(str::to_string))
+        })
+        .unwrap();
+    assert_eq!(down_disabled, Some(true), "o − mostra disabled no piso");
+    assert_eq!(
+        down_label.as_deref(),
+        Some("Decrease 60 Hz by 0.5 dB"),
+        "o rótulo vem do catálogo"
+    );
+}

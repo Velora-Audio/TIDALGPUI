@@ -2094,7 +2094,10 @@ impl Engine {
     /// DELA — o decodificador da antiga continua enchendo esse anel até o
     /// fim natural, e o fade o puxa no ritmo do som. O fade dura o que
     /// resta da antiga (≤ crossfade; ≥ 50 ms). Bit-perfect (volume 1.0)
-    /// não mistura: misturar duas faixas altera as duas.
+    /// não mistura: misturar duas faixas altera as duas. Com volume de
+    /// hardware o `software_volume` é 1.0 e o fade é pulado de propósito
+    /// (amostras intactas) — o app conta "crossfade indisponível no volume
+    /// de hardware" no status em vez de sugerir uma mistura.
     fn maybe_crossfade(&mut self) {
         if self.outgoing.is_some() || self.crossfade_ms == 0 {
             return;

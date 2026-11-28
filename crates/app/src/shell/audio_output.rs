@@ -181,13 +181,22 @@ fn format_text(params: &StreamParams) -> String {
 /// exclusivo precisa estar tocando, o volume em 100% (ou no controle do
 /// próprio dispositivo), sem crossfade e com fonte sem perda. Fallback e
 /// razões vêm sempre à vista.
+///
+/// Com volume de hardware o motor PULA a mistura (o `software_volume` fica
+/// em 1.0 e o `maybe_crossfade` não engata, para não tocar nas amostras):
+/// o crossfade pedido aparece então como indisponível, não como "on" —
+/// dizer "on" sugeriria uma mistura que não acontece.
 pub fn status_line(device: &str, state: &OutputState) -> String {
     let mut blockers: Vec<&str> = Vec::new();
     if !state.report.hardware_volume && (state.volume - 1.0).abs() > f32::EPSILON {
         blockers.push(messages::BLOCKER_VOLUME.text());
     }
     if state.crossfade_secs > 0 {
-        blockers.push(messages::BLOCKER_CROSSFADE.text());
+        blockers.push(if state.report.hardware_volume {
+            messages::BLOCKER_CROSSFADE_HW.text()
+        } else {
+            messages::BLOCKER_CROSSFADE.text()
+        });
     }
     if state.lossy {
         blockers.push(messages::BLOCKER_LOSSY.text());
@@ -512,9 +521,15 @@ mod tests {
             status_line("USB DAC", &state),
             "Bit-perfect · 24-bit / 96 kHz → USB DAC (exclusive)"
         );
+        // Com o mixer do dispositivo o fade não mistura (o motor pula):
+        // o status conta a indisponibilidade, não uma mistura.
         state.crossfade_secs = 4;
         let status = status_line("USB DAC", &state);
-        assert!(status.contains("crossfade on"), "{status}");
+        assert!(
+            status.contains("crossfade unavailable with hardware volume"),
+            "{status}"
+        );
+        assert!(!status.contains("crossfade on"), "{status}");
         assert!(!status.contains("volume below 100%"), "{status}");
     }
 
