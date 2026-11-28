@@ -932,6 +932,24 @@ impl LikedSongsView {
 
     /// O "tentar de novo" do aviso de falha: re-emite a página das
     /// curtidas.
+    /// A barra fixa da página: o título e os dois pills (como o cabeçalho
+    /// só tem Play e Shuffle).
+    pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
+        Some(header::Sticky {
+            title: "Liked Songs".into(),
+            actions: h_flex()
+                .items_center()
+                .gap(px(space::SCALE[3]))
+                .child(header::play_button("liked-sticky-play", &self.table, cx))
+                .child(header::shuffle_button(
+                    "liked-sticky-shuffle",
+                    &self.table,
+                    cx,
+                ))
+                .into_any_element(),
+        })
+    }
+
     fn retry(&mut self, cx: &mut Context<Self>) {
         self.pages
             .update(cx, |pages, cx| pages.ensure_loaded(&Route::LikedSongs, cx));

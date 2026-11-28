@@ -21,7 +21,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use tidalgpui_model as model;
@@ -44,6 +44,21 @@ use crate::theme::tokens::{radius, space, typography};
 const PAGE_CAP: f32 = 1500.0;
 /// A capa do herói (tamanho válido do TIDAL, recon §6).
 const HERO_COVER: f32 = 320.0;
+
+const HEADER_IDS: header::ActionIds = header::ActionIds {
+    play: "album-play",
+    shuffle: "album-shuffle",
+    like: "album-like",
+    share: "album-share",
+    more: "album-more",
+};
+const STICKY_IDS: header::ActionIds = header::ActionIds {
+    play: "album-sticky-play",
+    shuffle: "album-sticky-shuffle",
+    like: "album-sticky-like",
+    share: "album-sticky-share",
+    more: "album-sticky-more",
+};
 
 /// A página de álbum, despachada em `Route::Album`.
 pub struct AlbumView {
@@ -179,6 +194,51 @@ impl AlbumView {
         self._tasks.push(task);
     }
 
+    /// Os botões do cabeçalho — e da barra fixa, com outros ids. Play e
+    /// Shuffle tocam a vista exibida (b-paginas §4) e desligam numa vista
+    /// sem faixa tocável.
+    fn actions(&self, album: &model::Album, ids: header::ActionIds, cx: &App) -> gpui_kit::Div {
+        let route = Route::Album(album.id);
+        h_flex()
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .child(header::play_button(ids.play, &self.table, cx))
+            .child(header::shuffle_button(ids.shuffle, &self.table, cx))
+            .child(like::header_heart(
+                ids.like,
+                model::FavoriteItem::Album(album.id),
+                cx,
+            ))
+            .children(header::share_button(ids.share, &route))
+            .child(header::more_button(
+                ids.more,
+                route,
+                self.pages.clone(),
+                ItemMenu::new(
+                    Subject::album(album),
+                    self.table.read(cx).player(),
+                    &self.router,
+                ),
+            ))
+    }
+
+    /// A barra fixa da página (o título e as ações), quando o álbum está
+    /// pronto.
+    pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
+        let route = self.router.read(cx).current().clone();
+        let Some(Loadable::Ready {
+            data: PageData::Album(data),
+            ..
+        }) = self.pages.read(cx).page(&route)
+        else {
+            return None;
+        };
+        Some(header::Sticky {
+            title: data.album.title.clone(),
+            actions: self.actions(&data.album, STICKY_IDS, cx).into_any_element(),
+        })
+    }
+
     /// A página pronta: herói + ações + extras (se houver) + a tabela.
     fn page(&mut self, data: &AlbumData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let album = &data.album;
@@ -235,34 +295,12 @@ impl AlbumView {
                             .text_color(tidal.text_30),
                     ),
             );
-        // Ações: Play e Shuffle tocam a vista exibida (b-paginas §4); o
-        // Play/Shuffle desligam numa vista sem faixa tocável.
-        let route = Route::Album(album.id);
-        let actions = h_flex()
+        let actions = self
+            .actions(album, HEADER_IDS, cx)
             .id("album-actions")
             .test_support()
             .w_full()
-            .items_center()
-            .gap(px(space::SCALE[3]))
-            .pt(px(space::SCALE[4]))
-            .child(header::play_button("album-play", &self.table, cx))
-            .child(header::shuffle_button("album-shuffle", &self.table, cx))
-            .child(like::header_heart(
-                "album-like",
-                model::FavoriteItem::Album(album.id),
-                cx,
-            ))
-            .children(header::share_button("album-share", &route))
-            .child(header::more_button(
-                "album-more",
-                route,
-                self.pages.clone(),
-                ItemMenu::new(
-                    Subject::album(album),
-                    self.table.read(cx).player(),
-                    &self.router,
-                ),
-            ));
+            .pt(px(space::SCALE[4]));
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))

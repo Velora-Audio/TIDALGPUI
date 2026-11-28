@@ -18,7 +18,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use tidalgpui_model as model;
@@ -42,6 +42,21 @@ use crate::theme::tokens::{radius, space, typography};
 const PAGE_CAP: f32 = 1500.0;
 /// A capa do herói (quadrada, tamanho válido do TIDAL).
 const HERO_COVER: f32 = 320.0;
+
+const HEADER_IDS: header::ActionIds = header::ActionIds {
+    play: "playlist-play",
+    shuffle: "playlist-shuffle",
+    like: "playlist-like",
+    share: "playlist-share",
+    more: "playlist-more",
+};
+const STICKY_IDS: header::ActionIds = header::ActionIds {
+    play: "playlist-sticky-play",
+    shuffle: "playlist-sticky-shuffle",
+    like: "playlist-sticky-like",
+    share: "playlist-sticky-share",
+    more: "playlist-sticky-more",
+};
 /// A janela das recomendações (o endpoint pagina em 100).
 const RECOMMENDATIONS_WINDOW: u32 = 100;
 
@@ -196,6 +211,64 @@ impl PlaylistView {
         self._tasks.push(task);
     }
 
+    /// Os botões do cabeçalho — e da barra fixa, com outros ids. Play e
+    /// Shuffle tocam a vista exibida (b-paginas §4); o coração só nas
+    /// playlists alheias; o More tem Refresh e, nas playlists da conta, o
+    /// menu delas.
+    fn actions(
+        &self,
+        playlist: &model::Playlist,
+        ids: header::ActionIds,
+        cx: &App,
+    ) -> gpui_kit::Div {
+        let route = Route::Playlist(playlist.id.clone());
+        // A playlist da própria conta já é dela: sem coração.
+        let owned =
+            favorites::shared(cx).is_some_and(|favorites| favorites.read(cx).owns(&playlist.id));
+        h_flex()
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .child(header::play_button(ids.play, &self.table, cx))
+            .child(header::shuffle_button(ids.shuffle, &self.table, cx))
+            .when(!owned, |actions| {
+                actions.child(like::header_heart(
+                    ids.like,
+                    model::FavoriteItem::Playlist(playlist.id.clone()),
+                    cx,
+                ))
+            })
+            .children(header::share_button(ids.share, &route))
+            .child(header::more_button(
+                ids.more,
+                route,
+                self.pages.clone(),
+                ItemMenu::new(
+                    Subject::playlist(playlist),
+                    self.table.read(cx).player(),
+                    &self.router,
+                ),
+            ))
+    }
+
+    /// A barra fixa da página (o título e as ações), quando a playlist
+    /// está pronta.
+    pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
+        let route = self.router.read(cx).current().clone();
+        let Some(Loadable::Ready {
+            data: PageData::Playlist(data),
+            ..
+        }) = self.pages.read(cx).page(&route)
+        else {
+            return None;
+        };
+        Some(header::Sticky {
+            title: data.playlist.title.clone(),
+            actions: self
+                .actions(&data.playlist, STICKY_IDS, cx)
+                .into_any_element(),
+        })
+    }
+
     /// A página pronta: herói + ações + recomendações (se houver) + tabela.
     fn page(&mut self, data: &PlaylistData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let playlist = &data.playlist;
@@ -254,41 +327,12 @@ impl PlaylistView {
                         .text_color(tidal.text_30),
                 ),
             );
-        // Ações: Play e Shuffle tocam a vista exibida (b-paginas §4); o
-        // coração só nas playlists alheias; o More tem Refresh e, nas
-        // playlists da conta, o menu delas.
-        let route = Route::Playlist(playlist.id.clone());
-        let actions = h_flex()
+        let actions = self
+            .actions(playlist, HEADER_IDS, cx)
             .id("playlist-actions")
             .test_support()
             .w_full()
-            .items_center()
-            .gap(px(space::SCALE[3]))
-            .pt(px(space::SCALE[4]))
-            .child(header::play_button("playlist-play", &self.table, cx))
-            .child(header::shuffle_button("playlist-shuffle", &self.table, cx));
-        // A playlist da própria conta já é dela: sem coração.
-        let owned =
-            favorites::shared(cx).is_some_and(|favorites| favorites.read(cx).owns(&playlist.id));
-        let actions = actions.when(!owned, |actions| {
-            actions.child(like::header_heart(
-                "playlist-like",
-                model::FavoriteItem::Playlist(playlist.id.clone()),
-                cx,
-            ))
-        });
-        let actions = actions
-            .children(header::share_button("playlist-share", &route))
-            .child(header::more_button(
-                "playlist-more",
-                route,
-                self.pages.clone(),
-                ItemMenu::new(
-                    Subject::playlist(playlist),
-                    self.table.read(cx).player(),
-                    &self.router,
-                ),
-            ));
+            .pt(px(space::SCALE[4]));
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))

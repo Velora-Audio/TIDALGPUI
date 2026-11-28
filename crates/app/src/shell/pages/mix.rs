@@ -16,7 +16,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Window, div, px,
 };
 
@@ -38,6 +38,21 @@ const PAGE_CAP: f32 = 1500.0;
 /// A capa do herói (a imagem do mix é URL pronta, já no tamanho que o
 /// TIDAL serve — não é uuid de `Image`).
 const HERO_COVER: f32 = 320.0;
+
+const HEADER_IDS: header::ActionIds = header::ActionIds {
+    play: "mix-play",
+    shuffle: "mix-shuffle",
+    like: "mix-like",
+    share: "mix-share",
+    more: "mix-more",
+};
+const STICKY_IDS: header::ActionIds = header::ActionIds {
+    play: "mix-sticky-play",
+    shuffle: "mix-sticky-shuffle",
+    like: "mix-sticky-like",
+    share: "mix-sticky-share",
+    more: "mix-sticky-more",
+};
 
 /// A página de mix, despachada em `Route::Mix`.
 pub struct MixView {
@@ -99,6 +114,70 @@ impl MixView {
             .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
     }
 
+    /// Os botões do cabeçalho — e da barra fixa, com outros ids.
+    fn actions(
+        &self,
+        data: &MixData,
+        title: &str,
+        ids: header::ActionIds,
+        cx: &App,
+    ) -> gpui_kit::Div {
+        let route = self.router.read(cx).current().clone();
+        let actions = h_flex()
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .child(header::play_button(ids.play, &self.table, cx))
+            .child(header::shuffle_button(ids.shuffle, &self.table, cx));
+        let actions = match &route {
+            Route::Mix(id) => {
+                let item = tidalgpui_model::FavoriteItem::Mix(id.clone());
+                actions.child(like::header_heart(ids.like, item, cx))
+            }
+            _ => actions,
+        };
+        let subject = match (&data.mix, &route) {
+            (Some(mix), _) => Some(Subject::mix(mix)),
+            (None, Route::Mix(id)) => Some(Subject::Mix {
+                id: id.clone(),
+                title: title.to_string(),
+                subtitle: None,
+            }),
+            _ => None,
+        };
+        let menu = subject
+            .map(|subject| ItemMenu::new(subject, self.table.read(cx).player(), &self.router));
+        actions
+            .children(header::share_button(ids.share, &route))
+            .children(
+                menu.map(|menu| {
+                    header::more_button(ids.more, route.clone(), self.pages.clone(), menu)
+                }),
+            )
+    }
+
+    /// A barra fixa da página (o título e as ações), quando o mix está
+    /// pronto.
+    pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
+        let route = self.router.read(cx).current().clone();
+        let Some(Loadable::Ready {
+            data: PageData::Mix(data),
+            ..
+        }) = self.pages.read(cx).page(&route)
+        else {
+            return None;
+        };
+        let title = data
+            .mix
+            .as_ref()
+            .map_or_else(|| "Mix".to_string(), |mix| mix.title.clone());
+        Some(header::Sticky {
+            actions: self
+                .actions(data, &title, STICKY_IDS, cx)
+                .into_any_element(),
+            title,
+        })
+    }
+
     /// A página pronta: o herói (cabeçalho do mix, quando veio) + Play +
     /// a tabela.
     fn page(&mut self, data: &MixData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -141,39 +220,12 @@ impl MixView {
                         .text_color(tidal.text_30),
                     ),
             );
-        let route = self.router.read(cx).current().clone();
-        let actions = h_flex()
+        let actions = self
+            .actions(data, &title, HEADER_IDS, cx)
             .id("mix-actions")
             .test_support()
             .w_full()
-            .items_center()
-            .gap(px(space::SCALE[3]))
-            .pt(px(space::SCALE[4]))
-            .child(header::play_button("mix-play", &self.table, cx))
-            .child(header::shuffle_button("mix-shuffle", &self.table, cx));
-        let actions = match &route {
-            Route::Mix(id) => {
-                let item = tidalgpui_model::FavoriteItem::Mix(id.clone());
-                actions.child(like::header_heart("mix-like", item, cx))
-            }
-            _ => actions,
-        };
-        let subject = match (&data.mix, &route) {
-            (Some(mix), _) => Some(Subject::mix(mix)),
-            (None, Route::Mix(id)) => Some(Subject::Mix {
-                id: id.clone(),
-                title: title.clone(),
-                subtitle: None,
-            }),
-            _ => None,
-        };
-        let menu = subject
-            .map(|subject| ItemMenu::new(subject, self.table.read(cx).player(), &self.router));
-        let actions = actions
-            .children(header::share_button("mix-share", &route))
-            .children(menu.map(|menu| {
-                header::more_button("mix-more", route.clone(), self.pages.clone(), menu)
-            }));
+            .pt(px(space::SCALE[4]));
         v_flex()
             .id("mix-page-body")
             .w_full()

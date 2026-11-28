@@ -8,15 +8,94 @@
 //! Follow, não os 80×48 com a legenda sob o ícone; os pills Play/Shuffle
 //! seguem os botões do kit, não os 160×48 do egui.
 
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
-use gpui_kit::{AnyElement, App, ClipboardItem, Entity, IntoElement, px};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex};
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
+};
 
 use super::track_table::TrackTable;
 use crate::pages::store::Pages;
 use crate::router::Route;
 use crate::shell::item_menu::ItemMenu;
-use crate::shell::{icon, toast};
+use crate::shell::{icon, toast, with_text_style};
+use crate::theme::palette::Palette;
+use crate::theme::tokens::{layout, space, typography};
+
+/// Os ids dos botões de uma linha de ações: a do cabeçalho e a da barra
+/// fixa moram na mesma janela e não repetem ids.
+#[derive(Clone, Copy)]
+pub struct ActionIds {
+    pub play: &'static str,
+    pub shuffle: &'static str,
+    pub like: &'static str,
+    pub share: &'static str,
+    pub more: &'static str,
+}
+
+/// O quanto a página rola até o cabeçalho (capa de 320, título e a linha
+/// de ações) sair da vista: dali em diante a barra fixa entra. É uma
+/// constante, não a medida da linha de ações (b-paginas §22 mede os
+/// controles; o herói das páginas de coleção tem altura fixa).
+pub const STICKY_AFTER: f32 = 416.0;
+
+/// A altura da barra fixa.
+const STICKY_HEIGHT: f32 = 64.0;
+
+/// A barra fixa de uma página de coleção: o título e a linha de ações
+/// (os MESMOS botões do cabeçalho, com outros ids).
+pub struct Sticky {
+    pub title: String,
+    pub actions: AnyElement,
+}
+
+/// O cabeçalho já saiu da vista com `scrolled` pixels de rolagem?
+pub fn sticky_visible(scrolled: f32) -> bool {
+    scrolled > STICKY_AFTER
+}
+
+/// A barra fixa, no topo da área de conteúdo, sobre a página: o título à
+/// esquerda e as ações à direita. Bloqueia o ponteiro (nada passa por ela).
+///
+/// **Desvios do inventário** (b-paginas §22): 64 de altura, sem a capa de
+/// 64 e a linha do autor, sem o véu da capa desfocada, sem o ajuste das
+/// legendas por largura e sem o fade.
+pub fn sticky_bar(sticky: Sticky, tidal: &Palette) -> AnyElement {
+    let title = SharedString::from(sticky.title);
+    h_flex()
+        .id("sticky-bar")
+        .test_support()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(STICKY_HEIGHT))
+        .px(px(layout::PAGE_SIDE_INSET))
+        .gap(px(space::SCALE[4]))
+        .items_center()
+        .occlude()
+        .bg(tidal.window_bg)
+        .border_b_1()
+        .border_color(tidal.divider_20)
+        .child(
+            with_text_style(
+                div()
+                    .id("sticky-title")
+                    .aria_label(title.clone())
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(title),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
+        )
+        .child(sticky.actions)
+        .into_any_element()
+}
 
 /// O pill Play: toca o começo da vista; sem faixa tocável fica desligado.
 pub fn play_button(id: &'static str, table: &Entity<TrackTable>, cx: &App) -> Button {

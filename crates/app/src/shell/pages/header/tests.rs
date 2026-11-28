@@ -521,3 +521,74 @@ async fn header_more_shows_item_menu(cx: &mut TestAppContext) {
         ]
     );
 }
+
+/// A barra fixa nasce quando o cabeçalho sai da vista (e some ao voltar):
+/// traz o título e os mesmos controles — o Play dela toca a vista, como o
+/// do cabeçalho.
+#[gpui_kit::test]
+async fn sticky_bar_appears_after_header_scrolls(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    // Uma janela baixa: a página das quatro faixas passa a ter o que rolar
+    // (o GPUI limita o offset ao que transborda).
+    cx.simulate_window_resize(
+        app.window,
+        gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(300.)),
+    );
+    render(cx, app.window);
+    assert!(
+        !visible(cx, app.window, "sticky-bar"),
+        "no topo o cabeçalho está à vista"
+    );
+    assert!(visible(cx, app.window, "album-play"));
+
+    let route = Route::Album(AlbumId(7));
+    let scroll = |cx: &mut TestAppContext, offset: f32| {
+        app.shell.update(cx, |shell, cx| {
+            shell
+                .scroll_handle_for_test(&route)
+                .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-offset)));
+            cx.notify();
+        });
+        render(cx, app.window);
+    };
+    // Um pouco de rolagem: o cabeçalho ainda aparece em parte.
+    scroll(cx, 100.0);
+    assert!(!visible(cx, app.window, "sticky-bar"));
+    // Além do cabeçalho: a barra fixa entra.
+    scroll(cx, 600.0);
+    assert!(visible(cx, app.window, "sticky-bar"));
+    let title = cx
+        .update_window(app.window, |_, window, _| {
+            window
+                .try_find("sticky-title")
+                .and_then(|title| title.label().map(str::to_string))
+        })
+        .unwrap();
+    assert_eq!(title.as_deref(), Some("Dois Discos"));
+    for id in [
+        "album-sticky-play",
+        "album-sticky-shuffle",
+        "album-sticky-like",
+        "album-sticky-more",
+    ] {
+        assert!(visible(cx, app.window, id), "falta {id}");
+    }
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("album-sticky-play", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    until(cx, Duration::from_secs(10), || {
+        app.player.read_with(cx, |player, _| {
+            matches!(
+                player.state(),
+                PlayerState::Loading { .. } | PlayerState::Playing { .. }
+            )
+        })
+    })
+    .await;
+    // De volta ao topo, a barra sai.
+    scroll(cx, 0.0);
+    assert!(!visible(cx, app.window, "sticky-bar"));
+}

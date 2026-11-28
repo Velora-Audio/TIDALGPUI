@@ -657,8 +657,9 @@ impl Shell {
     /// aqui o handle sobrevive na shell e o voltar/avançar restaura a
     /// rolagem (a estrutura espelha o do kit: wrapper → bounce → área →
     /// conteúdo de altura mínima cheia, scrollbar sobreposto).
-    fn content_area(&mut self, route: &Route, _cx: &mut Context<Self>) -> AnyElement {
+    fn content_area(&mut self, route: &Route, cx: &mut Context<Self>) -> AnyElement {
         let handle = self.scroll_handle_for(route);
+        let sticky = self.sticky_bar(route, &handle, cx);
         let page: AnyElement = match route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Album(_) => self.album.clone().into_any_element(),
@@ -706,7 +707,31 @@ impl Shell {
             .overflow_hidden()
             .child(ScrollBounce::new("content-bounce", &handle, area))
             .vertical_scrollbar(&handle)
+            .children(sticky)
             .into_any_element()
+    }
+
+    /// A barra fixa das páginas de coleção (álbum, playlist, mix, Liked
+    /// Songs): entra quando o cabeçalho rolou para fora da vista e repete o
+    /// título e as ações dele. A rolagem avisa a shell (o elemento que
+    /// rola pertence a ela), então a barra aparece no quadro seguinte.
+    fn sticky_bar(
+        &self,
+        route: &Route,
+        handle: &ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !pages::header::sticky_visible(-f32::from(handle.offset().y)) {
+            return None;
+        }
+        let sticky = match route {
+            Route::Album(_) => self.album.read(cx).sticky(cx),
+            Route::Playlist(_) => self.playlist.read(cx).sticky(cx),
+            Route::Mix(_) => self.mix.read(cx).sticky(cx),
+            Route::LikedSongs => self.liked_songs.read(cx).sticky(cx),
+            _ => None,
+        }?;
+        Some(pages::header::sticky_bar(sticky, cx.tidal()))
     }
 }
 
