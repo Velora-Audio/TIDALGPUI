@@ -532,6 +532,7 @@ async fn header_more_shows_item_menu(cx: &mut TestAppContext) {
             "Add to queue",
             "Add to playlist",
             "Add to My Collection",
+            "Save for Later",
             "Go to artist",
             "Copy link",
             "Credits",

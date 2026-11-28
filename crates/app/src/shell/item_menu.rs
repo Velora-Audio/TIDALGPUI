@@ -17,7 +17,7 @@
 //! - **Mix**: *Play next*, *Add to playlist*, o coração da coleção,
 //!   *Copy link*.
 //!
-//! Fora (ainda): Save for Later e Download (F6), os colaboradores, o embed e
+//! Fora (ainda): Download (F6), os colaboradores, o embed e
 //! os plugins. *Credits* de um álbum abre a página dele, que já lista os
 //! créditos; o de um artista abre a página dele. *Bio* abre a página do
 //! artista com o "About" inteiro à vista.
@@ -206,6 +206,11 @@ pub(super) enum Entry {
     Collection {
         liked: bool,
     },
+    /// "Save for Later" (álbum, playlist da conta, artista); `saved` decide o
+    /// rótulo.
+    SaveLater {
+        saved: bool,
+    },
     /// "Follow" / "Unfollow" (artista, playlist de outra conta).
     Follow {
         following: bool,
@@ -230,6 +235,8 @@ pub(super) enum Entry {
 pub(super) struct Facts {
     /// O item está na coleção da conta (curtido/seguido).
     pub liked: bool,
+    /// O item está em Salvar para depois.
+    pub saved: bool,
     /// A playlist é da conta.
     pub owned: bool,
     /// O artista está bloqueado.
@@ -246,6 +253,7 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
                 Entry::AddToQueue,
                 Entry::AddToPlaylist,
                 Entry::Collection { liked: facts.liked },
+                Entry::SaveLater { saved: facts.saved },
             ];
             if !artists.is_empty() {
                 list.push(Entry::GoToArtist(artists.clone()));
@@ -261,13 +269,14 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
                 Entry::PlayNext,
                 Entry::AddToPlaylist,
             ];
-            list.push(if facts.owned {
-                Entry::OwnPlaylist
+            if facts.owned {
+                list.push(Entry::SaveLater { saved: facts.saved });
+                list.push(Entry::OwnPlaylist);
             } else {
-                Entry::Follow {
+                list.push(Entry::Follow {
                     following: facts.liked,
-                }
-            });
+                });
+            }
             list.push(Entry::CopyLink);
             list
         }
@@ -281,6 +290,7 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
             Entry::Follow {
                 following: facts.liked,
             },
+            Entry::SaveLater { saved: facts.saved },
             Entry::CopyLink,
         ],
         Subject::Mix { .. } => vec![
@@ -298,6 +308,7 @@ fn group_of(entry: &Entry) -> u8 {
         Entry::PlayNow | Entry::Shuffle | Entry::PlayNext | Entry::AddToQueue => 0,
         Entry::AddToPlaylist
         | Entry::Collection { .. }
+        | Entry::SaveLater { .. }
         | Entry::Follow { .. }
         | Entry::Block { .. }
         | Entry::OwnPlaylist => 1,
@@ -372,19 +383,24 @@ impl ItemMenu {
 
     fn facts(&self, cx: &App) -> Facts {
         let liked = like::is_liked(&self.subject.favorite(), cx);
+        let saved =
+            like::save_key(&self.subject.favorite()).is_some_and(|key| like::is_saved(&key, cx));
         match &self.subject {
             Subject::Playlist { id, .. } => Facts {
                 liked,
+                saved,
                 owned: playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(id)),
                 blocked: false,
             },
             Subject::Artist { id, .. } => Facts {
                 liked,
+                saved,
                 owned: false,
                 blocked: self.player.read(cx).artist_blocked(*id),
             },
             _ => Facts {
                 liked,
+                saved,
                 ..Facts::default()
             },
         }
@@ -616,6 +632,13 @@ impl ItemMenu {
             Entry::Collection { liked } => PopupMenuItem::new(like::heart_hint(liked))
                 .icon(like::heart_icon(liked, 16.0))
                 .on_click(move |_, _, cx| like::toggle(subject.favorite(), cx)),
+            Entry::SaveLater { saved } => PopupMenuItem::new(like::save_later_hint(saved))
+                .icon(icon("bookmark", 16.0))
+                .on_click(move |_, _, cx| {
+                    if let Some(key) = like::save_key(&subject.favorite()) {
+                        like::toggle_saved(key, cx);
+                    }
+                }),
             Entry::Follow { following } => {
                 PopupMenuItem::new(if following { "Unfollow" } else { "Follow" })
                     .icon(like::heart_icon(following, 16.0))

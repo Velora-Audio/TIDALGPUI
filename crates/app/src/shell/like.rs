@@ -10,9 +10,11 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div,
 };
 use tidalgpui_model::{ArtistId, FavoriteItem};
+use tidalgpui_tidal::save_later::SaveKind;
 
 use super::icon;
 use crate::favorites;
+use crate::save_later::{self, SaveKey};
 use crate::theme::ActiveTidalTheme;
 
 #[cfg(test)]
@@ -26,6 +28,39 @@ pub(super) fn is_liked(item: &FavoriteItem, cx: &App) -> bool {
 pub(super) fn toggle(item: FavoriteItem, cx: &mut App) {
     if let Some(favorites) = favorites::shared(cx) {
         favorites.update(cx, |favorites, cx| favorites.toggle(item, cx));
+    }
+}
+
+/// A chave do item em Salvar para depois; `None` para o que a lista não
+/// guarda (o mix).
+pub(super) fn save_key(item: &FavoriteItem) -> Option<SaveKey> {
+    Some(match item {
+        FavoriteItem::Track(id) => (SaveKind::Track, id.0.to_string()),
+        FavoriteItem::Album(id) => (SaveKind::Album, id.0.to_string()),
+        FavoriteItem::Artist(id) => (SaveKind::Artist, id.0.to_string()),
+        FavoriteItem::Playlist(id) => (SaveKind::Playlist, id.0.clone()),
+        FavoriteItem::Mix(_) => return None,
+    })
+}
+
+/// Se o item está em Salvar para depois (`false` fora da shell).
+pub(super) fn is_saved(key: &SaveKey, cx: &App) -> bool {
+    save_later::shared(cx).is_some_and(|save_later| save_later.read(cx).is_saved(key))
+}
+
+/// Guarda ou tira o item de Salvar para depois.
+pub(super) fn toggle_saved(key: SaveKey, cx: &mut App) {
+    if let Some(save_later) = save_later::shared(cx) {
+        save_later.update(cx, |save_later, cx| save_later.toggle(key, cx));
+    }
+}
+
+/// O rótulo do item de Salvar para depois, conforme o estado.
+pub(super) fn save_later_hint(saved: bool) -> &'static str {
+    if saved {
+        "Remove from Save for Later"
+    } else {
+        "Save for Later"
     }
 }
 

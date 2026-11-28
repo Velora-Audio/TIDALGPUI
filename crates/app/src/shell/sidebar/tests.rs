@@ -1228,6 +1228,7 @@ async fn card_right_click_opens_item_menu(cx: &mut TestAppContext) {
             "Add to queue",
             "Add to playlist",
             "Add to My Collection",
+            "Save for Later",
             "Go to artist",
             "Copy link",
             "Credits",
@@ -1300,6 +1301,7 @@ async fn artist_menu_block_toggles(cx: &mut TestAppContext) {
             "Block",
             "Credits",
             "Follow",
+            "Save for Later",
             "Copy link"
         ]
     );

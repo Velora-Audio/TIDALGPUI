@@ -17,7 +17,7 @@
 //! ou a inicial do nome sobre `IMAGE_PLACEHOLDER`, com o nome no tooltip, e
 //! abre um menu com "Log out" (`Session::sign_out`).
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -30,15 +30,18 @@ use gpui_kit::{
     ObjectFit, ParentElement, Render, RenderOnce, StatefulInteractiveElement, Styled, StyledImage,
     Subscription, Task, Window, div, img, px,
 };
+use tidalgpui_library::{LibraryHandle, RECENT_SEARCHES_CAP, RecentKind, RecentSearch};
 use tidalgpui_model as model;
-use tidalgpui_model::SearchTopHit;
+use tidalgpui_model::{AlbumId, ArtistId, PlaylistId, SearchTopHit};
 
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
+use crate::shared_library;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
+use super::pages::cards::cover_url;
 use super::{icon, with_text_style};
 
 /// Debounce das sugestões (~200 ms, como o desktop do TIDAL).
@@ -163,6 +166,8 @@ pub struct SearchBar {
     input: Entity<InputState>,
     /// As sugestões da consulta corrente.
     suggestions: Vec<SearchTopHit>,
+    /// As buscas recentes da conta (mostradas com o campo vazio).
+    recents: Vec<RecentSearch>,
     /// O dropdown está aberto?
     open: bool,
     /// A linha selecionada pelas setas (`None` = nenhuma).
@@ -193,6 +198,7 @@ impl SearchBar {
             router,
             input,
             suggestions: Vec::new(),
+            recents: Vec::new(),
             open: false,
             selected: None,
             era: 0,
@@ -204,6 +210,9 @@ impl SearchBar {
     /// Leva o teclado para o campo.
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
+        if self.input.read(cx).value().trim().is_empty() {
+            self.show_recents(cx);
+        }
     }
 
     /// Mudou o texto: agenda o `suggest` com debounce. Consulta em branco
@@ -218,6 +227,7 @@ impl SearchBar {
             self.open = false;
             self.selected = None;
             cx.notify();
+            self.show_recents(cx);
             return;
         }
         self.open = true;
@@ -322,6 +332,7 @@ impl SearchBar {
         let Some(hit) = self.suggestions.get(index).cloned() else {
             return;
         };
+        self.remember(recent_of(&hit), cx);
         let route = match hit {
             SearchTopHit::Album(album) => Some(Route::Album(album.id)),
             SearchTopHit::Artist(artist) => Some(Route::Artist(artist.id)),
@@ -335,11 +346,184 @@ impl SearchBar {
     }
 }
 
+impl SearchBar {
+    /// O banco da biblioteca da conta da sessão, se já abriu.
+    fn library(&self, cx: &App) -> Option<LibraryHandle> {
+        shared_library::shared(cx)?.read(cx).handle()
+    }
+
+    /// Com o campo vazio, o dropdown mostra as buscas recentes da conta.
+    fn show_recents(&mut self, cx: &mut Context<Self>) {
+        let Some(library) = self.library(cx) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = library.recent_searches().await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.input.read(cx).value().trim().is_empty() {
+                    return;
+                }
+                match result {
+                    Ok(list) => {
+                        this.recents = list;
+                        this.open = !this.recents.is_empty();
+                    }
+                    Err(error) => log::warn!("as buscas recentes não foram lidas: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Põe um resultado aberto no topo das buscas recentes, aqui e no banco.
+    fn remember(&mut self, item: RecentSearch, cx: &mut Context<Self>) {
+        self.recents
+            .retain(|known| !(known.kind == item.kind && known.id == item.id));
+        self.recents.insert(0, item.clone());
+        self.recents.truncate(RECENT_SEARCHES_CAP);
+        if let Some(library) = self.library(cx) {
+            let opened_ms = now_ms();
+            cx.spawn(async move |_, _| {
+                if let Err(error) = library.remember_recent_search(item, opened_ms).await {
+                    log::warn!("a busca recente não foi gravada: {error}");
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Clique numa busca recente: sobe para o topo e abre o item.
+    fn open_recent(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.recents.get(index).cloned() else {
+            return;
+        };
+        self.remember(item.clone(), cx);
+        self.close(cx);
+        let route = recent_route(&item);
+        self.router.update(cx, |router, cx| router.open(route, cx));
+    }
+
+    /// O botão de limpar: esquece as buscas recentes da conta.
+    fn clear_recents(&mut self, cx: &mut Context<Self>) {
+        self.recents.clear();
+        self.open = false;
+        cx.notify();
+        if let Some(library) = self.library(cx) {
+            cx.spawn(async move |_, _| {
+                if let Err(error) = library.clear_recent_searches().await {
+                    log::warn!("as buscas recentes não foram apagadas: {error}");
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// As buscas recentes, com o campo vazio: as dez mais recentes e o
+    /// botão de limpar no cabeçalho.
+    fn render_recents(&self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("recent-searches")
+            .test_support()
+            .absolute()
+            .top(px(SEARCH_HEIGHT + 4.0))
+            .left_0()
+            .w(px(SEARCH_WIDTH + 40.0))
+            .max_h(px(SUGGESTION_ROW_HEIGHT * 11.0))
+            .overflow_hidden()
+            .bg(tidal.floating_surface)
+            .border_1()
+            .border_color(tidal.divider_20)
+            .rounded(px(radius::REGULAR))
+            .shadow_lg()
+            .py(px(space::SCALE[1]))
+            .child(
+                h_flex()
+                    .id("recent-searches-header")
+                    .w_full()
+                    .h(px(SUGGESTION_ROW_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .px(px(space::SCALE[3]))
+                    .child(
+                        with_text_style(div().child("Recent Searches"), typography::PARAGRAPH_20)
+                            .text_color(tidal.text_30),
+                    )
+                    .child(
+                        div()
+                            .id("clear-recent-searches")
+                            .cursor_pointer()
+                            .text_color(tidal.text_30)
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_recents(cx)))
+                            .child(icon("list-x", 16.0)),
+                    ),
+            )
+            .children(
+                self.recents
+                    .iter()
+                    .take(RECENT_ROWS)
+                    .enumerate()
+                    .map(|(index, item)| {
+                        h_flex()
+                            .id(format!("recent-{index}"))
+                            .test_support()
+                            .w_full()
+                            .h(px(SUGGESTION_ROW_HEIGHT))
+                            .items_center()
+                            .gap(px(space::SCALE[3]))
+                            .px(px(space::SCALE[3]))
+                            .cursor_pointer()
+                            .rounded(px(radius::REGULAR))
+                            .text_color(tidal.text_20)
+                            .hover(|style| style.bg(tidal.surface_10))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.open_recent(index, cx)),
+                            )
+                            .child(recent_icon(item.kind, tidal))
+                            .child(
+                                v_flex()
+                                    .overflow_hidden()
+                                    .child(
+                                        with_text_style(
+                                            div().child(item.title.clone()),
+                                            typography::PARAGRAPH_20,
+                                        )
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                    )
+                                    .child(
+                                        with_text_style(
+                                            div().child(recent_detail(item)),
+                                            typography::PARAGRAPH_20,
+                                        )
+                                        .text_color(tidal.text_30)
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                    ),
+                            )
+                            .into_any_element()
+                    }),
+            )
+    }
+}
+
 impl Render for SearchBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
         let input = self.input.clone();
-        let dropdown = self.open && !self.suggestions.is_empty();
+        let blank = self.input.read(cx).value().trim().is_empty();
+        let dropdown = self.open
+            && if blank {
+                !self.recents.is_empty()
+            } else {
+                !self.suggestions.is_empty()
+            };
         div()
             .id("search-bar")
             .relative()
@@ -368,7 +552,10 @@ impl Render for SearchBar {
                             .prefix(Icon::new(IconName::Search).with_size(px(16.0))),
                     ),
             )
-            .when(dropdown, |this| {
+            .when(dropdown && blank, |this| {
+                this.child(self.render_recents(&tidal, cx))
+            })
+            .when(dropdown && !blank, |this| {
                 this.child(self.render_dropdown(&tidal, cx))
             })
     }
@@ -425,6 +612,110 @@ impl SearchBar {
                     .into_any_element()
             }))
     }
+}
+
+/// Quantas buscas recentes o dropdown mostra com o campo vazio.
+const RECENT_ROWS: usize = 10;
+
+/// O resultado de uma sugestão, como fica nas buscas recentes.
+fn recent_of(hit: &SearchTopHit) -> RecentSearch {
+    match hit {
+        SearchTopHit::Track(track) => RecentSearch {
+            kind: RecentKind::Track,
+            id: track.id.0.to_string(),
+            title: track.title.clone(),
+            subtitle: artist_names(&track.artists),
+            cover: track
+                .album
+                .as_ref()
+                .and_then(|album| album.cover.as_ref())
+                .map(cover_url),
+        },
+        SearchTopHit::Album(album) => RecentSearch {
+            kind: RecentKind::Album,
+            id: album.id.0.to_string(),
+            title: album.title.clone(),
+            subtitle: artist_names(&album.artists),
+            cover: album.cover.as_ref().map(cover_url),
+        },
+        SearchTopHit::Artist(artist) => RecentSearch {
+            kind: RecentKind::Artist,
+            id: artist.id.0.to_string(),
+            title: artist.name.clone(),
+            subtitle: String::new(),
+            cover: artist.picture.as_ref().map(cover_url),
+        },
+        SearchTopHit::Playlist(playlist) => RecentSearch {
+            kind: RecentKind::Playlist,
+            id: playlist.id.0.clone(),
+            title: playlist.title.clone(),
+            subtitle: String::new(),
+            cover: playlist.image.as_ref().map(cover_url),
+        },
+        SearchTopHit::Video(video) => RecentSearch {
+            kind: RecentKind::Video,
+            id: video.id.0.to_string(),
+            title: video.title.clone(),
+            subtitle: artist_names(&video.artists),
+            cover: video.cover.as_ref().map(cover_url),
+        },
+    }
+}
+
+/// A rota que abre um resultado guardado. Faixa e vídeo não têm tela
+/// própria: a busca pelo título os traz de volta.
+fn recent_route(item: &RecentSearch) -> Route {
+    match (item.kind, item.id.parse::<u64>()) {
+        (RecentKind::Album, Ok(id)) => Route::Album(AlbumId(id)),
+        (RecentKind::Artist, Ok(id)) => Route::Artist(ArtistId(id)),
+        (RecentKind::Playlist, _) => Route::Playlist(PlaylistId(item.id.clone())),
+        _ => Route::Search {
+            query: item.title.clone(),
+        },
+    }
+}
+
+/// O rótulo do tipo e os nomes, na linha de baixo de uma busca recente
+/// ("Album · Artista"; artista fica só com o nome).
+fn recent_detail(item: &RecentSearch) -> String {
+    let label = match item.kind {
+        RecentKind::Track => "Track",
+        RecentKind::Album => "Album",
+        RecentKind::Artist => return String::new(),
+        RecentKind::Playlist => "Playlist",
+        RecentKind::Video => "Video",
+    };
+    if item.subtitle.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label} · {}", item.subtitle)
+    }
+}
+
+/// O ícone de uma busca recente, pelo tipo.
+fn recent_icon(kind: RecentKind, tidal: &Palette) -> Icon {
+    let icon = match kind {
+        RecentKind::Track => icon("music", 16.0),
+        RecentKind::Album => icon("disc-3", 16.0),
+        RecentKind::Artist => Icon::new(IconName::User).with_size(px(16.0)),
+        RecentKind::Playlist => icon("list-music", 16.0),
+        RecentKind::Video => icon("videos", 16.0),
+    };
+    icon.text_color(tidal.text_30)
+}
+
+fn artist_names(artists: &[model::ArtistRef]) -> String {
+    artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
 /// O ícone da linha, pelo tipo do hit.

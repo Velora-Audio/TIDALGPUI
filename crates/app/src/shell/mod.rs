@@ -359,6 +359,7 @@ impl Shell {
         let login = cx.new(|cx| LoginView::new(session.clone(), window, cx));
         // Antes das telas: elas o pegam ao nascer.
         let favorites = favorites::install(session.clone(), cx);
+        crate::save_later::install(session.clone(), cx);
         // O roteador nasce na Home e mora na shell: os handlers globais
         // das ações de navegação (ligadas em `router::init`) apontam a
         // ele e correm quando nenhum elemento com foco as consumir.

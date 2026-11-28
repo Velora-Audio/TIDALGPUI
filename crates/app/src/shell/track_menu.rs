@@ -36,6 +36,8 @@ use gpui_kit::{
 use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, PlaylistId, TrackId};
 
+use crate::save_later::SaveKey;
+
 use super::{icon, like, now_playing, playlist_picker, toast, with_text_style};
 use crate::player::Player;
 use crate::playlists;
@@ -63,6 +65,10 @@ pub(super) enum Entry {
     /// O coração da coleção; `liked` decide o rótulo.
     Like {
         liked: bool,
+    },
+    /// "Save for Later" / "Remove from Save for Later"; `saved` decide.
+    SaveLater {
+        saved: bool,
     },
     TrackRadio,
     GoToAlbum(AlbumId),
@@ -93,6 +99,8 @@ pub(super) struct Facts {
     pub queueable: bool,
     /// A faixa está na coleção da conta.
     pub liked: bool,
+    /// A faixa está em Salvar para depois.
+    pub saved: bool,
     /// A página aberta (esconde o *Go to album* do próprio álbum).
     pub route: Route,
     /// `Some(blocked)` quando o menu oferece o bloqueio da faixa.
@@ -116,6 +124,7 @@ impl Facts {
             route,
             block: offer_block.then(|| player.track_blocked(track.id)),
             removable: false,
+            saved: false,
         }
     }
 }
@@ -142,6 +151,7 @@ pub(super) fn entries(
         list.push(Entry::RemoveFromPlaylist);
     }
     list.push(Entry::Like { liked: facts.liked });
+    list.push(Entry::SaveLater { saved: facts.saved });
     list.push(Entry::TrackRadio);
     if let Some(album) = &track.album
         && facts.route != Route::Album(album.id)
@@ -200,6 +210,8 @@ impl TrackMenu {
             like::is_liked(&FavoriteItem::Track(track.id), cx),
             self.offer_block,
         );
+        facts.saved = like::save_key(&FavoriteItem::Track(track.id))
+            .is_some_and(|key| like::is_saved(&key, cx));
         facts.removable = self.playlist_row.as_ref().is_some_and(|row| {
             playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(&row.playlist))
         });
@@ -297,6 +309,13 @@ impl TrackMenu {
             Entry::Like { liked } => PopupMenuItem::new(like::heart_hint(liked))
                 .icon(like::heart_icon(liked, 16.0))
                 .on_click(move |_, _, cx| like::toggle(FavoriteItem::Track(id), cx)),
+            Entry::SaveLater { saved } => PopupMenuItem::new(like::save_later_hint(saved))
+                .icon(icon("bookmark", 16.0))
+                .on_click(move |_, _, cx| {
+                    if let Some(key) = like::save_key(&FavoriteItem::Track(id)) {
+                        like::toggle_saved(key, cx);
+                    }
+                }),
             Entry::TrackRadio => PopupMenuItem::new("Go to track radio")
                 .icon(icon("radio", 16.0))
                 .on_click(move |_, _, cx| {
@@ -346,6 +365,8 @@ pub(super) struct PickedFacts {
     pub removable: bool,
     /// Todas as faixas escolhidas estão na coleção.
     pub all_liked: bool,
+    /// Todas as faixas escolhidas estão em Salvar para depois.
+    pub all_saved: bool,
 }
 
 /// As entradas do menu de várias faixas (menus.rs:1229-1310): Play next,
@@ -360,6 +381,10 @@ pub(super) enum PickedEntry {
     Collection {
         all_liked: bool,
     },
+    /// Tira todas de Salvar para depois (`all_saved`) ou põe as que faltam.
+    SaveLater {
+        all_saved: bool,
+    },
 }
 
 pub(super) fn picked_entries(facts: &PickedFacts) -> Vec<PickedEntry> {
@@ -373,6 +398,9 @@ pub(super) fn picked_entries(facts: &PickedFacts) -> Vec<PickedEntry> {
     }
     list.push(PickedEntry::Collection {
         all_liked: facts.all_liked,
+    });
+    list.push(PickedEntry::SaveLater {
+        all_saved: facts.all_saved,
     });
     list
 }
@@ -415,6 +443,10 @@ impl PickedMenu {
             .map(|track| FavoriteItem::Track(track.id))
             .collect();
         let all_liked = items.iter().all(|item| like::is_liked(item, cx));
+        let all_saved = items
+            .iter()
+            .filter_map(like::save_key)
+            .all(|key| like::is_saved(&key, cx));
         let removable = self.playlist.as_ref().is_some_and(|(playlist, _)| {
             playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(playlist))
         });
@@ -422,6 +454,7 @@ impl PickedMenu {
             queueable: !queueable.is_empty(),
             removable,
             all_liked,
+            all_saved,
         });
         let label = picked_label(self.tracks.len());
         let mut menu = menu
@@ -452,7 +485,8 @@ impl PickedMenu {
                 PickedEntry::PlayNext => 0,
                 PickedEntry::AddToPlaylist
                 | PickedEntry::RemoveFromPlaylist
-                | PickedEntry::Collection { .. } => 1,
+                | PickedEntry::Collection { .. }
+                | PickedEntry::SaveLater { .. } => 1,
             };
             if previous.is_some_and(|previous| previous != group) {
                 menu = menu.separator();
@@ -543,6 +577,21 @@ impl PickedMenu {
                         }),
                     )
                 }
+                PickedEntry::SaveLater { all_saved } => {
+                    let keys: Vec<SaveKey> = items.iter().filter_map(like::save_key).collect();
+                    menu.item(
+                        PopupMenuItem::new(like::save_later_hint(all_saved))
+                            .icon(icon("bookmark", 16.0))
+                            .on_click(move |_, _, cx| {
+                                // Só as que estão no estado errado mudam.
+                                for key in &keys {
+                                    if like::is_saved(key, cx) == all_saved {
+                                        like::toggle_saved(key.clone(), cx);
+                                    }
+                                }
+                            }),
+                    )
+                }
             };
         }
         menu
@@ -562,7 +611,10 @@ const HEAD_TITLE: typography::TextStyle = typography::TextStyle {
 fn group_of(entry: &Entry) -> u8 {
     match entry {
         Entry::PlayNext | Entry::AddToQueue | Entry::RemoveFromQueue(_) => 0,
-        Entry::AddToPlaylist | Entry::RemoveFromPlaylist | Entry::Like { .. } => 1,
+        Entry::AddToPlaylist
+        | Entry::RemoveFromPlaylist
+        | Entry::Like { .. }
+        | Entry::SaveLater { .. } => 1,
         Entry::TrackRadio | Entry::GoToAlbum(_) | Entry::Credits | Entry::GoToArtist(_) => 2,
         Entry::CopyLink => 3,
         Entry::Block { .. } => 4,
