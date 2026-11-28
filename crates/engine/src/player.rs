@@ -89,6 +89,9 @@ pub enum Command {
     /// (regra 2) Enfileira à mão: entra DEPOIS das que já estão, antes
     /// do contexto; duplicatas valem.
     AddToQueue(Track),
+    /// (regra 2) "Play next": entra na cabeça da fila manual, antes das
+    /// que já estão.
+    InsertNext(Track),
     /// (regra 7) Esvazia SÓ a fila manual.
     ClearQueue,
     /// (regra 11) Remove uma ocorrência futura do contexto (`Next up`).
@@ -863,6 +866,11 @@ impl Engine {
             Command::AddToQueue(track) => {
                 // (regra 2)
                 self.queue.add(track);
+                self.queue_changed();
+            }
+            Command::InsertNext(track) => {
+                // (regra 2 — a cabeça de Playing next)
+                self.queue.insert_next(track);
                 self.queue_changed();
             }
             Command::ClearQueue => {

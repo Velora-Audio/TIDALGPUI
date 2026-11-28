@@ -638,6 +638,12 @@ impl Queue {
         self.queued.push_back(track);
     }
 
+    /// "Play next": entra na CABEÇA da fila manual, antes das que já
+    /// estão (regra 2: duplicatas mantidas).
+    pub fn insert_next(&mut self, track: Track) {
+        self.queued.push_front(track);
+    }
+
     /// Tira da ordem UMA ocorrência futura da faixa (regra 11: o X de
     /// uma linha de *Next up* — só esta passada do contexto a deixa
     /// fora; as outras cópias ficam). `occurrence` conta as linhas com
@@ -1557,6 +1563,31 @@ mod tests {
 
     /// (regra 7 + 8) O Clear guarda as faixas que tirou: re-adicionar
     /// restaura os detalhes sem busca nova.
+    /// (regra 2) "Play next" entra na CABEÇA de *Playing next*, antes das
+    /// que já estavam; duplicatas valem.
+    #[test]
+    fn insert_next_goes_to_the_head_of_the_manual_queue() {
+        let mut queue = Queue::seeded(1);
+        queue.load(
+            "tidal:album:n".into(),
+            album(2),
+            Start::Beginning,
+            &unblocked(),
+        );
+        queue.add(track(9));
+        queue.insert_next(track(10));
+        queue.insert_next(track(9));
+        assert_eq!(
+            queue.view(10, &unblocked()).queued,
+            vec![track(9), track(10), track(9)]
+        );
+        assert_eq!(
+            queue.advance(true, &unblocked()),
+            Advance::Track(track(9), Origin::Queued),
+            "a cabeça toca primeiro"
+        );
+    }
+
     #[test]
     fn clear_stashes_the_songs_for_readding() {
         let mut queue = Queue::seeded(1);
