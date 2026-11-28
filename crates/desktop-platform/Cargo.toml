@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 directories = { workspace = true }
 keyring = { workspace = true }
+libc = { workspace = true } # statvfs do espaço livre
 log = { workspace = true }
 open = { workspace = true } # abre o link no navegador do desktop
 thiserror = { workspace = true }

@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod autostart;
+pub mod diskspace;
 pub mod fs;
 pub mod instance;
 pub mod opener;
