@@ -134,3 +134,4 @@
 | 2026-11-28 | F6/T2 escutas e estatísticas | claude1/claude-sonnet-5-5#medium | 1 | BOM | tabela listens, importação única do jsonl, dedupe local/remoto, report de estatísticas portado |
 | 2026-11-28 | F6/varredura de flakes | meta/muse-spark-1.3-contributor#xhigh | 1 | BOM | runtime de testes com 8 workers; teste da rádio espera a página pronta; 20/20 sob carga |
 | 2026-11-28 | F6/T3 favoritos em cache | claude1/claude-haiku-5-5#medium | 1 | BOM c/ ressalvas | dono compartilhado da library; sync sem apagar em falha; casos 400/404; cache só com ids (título/capa → T9/T10) |
+| 2026-11-28 | F6/T4 salvar p/ depois + buscas recentes | claude2/claude-haiku-5-5#medium | 1 | BOM c/ ressalvas | API save-for-later (não verificada ao vivo), fila por item, 12 recentes; itens de menu na posição do inventário |
