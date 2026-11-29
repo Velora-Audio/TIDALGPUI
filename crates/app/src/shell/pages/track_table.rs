@@ -722,7 +722,7 @@ impl TrackTable {
             PageData::Mix(page) => &page.tracks,
             PageData::LikedSongs(page) => &page.tracks,
             PageData::Home(_) | PageData::Shelf(_) | PageData::Search(_) | PageData::Video(_) => {
-                return None
+                return None;
             }
         };
         Some(f(list))

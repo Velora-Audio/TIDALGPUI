@@ -411,9 +411,16 @@ mod tests {
         assert_eq!(video.id, model::VideoId(VIDEO));
         assert_eq!(video.title, "Get Lucky (Video)");
         assert_eq!(video.duration_secs, 372);
-        assert_eq!(video.cover, Some(model::Image("aaaa1111-2222-3333-4444-555566667777".into())));
         assert_eq!(
-            video.artists.iter().map(|artist| artist.name.as_str()).collect::<Vec<_>>(),
+            video.cover,
+            Some(model::Image("aaaa1111-2222-3333-4444-555566667777".into()))
+        );
+        assert_eq!(
+            video
+                .artists
+                .iter()
+                .map(|artist| artist.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["Daft Punk", "Pharrell Williams"]
         );
         assert_eq!(video.release_date.as_deref(), Some("2013-04-19"));
