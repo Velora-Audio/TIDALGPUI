@@ -2,6 +2,7 @@
 //! num só lugar por domínio (conta, catálogo, …).
 
 pub(crate) mod account;
+pub(crate) mod activity;
 pub(crate) mod catalog;
 pub(crate) mod collection;
 pub(crate) mod feed;

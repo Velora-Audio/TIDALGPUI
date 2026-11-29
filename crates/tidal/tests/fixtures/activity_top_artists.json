@@ -1,0 +1,43 @@
+{
+  "activity": {
+    "@class": "x.y.Z",
+    "activityType": "SOMETHING_NEW",
+    "artists": [{ "id": 1, "name": "First", "nrOfStreams": 84 }],
+    "month": 9,
+    "year": 2026,
+    "totalNrOfDaysLeft": 17,
+    "title": "T",
+    "subtitle": null
+  },
+  "artists": [
+    {
+      "artist": {
+        "id": 2,
+        "name": "Second",
+        "picture": "aa-bb",
+        "vibrantColor": "#802020",
+        "popularity": 77,
+        "mixes": { "ARTIST_MIX": "abc" }
+      },
+      "nrOfStreams": "69"
+    },
+    {
+      "artist": {
+        "id": "1",
+        "name": "First",
+        "picture": null,
+        "selectedAlbumCoverFallback": "cc-dd",
+        "vibrantColor": "not a colour"
+      },
+      "nrOfStreams": 84
+    },
+    { "artist": null, "nrOfStreams": 3 },
+    "junk"
+  ],
+  "disclaimers": [
+    { "text": "  ", "url": "https://tidal.com/blank" },
+    { "text": " We do our best. ", "url": "https://tidal.com/activity" }
+  ],
+  "metadata": { "timeline": [{ "year": 2026, "month": 9, "title": "September" }] },
+  "brandNew": { "a": 1 }
+}

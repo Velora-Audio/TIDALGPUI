@@ -2181,3 +2181,193 @@ msgstr[1] "· {count} faixas"
 msgctxt "uploads.error.storage"
 msgid "The upload queue couldn't be saved."
 msgstr "Não foi possível gravar a fila de uploads."
+
+msgctxt "activity.title"
+msgid "My Activity"
+msgstr "Minha atividade"
+
+msgctxt "activity.top-artists"
+msgid "Your Top Artists"
+msgstr "Seus artistas favoritos"
+
+msgctxt "activity.previous-month"
+msgid "Previous Month"
+msgstr "Mês anterior"
+
+msgctxt "activity.this-month"
+msgid "This Month"
+msgstr "Este mês"
+
+msgctxt "activity.tab"
+msgid "{month} ’{year}"
+msgstr "{month} ’{year}"
+
+msgctxt "activity.updated"
+msgid "Updated once a day"
+msgstr "Atualizado uma vez por dia"
+
+msgctxt "activity.current.two"
+msgid "{first} and {second} are currently your top streamed artists with {first_streams} and {second_streams}."
+msgstr "{first} e {second} são agora seus artistas mais ouvidos, com {first_streams} e {second_streams}."
+
+msgctxt "activity.current.one"
+msgid "{artist} is currently your top streamed artist with {streams}."
+msgstr "{artist} é agora seu artista mais ouvido, com {streams}."
+
+msgctxt "activity.no-streams"
+msgid "No streams counted yet this month."
+msgstr "Nenhuma reprodução contada ainda este mês."
+
+msgctxt "activity.past"
+msgid "{artist} was your top artist in {month} with {streams}."
+msgstr "{artist} foi seu artista mais ouvido em {month}, com {streams}."
+
+msgctxt "activity.names"
+msgid "{first} and {second}"
+msgstr "{first} e {second}"
+
+msgctxt "activity.most-streamed"
+msgid "Your most streamed artist"
+msgstr "Seu artista mais ouvido"
+
+msgctxt "activity.share"
+msgid "Share"
+msgstr "Compartilhar"
+
+msgctxt "activity.share.copied"
+msgid "Summary copied"
+msgstr "Resumo copiado"
+
+msgctxt "activity.disclaimer"
+msgid "We do our best to calculate your listening activity."
+msgstr "Fazemos o possível para calcular sua atividade de audição."
+
+msgctxt "activity.learn-more"
+msgid "Learn more"
+msgstr "Saiba mais"
+
+msgctxt "activity.supports.title"
+msgid "Your listening supports artists"
+msgstr "O que você ouve apoia os artistas"
+
+msgctxt "activity.supports.body"
+msgid "Your subscription helps fund TIDAL RISING, a program designed to support emerging talent."
+msgstr "Sua assinatura ajuda a financiar o TIDAL RISING, um programa criado para apoiar novos talentos."
+
+msgctxt "activity.local.title"
+msgid "Listening in TidalGPUI"
+msgstr "Ouvido no TidalGPUI"
+
+msgctxt "activity.local.note"
+msgid "Counted on this computer by TidalGPUI only. TIDAL's numbers above include every app you listen with."
+msgstr "Contado neste computador só pelo TidalGPUI. Os números do TIDAL acima incluem todo app em que você ouve."
+
+msgctxt "activity.local.empty"
+msgid "Nothing played in TidalGPUI this month yet."
+msgstr "Nada tocado no TidalGPUI este mês ainda."
+
+msgctxt "activity.local.failed"
+msgid "Couldn't read your listening on this computer."
+msgstr "Não foi possível ler o que foi ouvido neste computador."
+
+msgctxt "activity.local.time"
+msgid "{hours} h {minutes} min"
+msgstr "{hours} h {minutes} min"
+
+msgctxt "activity.local.time-label"
+msgid "Listening time this month"
+msgstr "Tempo ouvido este mês"
+
+msgctxt "activity.local.streams-label"
+msgid "Streams this month"
+msgstr "Reproduções este mês"
+
+msgctxt "activity.local.streak-current"
+msgid "Current streak"
+msgstr "Sequência atual"
+
+msgctxt "activity.local.streak-longest"
+msgid "Longest streak"
+msgstr "Maior sequência"
+
+msgctxt "activity.local.hours"
+msgid "Listening by hour"
+msgstr "Audição por hora"
+
+msgctxt "activity.local.hour"
+msgid "{hour}:00, {minutes} min"
+msgstr "{hour}:00, {minutes} min"
+
+msgctxt "activity.local.artists"
+msgid "Top artists this month"
+msgstr "Artistas mais ouvidos este mês"
+
+msgctxt "activity.local.tracks"
+msgid "Top tracks this month"
+msgstr "Músicas mais ouvidas este mês"
+
+msgctxt "month.january"
+msgid "January"
+msgstr "janeiro"
+
+msgctxt "month.february"
+msgid "February"
+msgstr "fevereiro"
+
+msgctxt "month.march"
+msgid "March"
+msgstr "março"
+
+msgctxt "month.april"
+msgid "April"
+msgstr "abril"
+
+msgctxt "month.may"
+msgid "May"
+msgstr "maio"
+
+msgctxt "month.june"
+msgid "June"
+msgstr "junho"
+
+msgctxt "month.july"
+msgid "July"
+msgstr "julho"
+
+msgctxt "month.august"
+msgid "August"
+msgstr "agosto"
+
+msgctxt "month.september"
+msgid "September"
+msgstr "setembro"
+
+msgctxt "month.october"
+msgid "October"
+msgstr "outubro"
+
+msgctxt "month.november"
+msgid "November"
+msgstr "novembro"
+
+msgctxt "month.december"
+msgid "December"
+msgstr "dezembro"
+
+msgctxt "count.streams"
+msgid "{count} stream"
+msgid_plural "{count} streams"
+msgstr[0] "{count} reprodução"
+msgstr[1] "{count} reproduções"
+
+msgctxt "count.days"
+msgid "{count} day"
+msgid_plural "{count} days"
+msgstr[0] "{count} dia"
+msgstr[1] "{count} dias"
+
+msgctxt "count.days-left"
+msgid "{count} day left"
+msgid_plural "{count} days left"
+msgstr[0] "Falta {count} dia"
+msgstr[1] "Faltam {count} dias"

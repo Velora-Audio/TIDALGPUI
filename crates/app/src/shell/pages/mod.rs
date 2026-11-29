@@ -4,6 +4,7 @@
 //! compartilhados são a [`cards`] (T12). Artista, mix, shelf, coleção e
 //! busca chegam em T12 e o dispatch delas é o `content_area` da shell.
 
+pub mod activity;
 pub mod album;
 pub mod artist;
 pub mod blocked;

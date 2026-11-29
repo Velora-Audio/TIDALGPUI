@@ -225,7 +225,8 @@ fn plural_forms_follow_the_language_shown() {
 // --- a varredura ------------------------------------------------------------
 
 /// Os arquivos cujo texto aparece na interface (além de tudo em `shell/`).
-const UI_MODULES: [&str; 13] = [
+const UI_MODULES: [&str; 14] = [
+    "activity.rs",
     "blocks.rs",
     "downloads.rs",
     "error_text.rs",

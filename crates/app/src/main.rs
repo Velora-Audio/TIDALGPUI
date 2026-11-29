@@ -1,4 +1,5 @@
 mod account_cache;
+mod activity;
 mod blocks;
 mod downloads;
 mod error_text;

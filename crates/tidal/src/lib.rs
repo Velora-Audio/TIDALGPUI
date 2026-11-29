@@ -1,6 +1,7 @@
 //! Cliente da API TIDAL.
 
 pub mod account;
+pub mod activity;
 pub mod api;
 pub mod auth;
 pub mod catalog;

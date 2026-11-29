@@ -797,6 +797,24 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                     v_flex()
                         .w(px(180.0))
                         .child(
+                            div().id("account-my-activity").test_support().child(
+                                Button::new("account-my-activity-button")
+                                    .ghost()
+                                    .label(messages::MY_ACTIVITY.text())
+                                    .w_full()
+                                    .on_click({
+                                        let router = router.clone();
+                                        let menu = menu.clone();
+                                        move |_, window, cx| {
+                                            menu.update(cx, |menu, cx| menu.dismiss(window, cx));
+                                            router.update(cx, |router, cx| {
+                                                router.open(Route::MyActivity, cx)
+                                            });
+                                        }
+                                    }),
+                            ),
+                        )
+                        .child(
                             Button::new("account-settings")
                                 .ghost()
                                 .label(messages::SETTINGS.text())

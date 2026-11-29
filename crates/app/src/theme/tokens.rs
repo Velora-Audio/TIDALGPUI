@@ -155,6 +155,13 @@ pub mod color {
         pub const BUTTON_HOVER: u32 = 0xddddddff;
         /// A cor de um fundo sem capa (`0xRRGGBB`).
         pub const TINT_FALLBACK: u32 = 0x1c1c1c;
+        /// O troféu do My Activity (`0xRRGGBB`).
+        pub const TROPHY_GOLD: u32 = 0xf2b22e;
+        /// Os dois tons do disco de microfone de um artista sem foto e o
+        /// fundo de um artista sem cor (`0xRRGGBB`).
+        pub const MIC_DISC_TOP: u32 = 0x9a9a9e;
+        pub const MIC_DISC_BOTTOM: u32 = 0x3a3a3e;
+        pub const ARTIST_NEUTRAL: u32 = 0x5a5a5e;
     }
 
     /// Canal alfa de uma cor `0xRRGGBBAA` normalizado para `0.0..=1.0`.

@@ -7,6 +7,8 @@
 //! recolhe/expande com Ctrl+B (persistido em `Settings`), Persistida no
 //! arquivo de configurações.
 
+#[cfg(test)]
+mod activity_tests;
 mod audio_output;
 mod compact;
 mod dialogs;
@@ -38,7 +40,8 @@ mod window;
 
 pub use login::LoginView;
 pub use now_playing::NowPlaying;
-pub use pages::album::AlbumView;
+pub use pages::activity::ActivityView;
+use pages::album::AlbumView;
 pub use pages::artist::ArtistView;
 pub use pages::blocked::BlockedView;
 pub use pages::collection::{CollectionView, LikedSongsView};
@@ -231,6 +234,9 @@ pub struct Shell {
     uploads: Option<Entity<Uploads>>,
     /// A página Uploads, despachada em `Route::Uploads`.
     uploads_page: Entity<UploadsView>,
+    /// O My Activity e o "Your Top Artists", despachados em
+    /// `Route::MyActivity` e `Route::TopArtists`.
+    activity_page: Entity<ActivityView>,
     /// A rolagem do conteúdo, por rota (a chave é [`Route::encode`]): o
     /// handle mora na SHELL porque o estado de scroll do GPUI morre com o
     /// elemento ausente — voltar para uma rota reatacha o handle DELA e a
@@ -558,6 +564,8 @@ impl Shell {
         let uploads = uploads::shared(cx);
         let uploads_page = cx.new(|cx| UploadsView::new(uploads.clone(), router.clone(), cx));
         let history = cx.new(|cx| HistoryView::new(router.clone(), player.clone(), cx));
+        let activity_page =
+            cx.new(|cx| ActivityView::new(session.clone(), router.clone(), player.clone(), cx));
         let downloads = cx.new(|cx| {
             DownloadsView::new(
                 router.clone(),
@@ -662,6 +670,7 @@ impl Shell {
             feed_page,
             uploads,
             uploads_page,
+            activity_page,
             scroll_handles: HashMap::new(),
             scroll_order: VecDeque::new(),
             handoff: None,
@@ -871,6 +880,7 @@ impl Shell {
             Route::Explore | Route::Shelf { .. } => self.shelf.clone().into_any_element(),
             Route::Feed => self.feed_page.clone().into_any_element(),
             Route::Uploads => self.uploads_page.clone().into_any_element(),
+            Route::MyActivity | Route::TopArtists => self.activity_page.clone().into_any_element(),
             Route::Radio(_) => self.radio.clone().into_any_element(),
             Route::Video(_) => self.video.clone().into_any_element(),
             Route::Downloads => self.downloads.clone().into_any_element(),

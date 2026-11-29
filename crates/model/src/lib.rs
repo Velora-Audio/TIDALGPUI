@@ -1,6 +1,7 @@
 //! Tipos do domínio, sem I/O.
 
 mod account;
+mod activity;
 mod catalog;
 mod collection;
 mod feed;
@@ -14,6 +15,7 @@ mod video;
 mod windowed;
 
 pub use account::*;
+pub use activity::*;
 pub use catalog::*;
 pub use collection::*;
 pub use feed::*;

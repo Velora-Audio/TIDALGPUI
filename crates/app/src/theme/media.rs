@@ -37,6 +37,22 @@ pub fn accent() -> Hsla {
     hsla(dark::ACCENT)
 }
 
+pub fn trophy_gold() -> Hsla {
+    art(media::TROPHY_GOLD)
+}
+
+/// O alto e a base do disco de microfone.
+pub fn mic_disc() -> (Hsla, Hsla) {
+    (art(media::MIC_DISC_TOP), art(media::MIC_DISC_BOTTOM))
+}
+
+/// A cor do artista que o TIDAL tirou da foto, ou o cinza neutro.
+pub fn artist_tint(color: Option<[u8; 3]>) -> Hsla {
+    art(color.map_or(media::ARTIST_NEUTRAL, |[r, g, b]| {
+        u32::from_be_bytes([0, r, g, b])
+    }))
+}
+
 /// Uma cor opaca `0xRRGGBB` tirada da capa.
 pub fn art(rgb: u32) -> Hsla {
     hsla((rgb << 8) | 0xff)

@@ -83,8 +83,8 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
 ### jiff (MIT/Unlicense)
 
 - Crate `jiff` 1: datas e fuso local das estatísticas de escuta
-  (`tidalgpui-library`: dia, semana, mês, hora do dia, sequências) e o mês de
-  hoje dos grupos do Feed (`tidalgpui`). Já estava na árvore de build (via
+  (`tidalgpui-library`: dia, semana, mês, hora do dia, sequências), o mês de
+  hoje dos grupos do Feed e o calendário do My Activity (`tidalgpui`). Já estava na árvore de build (via
   gpui); nenhum crate novo entra no `Cargo.lock`.
   Licenças MIT/Unlicense — uso por dependência do Cargo. Copyright Andrew
   Gallant.
@@ -96,7 +96,9 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
 - Projeto TidalFast (do mesmo autor), licença MIT — cópia local em
   `labs/TidalFast/` com a licença em `labs/TidalFast/LICENSE`.
 - Fixtures da API em `crates/tidal/tests/fixtures/*.json`: dados capturados
-  da API do TIDAL, copiados do repositório do TidalFast.
+  da API do TIDAL, copiados do repositório do TidalFast. As duas
+  `activity_*.json` são montadas à mão sobre os modelos e os JSONs de teste de
+  `src/api/tidal/activity.rs` (não são captura de conta).
 - A tela de login (`crates/app/src/shell/login.rs`) segue a estrutura da
   tela de login do TidalFast (`src/ui/login.rs`): mesmos estados, textos e
   ordem; o código egui foi reescrito para GPUI.

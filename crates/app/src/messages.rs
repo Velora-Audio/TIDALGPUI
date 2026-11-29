@@ -591,6 +591,51 @@ messages! {
     FEED_ALBUM_BY = "feed.album-by" => "Album · {artists}";
     NAV_UPLOAD = "sidebar.upload" => "Upload";
 
+    // My Activity
+    MY_ACTIVITY = "activity.title" => "My Activity";
+    ACTIVITY_TOP_ARTISTS = "activity.top-artists" => "Your Top Artists";
+    ACTIVITY_PREVIOUS_MONTH = "activity.previous-month" => "Previous Month";
+    ACTIVITY_THIS_MONTH = "activity.this-month" => "This Month";
+    ACTIVITY_TAB = "activity.tab" => "{month} ’{year}";
+    ACTIVITY_UPDATED = "activity.updated" => "Updated once a day";
+    ACTIVITY_CURRENT_TWO = "activity.current.two" => "{first} and {second} are currently your top streamed artists with {first_streams} and {second_streams}.";
+    ACTIVITY_CURRENT_ONE = "activity.current.one" => "{artist} is currently your top streamed artist with {streams}.";
+    ACTIVITY_NO_STREAMS = "activity.no-streams" => "No streams counted yet this month.";
+    ACTIVITY_PAST = "activity.past" => "{artist} was your top artist in {month} with {streams}.";
+    ACTIVITY_NAMES = "activity.names" => "{first} and {second}";
+    ACTIVITY_MOST_STREAMED = "activity.most-streamed" => "Your most streamed artist";
+    ACTIVITY_SHARE = "activity.share" => "Share";
+    ACTIVITY_COPIED = "activity.share.copied" => "Summary copied";
+    ACTIVITY_DISCLAIMER = "activity.disclaimer" => "We do our best to calculate your listening activity.";
+    ACTIVITY_LEARN_MORE = "activity.learn-more" => "Learn more";
+    ACTIVITY_SUPPORTS_TITLE = "activity.supports.title" => "Your listening supports artists";
+    ACTIVITY_SUPPORTS_BODY = "activity.supports.body" => "Your subscription helps fund TIDAL RISING, a program designed to support emerging talent.";
+    ACTIVITY_LOCAL_TITLE = "activity.local.title" => "Listening in TidalGPUI";
+    ACTIVITY_LOCAL_NOTE = "activity.local.note" => "Counted on this computer by TidalGPUI only. TIDAL's numbers above include every app you listen with.";
+    ACTIVITY_LOCAL_EMPTY = "activity.local.empty" => "Nothing played in TidalGPUI this month yet.";
+    ACTIVITY_LOCAL_FAILED = "activity.local.failed" => "Couldn't read your listening on this computer.";
+    ACTIVITY_LOCAL_TIME = "activity.local.time" => "{hours} h {minutes} min";
+    ACTIVITY_TIME_LABEL = "activity.local.time-label" => "Listening time this month";
+    ACTIVITY_STREAMS_LABEL = "activity.local.streams-label" => "Streams this month";
+    ACTIVITY_STREAK_CURRENT = "activity.local.streak-current" => "Current streak";
+    ACTIVITY_STREAK_LONGEST = "activity.local.streak-longest" => "Longest streak";
+    ACTIVITY_HOURS = "activity.local.hours" => "Listening by hour";
+    ACTIVITY_HOUR = "activity.local.hour" => "{hour}:00, {minutes} min";
+    ACTIVITY_LOCAL_ARTISTS = "activity.local.artists" => "Top artists this month";
+    ACTIVITY_LOCAL_TRACKS = "activity.local.tracks" => "Top tracks this month";
+    MONTH_JANUARY = "month.january" => "January";
+    MONTH_FEBRUARY = "month.february" => "February";
+    MONTH_MARCH = "month.march" => "March";
+    MONTH_APRIL = "month.april" => "April";
+    MONTH_MAY = "month.may" => "May";
+    MONTH_JUNE = "month.june" => "June";
+    MONTH_JULY = "month.july" => "July";
+    MONTH_AUGUST = "month.august" => "August";
+    MONTH_SEPTEMBER = "month.september" => "September";
+    MONTH_OCTOBER = "month.october" => "October";
+    MONTH_NOVEMBER = "month.november" => "November";
+    MONTH_DECEMBER = "month.december" => "December";
+
     // Uploads
     UPLOAD_EMPTY_TITLE = "uploads.empty.title" => "Find new fans for your music";
     UPLOAD_EMPTY_BODY = "uploads.empty.body" => "Upload your track and share it with listeners or collaborators right away";
@@ -690,5 +735,8 @@ plurals! {
     QUEUED_FROM = "count.queued-from" => "{count} track from {name} added to queue", "{count} tracks from {name} added to queue";
     UPLOAD_PUBLIC_TRACKS = "count.uploads-public" => "Public · {count} track", "Public · {count} tracks";
     UPLOAD_LINK_TRACKS = "count.uploads-link" => "· {count} track", "· {count} tracks";
+    STREAMS = "count.streams" => "{count} stream", "{count} streams";
+    DAYS = "count.days" => "{count} day", "{count} days";
+    DAYS_LEFT = "count.days-left" => "{count} day left", "{count} days left";
     SKIPPED = "count.skipped" => "{count} track couldn't be played: {reason}", "{count} tracks couldn't be played: {reason}";
 }

@@ -50,6 +50,11 @@ pub enum Route {
     Feed,
     /// A página Uploads: a fila de envio e os lançamentos da conta.
     Uploads,
+    /// O My Activity: os artistas do mês no TIDAL e o que este computador
+    /// contou.
+    MyActivity,
+    /// "Your Top Artists": o ranking do mês escolhido no My Activity.
+    TopArtists,
     Search {
         query: String,
     },
@@ -96,6 +101,8 @@ impl Route {
             Route::Explore => "explore".into(),
             Route::Feed => "feed".into(),
             Route::Uploads => "uploads".into(),
+            Route::MyActivity => "my-activity".into(),
+            Route::TopArtists => "top-artists".into(),
             Route::Search { query } => format!("search:{query}"),
             Route::Collection => "collection".into(),
             Route::Album(id) => format!("album:{id}"),
