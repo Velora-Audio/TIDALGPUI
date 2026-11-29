@@ -2647,6 +2647,11 @@ impl Player {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn quality(&self) -> AudioQuality {
+        self.quality
+    }
+
     /// A qualidade pedida nova (os Ajustes): o teto adaptativo muda e a
     /// próxima resolução já parte dela. Sem mudança, nada acontece.
     pub fn set_quality(&mut self, quality: AudioQuality, cx: &mut Context<Self>) {

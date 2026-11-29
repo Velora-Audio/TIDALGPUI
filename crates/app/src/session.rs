@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use desktop_platform::secrets::SecretStore;
-use gpui_kit::{Context, Task};
+use gpui_kit::{Context, EventEmitter, Task};
 use serde::{Deserialize, Serialize};
 use tidalgpui_model as model;
 use tidalgpui_tidal::api::TidalApi;
@@ -93,6 +93,12 @@ impl std::fmt::Debug for AuthState {
         }
     }
 }
+
+/// Um login PKCE ("Max") acabou de entrar. Restaurar o login guardado não
+/// emite.
+pub struct MaxSignIn;
+
+impl EventEmitter<MaxSignIn> for Session {}
 
 /// O que a sessão precisa para existir.
 pub struct SessionDeps {
@@ -696,7 +702,13 @@ impl Session {
             })
             .await
             .unwrap_or_else(|_| crashed());
-            _ = this.update(cx, |session, cx| session.settle(era, outcome, cx));
+            _ = this.update(cx, |session, cx| {
+                session.settle(era, outcome, cx);
+                if session.generation == era && matches!(session.state, AuthState::SignedIn { .. })
+                {
+                    cx.emit(MaxSignIn);
+                }
+            });
         }));
     }
 

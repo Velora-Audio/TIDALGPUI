@@ -20,6 +20,9 @@ mod keys;
 mod library_tests;
 mod like;
 mod login;
+mod max_login;
+#[cfg(test)]
+mod max_login_tests;
 mod now_playing;
 mod offline;
 mod pages;
@@ -97,7 +100,7 @@ use crate::player::Player;
 use crate::playlists;
 use crate::power;
 use crate::router::{self, Route, Router};
-use crate::session::{AuthState, Session};
+use crate::session::{AuthState, MaxSignIn, Session};
 use crate::settings::{Settings, ThemeChoice};
 use crate::theme::tokens::{layout, space, typography};
 use crate::theme::{self, ActiveTidalTheme};
@@ -285,6 +288,9 @@ pub struct Shell {
     tray: Option<crate::tray::Handle>,
     /// Re-renderiza o shell quando a sessão muda de estado (login/logout).
     _session_subscription: Subscription,
+    _max_subscription: Subscription,
+    /// Se o usuário já escolheu a qualidade (o login com Max a respeita).
+    quality_choice: max_login::QualityChoice,
     /// Avisa as escritas de favoritos que o TIDAL recusou.
     _favorites_subscription: Subscription,
     /// Re-renderiza o shell (e com ele a player bar) quando o player muda.
@@ -621,6 +627,10 @@ impl Shell {
         let theme = settings.read(cx).theme;
         theme::apply(theme, cx);
         let session_subscription = cx.observe(&session, |this, _, cx| this.session_changed(cx));
+        let quality_choice = max_login::QualityChoice::load(settings.read(cx), dirs.as_ref());
+        let max_subscription = cx.subscribe(&session, |this, _, _: &MaxSignIn, cx| {
+            this.max_signed_in(cx)
+        });
         let favorites_subscription = cx.subscribe(&favorites, |this, _, refused, cx| {
             this.toasts
                 .update(cx, |toasts, cx| toasts.error(refused.0, cx));
@@ -702,6 +712,8 @@ impl Shell {
             tray: None,
             _favorites_subscription: favorites_subscription,
             _session_subscription: session_subscription,
+            _max_subscription: max_subscription,
+            quality_choice,
             _player_subscription: player_subscription,
             _queue_panel_subscription: queue_panel_subscription,
             _dialogs_subscription: dialogs_subscription,
@@ -789,8 +801,26 @@ impl Shell {
         cx.notify();
     }
 
+    /// Login com Max: a qualidade pedida sobe para Max, gravada e no player.
+    fn max_signed_in(&mut self, cx: &mut Context<Self>) {
+        let Some(quality) = self.quality_choice.upgrade() else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        self.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_tidal_quality(quality, dirs.as_ref()) {
+                log::warn!("não foi possível gravar a qualidade: {error}");
+            }
+            cx.notify();
+        });
+        self.player
+            .update(cx, |player, cx| player.set_quality(quality, cx));
+    }
+
     /// As configurações mudaram: o tema e o idioma novos valem na hora.
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let quality = self.settings.read(cx).tidal_quality;
+        self.quality_choice.observe(quality, self.dirs.as_ref());
         let locale = self.settings.read(cx).locale();
         if locale != self.locale {
             self.locale = locale;
