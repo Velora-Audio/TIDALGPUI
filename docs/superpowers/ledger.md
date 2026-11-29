@@ -175,3 +175,4 @@
 | 2026-11-29 | UI/P1 settings em abas + conta | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | abas + filtro; Video/Storage/Updates/Advanced; menu da conta + Profile |
 | 2026-11-29 | UI/P1 sorts + controles | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | sidebar na ordem real do TidalFast; controles por plataforma fixados |
 | 2026-11-29 | UI/P1 letras, glyph, Geist | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | painel lateral com sync compartilhada; glyph genérico no rail; Geist estática 4 pesos (variável não interpola no GPUI) |
+| 2026-11-29 | UI/P2 polimento | claude2/opus-5-5#low | 1 | BOM c/ ressalvas | shimmer 1.2s; busca 280→400; login 340+proxy; pílula Uploads e Go online ficam p/ lote final |
