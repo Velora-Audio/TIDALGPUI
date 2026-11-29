@@ -28,10 +28,10 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton,
-    ObjectFit, ParentElement, Pixels, Render, RenderOnce, ScrollHandle, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, deferred, div,
-    img, px,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, Render,
+    RenderOnce, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Task, Window, deferred, div, img, px,
 };
 use tidalgpui_library::{LibraryHandle, RECENT_SEARCHES_CAP, RecentKind, RecentSearch};
 use tidalgpui_model as model;
@@ -61,6 +61,9 @@ const SUGGEST_DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// Largura do campo de busca (spec §4).
 const SEARCH_WIDTH: f32 = 280.0;
+/// A largura do campo com o foco, e o tempo de crescer (TidalFast).
+const SEARCH_FOCUSED_WIDTH: f32 = 400.0;
+const SEARCH_GROW: Duration = Duration::from_millis(100);
 
 /// Altura do campo/linha do dropdown.
 const SEARCH_HEIGHT: f32 = 36.0;
@@ -207,6 +210,8 @@ pub struct SearchBar {
     recents: Vec<RecentSearch>,
     /// O dropdown está aberto?
     open: bool,
+    /// O campo já teve o foco: antes disso não há o que animar.
+    grew: bool,
     /// A linha selecionada pelas setas (`None` = nenhuma).
     selected: Option<usize>,
     /// A geração do debounce: só a consulta mais recente dispara pedido.
@@ -230,7 +235,7 @@ impl SearchBar {
         let observe_input = cx.subscribe(&input, |this, _input, event, cx| match event {
             InputEvent::Change => this.on_change(cx),
             InputEvent::PressEnter { .. } => this.submit(cx),
-            _ => {}
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
         });
         Self {
             session,
@@ -243,6 +248,7 @@ impl SearchBar {
             suggestions: Vec::new(),
             recents: Vec::new(),
             open: false,
+            grew: false,
             selected: None,
             era: 0,
             _observe_input: observe_input,
@@ -597,6 +603,48 @@ impl Render for SearchBar {
             } else {
                 !self.suggestions.is_empty()
             };
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        self.grew |= focused;
+        let (from, width) = if focused {
+            (SEARCH_WIDTH, SEARCH_FOCUSED_WIDTH)
+        } else {
+            (SEARCH_FOCUSED_WIDTH, SEARCH_WIDTH)
+        };
+        let field = h_flex()
+            .id("search-field")
+            // O duplo clique seleciona a palavra; sem parar aqui ele
+            // sobe até a `TitleBar`, que dá zoom na janela.
+            .on_double_click(|_, _, cx| cx.stop_propagation())
+            // Na soltura: o clique fora (o campo está fora do
+            // dropdown) já o fechou no aperto.
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.reopen(cx)))
+            .h(px(SEARCH_HEIGHT))
+            .w(px(width))
+            .items_center()
+            .pl(px(space::SCALE[4]))
+            .pr(px(space::SCALE[3]))
+            .gap(px(space::SCALE[3]))
+            .rounded_full()
+            .bg(tidal.header_chip)
+            .text_color(tidal.text_20)
+            .child(
+                Input::new(&input)
+                    .id("search-input")
+                    .appearance(false)
+                    .prefix(Icon::new(IconName::Search).with_size(px(16.0))),
+            )
+            .test_support();
+        let field = if self.grew && !cx.reduce_motion() {
+            field
+                .with_animation(
+                    ("search-grow", usize::from(focused)),
+                    Animation::new(SEARCH_GROW),
+                    move |field, progress| field.w(px(from + (width - from) * progress)),
+                )
+                .into_any_element()
+        } else {
+            field.into_any_element()
+        };
         div()
             .id("search-bar")
             .relative()
@@ -606,31 +654,7 @@ impl Render for SearchBar {
             .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_selection(1, cx)))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_selection(-1, cx)))
             .on_action(cx.listener(|this, _: &Escape, _, cx| this.close(cx)))
-            .child(
-                h_flex()
-                    .id("search-field")
-                    // O duplo clique seleciona a palavra; sem parar aqui ele
-                    // sobe até a `TitleBar`, que dá zoom na janela.
-                    .on_double_click(|_, _, cx| cx.stop_propagation())
-                    // Na soltura: o clique fora (o campo está fora do
-                    // dropdown) já o fechou no aperto.
-                    .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.reopen(cx)))
-                    .h(px(SEARCH_HEIGHT))
-                    .w(px(SEARCH_WIDTH))
-                    .items_center()
-                    .pl(px(space::SCALE[4]))
-                    .pr(px(space::SCALE[3]))
-                    .gap(px(space::SCALE[3]))
-                    .rounded_full()
-                    .bg(tidal.header_chip)
-                    .text_color(tidal.text_20)
-                    .child(
-                        Input::new(&input)
-                            .id("search-input")
-                            .appearance(false)
-                            .prefix(Icon::new(IconName::Search).with_size(px(16.0))),
-                    ),
-            )
+            .child(field)
             .when(dropdown && blank, |this| {
                 this.child(deferred(self.render_recents(max_height, &tidal, cx)))
             })
@@ -654,7 +678,7 @@ impl SearchBar {
             .absolute()
             .top(px(SEARCH_HEIGHT + 4.0))
             .left_0()
-            .w(px(SEARCH_WIDTH + 40.0))
+            .w(px(SEARCH_FOCUSED_WIDTH))
             .max_h(max_height)
             .overflow_y_scroll()
             .track_scroll(&self.scroll)

@@ -234,3 +234,27 @@ async fn outside_click_closes_dropdown(cx: &mut TestAppContext) {
     search.click(cx, "search-input");
     assert!(search.shows(cx, "suggestions-dropdown"));
 }
+
+/// O campo cresce de 280 para 400 com o foco e volta sem ele.
+#[gpui_kit::test]
+async fn search_field_grows_on_focus(cx: &mut TestAppContext) {
+    let search = search(cx, 3).await;
+    let bar = search
+        .shell
+        .read_with(cx, |shell, _| shell.search().clone());
+    // A largura assentada, passada a animação. No teste não há quadro de
+    // animação (e o relógio é o do executor): o avanço e o `notify` fazem o
+    // papel dele.
+    let width = |cx: &mut TestAppContext| {
+        search.frame(cx, |_, _| {});
+        cx.executor().advance_clock(Duration::from_millis(150));
+        bar.update(cx, |_, cx| cx.notify());
+        search.frame(cx, |window, _| {
+            window.find("search-field").bounds().size.width
+        })
+    };
+    assert_eq!(width(cx), px(400.));
+    search.frame(cx, |window, cx| window.blur(cx));
+    cx.run_until_parked();
+    assert_eq!(width(cx), px(280.));
+}
