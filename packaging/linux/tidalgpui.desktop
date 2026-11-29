@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=TidalGPUI
+GenericName=Music Player
+Comment=A native TIDAL client
+Exec=tidalgpui %u
+Icon=tidalgpui
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+MimeType=x-scheme-handler/tidal;

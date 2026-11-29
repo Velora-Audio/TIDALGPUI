@@ -19,6 +19,24 @@ this repository, with their licenses.
 - Alguns ícones são derivados de Feather (Cole Bemis, MIT); os textos das
   duas licenças estão em `crates/app/assets/icons/LICENSE.txt`.
 
+### Ícone do app
+
+- Arquivo: `packaging/linux/tidalgpui.svg`
+- Desenho original deste repositório (sem terceiros), mesma licença do projeto.
+
+## Empacotamento
+
+### AppImage type2-runtime (MIT)
+
+- `runtime-x86_64` da release `20251108` de https://github.com/AppImage/type2-runtime,
+  baixado com hash fixo pelo `flake.nix` e concatenado ao AppImage
+  (`packages.appimage`). Estaticamente ligado; inclui libfuse3 e squashfuse
+  (LGPL-2.1/BSD-2) — ver a release para os textos.
+- Bibliotecas de `lib/` no AppImage/tarball vêm do nixpkgs, cada uma com a
+  própria licença (wayland, libxkbcommon, libX11 etc.: MIT; vulkan-loader:
+  Apache-2.0; alsa-lib, dbus: LGPL-2.1/AFL-2.1+GPL-2; fontconfig/freetype:
+  MIT/FTL).
+
 ## Componentes de código
 
 Crates de terceiros usados pelo binário, com a licença de cada uma.
