@@ -8,9 +8,10 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext, Entity, ScrollDelta, TestAppContext, Window, point, px,
 };
 use tidalgpui_library::{RecentKind, RecentSearch};
-use tidalgpui_model::{ArtistId, PlaylistId};
+use tidalgpui_model::{ArtistId, PlaylistId, TrackId};
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
+use crate::player::{Player, PlayerState};
 use crate::router::{Route, Router};
 use crate::session::tests::{USER_JSON, local_server};
 use crate::settings::Settings;
@@ -36,6 +37,7 @@ struct Search {
     window: AnyWindowHandle,
     shell: Entity<Shell>,
     router: Entity<Router>,
+    player: Entity<Player>,
     _server: TestServer,
     _dir: tempfile::TempDir,
 }
@@ -105,7 +107,7 @@ async fn search(cx: &mut TestAppContext, count: usize) -> Search {
     let (window, shell) = open_shell_with(
         cx,
         session,
-        player,
+        player.clone(),
         Settings::default(),
         dirs,
         (1200., 500.),
@@ -115,6 +117,7 @@ async fn search(cx: &mut TestAppContext, count: usize) -> Search {
         window,
         shell,
         router,
+        player,
         _server: server,
         _dir: dir,
     };
@@ -257,4 +260,31 @@ async fn search_field_grows_on_focus(cx: &mut TestAppContext) {
     search.frame(cx, |window, cx| window.blur(cx));
     cx.run_until_parked();
     assert_eq!(width(cx), px(280.));
+}
+
+#[gpui_kit::test]
+async fn enter_on_track_hit_plays_it(cx: &mut TestAppContext) {
+    let search = search(cx, 3).await;
+    let before = search.route(cx);
+    search.press(cx, "down");
+    search.press(cx, "enter");
+
+    let playing = search.player.read_with(cx, |player, _| {
+        matches!(player.state(), PlayerState::Loading { id } | PlayerState::Playing { id, .. } if *id == TrackId(7))
+    });
+    assert!(playing, "a faixa do dropdown não tocou");
+    assert_eq!(search.route(cx), before);
+    assert!(!search.shows(cx, "suggestions-dropdown"));
+}
+
+#[gpui_kit::test]
+async fn enter_on_artist_hit_opens_page(cx: &mut TestAppContext) {
+    let search = search(cx, 3).await;
+    search.press(cx, "down");
+    search.press(cx, "down");
+    search.press(cx, "down");
+    search.press(cx, "enter");
+
+    assert_eq!(search.route(cx), Route::Artist(ArtistId(102)));
+    assert!(!search.shows(cx, "suggestions-dropdown"));
 }

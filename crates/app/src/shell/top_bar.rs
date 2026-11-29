@@ -406,15 +406,20 @@ impl SearchBar {
             return;
         };
         self.remember(recent_of(&hit), cx);
+        // A faixa toca (como o play de uma linha); o resto abre a página.
         let route = match hit {
-            SearchTopHit::Album(album) => Some(Route::Album(album.id)),
-            SearchTopHit::Artist(artist) => Some(Route::Artist(artist.id)),
-            SearchTopHit::Playlist(playlist) => Some(Route::Playlist(playlist.id)),
-            SearchTopHit::Track(_) | SearchTopHit::Video(_) => None,
+            SearchTopHit::Track(track) => {
+                self.close(cx);
+                self.player
+                    .update(cx, |player, cx| player.play_ids(&[track.id], cx));
+                return;
+            }
+            SearchTopHit::Album(album) => Route::Album(album.id),
+            SearchTopHit::Artist(artist) => Route::Artist(artist.id),
+            SearchTopHit::Playlist(playlist) => Route::Playlist(playlist.id),
+            SearchTopHit::Video(video) => Route::Video(video.id),
         };
         self.close(cx);
-        let query = self.input.read(cx).value().to_string();
-        let route = route.unwrap_or(Route::Search { query });
         self.router.update(cx, |router, cx| router.open(route, cx));
     }
 }
