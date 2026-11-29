@@ -9,9 +9,10 @@
 //! GPUI-KIT; cada tecla agenda um `suggest` com debounce de ~200 ms (só a
 //! consulta mais recente dispara o pedido — digitar de novo cancela o
 //! anterior pela geração; consulta em branco nem sai, regra F1); as setas
-//! navegam no dropdown, Enter abre a rota de busca com a consulta e o
-//! clique numa sugestão abre a rota do item (faixa/vídeo ainda não têm
-//! tela própria: vai para a busca). Escape fecha o dropdown.
+//! navegam no dropdown, Enter abre o item destacado (sem destaque, a rota
+//! de busca com a consulta) e o clique numa sugestão abre a rota do item
+//! (faixa/vídeo ainda não têm tela própria: vai para a busca). Escape e o
+//! clique fora fecham o dropdown.
 //!
 //! No `SignedIn` o avatar mostra a foto do usuário (`Image::url(80, 80)`)
 //! ou a inicial do nome sobre `IMAGE_PLACEHOLDER`, com o nome no tooltip, e
@@ -22,13 +23,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_kit::base::{InteractiveElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton,
-    ObjectFit, ParentElement, Render, RenderOnce, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Task, Window, div, img, px,
+    ObjectFit, ParentElement, Pixels, Render, RenderOnce, ScrollHandle, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, deferred, div,
+    img, px,
 };
 use tidalgpui_library::{LibraryHandle, RECENT_SEARCHES_CAP, RecentKind, RecentSearch};
 use tidalgpui_model as model;
@@ -36,6 +39,7 @@ use tidalgpui_model::{AlbumId, ArtistId, PlaylistId, SearchTopHit};
 
 use crate::error_text::api_error_text;
 use crate::messages;
+use crate::player::Player;
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shared_library;
@@ -43,8 +47,14 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
-use super::pages::cards::cover_url;
+use super::item_menu::{ItemMenu, Subject};
+use super::pages::cards::{cover_image, cover_url};
+use super::pages::feed::explicit_badge;
+use super::track_menu::{self, TrackMenu};
 use super::{icon, with_text_style};
+
+#[cfg(test)]
+mod tests;
 
 /// Debounce das sugestões (~200 ms, como o desktop do TIDAL).
 const SUGGEST_DEBOUNCE: Duration = Duration::from_millis(200);
@@ -55,6 +65,9 @@ const SEARCH_WIDTH: f32 = 280.0;
 /// Altura do campo/linha do dropdown.
 const SEARCH_HEIGHT: f32 = 36.0;
 const SUGGESTION_ROW_HEIGHT: f32 = 40.0;
+/// A linha de um resultado: capa, título e a linha do tipo.
+const HIT_ROW_HEIGHT: f32 = 64.0;
+const HIT_COVER: f32 = 48.0;
 
 /// A top bar, conteúdo da barra de título da coluna principal.
 #[derive(IntoElement)]
@@ -178,6 +191,12 @@ fn nav_button<A: gpui_kit::Action + Clone>(
 pub struct SearchBar {
     session: Entity<Session>,
     router: Entity<Router>,
+    /// Quem os menus `…` das linhas acionam.
+    player: Entity<Player>,
+    /// A rolagem do dropdown (as setas levam o destaque à vista).
+    scroll: ScrollHandle,
+    /// Um `…` está aberto: o clique no menu dele não é "clique fora".
+    menu_open: bool,
     /// O estado do input (o `Input` do kit renderiza em cima dele).
     input: Entity<InputState>,
     /// O texto de ajuda que o campo guarda (refeito ao trocar o idioma).
@@ -202,6 +221,7 @@ impl SearchBar {
     pub fn new(
         session: Entity<Session>,
         router: Entity<Router>,
+        player: Entity<Player>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -215,6 +235,9 @@ impl SearchBar {
         Self {
             session,
             router,
+            player,
+            scroll: ScrollHandle::new(),
+            menu_open: false,
             input,
             hint,
             suggestions: Vec::new(),
@@ -252,6 +275,7 @@ impl SearchBar {
         }
         self.open = true;
         self.selected = None;
+        self.scroll.scroll_to_item(0);
         cx.notify();
         let Some(api) = self.session.read(cx).api() else {
             return;
@@ -305,9 +329,15 @@ impl SearchBar {
         cx.notify();
     }
 
-    /// Enter: abre a página de busca com a consulta corrente (e fecha o
-    /// dropdown).
+    /// Enter: abre o resultado destacado; sem destaque, a página de busca com
+    /// a consulta corrente. Fecha o dropdown.
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.open
+            && let Some(index) = self.selected
+        {
+            self.open_hit(index, cx);
+            return;
+        }
         let query = self.input.read(cx).value().to_string();
         self.open = false;
         self.selected = None;
@@ -335,12 +365,29 @@ impl SearchBar {
             }
             Some(index) => (index as i64 + delta).clamp(0, len - 1) as usize,
         });
+        if let Some(index) = self.selected {
+            self.scroll.scroll_to_item(index);
+        }
         cx.notify();
     }
 
-    /// Escape: fecha o dropdown.
+    /// Clique no campo: o dropdown fechado volta.
+    fn reopen(&mut self, cx: &mut Context<Self>) {
+        if self.open {
+            return;
+        }
+        if self.input.read(cx).value().trim().is_empty() {
+            self.show_recents(cx);
+        } else if !self.suggestions.is_empty() {
+            self.open = true;
+            cx.notify();
+        }
+    }
+
+    /// Escape ou clique fora: fecha o dropdown.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.menu_open = false;
         self.selected = None;
         cx.notify();
     }
@@ -441,27 +488,19 @@ impl SearchBar {
 
     /// As buscas recentes, com o campo vazio: as dez mais recentes e o
     /// botão de limpar no cabeçalho.
-    fn render_recents(&self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("recent-searches")
-            .test_support()
-            .absolute()
-            .top(px(SEARCH_HEIGHT + 4.0))
-            .left_0()
-            .w(px(SEARCH_WIDTH + 40.0))
-            .max_h(px(SUGGESTION_ROW_HEIGHT * 11.0))
-            .overflow_hidden()
-            .bg(tidal.floating_surface)
-            .border_1()
-            .border_color(tidal.divider_20)
-            .rounded(px(radius::REGULAR))
-            .shadow_lg()
-            .py(px(space::SCALE[1]))
+    fn render_recents(
+        &self,
+        max_height: Pixels,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.panel("recent-searches", max_height, tidal, cx)
             .child(
                 h_flex()
                     .id("recent-searches-header")
                     .w_full()
                     .h(px(SUGGESTION_ROW_HEIGHT))
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
                     .px(px(space::SCALE[3]))
@@ -495,6 +534,7 @@ impl SearchBar {
                             .test_support()
                             .w_full()
                             .h(px(SUGGESTION_ROW_HEIGHT))
+                            .flex_shrink_0()
                             .items_center()
                             .gap(px(space::SCALE[3]))
                             .px(px(space::SCALE[3]))
@@ -533,6 +573,7 @@ impl SearchBar {
                             .into_any_element()
                     }),
             )
+            .test_support()
     }
 }
 
@@ -547,6 +588,9 @@ impl Render for SearchBar {
         let tidal = cx.tidal().clone();
         let input = self.input.clone();
         let blank = self.input.read(cx).value().trim().is_empty();
+        // O dropdown para acima da barra do player.
+        let max_height = window.viewport_size().height
+            - px(layout::HEADER_HEIGHT + layout::PLAYER_BAR_HEIGHT + space::SCALE[3]);
         let dropdown = self.open
             && if blank {
                 !self.recents.is_empty()
@@ -568,6 +612,9 @@ impl Render for SearchBar {
                     // O duplo clique seleciona a palavra; sem parar aqui ele
                     // sobe até a `TitleBar`, que dá zoom na janela.
                     .on_double_click(|_, _, cx| cx.stop_propagation())
+                    // Na soltura: o clique fora (o campo está fora do
+                    // dropdown) já o fechou no aperto.
+                    .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.reopen(cx)))
                     .h(px(SEARCH_HEIGHT))
                     .w(px(SEARCH_WIDTH))
                     .items_center()
@@ -585,65 +632,207 @@ impl Render for SearchBar {
                     ),
             )
             .when(dropdown && blank, |this| {
-                this.child(self.render_recents(&tidal, cx))
+                this.child(deferred(self.render_recents(max_height, &tidal, cx)))
             })
             .when(dropdown && !blank, |this| {
-                this.child(self.render_dropdown(&tidal, cx))
+                this.child(deferred(self.render_dropdown(max_height, &tidal, cx)))
             })
     }
 }
 
 impl SearchBar {
-    /// O dropdown de sugestões, absolute embaixo do campo.
-    fn render_dropdown(&self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.selected;
+    /// A caixa rolável embaixo do campo, das sugestões e das recentes.
+    fn panel(
+        &self,
+        id: &'static str,
+        max_height: Pixels,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui_kit::Div> {
         v_flex()
-            .id("suggestions-dropdown")
-            .test_support()
+            .id(id)
             .absolute()
             .top(px(SEARCH_HEIGHT + 4.0))
             .left_0()
             .w(px(SEARCH_WIDTH + 40.0))
-            .max_h(px(SUGGESTION_ROW_HEIGHT * 8.0))
-            .overflow_hidden()
+            .max_h(max_height)
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .occlude()
             .bg(tidal.floating_surface)
             .border_1()
             .border_color(tidal.divider_20)
             .rounded(px(radius::REGULAR))
             .shadow_lg()
             .py(px(space::SCALE[1]))
-            .children(self.suggestions.iter().enumerate().map(|(index, hit)| {
-                let is_selected = selected == Some(index);
-                h_flex()
-                    .id(format!("suggestion-{index}"))
-                    .test_support()
-                    .w_full()
-                    .h(px(SUGGESTION_ROW_HEIGHT))
-                    .items_center()
-                    .gap(px(space::SCALE[3]))
-                    .px(px(space::SCALE[3]))
-                    .cursor_pointer()
-                    .rounded(px(radius::REGULAR))
-                    .when(is_selected, |row| row.bg(tidal.surface_10))
-                    .hover(|style| style.bg(tidal.surface_10))
-                    .text_color(if is_selected {
-                        tidal.text_10
-                    } else {
-                        tidal.text_20
-                    })
-                    // Segura o foco no input (o clique não derruba o dropdown
-                    // antes do click).
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_hit(index, cx)))
-                    .child(hit_icon(hit, tidal))
-                    .child(
-                        with_text_style(div().child(hit_title(hit)), typography::PARAGRAPH_20)
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    )
-                    .into_any_element()
+            // Segura o foco no input, e o aperto não chega à barra de título
+            // (que arrastaria a janela).
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_double_click(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if !this.menu_open {
+                    this.close(cx);
+                }
             }))
     }
+
+    /// O dropdown de sugestões.
+    fn render_dropdown(
+        &self,
+        max_height: Pixels,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let rows: Vec<_> = self
+            .suggestions
+            .iter()
+            .enumerate()
+            .map(|(index, hit)| self.hit_row(index, hit, tidal, cx))
+            .collect();
+        self.panel("suggestions-dropdown", max_height, tidal, cx)
+            .children(rows)
+            .test_support()
+    }
+
+    /// Uma linha: capa, título (com o selo E), a linha do tipo e o `…`.
+    fn hit_row(
+        &self,
+        index: usize,
+        hit: &SearchTopHit,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_selected = self.selected == Some(index);
+        let item = recent_of(hit);
+        let kind = match item.kind {
+            RecentKind::Artist => messages::ARTIST.text().to_string(),
+            _ => recent_detail(&item),
+        };
+        let explicit = match hit {
+            SearchTopHit::Track(track) => track.explicit,
+            SearchTopHit::Album(album) => album.explicit,
+            _ => false,
+        };
+        let cover = match hit {
+            SearchTopHit::Playlist(playlist) => {
+                playlist.square_image.as_ref().map(cover_url).or(item.cover)
+            }
+            _ => item.cover,
+        };
+        let id = format!("suggestion-{index}");
+        h_flex()
+            .id(id.clone())
+            .w_full()
+            .h(px(HIT_ROW_HEIGHT))
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .px(px(space::SCALE[3]))
+            .cursor_pointer()
+            .rounded(px(radius::REGULAR))
+            .when(is_selected, |row| row.bg(tidal.surface_10))
+            .hover(|style| style.bg(tidal.surface_10))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_hit(index, cx)))
+            .child(
+                div()
+                    .id(format!("{id}-cover"))
+                    .child(cover_image(
+                        &cover,
+                        HIT_COVER,
+                        item.kind == RecentKind::Artist,
+                        tidal,
+                    ))
+                    .test_support(),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap(px(space::SCALE[2]))
+                            .child(
+                                with_text_style(div().child(item.title), typography::PARAGRAPH_20)
+                                    .truncate()
+                                    .text_color(if is_selected {
+                                        tidal.text_10
+                                    } else {
+                                        tidal.text_20
+                                    }),
+                            )
+                            .when(explicit, |line| {
+                                line.child(explicit_badge(format!("{id}-explicit"), tidal))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(format!("{id}-kind"))
+                            .child(
+                                with_text_style(div().child(kind), typography::PARAGRAPH_10)
+                                    .truncate()
+                                    .text_color(tidal.text_30),
+                            )
+                            .test_support(),
+                    ),
+            )
+            .children(self.hit_menu(&id, hit, tidal, cx))
+            .test_support()
+            .into_any_element()
+    }
+
+    /// O `…` da linha, com o mesmo menu das listas (vídeo não tem menu).
+    fn hit_menu(
+        &self,
+        row: &str,
+        hit: &SearchTopHit,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let trigger = track_menu::row_trigger(format!("{row}-more"), tidal, 16.0);
+        let bar = cx.entity().downgrade();
+        let on_open_change = move |open: bool, cx: &mut App| {
+            let _ = bar.update(cx, |bar, _| bar.menu_open = open);
+        };
+        let subject = match hit {
+            SearchTopHit::Track(track) => {
+                let menu = TrackMenu {
+                    track: track.clone(),
+                    queue_row: None,
+                    player: self.player.clone(),
+                    router: self.router.clone(),
+                    offer_block: false,
+                    playlist_row: None,
+                };
+                let button = track_menu::more_button(trigger, menu, on_open_change);
+                return Some(beside_row(button));
+            }
+            SearchTopHit::Album(album) => Subject::album(album),
+            SearchTopHit::Artist(artist) => Subject::artist(artist),
+            SearchTopHit::Playlist(playlist) => Subject::playlist(playlist),
+            SearchTopHit::Video(_) => return None,
+        };
+        let menu = ItemMenu::new(subject, &self.player, &self.router);
+        let button = trigger
+            .tooltip(messages::MORE.text())
+            .dropdown_menu(move |popup, window, cx| menu.fill(popup, window, cx))
+            .on_open_change(move |open, _, cx| on_open_change(*open, cx))
+            .into_any_element();
+        Some(beside_row(button))
+    }
+}
+
+/// Isola o botão do clique da linha.
+fn beside_row(button: AnyElement) -> AnyElement {
+    div()
+        .id("row-more")
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(button)
+        .into_any_element()
 }
 
 /// Quantas buscas recentes o dropdown mostra com o campo vazio.
@@ -748,30 +937,6 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
-}
-
-/// O ícone da linha, pelo tipo do hit.
-fn hit_icon(hit: &SearchTopHit, tidal: &Palette) -> Icon {
-    let icon = match hit {
-        SearchTopHit::Track(_) => icon("music", 16.0),
-        SearchTopHit::Album(_) => icon("disc-3", 16.0),
-        // Artista cai no lucide do kit (não há `user.svg` nos ícones próprios).
-        SearchTopHit::Artist(_) => Icon::new(IconName::User).with_size(px(16.0)),
-        SearchTopHit::Playlist(_) => icon("list-music", 16.0),
-        SearchTopHit::Video(_) => icon("videos", 16.0),
-    };
-    icon.text_color(tidal.text_30)
-}
-
-/// O texto da linha, pelo tipo do hit.
-fn hit_title(hit: &SearchTopHit) -> String {
-    match hit {
-        SearchTopHit::Track(track) => track.title.clone(),
-        SearchTopHit::Album(album) => album.title.clone(),
-        SearchTopHit::Artist(artist) => artist.name.clone(),
-        SearchTopHit::Playlist(playlist) => playlist.title.clone(),
-        SearchTopHit::Video(video) => video.title.clone(),
-    }
 }
 
 /// Avatar da conta: no `SignedIn`, foto do usuário (ou a inicial do nome)

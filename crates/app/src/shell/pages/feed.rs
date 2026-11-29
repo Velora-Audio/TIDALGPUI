@@ -240,7 +240,7 @@ impl FeedView {
 }
 
 /// O selo "E" depois do título.
-fn explicit_badge(id: String, tidal: &Palette) -> impl IntoElement {
+pub(crate) fn explicit_badge(id: String, tidal: &Palette) -> impl IntoElement {
     div()
         .id(id)
         .flex()

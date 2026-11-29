@@ -364,8 +364,15 @@ impl Shell {
     fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialogs.update(cx, |dialogs, cx| dialogs.close(cx));
         self.login = cx.new(|cx| LoginView::new(self.session.clone(), window, cx));
-        self.search =
-            cx.new(|cx| SearchBar::new(self.session.clone(), self.router.clone(), window, cx));
+        self.search = cx.new(|cx| {
+            SearchBar::new(
+                self.session.clone(),
+                self.router.clone(),
+                self.player.clone(),
+                window,
+                cx,
+            )
+        });
         #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
             tray.guard_close(window, cx);
@@ -466,7 +473,8 @@ impl Shell {
         });
         // A chrome viva (T9): a busca do topo (sugestões com debounce); a
         // sidebar nasce depois das playlists dela.
-        let search = cx.new(|cx| SearchBar::new(session.clone(), router.clone(), window, cx));
+        let search = cx
+            .new(|cx| SearchBar::new(session.clone(), router.clone(), player.clone(), window, cx));
         let toasts = cx.new(|_| Toasts::default());
         toast::install(&toasts, cx);
         now_playing::install(&now_playing, cx);
@@ -731,6 +739,12 @@ impl Shell {
     #[cfg(test)]
     pub fn router(&self) -> &Entity<Router> {
         &self.router
+    }
+
+    /// A busca do topo (os testes semeiam as recentes por ela).
+    #[cfg(test)]
+    pub fn search(&self) -> &Entity<SearchBar> {
+        &self.search
     }
 
     /// O player da shell (os testes conferem o EQ em vigor nele).
