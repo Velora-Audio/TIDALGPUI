@@ -161,3 +161,4 @@
 | 2026-11-29 | F8/T5 novidades e update | opus#low | 1 | BOM c/ ressalvas | once-por-versão; checagem manual sem download; URL de releases pendente |
 | 2026-11-29 | F8/T6 empacotamento Linux | opus#low | 1 | BOM | AppImage+tarball via nix; ícone novo; smoke do agente sujou meu .desktop (removido) |
 | 2026-11-29 | RULING modelos (free) | autor | — | — | Implementação só em free OpenCode, fallback: deepseek-v4.1-flash-free → hy4-flash-free → mimo-v2.6-flash-free → hungerg-free (#max); Claude nas revisões |
+| 2026-11-29 | RULING Muse último recurso | autor | — | — | Muse (pay as you go) como último recurso, após esgotar a cadeia free |
