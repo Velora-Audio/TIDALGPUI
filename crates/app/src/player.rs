@@ -929,16 +929,28 @@ impl Player {
         );
         meta.cover = video.cover.clone();
         self.meta.insert(track.id, meta);
-        let context_uri = format!("tidal:video:{}", video.id.0);
-        self.report_context = context_uri.clone();
-        self.context_name = None;
-        self.context_name_uri = context_uri.clone();
-        self.history.start_context();
-        self.handle.send(Command::Load {
-            context_uri,
-            tracks: vec![track],
-            start: Start::Beginning,
-        });
+        if was_playing {
+            // (F9) O vídeo interrompe o que toca sem apagar a fila: entra
+            // como play-next (a fila manual toca antes do contexto, regra
+            // 2) e o play pula para ele — o contexto do usuário segue
+            // intacto em volta e retoma no fim. É o mais próximo do "video
+            // + followers" do TidalFast sem uma fila própria de vídeos.
+            // Com o motor parado o `Next` não sai do `Idle`, então o vídeo
+            // carrega sozinho como um contexto de uma faixa.
+            self.handle.send(Command::InsertNext(track));
+            self.handle.send(Command::Next);
+        } else {
+            let context_uri = format!("tidal:video:{}", video.id.0);
+            self.report_context = context_uri.clone();
+            self.context_name = None;
+            self.context_name_uri = context_uri.clone();
+            self.history.start_context();
+            self.handle.send(Command::Load {
+                context_uri,
+                tracks: vec![track],
+                start: Start::Beginning,
+            });
+        }
         self.state = PlayerState::Loading {
             id: TrackId(video.id.0),
         };

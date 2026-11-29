@@ -4,7 +4,7 @@
 //! fixture do engine, numa saída falsa com passinho — o motor toca em
 //! tempo observável e o teste vê os frames escritos e a posição avançar.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -3976,4 +3976,151 @@ async fn queue_save_skips_video_context(cx: &mut TestAppContext) {
     player.update(cx, |player, _| player.save_queue_session());
     let saved = queue_session::read(dir.path(), "12345678").expect("o contexto de áudio salva");
     assert_eq!(saved.snapshot.context_uri, "list:7");
+}
+
+/// O fetch dos testes de vídeo: serve os bytes roteirizados por URL.
+struct MapFetch {
+    files: HashMap<String, Vec<u8>>,
+}
+
+impl Fetch for MapFetch {
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+        self.files
+            .get(url)
+            .cloned()
+            .ok_or_else(|| FetchError::Permanent("HTTP 404".into()))
+    }
+}
+
+/// O `frag.mp4` do engine recortado em init + segmentos, como nos testes
+/// da tela de vídeo.
+fn dash_parts() -> (Vec<u8>, Vec<Vec<u8>>) {
+    let bytes = std::fs::read(fixture_path("frag.mp4")).expect("fixture frag.mp4");
+    let mut edges = Vec::new();
+    let mut at = 0usize;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().expect("caixa")) as usize;
+        let kind = &bytes[at + 4..at + 8];
+        if kind == b"moof" || kind == b"mfra" {
+            edges.push(at);
+        }
+        let size = if size == 0 { bytes.len() - at } else { size };
+        at += size;
+    }
+    let init = bytes[..edges[0]].to_vec();
+    let mut segments = Vec::new();
+    for (index, start) in edges.iter().enumerate() {
+        let end = edges.get(index + 1).copied().unwrap_or(bytes.len());
+        if &bytes[*start + 4..*start + 8] == b"moof" {
+            segments.push(bytes[*start..end].to_vec());
+        }
+    }
+    (init, segments)
+}
+
+/// O MPD de vídeo do teste, com as URLs na base dada.
+fn video_mpd(base: &str, repeats: u32) -> String {
+    format!(
+        r#"<MPD mediaPresentationDuration="PT60S"><Period><AdaptationSet>
+<Representation id="video" codecs="avc1.640028" bandwidth="1000000" width="640" height="360">
+<SegmentTemplate initialization="{base}/init.mp4" media="{base}/$Number$.m4s" startNumber="1" timescale="90000">
+<SegmentTimeline><S t="0" d="180000" r="{repeats}"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+    )
+}
+
+/// A resposta `videos/{id}/playbackinfopostpaywall` com o DASH dado.
+fn dash_video_playbackinfo(manifest: &str) -> String {
+    let manifest = base64::engine::general_purpose::STANDARD.encode(manifest);
+    format!(
+        r#"{{"assetPresentation":"FULL","videoQuality":"HIGH","manifestMimeType":"application/dash+xml","manifest":"{manifest}"}}"#
+    )
+}
+
+/// (F8-FixA/F9) Tocar um vídeo não apaga a fila: ele entra como play-next
+/// (a fila manual toca antes do contexto) e a ordem do usuário segue em
+/// volta — o mais próximo do "video + followers" do TidalFast sem uma
+/// fila própria de vídeos.
+#[gpui_kit::test]
+async fn video_play_keeps_queue(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    const SECOND: u64 = 77_646_169;
+    const VID: u64 = 113_264;
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    for (id, file) in [(TRACK, "audio-a.mp4"), (SECOND, "audio-b.mp4")] {
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}"),
+            ScriptedResponse::json(200, &track_json(id)),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+            ScriptedResponse::json(
+                200,
+                &bts_playbackinfo(id, &format!("https://cdn-teste/{file}")),
+            ),
+        );
+    }
+    let (init, segments) = dash_parts();
+    assert!(!segments.is_empty(), "o frag.mp4 tem segmentos");
+    server.on(
+        "GET",
+        "/v1/videos/113264/playbackinfopostpaywall",
+        ScriptedResponse::json(
+            200,
+            &dash_video_playbackinfo(&video_mpd("https://video-teste", 24)),
+        ),
+    );
+    let audio = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let mut files = HashMap::new();
+    files.insert("https://cdn-teste/audio-a.mp4".to_string(), audio.clone());
+    files.insert("https://cdn-teste/audio-b.mp4".to_string(), audio);
+    files.insert("https://video-teste/init.mp4".to_string(), init);
+    for (index, segment) in segments.iter().cycle().take(25).enumerate() {
+        files.insert(
+            format!("https://video-teste/{}.m4s", index + 1),
+            segment.clone(),
+        );
+    }
+    let (factory, _stats) = pacing_factory();
+    let player =
+        signed_in_player(cx, &server, Box::new(factory), Arc::new(MapFetch { files })).await;
+
+    player.update(cx, |player, cx| {
+        player.play_ids(&[TrackId(TRACK), TrackId(SECOND)], cx)
+    });
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+
+    player.update(cx, |player, cx| player.play_video(&model_video(VID), cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(VID))
+    })
+    .await;
+    player.read_with(cx, |player, _| {
+        let view = player.whole_queue();
+        assert_eq!(
+            view.current.as_ref().map(|track| track.id),
+            Some(VID),
+            "o vídeo toca"
+        );
+        assert!(
+            view.next_up.iter().any(|track| track.id == SECOND),
+            "a fila segue em volta do vídeo: {view:?}"
+        );
+        assert_eq!(
+            view.context_uri,
+            format!("list:{TRACK},{SECOND}"),
+            "o contexto do usuário não foi trocado"
+        );
+    });
 }
