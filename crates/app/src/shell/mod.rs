@@ -337,9 +337,13 @@ impl Shell {
     ) {
         self.handoff = Some(handoff::attach(
             guard,
-            self.player.clone(),
-            self.router.clone(),
-            self.window.clone(),
+            handoff::HandoffDeps {
+                player: self.player.clone(),
+                settings: self.settings.clone(),
+                dirs: self.dirs.clone(),
+                router: self.router.clone(),
+                window: self.window.clone(),
+            },
             startup_link,
             cx,
         ));

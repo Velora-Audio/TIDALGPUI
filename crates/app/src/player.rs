@@ -699,7 +699,7 @@ impl Player {
                 .map(|id| id.to_string())
                 .as_deref(),
         );
-        Self::start(
+        let mut player = Self::start(
             factory,
             fetch,
             api,
@@ -717,7 +717,14 @@ impl Player {
                 options,
             },
             cx,
-        )
+        );
+        // Fechou mutado: volta mutado (volume 0 + o de antes guardado) em
+        // vez de cair no padrão de 50% do primeiro unmute.
+        if let Some(before) = settings.volume_before_mute {
+            player.volume = 0.0;
+            player.volume_before_mute = Some(before);
+        }
+        player
     }
 
     /// Monta o player com a saída e o fetch injetados — o seam dos
@@ -2555,6 +2562,12 @@ impl Player {
     /// muda a sequência.
     pub(crate) fn seek_mark(&self) -> (u64, f64) {
         (self.report_seek, self.last_seek_secs)
+    }
+
+    /// O que o mudo guardou (`None` = não mutado): a barra e os atalhos
+    /// gravam no settings para reabrir mutado depois de fechar assim.
+    pub fn volume_before_mute(&self) -> Option<f32> {
+        self.volume_before_mute
     }
 
     /// O volume atual, de 0.0 a 1.0 — o que a barra do player mostra no

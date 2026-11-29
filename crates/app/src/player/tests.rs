@@ -230,6 +230,50 @@ async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Enti
     session
 }
 
+/// Fechou mutado: reabrir restaura mutado (volume 0 + o de antes guardado),
+/// em vez de cair no padrão de 50% do primeiro unmute.
+#[gpui_kit::test]
+async fn muted_session_restores_muted(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    // #given: o settings guardou o de antes do mudo.
+    let session = cx.new(|cx| {
+        Session::new(
+            SessionDeps {
+                store: Arc::new(MemoryStore::default()),
+                settings: Settings::default(),
+                endpoints: Endpoints::default(),
+                user_agent: "TidalGPUI-teste/0.1".into(),
+            },
+            cx,
+        )
+    });
+    let settings = Settings {
+        volume_before_mute: Some(0.7),
+        ..Settings::default()
+    };
+    let player = cx.new(|cx| {
+        Player::from_settings(
+            Arc::new(move |_device, _options, _report| {
+                Box::new(pacing_factory().0) as Box<dyn OutputFactory>
+            }),
+            Arc::new(RejectingFetch),
+            Arc::default(),
+            session,
+            &settings,
+            None,
+            cx,
+        )
+    });
+
+    // #then: abre mutado, e o unmute volta aos 0.7 guardados.
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.volume_level(), 0.0);
+        assert_eq!(player.volume_before_mute(), Some(0.7));
+    });
+    player.update(cx, |player, cx| player.toggle_mute(cx));
+    assert!((player.read_with(cx, |p, _| p.volume_level()) - 0.7).abs() < 1e-6);
+}
+
 /// A sessão SignedIn no servidor local e o player sobre ela.
 async fn signed_in_player(
     cx: &mut TestAppContext,

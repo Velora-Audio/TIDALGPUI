@@ -154,6 +154,12 @@ impl Shell {
         }))
         .on_action(cx.listener(|this, _: &ToggleMute, _, cx| {
             this.player.update(cx, |player, cx| player.toggle_mute(cx));
+            // Igual ao botão da barra: o mudo persiste para reabrir mutado.
+            let before = this.player.read(cx).volume_before_mute();
+            let dirs = this.dirs.clone();
+            this.settings.update(cx, |settings, _| {
+                let _ = settings.set_volume_before_mute(before, dirs.as_ref());
+            });
         }))
         .on_action(cx.listener(|this, _: &ToggleLike, _, cx| {
             if let Some(id) = this.player.read(cx).current_track() {

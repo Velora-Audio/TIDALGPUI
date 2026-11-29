@@ -141,6 +141,10 @@ pub struct Settings {
     /// montar o player.
     #[serde(default = "default_true")]
     pub release_on_pause: bool,
+    /// O volume guardado ao mutar (`None` = não mutado): fechar com o mudo
+    /// ligado volta mutado em vez de cair no padrão de 50%.
+    #[serde(default)]
+    pub volume_before_mute: Option<f32>,
     /// O modo compacto (mini-player) está ligado: a janela abre nele. Arquivos
     /// antigos, sem o campo, carregam com `false`.
     #[serde(default)]
@@ -235,6 +239,7 @@ impl Default for Settings {
             audio_buffer_ms: default_buffer_ms(),
             bit_perfect: false,
             release_on_pause: true,
+            volume_before_mute: None,
             compact: false,
             compact_size: None,
             library: BTreeMap::new(),
@@ -285,6 +290,7 @@ impl fmt::Debug for Settings {
             .field("audio_buffer_ms", &self.audio_buffer_ms)
             .field("bit_perfect", &self.bit_perfect)
             .field("release_on_pause", &self.release_on_pause)
+            .field("volume_before_mute", &self.volume_before_mute)
             .field("compact", &self.compact)
             .field("compact_size", &self.compact_size)
             .field("library_accounts", &self.library.len())
@@ -502,6 +508,20 @@ impl Settings {
         dirs: Option<&AppDirs>,
     ) -> io::Result<()> {
         self.release_on_pause = release;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Guarda/limpa o volume de antes do mudo e grava o arquivo (o mudo
+    /// em si continua valendo na hora, no player).
+    pub fn set_volume_before_mute(
+        &mut self,
+        before: Option<f32>,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.volume_before_mute = before;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),

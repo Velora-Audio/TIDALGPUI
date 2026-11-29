@@ -96,6 +96,8 @@ pub struct PlayerBar {
     player: Entity<Player>,
     /// O roteador: os itens de navegação do menu `…` da faixa.
     router: Entity<Router>,
+    settings: Entity<Settings>,
+    dirs: Option<AppDirs>,
     /// O painel da fila: o botão Queue o alterna e recebe o drop quando
     /// *Playing next* está vazio (regra 10).
     queue_panel: Entity<QueuePanel>,
@@ -151,10 +153,13 @@ impl PlayerBar {
         cx: &mut Context<Self>,
     ) -> Self {
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
-        let output_menu = cx.new(|_| AudioOutputMenu::new(player.clone(), settings, dirs));
+        let output_menu =
+            cx.new(|_| AudioOutputMenu::new(player.clone(), settings.clone(), dirs.clone()));
         Self {
             player,
             router,
+            settings,
+            dirs,
             queue_panel,
             output_menu,
             seek_drag: None,
@@ -862,6 +867,13 @@ impl PlayerBar {
                 .accessibility_label(mute_label)
                 .on_click(window.listener_for(&this, |bar, _, _, cx| {
                     bar.player.update(cx, |player, cx| player.toggle_mute(cx));
+                    // O mudo persiste: reabrir com ele ligado volta mutado
+                    // em vez de cair no padrão de 50% do primeiro unmute.
+                    let before = bar.player.read(cx).volume_before_mute();
+                    let dirs = bar.dirs.clone();
+                    bar.settings.update(cx, |settings, _| {
+                        let _ = settings.set_volume_before_mute(before, dirs.as_ref());
+                    });
                 })),
             )
             .child(slider)

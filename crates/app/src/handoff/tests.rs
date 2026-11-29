@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use desktop_platform::instance::{self, Reply};
+use desktop_platform::paths::AppDirs;
 use desktop_platform::secrets::MemoryStore;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Context, Entity, IntoElement, Render, TestAppContext, Window,
@@ -16,7 +17,7 @@ use tidalgpui_tidal::config::Endpoints;
 
 use audio_out::{Output, OutputError, OutputFactory};
 
-use super::{Handoff, attach, request_from_args, startup_link};
+use super::{Handoff, HandoffDeps, attach, request_from_args, startup_link};
 use crate::player::{Player, PlayerState};
 use crate::router::{Route, Router};
 use crate::session::{Session, SessionDeps};
@@ -59,6 +60,7 @@ struct Fixture {
     _temp: tempfile::TempDir,
     slot: PathBuf,
     player: Entity<Player>,
+    settings: Entity<Settings>,
     router: Entity<Router>,
     /// A janela do app (a primeira aberta).
     app_window: AnyWindowHandle,
@@ -97,6 +99,8 @@ fn fixture(cx: &mut TestAppContext) -> Fixture {
         })
     });
     let router = cx.update(|cx| cx.new(|cx| Router::new(Route::Home, cx)));
+    let settings = cx.update(|cx| cx.new(|_| Settings::default()));
+    let dirs = Some(AppDirs::under(temp.path()));
     let app_window: AnyWindowHandle = cx.update(|cx| {
         cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Blank))
             .expect("janela de teste")
@@ -104,12 +108,26 @@ fn fixture(cx: &mut TestAppContext) -> Fixture {
     });
     let handoff = {
         let slot = WindowSlot::new(app_window);
-        cx.update(|cx| attach(guard, player.clone(), router.clone(), slot, None, cx))
+        cx.update(|cx| {
+            attach(
+                guard,
+                HandoffDeps {
+                    player: player.clone(),
+                    settings: settings.clone(),
+                    dirs,
+                    router: router.clone(),
+                    window: slot,
+                },
+                None,
+                cx,
+            )
+        })
     };
     Fixture {
         _temp: temp,
         slot,
         player,
+        settings,
         router,
         app_window,
         _handoff: handoff,
@@ -301,4 +319,53 @@ async fn tray_mute_after_bar_mute_unmutes_to_previous_volume(cx: &mut TestAppCon
     }
     let level = fixture.player.read_with(cx, |p, _| p.volume_level());
     assert!((level - 0.8).abs() < 1e-6, "volume restaurado: {level}");
+}
+
+/// Mutar pela bandeja/segunda instância grava o de antes no settings: fechar
+/// assim volta mutado em vez de cair no padrão de 50% do primeiro unmute.
+#[gpui_kit::test]
+async fn tray_mute_persists_for_restart(cx: &mut TestAppContext) {
+    // #given: tocando a 0.8, sem nada guardado.
+    let fixture = fixture(cx);
+    fixture.player.update(cx, |player, cx| {
+        player.volume(0.8, cx);
+    });
+    assert_eq!(
+        fixture.settings.read_with(cx, |s, _| s.volume_before_mute),
+        None
+    );
+
+    // #when: o verbo chega como chegaria da bandeja.
+    assert_eq!(send(&fixture, "mute"), Reply::Ok);
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if fixture.player.read_with(cx, |p, _| p.volume_level()) == 0.0 {
+            break;
+        }
+        cx.executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+    }
+
+    // #then: mutou e o settings guardou o de antes.
+    assert_eq!(fixture.player.read_with(cx, |p, _| p.volume_level()), 0.0);
+    let saved = fixture.settings.read_with(cx, |s, _| s.volume_before_mute);
+    assert_eq!(saved, Some(0.8), "o mudo persiste: {saved:?}");
+
+    // #and: desmutar limpa o guardado.
+    assert_eq!(send(&fixture, "mute"), Reply::Ok);
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if fixture.player.read_with(cx, |p, _| p.volume_level()) > 0.0 {
+            break;
+        }
+        cx.executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+    }
+    assert_eq!(
+        fixture.settings.read_with(cx, |s, _| s.volume_before_mute),
+        None,
+        "o unmute limpa o guardado"
+    );
 }

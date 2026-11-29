@@ -15,12 +15,14 @@
 use std::rc::Rc;
 
 use desktop_platform::instance::{ControlCommand, Guard, NOTHING_PLAYING};
+use desktop_platform::paths::AppDirs;
 use gpui_kit::{AnyWindowHandle, App, Entity, Subscription, Task};
 use tidalgpui_engine::RepeatMode;
 use tidalgpui_model::TrackId;
 
 use crate::player::{PlayContext, Player, PlayerState};
 use crate::router::{Route, Router, parse_tidal_uri};
+use crate::settings::Settings;
 use crate::shell::WindowSlot;
 
 /// Mantém viva a tarefa que drena a fila e o observador do snapshot; soltar
@@ -34,8 +36,20 @@ pub struct Handoff {
 struct Remote {
     guard: Guard,
     player: Entity<Player>,
+    settings: Entity<Settings>,
+    dirs: Option<AppDirs>,
     router: Entity<Router>,
     window: WindowSlot,
+}
+
+/// O que o handoff precisa além da guarda: entidade e dirs viajam juntos
+/// para a assinatura não crescer a cada fio novo.
+pub struct HandoffDeps {
+    pub player: Entity<Player>,
+    pub settings: Entity<Settings>,
+    pub dirs: Option<AppDirs>,
+    pub router: Entity<Router>,
+    pub window: WindowSlot,
 }
 
 /// Liga a instância única ao app: drena os verbos para `player`/`router` e
@@ -44,9 +58,7 @@ struct Remote {
 /// `open-link` faria).
 pub fn attach(
     guard: Guard,
-    player: Entity<Player>,
-    router: Entity<Router>,
-    window: WindowSlot,
+    deps: HandoffDeps,
     startup_link: Option<String>,
     cx: &mut App,
 ) -> Handoff {
@@ -56,14 +68,17 @@ pub fn attach(
     });
     let remote = Rc::new(Remote {
         guard,
-        player: player.clone(),
-        router,
-        window,
+        player: deps.player.clone(),
+        settings: deps.settings,
+        dirs: deps.dirs,
+        router: deps.router,
+        window: deps.window,
     });
 
     remote.publish(cx);
     let publisher = Rc::clone(&remote);
-    let publish = cx.observe(&player, move |_, cx| publisher.publish(cx));
+    let observe_player = Rc::clone(&remote).player.clone();
+    let publish = cx.observe(&observe_player, move |_, cx| publisher.publish(cx));
 
     if let Some(link) = startup_link {
         remote.open_link(&link, cx);
@@ -164,6 +179,12 @@ impl Remote {
     /// O mesmo mudo da barra: um caminho só, que lembra o volume de antes.
     fn toggle_mute(&self, cx: &mut App) {
         self.player.update(cx, |player, cx| player.toggle_mute(cx));
+        // Igual à barra e aos atalhos: o mudo persiste para reabrir mutado.
+        let before = self.player.read(cx).volume_before_mute();
+        let dirs = self.dirs.clone();
+        self.settings.update(cx, |settings, _| {
+            let _ = settings.set_volume_before_mute(before, dirs.as_ref());
+        });
     }
 
     /// `tidal:<tipo>:<id>` canônico: faixa toca; álbum/playlist/artista/mix
