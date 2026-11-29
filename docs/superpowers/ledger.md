@@ -168,3 +168,4 @@
 | 2026-11-29 | RULING Opus low em tudo | autor | — | — | Se os free derem problema, tudo em Opus low; conta com menos uso; se ambas toparem, Muse via console |
 | 2026-11-29 | UI auditoria TidalFast x ours (Muse) | meta/muse-spark-1.3-contributor#xhigh | 1 | BOM | 145 superfícies; 7 P0 + 9 P1 + 3 P2; relatório /tmp/opencode/ui-parity-audit.md (arquivar em docs/reviews no fechamento) |
 | 2026-11-29 | UI/P0 tabelas, shuffle, zoom | claude2/opus-5-5#low | 1 | BOM | tabelas antes de recs/créditos; Shuffle/Repeat ligados; duplo-clique sem zoom |
+| 2026-11-29 | UI/P0 Max + busca | claude2/opus-5-5#low | 1 | BOM | Max no login PKCE com override manual; dropdown com scroll/Enter/linhas ricas/fora fecha |
