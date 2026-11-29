@@ -53,6 +53,13 @@ pub(super) fn title_for(player: &Player) -> String {
     }
 }
 
+/// Onde fica o semáforo de fechar do macOS: 16px da borda esquerda, sobre a
+/// sidebar, centrado na linha de 56 da janela.
+const TRAFFIC_LIGHTS: [f32; 2] = [16., 20.];
+
+/// O recuo da marca da sidebar no macOS, depois dos semáforos.
+pub(super) const MAC_SIDEBAR_INSET: f32 = 80.;
+
 /// O que as duas janelas têm igual: o título e a decoração do cliente (sem a
 /// barra do sistema no Linux/Windows; no macOS os semáforos ficam à
 /// esquerda), com o arrasto por conta do app.
@@ -62,9 +69,7 @@ fn base_options(bounds: WindowBounds, min_width: f32, min_height: f32) -> Window
         window_min_size: Some(size(px(min_width), px(min_height))),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_TITLE.into()),
-            // Semáforos do macOS centrados na linha de 56 da janela, a 16px
-            // da borda esquerda (sobre a sidebar).
-            traffic_light_position: Some(point(px(16.), px(20.))),
+            traffic_light_position: Some(point(px(TRAFFIC_LIGHTS[0]), px(TRAFFIC_LIGHTS[1]))),
             ..TitleBar::title_bar_options()
         }),
         window_decorations: Some(WindowDecorations::Client),
@@ -168,5 +173,34 @@ pub(super) fn swap_window(shell: Entity<Shell>, cx: &mut App) {
             log::error!("não foi possível trocar de janela: {error}");
             shell.update(cx, |shell, cx| shell.persist_compact(shown, saved, cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Os controles por plataforma vêm do `TitleBar` do kit: no Windows, à
+    /// direita da barra (fim da janela); no Linux, os grupos do layout do
+    /// sistema, só com a decoração do cliente; no macOS, os semáforos nativos
+    /// na posição pedida aqui.
+    #[test]
+    fn window_controls_placement_per_platform() {
+        let options = base_options(
+            WindowBounds::Windowed(Bounds::default()),
+            layout::MIN_WINDOW_WIDTH,
+            layout::MIN_WINDOW_HEIGHT,
+        );
+        assert_eq!(options.window_decorations, Some(WindowDecorations::Client));
+        assert!(options.app_owns_titlebar_drag);
+        let titlebar = options.titlebar.expect("barra de título");
+        assert!(titlebar.appears_transparent);
+        let [x, y] = TRAFFIC_LIGHTS;
+        assert_eq!(titlebar.traffic_light_position, Some(point(px(x), px(y))));
+        // Os três botões do AppKit (14 de largura, 16 de altura, 6 entre eles)
+        // cabem antes da marca da sidebar e centram na linha do cabeçalho.
+        let lights_end = x + 3. * 14. + 2. * 6.;
+        assert!(lights_end < MAC_SIDEBAR_INSET, "semáforos até {lights_end}");
+        assert_eq!(y + 16. / 2., layout::HEADER_HEIGHT / 2.);
     }
 }

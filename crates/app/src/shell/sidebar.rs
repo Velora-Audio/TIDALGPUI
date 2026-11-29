@@ -46,6 +46,7 @@ use super::pages::cards::ContextPlay;
 use super::pages::collection::{self, CollectionSection};
 use super::pages::explore;
 use super::pages::track_table::TrackDrag;
+use super::window::MAC_SIDEBAR_INSET;
 use super::{icon, is_narrow, playlist_menu, with_text_style};
 
 #[cfg(test)]
@@ -329,7 +330,9 @@ impl Sidebar {
                     .pt(px(2.0))
                     .pl(px(24.0))
                     .pr(px(20.0))
-                    .when(cfg!(target_os = "macos"), |row| row.pl(px(80.0)))
+                    .when(cfg!(target_os = "macos"), |row| {
+                        row.pl(px(MAC_SIDEBAR_INSET))
+                    })
                     .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
                         if !window.default_prevented() {
                             window.start_window_move();
