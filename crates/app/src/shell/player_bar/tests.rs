@@ -15,7 +15,7 @@ use gpui_kit::{
     AppContext, Bounds, Entity, MouseButton, TestAppContext, WindowBounds, WindowOptions, point,
     px, size,
 };
-use tidalgpui_engine::{Fetch, FetchError};
+use tidalgpui_engine::{Fetch, FetchError, RepeatMode};
 use tidalgpui_model::{AudioQuality, TrackId};
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
@@ -384,4 +384,54 @@ async fn seek_commit_calls_player(cx: &mut TestAppContext) {
         )
     })
     .await;
+}
+
+/// Uma shell sem rede tocando nada: os modos valem assim mesmo.
+async fn idle_bar(
+    cx: &mut TestAppContext,
+    server: &TestServer,
+) -> (gpui_kit::AnyWindowHandle, Entity<Player>) {
+    cx.executor().allow_parking();
+    serve_track(server, "LOSSLESS");
+    let (session, player) = signed_in_player(
+        cx,
+        server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes: Vec::new(),
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let window = open_shell(cx, session, player.clone());
+    (window, player)
+}
+
+fn click(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: &'static str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn shuffle_button_toggles_shuffle(cx: &mut TestAppContext) {
+    let server = local_server();
+    let (window, player) = idle_bar(cx, &server).await;
+    click(cx, window, "shuffle");
+    player.read_with(cx, |player, _| assert!(player.shuffle()));
+    click(cx, window, "shuffle");
+    player.read_with(cx, |player, _| assert!(!player.shuffle()));
+}
+
+#[gpui_kit::test]
+async fn repeat_button_cycles_repeat(cx: &mut TestAppContext) {
+    let server = local_server();
+    let (window, player) = idle_bar(cx, &server).await;
+    for mode in [RepeatMode::Context, RepeatMode::Track, RepeatMode::Off] {
+        click(cx, window, "repeat");
+        player.read_with(cx, |player, _| assert_eq!(player.repeat(), mode));
+    }
 }

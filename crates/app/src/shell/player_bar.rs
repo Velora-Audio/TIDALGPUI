@@ -33,6 +33,7 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px, relative,
 };
 
+use tidalgpui_engine::RepeatMode;
 use tidalgpui_model as model;
 use tidalgpui_model::{AudioQuality, FavoriteItem, TrackId};
 
@@ -425,6 +426,13 @@ impl PlayerBar {
             playing, loading, ..
         } = view;
         let enabled = playing.is_some();
+        let shuffle = self.player.read(cx).shuffle();
+        let repeat = self.player.read(cx).repeat();
+        let repeat_icon = if repeat == RepeatMode::Track {
+            "player-repeat-once"
+        } else {
+            "player-repeat"
+        };
         v_flex()
             .id("player-transport")
             .test_support()
@@ -436,14 +444,24 @@ impl PlayerBar {
                 h_flex()
                     .items_center()
                     .gap(px(space::SCALE[3]))
-                    // Shuffle/repeat ficam desabilitados: o motor desta fase
-                    // não tem shuffle nem repeat.
-                    .child(player_button(
-                        "shuffle",
-                        icon("player-shuffle", 24.0).text_color(tidal.text_20),
-                        messages::SHUFFLE.text(),
-                        true,
-                    ))
+                    .child(
+                        player_button(
+                            "shuffle",
+                            icon("player-shuffle", 24.0).text_color(if shuffle {
+                                tidal.accent
+                            } else {
+                                tidal.text_20
+                            }),
+                            messages::SHUFFLE.text(),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.player.update(cx, |player, cx| {
+                                let on = !player.shuffle();
+                                player.set_shuffle(on, cx);
+                            });
+                        })),
+                    )
                     .child(
                         player_button(
                             "previous",
@@ -467,12 +485,21 @@ impl PlayerBar {
                             this.player.update(cx, |player, cx| player.next(cx));
                         })),
                     )
-                    .child(player_button(
-                        "repeat",
-                        icon("player-repeat", 24.0).text_color(tidal.text_20),
-                        messages::REPEAT.text(),
-                        true,
-                    )),
+                    .child(
+                        player_button(
+                            "repeat",
+                            icon(repeat_icon, 24.0).text_color(if repeat == RepeatMode::Off {
+                                tidal.text_20
+                            } else {
+                                tidal.accent
+                            }),
+                            messages::REPEAT.text(),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.player.update(cx, |player, cx| player.cycle_repeat(cx));
+                        })),
+                    ),
             )
             .child(self.progress_line(window, cx, tidal, view))
     }
