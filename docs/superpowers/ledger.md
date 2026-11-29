@@ -157,3 +157,4 @@
 | 2026-11-29 | F8/T2 Explore e Feed | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | badge por conta que limpa ao abrir; offline mostra última leitura; pill testado após (com mutação) |
 | 2026-11-29 | F8/T3 uploads | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | upload assinado + fila persistida com progresso/pausa/retry sem duplicar |
 | 2026-11-29 | RULING modelos (Opus) | autor | — | — | Sonnet #medium sai; sempre Opus (padrão #low) — pesquisa do autor: Opus low > Sonnet medium |
+| 2026-11-29 | F8/T4 My Activity | sonnet | 1 | BOM c/ ressalvas | tops/buckets/horas/streaks sobre F6; endpoints v2 novos sem conta ao vivo |
