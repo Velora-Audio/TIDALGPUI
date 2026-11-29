@@ -539,3 +539,23 @@ async fn slider_still_commits_live(cx: &mut TestAppContext) {
         assert!((level - 0.25).abs() < 0.05, "volume {level}");
     });
 }
+
+/// As dicas do TidalFast: o repetir diz o próximo passo e a saída é
+/// "Sound output".
+#[gpui_kit::test]
+async fn bar_tooltips_follow_the_inventory(cx: &mut TestAppContext) {
+    let server = local_server();
+    let (window, _player) = idle_bar(cx, &server).await;
+    let has_label = |cx: &mut TestAppContext, label: &'static str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find_by_label(label).is_some()
+        })
+        .unwrap()
+    };
+    assert!(has_label(cx, "Sound output"));
+    for label in ["Repeat", "Repeat one", "Repeat off", "Repeat"] {
+        assert!(has_label(cx, label), "faltou {label}");
+        click(cx, window, "repeat");
+    }
+}

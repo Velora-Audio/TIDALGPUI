@@ -594,8 +594,10 @@ messages! {
 
     // Barra do player e bandeja
     REPEAT = "player.repeat" => "Repeat";
+    REPEAT_ONE = "player.repeat-one" => "Repeat one";
+    REPEAT_OFF = "player.repeat-off" => "Repeat off";
     QUEUE = "player.queue" => "Queue";
-    AUDIO_OUTPUT = "player.audio-output" => "Audio output";
+    AUDIO_OUTPUT = "player.audio-output" => "Sound output";
     COMPACT_MODE = "player.compact" => "Compact mode";
     PICTURE_IN_PICTURE = "player.pip" => "Picture in picture";
     MUTE = "player.mute" => "Mute";
@@ -623,8 +625,8 @@ messages! {
     NO_AUDIO_OUTPUT = "output.unsupported-platform" => "no audio output on this platform";
 
     // Sidebar e topo
-    HIDE_SIDEBAR = "sidebar.hide" => "Hide sidebar (Ctrl+B)";
-    SHOW_SIDEBAR = "sidebar.show" => "Show sidebar (Ctrl+B)";
+    HIDE_SIDEBAR = "sidebar.hide" => "Hide sidebar ({key})";
+    SHOW_SIDEBAR = "sidebar.show" => "Show sidebar ({key})";
     SIDEBAR_NEEDS_ROOM = "sidebar.needs-room" => "Widen the window to show the sidebar";
     NAV_MUSIC = "sidebar.music" => "Music";
     NAV_COLLECTION = "sidebar.collection" => "Collection";

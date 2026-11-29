@@ -125,7 +125,15 @@ pub fn init(cx: &mut App) {
     pages::track_table::init(cx);
     dialogs::init(cx);
     cx.bind_keys([
-        KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-b"
+            } else {
+                "ctrl-b"
+            },
+            ToggleSidebar,
+            None,
+        ),
         KeyBinding::new("ctrl-shift-m", ToggleCompact, None),
     ]);
 }

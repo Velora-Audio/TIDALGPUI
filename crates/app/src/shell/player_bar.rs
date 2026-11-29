@@ -444,6 +444,12 @@ impl PlayerBar {
         let enabled = playing.is_some();
         let shuffle = self.player.read(cx).shuffle();
         let repeat = self.player.read(cx).repeat();
+        // A dica diz o que o próximo clique faz (TidalFast).
+        let repeat_label = match repeat {
+            RepeatMode::Off => messages::REPEAT.text(),
+            RepeatMode::Context => messages::REPEAT_ONE.text(),
+            RepeatMode::Track => messages::REPEAT_OFF.text(),
+        };
         let repeat_icon = if repeat == RepeatMode::Track {
             "player-repeat-once"
         } else {
@@ -509,9 +515,10 @@ impl PlayerBar {
                             } else {
                                 tidal.accent
                             }),
-                            messages::REPEAT.text(),
+                            repeat_label,
                             false,
                         )
+                        .accessibility_label(repeat_label)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.player.update(cx, |player, cx| player.cycle_repeat(cx));
                         })),
@@ -737,7 +744,8 @@ impl PlayerBar {
                     icon("player-output", 24.0).text_color(tidal.text_20),
                     messages::AUDIO_OUTPUT.text(),
                     false,
-                ),
+                )
+                .accessibility_label(messages::AUDIO_OUTPUT.text()),
             ))
             .child(self.volume_control(window, cx, tidal, volume, enabled, compact))
             .child(

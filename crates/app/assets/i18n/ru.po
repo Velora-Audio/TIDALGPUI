@@ -1559,12 +1559,20 @@ msgctxt "player.repeat"
 msgid "Repeat"
 msgstr "Повтор"
 
+msgctxt "player.repeat-one"
+msgid "Repeat one"
+msgstr ""
+
+msgctxt "player.repeat-off"
+msgid "Repeat off"
+msgstr ""
+
 msgctxt "player.queue"
 msgid "Queue"
 msgstr "Очередь"
 
 msgctxt "player.audio-output"
-msgid "Audio output"
+msgid "Sound output"
 msgstr ""
 
 msgctxt "player.compact"
@@ -1652,12 +1660,12 @@ msgid "no audio output on this platform"
 msgstr ""
 
 msgctxt "sidebar.hide"
-msgid "Hide sidebar (Ctrl+B)"
-msgstr "Скрыть боковую панель (Ctrl+B)"
+msgid "Hide sidebar ({key})"
+msgstr "Скрыть боковую панель ({key})"
 
 msgctxt "sidebar.show"
-msgid "Show sidebar (Ctrl+B)"
-msgstr "Показать боковую панель (Ctrl+B)"
+msgid "Show sidebar ({key})"
+msgstr "Показать боковую панель ({key})"
 
 msgctxt "sidebar.needs-room"
 msgid "Widen the window to show the sidebar"

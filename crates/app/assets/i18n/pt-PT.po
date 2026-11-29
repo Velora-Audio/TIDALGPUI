@@ -1559,12 +1559,20 @@ msgctxt "player.repeat"
 msgid "Repeat"
 msgstr "Repetir"
 
+msgctxt "player.repeat-one"
+msgid "Repeat one"
+msgstr ""
+
+msgctxt "player.repeat-off"
+msgid "Repeat off"
+msgstr ""
+
 msgctxt "player.queue"
 msgid "Queue"
 msgstr "Fila"
 
 msgctxt "player.audio-output"
-msgid "Audio output"
+msgid "Sound output"
 msgstr ""
 
 msgctxt "player.compact"
@@ -1652,12 +1660,12 @@ msgid "no audio output on this platform"
 msgstr ""
 
 msgctxt "sidebar.hide"
-msgid "Hide sidebar (Ctrl+B)"
-msgstr "Ocultar barra lateral (Ctrl+B)"
+msgid "Hide sidebar ({key})"
+msgstr "Ocultar barra lateral ({key})"
 
 msgctxt "sidebar.show"
-msgid "Show sidebar (Ctrl+B)"
-msgstr "Mostrar barra lateral (Ctrl+B)"
+msgid "Show sidebar ({key})"
+msgstr "Mostrar barra lateral ({key})"
 
 msgctxt "sidebar.needs-room"
 msgid "Widen the window to show the sidebar"

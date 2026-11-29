@@ -88,6 +88,11 @@ const RAIL_WIDTH: f32 = 72.0;
 const RAIL_TILE: f32 = 52.0;
 const FLYOUT_ROW: (f32, f32) = (190.0, 40.0);
 /// Quantas linhas esqueleto enquanto as playlists carregam.
+const SIDEBAR_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd+B"
+} else {
+    "Ctrl+B"
+};
 const SKELETON_ROWS: usize = 8;
 
 /// O que a barra toca, no que importa às linhas.
@@ -346,7 +351,7 @@ impl Sidebar {
                     .child(
                         Button::new("collapse-sidebar")
                             .ghost()
-                            .tooltip(messages::HIDE_SIDEBAR.text())
+                            .tooltip(messages::HIDE_SIDEBAR.fill(&[("key", &SIDEBAR_KEY)]))
                             .icon(icon("arrow-left-to-line", 16.0).text_color(tidal.text_30))
                             .h(px(28.0))
                             .w(px(28.0))
@@ -1006,9 +1011,9 @@ impl Sidebar {
                         Button::new("expand-sidebar")
                             .ghost()
                             .tooltip(if narrow {
-                                messages::SIDEBAR_NEEDS_ROOM.text()
+                                messages::SIDEBAR_NEEDS_ROOM.text().to_string()
                             } else {
-                                messages::SHOW_SIDEBAR.text()
+                                messages::SHOW_SIDEBAR.fill(&[("key", &SIDEBAR_KEY)])
                             })
                             .disabled(narrow)
                             .icon(icon("arrow-right-to-line", 20.0).text_color(tidal.text_30))
