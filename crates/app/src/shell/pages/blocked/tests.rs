@@ -116,6 +116,7 @@ async fn open(cx: &mut TestAppContext, server: &TestServer) -> (AnyWindowHandle,
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
     cx.run_until_parked();
+    click(cx, window, "settings-tab-playback");
     assert!(
         shown(cx, window, "settings-open-blocked"),
         "falta a entrada dos bloqueados nos Ajustes"

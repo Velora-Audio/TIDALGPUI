@@ -151,6 +151,7 @@ async fn whats_new_shows_once_per_version(cx: &mut TestAppContext) {
             .update(cx, |router, cx| router.open(Route::Settings, cx));
     });
     cx.run_until_parked();
+    click(cx, fresh, "settings-tab-about");
     click(cx, fresh, "settings-whats-new");
     assert!(shows(cx, fresh, "whats-new-card"));
 }
@@ -197,6 +198,7 @@ async fn update_check_reports_new_version(cx: &mut TestAppContext) {
         "sem checagem automática"
     );
 
+    click(cx, window, "settings-tab-about");
     click(cx, window, "settings-check-updates");
     until_label(cx, window, "update-status", "Couldn't check for updates.").await;
     assert!(shows(cx, window, "update-retry"));

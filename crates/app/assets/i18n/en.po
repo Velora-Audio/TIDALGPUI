@@ -2425,3 +2425,107 @@ msgid "{count} day left"
 msgid_plural "{count} days left"
 msgstr[0] "{count} day left"
 msgstr[1] "{count} days left"
+
+msgctxt "settings.tab.general"
+msgid "General"
+msgstr "General"
+
+msgctxt "settings.search"
+msgid "Search settings"
+msgstr "Search settings"
+
+msgctxt "settings.search.none"
+msgid "No settings match your search."
+msgstr "No settings match your search."
+
+msgctxt "settings.video.quality"
+msgid "Video quality"
+msgstr "Video quality"
+
+msgctxt "settings.video.quality.help"
+msgid "Videos play at the best quality that fits the window."
+msgstr "Videos play at the best quality that fits the window."
+
+msgctxt "settings.storage.cache-size"
+msgid "Cache size"
+msgstr "Cache size"
+
+msgctxt "settings.storage.free"
+msgid "Free space"
+msgstr "Free space"
+
+msgctxt "settings.storage.size-mb"
+msgid "{size} MB"
+msgstr "{size} MB"
+
+msgctxt "settings.storage.clear"
+msgid "Clear cache"
+msgstr "Clear cache"
+
+msgctxt "settings.storage.clear.help"
+msgid "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse."
+msgstr "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse."
+
+msgctxt "settings.updates"
+msgid "Updates"
+msgstr "Updates"
+
+msgctxt "settings.updates.source"
+msgid "Update source"
+msgstr "Update source"
+
+msgctxt "settings.updates.source.none"
+msgid "Not configured"
+msgstr "Not configured"
+
+msgctxt "settings.updates.help"
+msgid "TidalGPUI only checks when you ask."
+msgstr "TidalGPUI only checks when you ask."
+
+msgctxt "settings.advanced"
+msgid "Advanced"
+msgstr "Advanced"
+
+msgctxt "settings.advanced.help"
+msgid "Change these in settings.json; they apply on the next start."
+msgstr "Change these in settings.json; they apply on the next start."
+
+msgctxt "settings.advanced.proxy"
+msgid "Proxy"
+msgstr "Proxy"
+
+msgctxt "settings.advanced.proxy.off"
+msgid "Off"
+msgstr "Off"
+
+msgctxt "settings.advanced.proxy.system"
+msgid "System"
+msgstr "System"
+
+msgctxt "settings.advanced.proxy.http"
+msgid "HTTP {host}:{port}"
+msgstr "HTTP {host}:{port}"
+
+msgctxt "settings.advanced.proxy.socks"
+msgid "SOCKS5 {host}:{port}"
+msgstr "SOCKS5 {host}:{port}"
+
+msgctxt "settings.advanced.client-id"
+msgid "TIDAL client ID"
+msgstr "TIDAL client ID"
+
+msgctxt "settings.advanced.client-secret"
+msgid "Client secret"
+msgstr "Client secret"
+
+msgctxt "settings.advanced.pkce-id"
+msgid "PKCE client ID"
+msgstr "PKCE client ID"
+
+msgctxt "settings.advanced.built-in"
+msgid "Built-in"
+msgstr "Built-in"
+
+msgctxt "settings.advanced.custom"
+msgid "Custom"
+msgstr "Custom"

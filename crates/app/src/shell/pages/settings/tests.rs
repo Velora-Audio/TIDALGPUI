@@ -14,16 +14,8 @@ use crate::shell::tests::{open_shell_with, signed_in_session, test_dirs, test_pl
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 
-/// As seções, na ordem em que aparecem.
-const SECTIONS: [&str; 7] = [
-    "account",
-    "playback",
-    "audio",
-    "appearance",
-    "language",
-    "storage",
-    "about",
-];
+/// As abas, na ordem da barra.
+const TABS: [&str; 5] = ["general", "playback", "downloads", "account", "about"];
 
 fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     let id = id.to_string();
@@ -69,8 +61,11 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
     cx.run_until_parked();
 
+    // Abre na aba General; as seções da Reprodução vêm pela aba.
+    assert!(shown(cx, window, "settings-section-appearance"));
+    click(cx, window, "settings-tab-playback");
     let mut above = 0.0;
-    for section in SECTIONS {
+    for section in ["playback", "audio", "video"] {
         let id = format!("settings-section-{section}");
         let top = cx
             .update_window(window, |_, window, cx| {
@@ -100,6 +95,7 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
         .await;
 
     // O tema vale na hora e persiste.
+    click(cx, window, "settings-tab-general");
     click(cx, window, "settings-theme-light");
     cx.update(|cx| assert_eq!(cx.tidal().window_bg, Palette::light().window_bg));
     assert_eq!(Settings::load(&dirs).theme, ThemeChoice::Light);
@@ -108,9 +104,11 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
     assert_eq!(Settings::load(&dirs).theme, ThemeChoice::Dark);
 
     // Os atalhos e os downloads são os de sempre, abertos daqui.
+    click(cx, window, "settings-tab-about");
     click(cx, window, "settings-shortcuts");
     assert!(shown(cx, window, "shortcuts-card"));
     click(cx, window, "shortcuts-close");
+    click(cx, window, "settings-tab-downloads");
     click(cx, window, "settings-open-downloads");
     router.read_with(cx, |router, _| {
         assert_eq!(router.current(), &Route::Downloads)
@@ -180,6 +178,7 @@ async fn content_switches_apply_at_once(cx: &mut TestAppContext) {
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
     cx.run_until_parked();
 
+    click(cx, window, "settings-tab-playback");
     assert!(shown(cx, window, "settings-explicit"), "falta o explícito");
     click(cx, window, "settings-explicit");
     player.read_with(cx, |player, _| {
@@ -244,7 +243,9 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
     cx.run_until_parked();
 
-    // Todas as fileiras novas estão na tela.
+    // Todas as fileiras novas estão na tela (o fundo é da aba General).
+    assert!(shown(cx, window, "settings-background-blur"));
+    click(cx, window, "settings-tab-playback");
     for id in [
         "settings-quality-low",
         "settings-quality-high",
@@ -259,8 +260,6 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
         "settings-buffer-value",
         "settings-buffer-up",
         "settings-release",
-        "settings-background-blur",
-        "settings-background-color",
     ] {
         assert!(shown(cx, window, id), "falta a fileira {id}");
     }
@@ -313,6 +312,7 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
     );
 
     // O fundo: a cor grava.
+    click(cx, window, "settings-tab-general");
     click(cx, window, "settings-background-color");
     assert_eq!(
         Settings::load(&dirs).player_background,
@@ -346,7 +346,13 @@ async fn language_switch_applies_at_once_and_persists(cx: &mut TestAppContext) {
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
     cx.run_until_parked();
 
-    let downloads = |cx: &mut TestAppContext| label_of(cx, window, "settings-open-downloads");
+    // O botão dos downloads mora na aba Downloads; os idiomas, na General.
+    let downloads = |cx: &mut TestAppContext| {
+        click(cx, window, "settings-tab-downloads");
+        let label = label_of(cx, window, "settings-open-downloads");
+        click(cx, window, "settings-tab-general");
+        label
+    };
     assert_eq!(downloads(cx).as_deref(), Some("Open Downloads"));
     assert!(
         shown(cx, window, "settings-language-pt-BR"),
@@ -376,4 +382,72 @@ async fn language_switch_applies_at_once_and_persists(cx: &mut TestAppContext) {
     click(cx, window, "settings-language-system");
     assert_eq!(Settings::load(&dirs).language, None);
     assert_eq!(i18n::current(), Locale::English);
+}
+
+/// As abas (General/Playback/Downloads/Account/About) trocam as seções
+/// mostradas; cada seção nova mora na aba dela.
+#[gpui_kit::test]
+async fn settings_tabs_switch_content(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    for tab in TABS {
+        assert!(
+            shown(cx, window, &format!("settings-tab-{tab}")),
+            "falta a aba {tab}"
+        );
+    }
+    assert!(shown(cx, window, "settings-filter"), "falta a busca");
+
+    let expected: [(&str, &[&str]); 5] = [
+        ("general", &["appearance", "language", "advanced"]),
+        ("playback", &["playback", "audio", "video"]),
+        ("downloads", &["storage"]),
+        ("account", &["account"]),
+        ("about", &["updates", "about"]),
+    ];
+    let every: Vec<&str> = expected
+        .iter()
+        .flat_map(|(_, slugs)| slugs.iter().copied())
+        .collect();
+    for (tab, slugs) in expected {
+        click(cx, window, &format!("settings-tab-{tab}"));
+        for slug in &every {
+            let visible = shown(cx, window, &format!("settings-section-{slug}"));
+            assert_eq!(visible, slugs.contains(slug), "aba {tab}, seção {slug}");
+        }
+    }
+
+    // As seções novas mostram o que o app já tem.
+    click(cx, window, "settings-tab-playback");
+    assert!(shown(cx, window, "settings-video-auto"));
+    click(cx, window, "settings-tab-downloads");
+    assert!(shown(cx, window, "settings-cache-size"));
+    assert!(shown(cx, window, "settings-clear-cache"));
+    click(cx, window, "settings-tab-general");
+    assert!(shown(cx, window, "settings-proxy-mode"));
+    assert!(shown(cx, window, "settings-client-id"));
+    assert!(shown(cx, window, "settings-client-secret"));
+    assert!(shown(cx, window, "settings-pkce-id"));
+    click(cx, window, "settings-tab-about");
+    assert!(shown(cx, window, "settings-update-source"));
 }

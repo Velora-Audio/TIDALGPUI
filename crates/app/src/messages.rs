@@ -167,6 +167,32 @@ messages! {
     UPDATE_CHECK_FAILED = "update.failed" => "Couldn't check for updates.";
     UPDATE_RETRY = "update.retry" => "Retry";
     UPDATE_OPEN = "update.open" => "Release notes";
+    SETTINGS_GENERAL = "settings.tab.general" => "General";
+    SETTINGS_SEARCH = "settings.search" => "Search settings";
+    SETTINGS_NO_MATCH = "settings.search.none" => "No settings match your search.";
+    VIDEO_QUALITY = "settings.video.quality" => "Video quality";
+    VIDEO_QUALITY_HELP = "settings.video.quality.help" => "Videos play at the best quality that fits the window.";
+    CACHE_SIZE = "settings.storage.cache-size" => "Cache size";
+    FREE_SPACE = "settings.storage.free" => "Free space";
+    SIZE_MB = "settings.storage.size-mb" => "{size} MB";
+    CLEAR_CACHE = "settings.storage.clear" => "Clear cache";
+    CLEAR_CACHE_HELP = "settings.storage.clear.help" => "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse.";
+    UPDATES = "settings.updates" => "Updates";
+    UPDATE_SOURCE = "settings.updates.source" => "Update source";
+    UPDATE_SOURCE_NONE = "settings.updates.source.none" => "Not configured";
+    UPDATES_HELP = "settings.updates.help" => "TidalGPUI only checks when you ask.";
+    ADVANCED = "settings.advanced" => "Advanced";
+    ADVANCED_HELP = "settings.advanced.help" => "Change these in settings.json; they apply on the next start.";
+    PROXY = "settings.advanced.proxy" => "Proxy";
+    PROXY_OFF = "settings.advanced.proxy.off" => "Off";
+    PROXY_SYSTEM = "settings.advanced.proxy.system" => "System";
+    PROXY_HTTP = "settings.advanced.proxy.http" => "HTTP {host}:{port}";
+    PROXY_SOCKS = "settings.advanced.proxy.socks" => "SOCKS5 {host}:{port}";
+    CLIENT_ID = "settings.advanced.client-id" => "TIDAL client ID";
+    CLIENT_SECRET = "settings.advanced.client-secret" => "Client secret";
+    PKCE_ID = "settings.advanced.pkce-id" => "PKCE client ID";
+    VALUE_BUILT_IN = "settings.advanced.built-in" => "Built-in";
+    VALUE_CUSTOM = "settings.advanced.custom" => "Custom";
 
     // Bloqueados
     BLOCKED = "blocked.title" => "Blocked";

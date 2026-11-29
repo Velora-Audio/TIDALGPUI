@@ -1,21 +1,25 @@
-//! A tela de Ajustes: uma coluna de seções (Conta, Reprodução, Áudio,
-//! Aparência, Idioma, Armazenamento e Sobre), cada uma num cartão.
+//! A tela de Ajustes: as abas General/Playback/Downloads/Account/About
+//! (d-conta §10) com a busca à direita; cada aba é uma coluna de seções,
+//! cada uma num cartão. Com texto na busca, as abas cedem lugar às seções
+//! de qualquer aba cujo título contém o texto.
 //!
 //! Os controles que já existiam são os mesmos aqui: a lista de saída é a do
 //! popover da player bar ([`audio_output::device_list`]) e o modo offline
 //! passa pelo [`OfflineSwitch`] do aviso e da página de Downloads. Os
 //! textos vêm de [`crate::messages`].
 //!
-//! **Desvios do inventário** (d-conta §10–§23): sem as abas nem a busca.
-//! Os ajustes persistidos têm controle nesta tela (qualidade, report,
-//! crossfade, buffer, liberação da placa, autostart, fundo).
+//! **Desvios do inventário** (d-conta §10–§23): a busca casa só o título
+//! da seção; vídeo, proxy e client ids são leitura (não há setter no motor
+//! nem nas configurações); o equalizador é rota própria.
 
 use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, h_flex, v_flex};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
@@ -27,7 +31,9 @@ use crate::messages::{self, Message};
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::session::AuthState;
-use crate::settings::{AUDIO_BUFFER_MS_RANGE, MAX_CROSSFADE_SECS, PlayerBackground, ThemeChoice};
+use crate::settings::{
+    AUDIO_BUFFER_MS_RANGE, MAX_CROSSFADE_SECS, PlayerBackground, ProxyMode, ThemeChoice,
+};
 use crate::shell::audio_output::{self, AudioOutputMenu};
 use crate::shell::keys::ShowShortcuts;
 use crate::shell::offline::OfflineSwitch;
@@ -36,6 +42,8 @@ use crate::shell::with_text_style;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use desktop_platform::diskspace::available_space;
+use tidalgpui_engine::video::VideoQuality;
 use tidalgpui_model::AudioQuality;
 
 #[cfg(test)]
@@ -51,6 +59,52 @@ const VALUE_MIN_WIDTH: f32 = 72.0;
 const OUTPUT_LIST_WIDTH: f32 = 360.0;
 /// A miniatura de cada tema.
 const PREVIEW_SIZE: (f32, f32) = (144.0, 88.0);
+/// A largura da busca, à direita das abas.
+const FILTER_WIDTH: f32 = 240.0;
+/// As pastas do cache que se refazem sozinhas (letras e as cópias de Home
+/// e da coleção); o resto do cache não é apagado por aqui.
+const CLEARABLE_CACHE: [&str; 3] = ["lyrics", "home", "library"];
+
+/// As abas da tela, na ordem da barra.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    #[default]
+    General,
+    Playback,
+    Downloads,
+    Account,
+    About,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Playback,
+        Self::Downloads,
+        Self::Account,
+        Self::About,
+    ];
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Playback => "playback",
+            Self::Downloads => "downloads",
+            Self::Account => "account",
+            Self::About => "about",
+        }
+    }
+
+    fn title(self) -> Message {
+        match self {
+            Self::General => messages::SETTINGS_GENERAL,
+            Self::Playback => messages::PLAYBACK,
+            Self::Downloads => messages::DOWNLOADS,
+            Self::Account => messages::ACCOUNT,
+            Self::About => messages::ABOUT,
+        }
+    }
+}
 
 /// A tela de Ajustes.
 pub struct SettingsView {
@@ -61,6 +115,12 @@ pub struct SettingsView {
     output: Entity<AudioOutputMenu>,
     /// Os Ajustes são a página aberta (abrir relista as saídas).
     open: bool,
+    /// A aba aberta.
+    tab: SettingsTab,
+    /// A busca, criada no primeiro desenho (o campo pede a janela).
+    filter: Option<(Entity<InputState>, &'static str, Subscription)>,
+    /// Os bytes das pastas limpáveis do cache, medidos ao abrir a aba.
+    cache_bytes: Option<u64>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -102,8 +162,68 @@ impl SettingsView {
             dirs,
             output,
             open: false,
+            tab: SettingsTab::default(),
+            filter: None,
+            cache_bytes: None,
             _subscriptions,
         }
+    }
+
+    fn set_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == SettingsTab::Downloads {
+            self.measure_cache();
+        }
+        if let Some((input, ..)) = &self.filter {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// O campo de busca (o texto de ajuda segue o idioma).
+    fn filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let hint = messages::SETTINGS_SEARCH.text();
+        let filter = self.filter.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+            let changed = cx.subscribe(&input, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            (input, hint, changed)
+        });
+        if filter.1 != hint {
+            filter.1 = hint;
+            filter
+                .0
+                .update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        }
+        filter.0.clone()
+    }
+
+    fn measure_cache(&mut self) {
+        self.cache_bytes = self.dirs.as_ref().map(|dirs| {
+            CLEARABLE_CACHE
+                .iter()
+                .map(|name| folder_bytes(&dirs.cache.join(name)))
+                .sum()
+        });
+    }
+
+    /// Apaga as pastas limpáveis do cache e mede de novo.
+    fn clear_cache(&mut self, cx: &mut Context<Self>) {
+        if let Some(dirs) = &self.dirs {
+            for name in CLEARABLE_CACHE {
+                let folder = dirs.cache.join(name);
+                if let Err(error) = std::fs::remove_dir_all(&folder)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("não foi possível limpar o cache {name}: {error}");
+                }
+            }
+        }
+        self.measure_cache();
+        cx.notify();
     }
 
     fn set_theme(&mut self, theme: ThemeChoice, cx: &mut Context<Self>) {
@@ -653,7 +773,7 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn storage(&self, tidal: &Palette) -> AnyElement {
+    fn storage(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let dirs = self.dirs.as_ref();
         let folders = [
             (messages::STORAGE_SETTINGS, dirs.map(|dirs| &dirs.config)),
@@ -668,11 +788,44 @@ impl SettingsView {
             label_owned(name.text().to_string(), Some(folder), tidal)
         });
         let router = self.router.clone();
+        let free = dirs.and_then(|dirs| available_space(&dirs.cache));
+        let size = |id: &'static str, name: Message, bytes: Option<u64>| {
+            setting(
+                name.text(),
+                None,
+                div().id(id).test_support().child(
+                    with_text_style(
+                        div().child(bytes.map_or_else(
+                            || messages::STORAGE_UNKNOWN.text().to_string(),
+                            megabytes,
+                        )),
+                        typography::PARAGRAPH_20,
+                    )
+                    .text_color(tidal.text_10),
+                ),
+                tidal,
+            )
+        };
         v_flex()
             .w_full()
             .items_start()
             .gap(px(space::SCALE[4]))
             .children(folders)
+            .child(size(
+                "settings-cache-size",
+                messages::CACHE_SIZE,
+                self.cache_bytes,
+            ))
+            .child(size("settings-free-space", messages::FREE_SPACE, free))
+            .child(setting(
+                messages::CLEAR_CACHE.text(),
+                Some(messages::CLEAR_CACHE_HELP),
+                Button::new("settings-clear-cache")
+                    .label(messages::CLEAR_CACHE.text())
+                    .disabled(self.cache_bytes.unwrap_or(0) == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx))),
+                tidal,
+            ))
             .child(
                 Button::new("settings-open-downloads")
                     .label(messages::OPEN_DOWNLOADS.text())
@@ -684,7 +837,7 @@ impl SettingsView {
     }
 
     /// A versão, as novidades, a checagem manual de update e os atalhos.
-    fn about(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn about(&self, tidal: &Palette) -> AnyElement {
         let buttons = h_flex()
             .flex_wrap()
             .gap(px(space::SCALE[2]))
@@ -707,6 +860,23 @@ impl SettingsView {
                 buttons,
                 tidal,
             ))
+            .into_any_element()
+    }
+
+    /// A origem das atualizações e a checagem manual (o módulo de updates
+    /// não tem canal nem checagem automática).
+    fn updates(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let source = self.offline.settings.read(cx).update_url.clone();
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(value_row(
+                "settings-update-source",
+                messages::UPDATE_SOURCE.text(),
+                Some(messages::UPDATES_HELP),
+                source.unwrap_or_else(|| messages::UPDATE_SOURCE_NONE.text().to_string()),
+                tidal,
+            ))
             .children(crate::updates::shared(cx).map(|updates| {
                 h_flex().w_full().justify_end().child(update_controls(
                     "settings-check-updates",
@@ -718,6 +888,211 @@ impl SettingsView {
             }))
             .into_any_element()
     }
+
+    /// A qualidade de vídeo: as opções do motor, só leitura (o player
+    /// escolhe a que cabe na janela; não há ajuste para gravar).
+    fn video(&self, tidal: &Palette) -> AnyElement {
+        let options = VideoQuality::ALL.map(|quality| {
+            Radio::new(format!("settings-video-{}", quality.label().to_lowercase()))
+                .label(quality.label())
+                .checked(quality == VideoQuality::default())
+                .disabled(true)
+        });
+        v_flex()
+            .w_full()
+            .items_start()
+            .gap(px(space::SCALE[3]))
+            .child(label(
+                messages::VIDEO_QUALITY.text(),
+                Some(messages::VIDEO_QUALITY_HELP),
+                tidal,
+            ))
+            .children(options)
+            .into_any_element()
+    }
+
+    /// O proxy e os client ids do TIDAL, só leitura. Os ids aparecem só
+    /// como "personalizado" ou "padrão": o valor (o segredo, sobretudo)
+    /// não vai para a tela.
+    fn advanced(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let settings = self.offline.settings.read(cx);
+        let host = settings.proxy_host.clone().unwrap_or_default();
+        let proxy = match settings.proxy_mode {
+            ProxyMode::Off => messages::PROXY_OFF.text().to_string(),
+            ProxyMode::System => messages::PROXY_SYSTEM.text().to_string(),
+            ProxyMode::Http => messages::PROXY_HTTP.fill(&[
+                ("host", &host),
+                ("port", &settings.proxy_port.unwrap_or(8080)),
+            ]),
+            ProxyMode::Socks => messages::PROXY_SOCKS.fill(&[
+                ("host", &host),
+                ("port", &settings.proxy_port.unwrap_or(1080)),
+            ]),
+        };
+        let custom = |value: &Option<String>| {
+            if value
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                messages::VALUE_CUSTOM.text().to_string()
+            } else {
+                messages::VALUE_BUILT_IN.text().to_string()
+            }
+        };
+        let ids = [
+            (
+                "settings-client-id",
+                messages::CLIENT_ID,
+                custom(&settings.tidal_client_id),
+            ),
+            (
+                "settings-client-secret",
+                messages::CLIENT_SECRET,
+                custom(&settings.tidal_client_secret),
+            ),
+            (
+                "settings-pkce-id",
+                messages::PKCE_ID,
+                custom(&settings.tidal_pkce_client_id),
+            ),
+        ];
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(note(messages::ADVANCED_HELP.text(), tidal))
+            .child(value_row(
+                "settings-proxy-mode",
+                messages::PROXY.text(),
+                None,
+                proxy,
+                tidal,
+            ))
+            .children(ids.map(|(id, name, value)| value_row(id, name.text(), None, value, tidal)))
+            .into_any_element()
+    }
+
+    /// As seções de uma aba: o slug, o título e o conteúdo.
+    fn sections_of(
+        &self,
+        tab: SettingsTab,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<(&'static str, Message, AnyElement)> {
+        match tab {
+            SettingsTab::General => vec![
+                (
+                    "appearance",
+                    messages::APPEARANCE,
+                    self.appearance_full(tidal, cx),
+                ),
+                ("language", messages::LANGUAGE, self.language(tidal, cx)),
+                ("advanced", messages::ADVANCED, self.advanced(tidal, cx)),
+            ],
+            SettingsTab::Playback => vec![
+                ("playback", messages::PLAYBACK, self.playback(tidal, cx)),
+                ("audio", messages::AUDIO, self.audio(tidal, cx)),
+                ("video", messages::VIDEO_QUALITY, self.video(tidal)),
+            ],
+            SettingsTab::Downloads => {
+                vec![("storage", messages::STORAGE, self.storage(tidal, cx))]
+            }
+            SettingsTab::Account => vec![("account", messages::ACCOUNT, self.account(tidal, cx))],
+            SettingsTab::About => vec![
+                ("updates", messages::UPDATES, self.updates(tidal, cx)),
+                ("about", messages::ABOUT, self.about(tidal)),
+            ],
+        }
+    }
+
+    /// A barra de abas com a busca à direita.
+    fn tab_bar(
+        &mut self,
+        tidal: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let filter = self.filter_input(window, cx);
+        let searching = !filter.read(cx).value().trim().is_empty();
+        let selected = SettingsTab::ALL
+            .iter()
+            .position(|tab| *tab == self.tab)
+            .filter(|_| !searching)
+            .unwrap_or(usize::MAX);
+        let tabs = SettingsTab::ALL.map(|tab| {
+            Tab::new().child(
+                div()
+                    .id(format!("settings-tab-{}", tab.slug()))
+                    .test_support()
+                    .child(tab.title().text()),
+            )
+        });
+        let view = cx.entity().downgrade();
+        TabBar::new("settings-tabs")
+            .underline()
+            .selected_index(selected)
+            .children(tabs)
+            .on_click(move |index, window, cx| {
+                if let Some(tab) = SettingsTab::ALL.get(*index).copied() {
+                    let _ = view.update(cx, |view, cx| view.set_tab(tab, window, cx));
+                }
+            })
+            .suffix(
+                div()
+                    .id("settings-filter")
+                    .test_support()
+                    .w(px(FILTER_WIDTH))
+                    .child(
+                        Input::new(&filter)
+                            .id("settings-filter-input")
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .with_size(px(16.0))
+                                    .text_color(tidal.text_30),
+                            )
+                            .cleanable(true),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// Uma linha de leitura: o nome à esquerda e o valor à direita.
+fn value_row(
+    id: &'static str,
+    name: &str,
+    help: Option<Message>,
+    value: String,
+    tidal: &Palette,
+) -> AnyElement {
+    setting(
+        name,
+        help,
+        div().id(id).test_support().child(
+            with_text_style(div().child(value), typography::PARAGRAPH_20).text_color(tidal.text_10),
+        ),
+        tidal,
+    )
+}
+
+/// Os bytes dos arquivos sob `folder` (0 se não existe).
+fn folder_bytes(folder: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => folder_bytes(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |meta| meta.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Um tamanho em MB com uma casa.
+fn megabytes(bytes: u64) -> String {
+    let size = format!("{:.1}", bytes as f64 / 1_000_000.0);
+    messages::SIZE_MB.fill(&[("size", &size)])
 }
 
 /// O nome de um ajuste com a explicação embaixo.
@@ -816,21 +1191,28 @@ pub(super) fn section(
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
-        let sections = [
-            ("account", messages::ACCOUNT, self.account(&tidal, cx)),
-            ("playback", messages::PLAYBACK, self.playback(&tidal, cx)),
-            ("audio", messages::AUDIO, self.audio(&tidal, cx)),
-            (
-                "appearance",
-                messages::APPEARANCE,
-                self.appearance_full(&tidal, cx),
-            ),
-            ("language", messages::LANGUAGE, self.language(&tidal, cx)),
-            ("storage", messages::STORAGE, self.storage(&tidal)),
-            ("about", messages::ABOUT, self.about(&tidal, cx)),
-        ];
+        let tab_bar = self.tab_bar(&tidal, window, cx);
+        let needle = self
+            .filter
+            .as_ref()
+            .map(|(input, ..)| input.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let sections: Vec<_> = if needle.is_empty() {
+            self.sections_of(self.tab, &tidal, cx)
+        } else {
+            let mut found = Vec::new();
+            for tab in SettingsTab::ALL {
+                found.extend(
+                    self.sections_of(tab, &tidal, cx)
+                        .into_iter()
+                        .filter(|(_, title, _)| title.text().to_lowercase().contains(&needle)),
+                );
+            }
+            found
+        };
+        let empty = sections.is_empty();
         v_flex().w_full().items_center().child(
             v_flex()
                 .w_full()
@@ -844,11 +1226,13 @@ impl Render for SettingsView {
                     )
                     .text_color(tidal.text_10),
                 )
+                .child(tab_bar)
                 .children(
                     sections
                         .into_iter()
                         .map(|(slug, title, body)| section(slug, title, body, &tidal)),
-                ),
+                )
+                .children(empty.then(|| note(messages::SETTINGS_NO_MATCH.text(), &tidal))),
         )
     }
 }

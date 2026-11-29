@@ -117,6 +117,7 @@ async fn equalizer_page_applies_preset_and_persists(cx: &mut TestAppContext) {
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
     cx.run_until_parked();
+    click(cx, window, "settings-tab-playback");
     click(cx, window, "settings-open-equalizer");
     router.read_with(cx, |router, _| {
         assert_eq!(router.current(), &Route::Equalizer)

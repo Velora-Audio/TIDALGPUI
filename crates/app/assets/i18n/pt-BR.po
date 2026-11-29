@@ -2427,3 +2427,107 @@ msgid "{count} day left"
 msgid_plural "{count} days left"
 msgstr[0] "Falta {count} dia"
 msgstr[1] "Faltam {count} dias"
+
+msgctxt "settings.tab.general"
+msgid "General"
+msgstr "Geral"
+
+msgctxt "settings.search"
+msgid "Search settings"
+msgstr "Buscar nas configurações"
+
+msgctxt "settings.search.none"
+msgid "No settings match your search."
+msgstr "Nenhuma configuração corresponde à busca."
+
+msgctxt "settings.video.quality"
+msgid "Video quality"
+msgstr "Qualidade de vídeo"
+
+msgctxt "settings.video.quality.help"
+msgid "Videos play at the best quality that fits the window."
+msgstr "Os vídeos tocam na melhor qualidade que cabe na janela."
+
+msgctxt "settings.storage.cache-size"
+msgid "Cache size"
+msgstr "Tamanho do cache"
+
+msgctxt "settings.storage.free"
+msgid "Free space"
+msgstr "Espaço livre"
+
+msgctxt "settings.storage.size-mb"
+msgid "{size} MB"
+msgstr "{size} MB"
+
+msgctxt "settings.storage.clear"
+msgid "Clear cache"
+msgstr "Limpar cache"
+
+msgctxt "settings.storage.clear.help"
+msgid "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse."
+msgstr "Apaga as letras salvas e as cópias offline da Home e da sua coleção. Elas voltam conforme você navega."
+
+msgctxt "settings.updates"
+msgid "Updates"
+msgstr "Atualizações"
+
+msgctxt "settings.updates.source"
+msgid "Update source"
+msgstr "Origem das atualizações"
+
+msgctxt "settings.updates.source.none"
+msgid "Not configured"
+msgstr "Não configurada"
+
+msgctxt "settings.updates.help"
+msgid "TidalGPUI only checks when you ask."
+msgstr "O TidalGPUI só verifica quando você pede."
+
+msgctxt "settings.advanced"
+msgid "Advanced"
+msgstr "Avançado"
+
+msgctxt "settings.advanced.help"
+msgid "Change these in settings.json; they apply on the next start."
+msgstr "Altere estes valores no settings.json; eles valem na próxima abertura."
+
+msgctxt "settings.advanced.proxy"
+msgid "Proxy"
+msgstr "Proxy"
+
+msgctxt "settings.advanced.proxy.off"
+msgid "Off"
+msgstr "Desligado"
+
+msgctxt "settings.advanced.proxy.system"
+msgid "System"
+msgstr "Do sistema"
+
+msgctxt "settings.advanced.proxy.http"
+msgid "HTTP {host}:{port}"
+msgstr "HTTP {host}:{port}"
+
+msgctxt "settings.advanced.proxy.socks"
+msgid "SOCKS5 {host}:{port}"
+msgstr "SOCKS5 {host}:{port}"
+
+msgctxt "settings.advanced.client-id"
+msgid "TIDAL client ID"
+msgstr "Client ID do TIDAL"
+
+msgctxt "settings.advanced.client-secret"
+msgid "Client secret"
+msgstr "Client secret"
+
+msgctxt "settings.advanced.pkce-id"
+msgid "PKCE client ID"
+msgstr "Client ID do PKCE"
+
+msgctxt "settings.advanced.built-in"
+msgid "Built-in"
+msgstr "Padrão do app"
+
+msgctxt "settings.advanced.custom"
+msgid "Custom"
+msgstr "Personalizado"
