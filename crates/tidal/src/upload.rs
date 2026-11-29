@@ -240,6 +240,7 @@ fn feed(
     size: u64,
     body: async_channel::Sender<std::io::Result<Vec<u8>>>,
     changed: &AtomicBool,
+    moved: &AtomicU64,
     progress: impl Fn(u8),
 ) {
     let mut sent = 0_u64;
@@ -262,6 +263,7 @@ fn feed(
         if body.send_blocking(Ok(chunk)).is_err() {
             return;
         }
+        moved.fetch_add(1, Ordering::Relaxed);
         sent += read as u64;
         let percent = (sent.saturating_mul(100) / size).min(100) as u8;
         if percent > shown {
@@ -427,10 +429,7 @@ impl TidalApi {
         {
             let (changed, moved) = (changed.clone(), moved.clone());
             tokio::task::spawn_blocking(move || {
-                feed(source, size, chunks, &changed, |percent| {
-                    moved.fetch_add(1, Ordering::Relaxed);
-                    progress(percent);
-                })
+                feed(source, size, chunks, &changed, &moved, progress)
             });
         }
         let mut request = self
@@ -881,6 +880,20 @@ mod tests {
         );
         assert!(queries[1].contains("page[cursor]=antes"), "{queries:?}");
         assert!(queries[3].contains("page[cursor]=p2"), "{queries:?}");
+    }
+
+    /// Num arquivo grande, um ponto percentual são dezenas de megabytes: o
+    /// vigia do envio parado conta cada pedaço, não cada ponto.
+    #[test]
+    fn a_slow_send_counts_every_chunk_as_progress() {
+        let bytes = vec![0_u8; CHUNK * 300];
+        let (_dir, path) = song("a.wav", &bytes);
+        let source = std::fs::File::open(path).expect("arquivo");
+        let (chunks, body) = async_channel::unbounded();
+        let (changed, moved) = (AtomicBool::new(false), AtomicU64::new(0));
+        feed(source, bytes.len() as u64, chunks, &changed, &moved, |_| {});
+        assert_eq!(body.len(), 300);
+        assert_eq!(moved.load(Ordering::Relaxed), 300);
     }
 
     #[test]
