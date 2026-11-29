@@ -798,6 +798,8 @@ impl Player {
         if ids.is_empty() {
             return;
         }
+        // (F2) Abrir uma faixa limpa o vídeo (tela + PiP).
+        self.clear_video();
         self.pending_context = None;
         self.generation += 1;
         let era = self.generation;
@@ -952,6 +954,23 @@ impl Player {
         self.video_now.as_ref().map(|video| video.id)
     }
 
+    /// (F8-FixA/F2) Um play de áudio: o vídeo corrente cai (a tela de
+    /// vídeo esvazia e o PiP aberto fecha pela guarda de geração do
+    /// `sync_player`) e o id sai do conjunto de vídeos — com ele fora,
+    /// o `current_track` volta a nomear faixas. Os metadados do vídeo
+    /// saem junto para um `Started` atrasado do motor não o assumir como
+    /// faixa (o `apply` ignora eventos sem metadados).
+    fn clear_video(&mut self) {
+        let Some(video) = self.video_now.take() else {
+            return;
+        };
+        self.video_ids
+            .lock()
+            .expect("ids de vídeo")
+            .remove(&video.id.0);
+        self.meta.remove(&video.id.0);
+    }
+
     /// Os dados do vídeo corrente, para a tela de vídeo.
     pub fn current_video_full(&self) -> Option<model::Video> {
         self.video_now.clone()
@@ -995,6 +1014,8 @@ impl Player {
         if ids.is_empty() {
             return;
         }
+        // (F2) Abrir um contexto limpa o vídeo (tela + PiP).
+        self.clear_video();
         self.pending = None;
         self.generation += 1;
         let era = self.generation;
@@ -1772,6 +1793,8 @@ impl Player {
                 if engine_tracks.is_empty() {
                     return;
                 }
+                // (F2) A continuação automática também é áudio: o vídeo sai.
+                player.clear_video();
                 player.handle.send(Command::ContinueWith {
                     tracks: engine_tracks,
                     station_uri: Some(format!("tidal:station:track:{}", seed.id)),
@@ -2032,6 +2055,8 @@ impl Player {
     /// ordem com o contexto buscado no catálogo. É o miolo da restauração
     /// da sessão e do restart do motor na troca de dispositivo.
     fn restore_snapshot(&mut self, snapshot: EngineSnapshot, cx: &mut Context<Self>) {
+        // (F2) A sessão restaurada é áudio: um vídeo à mostra é velho.
+        self.clear_video();
         // A fila manual e o History também se anunciam na vez deles.
         for track in snapshot
             .current
@@ -2280,12 +2305,33 @@ impl Player {
         let Some(state_dir) = self.state_dir.as_deref() else {
             return;
         };
-        let saved = Saved {
+        let mut saved = Saved {
             snapshot: self.handle.snapshot(),
             volume: self.volume,
             now_playing_open: self.now_playing_open,
             history: self.history.tracks().to_vec(),
         };
+        // (F8-FixA/F2) Contexto de vídeo nunca vai para o disco — e nada
+        // com o vídeo na barra ou na fila: depois do restart o id se
+        // resolveria pela rota de faixas. O que já estava salvo (o áudio
+        // de antes) segue valendo.
+        if saved.snapshot.context_uri.starts_with("tidal:video:") {
+            return;
+        }
+        let video = self.video_ids.lock().expect("ids de vídeo");
+        if saved
+            .snapshot
+            .current
+            .as_ref()
+            .is_some_and(|(track, _)| video.contains(&track.id))
+        {
+            return;
+        }
+        saved
+            .snapshot
+            .queued
+            .retain(|track| !video.contains(&track.id));
+        saved.history.retain(|track| !video.contains(&track.id));
         if let Err(error) = queue_session::write(state_dir, &account, saved) {
             log::warn!("a sessão de fila não gravou: {error}");
         }
@@ -2397,6 +2443,8 @@ impl Player {
         if tracks.is_empty() {
             return;
         }
+        // (F2) Abrir a estação limpa o vídeo (tela + PiP).
+        self.clear_video();
         self.generation += 1;
         let mut engine_tracks = Vec::with_capacity(tracks.len());
         let mut meta = HashMap::with_capacity(tracks.len());
@@ -3260,11 +3308,21 @@ impl Player {
     }
 
     /// A faixa da barra (tocando ou carregando).
+    ///
+    /// (F8-FixA/F2) Um id de vídeo nunca é faixa: enquanto o estado
+    /// carrega um id do conjunto de vídeos, ninguém vê faixa nenhuma — é
+    /// por aqui que o coração da barra, o atalho de like, as letras e o
+    /// menu de faixa decidem. O vídeo segue visível na barra pelo
+    /// `now_playing` (título/artista) e no MPRIS.
     pub fn current_track(&self) -> Option<TrackId> {
-        match &self.state {
-            PlayerState::Playing { id, .. } | PlayerState::Loading { id } => Some(*id),
-            PlayerState::Idle | PlayerState::Notice(_) => None,
+        let id = match &self.state {
+            PlayerState::Playing { id, .. } | PlayerState::Loading { id } => *id,
+            PlayerState::Idle | PlayerState::Notice(_) => return None,
+        };
+        if self.video_ids.lock().expect("ids de vídeo").contains(&id.0) {
+            return None;
         }
+        Some(id)
     }
 
     /// (regra 13) Bloqueia uma faixa: o estado local vale na hora (o motor

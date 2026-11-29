@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{App, AppContext, Entity, TestAppContext};
-use tidalgpui_engine::{Fetch, FetchError, ManifestSpec, Resolver, SuggestedQuality};
+use tidalgpui_engine::{Command, Fetch, FetchError, ManifestSpec, Resolver, SuggestedQuality};
+use tidalgpui_engine::{Start, Track as EngineTrack};
 use tidalgpui_library::{CollectionKind, CollectionRef, CollectionSlot, Library, LibraryHandle};
 use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId, Video, VideoId};
 use tidalgpui_tidal::api::TidalApi;
@@ -28,6 +29,7 @@ use base64::Engine as _;
 
 use super::{AdaptiveQuality, PlayContext, Player, PlayerState, StartAt};
 use crate::blocks::{BlockTarget, ContentFilter};
+use crate::queue_session;
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
@@ -3772,4 +3774,206 @@ async fn video_refusal_stops_old_audio(cx: &mut TestAppContext) {
     });
     let stops = stats.stops();
     until(cx, Duration::from_secs(5), || stats.stops() > stops).await;
+}
+
+/// (F8-FixA/F2) O id do vídeo não vaza para o espaço de faixas: com um id
+/// de vídeo no estado, o `current_track` é `None` — é por ele que o
+/// coração da barra, o atalho de like, as letras e o menu de faixa
+/// enxergam (ou deixam de enxergar) a faixa.
+#[gpui_kit::test]
+async fn video_id_does_not_leak_into_track_namespace(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    let (factory, _stats) = pacing_factory();
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes: Vec::new(),
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    const VID: u64 = 113_264;
+    player.update(cx, |player, _| {
+        player.video_ids.lock().expect("ids de vídeo").insert(VID);
+        player.state = PlayerState::Playing {
+            id: TrackId(VID),
+            paused: false,
+            position_secs: 0.0,
+            duration_secs: 244,
+            actual_quality: AudioQuality::Lossless,
+        };
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.current_track(),
+            None,
+            "o id do vídeo não é faixa: like/atalho/letras/menu não veem nada"
+        );
+    });
+    // Um id normal segue visível no mesmo estado.
+    player.update(cx, |player, _| {
+        player.state = PlayerState::Playing {
+            id: TrackId(TRACK),
+            paused: false,
+            position_secs: 0.0,
+            duration_secs: 369,
+            actual_quality: AudioQuality::Lossless,
+        };
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.current_track(), Some(TrackId(TRACK)));
+    });
+}
+
+/// (F8-FixA/F2) Um play de áudio limpa o vídeo corrente (a tela esvazia e
+/// o PiP fecha pela guarda de geração) e tira o id do conjunto de vídeos.
+#[gpui_kit::test]
+async fn starting_audio_clears_video_and_closes_pip(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/videos/113264/playbackinfopostpaywall",
+        ScriptedResponse::json(200, &hls_video_playbackinfo()),
+    );
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    const VID: u64 = 113_264;
+    player.update(cx, |player, cx| player.play_video(&model_video(VID), cx));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.current_video(), Some(VideoId(VID)));
+    });
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.current_video(),
+            None,
+            "o áudio tira o vídeo da tela (e o PiP fecha junto)"
+        );
+        assert!(
+            !player
+                .video_ids
+                .lock()
+                .expect("ids de vídeo")
+                .contains(&VID),
+            "o id sai do conjunto de vídeos"
+        );
+        assert_eq!(player.current_track(), Some(TrackId(TRACK)));
+    });
+}
+
+/// A faixa leve do motor para mandar um `Load` direto nos testes.
+fn engine_track(id: u64) -> EngineTrack {
+    EngineTrack {
+        id,
+        title: format!("Faixa {id}"),
+        artist: "Artista".into(),
+        duration_secs: 200,
+        isrc: None,
+        artist_ids: Vec::new(),
+    }
+}
+
+/// (F8-FixA/F2) A sessão de fila não guarda contexto de vídeo: depois do
+/// restart o id se resolveria pela rota de faixas.
+#[gpui_kit::test]
+async fn queue_save_skips_video_context(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (factory, _stats) = pacing_factory();
+    let player = cx.new(|cx| {
+        Player::with_parts_in(
+            Box::new(factory),
+            Arc::new(FakeFetch {
+                bytes: Vec::new(),
+                calls: AtomicUsize::new(0),
+            }),
+            session.clone(),
+            AudioQuality::Lossless,
+            Some(dir.path().to_path_buf()),
+            cx,
+        )
+    });
+    player.update(cx, |player, _| {
+        player.set_queue_account_for_test("12345678");
+        player.handle.send(Command::Load {
+            context_uri: "tidal:video:999".into(),
+            tracks: vec![engine_track(999)],
+            start: Start::Beginning,
+        });
+    });
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| {
+            player.snapshot().context_uri == "tidal:video:999"
+        })
+    })
+    .await;
+    player.update(cx, |player, _| player.save_queue_session());
+    assert!(
+        queue_session::read(dir.path(), "12345678").is_none(),
+        "o contexto de vídeo não vai para o disco"
+    );
+
+    // Um contexto de áudio normal salva.
+    player.update(cx, |player, _| {
+        player.handle.send(Command::Load {
+            context_uri: "list:7".into(),
+            tracks: vec![engine_track(7)],
+            start: Start::Beginning,
+        });
+    });
+    until(cx, Duration::from_secs(5), || {
+        player.read_with(cx, |player, _| player.snapshot().context_uri == "list:7")
+    })
+    .await;
+    player.update(cx, |player, _| player.save_queue_session());
+    let saved = queue_session::read(dir.path(), "12345678").expect("o contexto de áudio salva");
+    assert_eq!(saved.snapshot.context_uri, "list:7");
 }
