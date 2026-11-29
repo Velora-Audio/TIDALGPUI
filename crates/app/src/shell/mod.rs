@@ -377,7 +377,15 @@ impl Shell {
     /// texto são presos à janela (foco, cursor) e renascem nela.
     fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialogs.update(cx, |dialogs, cx| dialogs.close(cx));
-        self.login = cx.new(|cx| LoginView::new(self.session.clone(), window, cx));
+        self.login = cx.new(|cx| {
+            LoginView::new(
+                self.session.clone(),
+                self.settings.clone(),
+                self.dirs.clone(),
+                window,
+                cx,
+            )
+        });
         self.search = cx.new(|cx| {
             SearchBar::new(
                 self.session.clone(),
@@ -453,7 +461,8 @@ impl Shell {
         // Antes das telas: o que elas guardam já nasce no idioma gravado.
         let locale = settings.read(cx).locale();
         i18n::set_current(locale);
-        let login = cx.new(|cx| LoginView::new(session.clone(), window, cx));
+        let login = cx
+            .new(|cx| LoginView::new(session.clone(), settings.clone(), dirs.clone(), window, cx));
         // Antes das telas: elas o pegam ao nascer.
         let favorites = favorites::install(session.clone(), cx);
         crate::save_later::install(session.clone(), cx);

@@ -422,6 +422,26 @@ impl Settings {
         }
     }
 
+    /// O proxy manual ou a política, e grava o arquivo. A senha não é
+    /// guardada.
+    pub fn set_proxy(
+        &mut self,
+        mode: ProxyMode,
+        host: Option<String>,
+        port: Option<u16>,
+        username: Option<String>,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.proxy_mode = mode;
+        self.proxy_host = host;
+        self.proxy_port = port;
+        self.proxy_username = username;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
     /// Liga/desliga o play report e grava o arquivo (desligar com fila
     /// não enviada só impede os próximos; o descarte é do reporter).
     pub fn set_report_plays(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {

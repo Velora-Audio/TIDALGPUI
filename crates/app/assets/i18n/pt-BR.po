@@ -906,6 +906,34 @@ msgctxt "login.reopen"
 msgid "Didn't open? Open the sign-in page again"
 msgstr "Não abriu? Abra a página de login novamente"
 
+msgctxt "login.proxy"
+msgid "Proxy Settings"
+msgstr "Configurações de proxy"
+
+msgctxt "login.proxy.http"
+msgid "HTTP"
+msgstr "HTTP"
+
+msgctxt "login.proxy.socks"
+msgid "SOCKS5"
+msgstr "SOCKS5"
+
+msgctxt "login.proxy.host"
+msgid "Host"
+msgstr "Servidor"
+
+msgctxt "login.proxy.port"
+msgid "Port"
+msgstr "Porta"
+
+msgctxt "login.proxy.username"
+msgid "Username"
+msgstr "Usuário"
+
+msgctxt "login.proxy.apply"
+msgid "Apply settings"
+msgstr "Aplicar"
+
 msgctxt "login.connecting"
 msgid "Connecting to TIDAL…"
 msgstr "Conectando ao TIDAL…"

@@ -1,4 +1,4 @@
-//! Tela de login do TidalGPUI: coluna centrada de 320 com o fluxo da sessão
+//! Tela de login do TidalGPUI: coluna centrada de 340 com o fluxo da sessão
 //! (`AuthState`) — device code, PKCE com o endereço colado do navegador,
 //! restauração na abertura e os avisos — mostrada na área de conteúdo
 //! enquanto a sessão não está `SignedIn`.
@@ -7,28 +7,31 @@
 //! componentes do GPUI-KIT (`Button`, `Input`, `Spinner`) e os tokens do tema
 //! TIDAL. Os textos são os mesmos do TidalFast em inglês.
 
+use desktop_platform::paths::AppDirs;
 use gpui_kit::AnyElement;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Sizable, Size, v_flex};
+use gpui_kit::component::{Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div, px,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
-use crate::messages;
+use crate::messages::{self, Message};
 use crate::session::{AuthState, Session};
+use crate::settings::{ProxyMode, Settings};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
 
 use super::with_text_style;
 
-/// Largura da coluna de login (o TidalFast usa 340; aqui ~320).
-const COLUMN_WIDTH: f32 = 320.0;
+/// Largura da coluna de login, a do TidalFast.
+const COLUMN_WIDTH: f32 = 340.0;
 
 /// Altura do botão pílula principal (spec do TidalFast: 48).
 const PILL_HEIGHT: f32 = 48.0;
@@ -47,6 +50,15 @@ pub struct LoginView {
     session: Entity<Session>,
     /// O campo de "cola o endereço" do fluxo PKCE.
     redirect: Entity<InputState>,
+    settings: Entity<Settings>,
+    dirs: Option<AppDirs>,
+    /// O formulário do proxy está aberto?
+    proxy_open: bool,
+    /// O modo marcado no formulário (os manuais só valem ao aplicar).
+    proxy_mode: ProxyMode,
+    host: Entity<InputState>,
+    port: Entity<InputState>,
+    username: Entity<InputState>,
     /// Re-renderiza a view quando a sessão muda de estado.
     _subscription: Subscription,
 }
@@ -68,7 +80,29 @@ enum Screen {
 }
 
 impl LoginView {
-    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Entity<Session>,
+        settings: Entity<Settings>,
+        dirs: Option<AppDirs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let saved = settings.read(cx).clone();
+        let mut field = |value: String, hint: &'static str, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(hint)
+                    .default_value(value)
+            })
+        };
+        let host = field(saved.proxy_host.unwrap_or_default(), "127.0.0.1", cx);
+        let port = saved.proxy_port.map(|port| port.to_string());
+        let port = field(port.unwrap_or_default(), "1080", cx);
+        let username = field(
+            saved.proxy_username.unwrap_or_default(),
+            messages::PROXY_USERNAME.text(),
+            cx,
+        );
         let redirect = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://tidal.com/android/login/auth?code=…")
         });
@@ -76,6 +110,13 @@ impl LoginView {
         Self {
             session,
             redirect,
+            settings,
+            dirs,
+            proxy_open: false,
+            proxy_mode: saved.proxy_mode,
+            host,
+            port,
+            username,
             _subscription: subscription,
         }
     }
@@ -101,22 +142,155 @@ impl Render for LoginView {
         // Aviso acima dos botões (texto de corpo, `TEXT_20`).
         let notice = self.session.read(cx).notice().map(str::to_string);
 
-        v_flex().size_full().items_center().justify_center().child(
-            v_flex()
-                .w(px(COLUMN_WIDTH))
-                .items_center()
-                .gap(px(space::SCALE[3]))
-                .child(heading(&screen, &tidal))
-                .when_some(notice, |column, notice| {
-                    column.child(
-                        with_text_style(div().child(notice), typography::BODY)
-                            .text_color(tidal.text_20)
-                            .text_center(),
-                    )
-                })
-                .child(body(self, &screen, &tidal, cx)),
-        )
+        let column = v_flex()
+            .id("login-column")
+            .test_support()
+            .w(px(COLUMN_WIDTH))
+            .flex_shrink_0()
+            .py(px(space::SCALE[6]))
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .child(heading(&screen, &tidal))
+            .when_some(notice, |column, notice| {
+                column.child(
+                    with_text_style(div().child(notice), typography::BODY)
+                        .text_color(tidal.text_20)
+                        .text_center(),
+                )
+            })
+            .child(body(self, &screen, &tidal, cx))
+            .child(proxy_expander(self, &tidal, cx));
+        // Rola quando o formulário não cabe; `my_auto` centra quando cabe.
+        v_flex()
+            .id("login-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .items_center()
+            .child(column.my_auto())
     }
+}
+
+impl LoginView {
+    /// Marca um modo; os sem endereço valem na hora, como no TidalFast.
+    fn choose_proxy(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
+        self.proxy_mode = mode;
+        if matches!(mode, ProxyMode::Off | ProxyMode::System) {
+            self.apply_proxy(cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_proxy(&mut self, cx: &mut Context<Self>) {
+        let typed = |input: &Entity<InputState>, cx: &Context<Self>| {
+            let text = input.read(cx).value().trim().to_string();
+            (!text.is_empty()).then_some(text)
+        };
+        let mode = self.proxy_mode;
+        let host = typed(&self.host, cx);
+        let port = typed(&self.port, cx).and_then(|port| port.parse().ok());
+        let username = typed(&self.username, cx);
+        let dirs = self.dirs.clone();
+        let settings = self.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_proxy(mode, host, port, username, dirs.as_ref()) {
+                log::warn!("proxy não gravado: {error}");
+            }
+            cx.notify();
+            settings.clone()
+        });
+        self.session
+            .update(cx, |session, cx| session.apply_proxy(&settings, cx));
+    }
+}
+
+/// O link "Proxy Settings" e, aberto, os modos e o endereço manual.
+fn proxy_expander(
+    view: &LoginView,
+    tidal: &Palette,
+    cx: &mut Context<LoginView>,
+) -> impl IntoElement {
+    let toggle = Button::new("login-proxy-toggle")
+        .link()
+        .label(messages::LOGIN_PROXY.text())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.proxy_open = !this.proxy_open;
+            cx.notify();
+        }));
+    let column = v_flex()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[3]))
+        .child(toggle);
+    if !view.proxy_open {
+        return column;
+    }
+    let modes = [
+        ("login-proxy-off", ProxyMode::Off, messages::PROXY_OFF),
+        (
+            "login-proxy-system",
+            ProxyMode::System,
+            messages::PROXY_SYSTEM,
+        ),
+        (
+            "login-proxy-http",
+            ProxyMode::Http,
+            messages::PROXY_MODE_HTTP,
+        ),
+        (
+            "login-proxy-socks",
+            ProxyMode::Socks,
+            messages::PROXY_MODE_SOCKS,
+        ),
+    ];
+    let mode = view.proxy_mode;
+    let manual = matches!(mode, ProxyMode::Http | ProxyMode::Socks);
+    let field = |id: &'static str, label: Message, state: &Entity<InputState>| {
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[1]))
+            .child(
+                with_text_style(div().child(label.text()), typography::PARAGRAPH_10)
+                    .text_color(tidal.text_20),
+            )
+            .child(Input::new(state).id(id).w_full())
+    };
+    column.child(
+        v_flex()
+            .id("login-proxy-form")
+            .test_support()
+            .w_full()
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .child(
+                h_flex()
+                    .gap(px(space::SCALE[2]))
+                    .children(modes.map(|(id, choice, label)| {
+                        let button = Button::new(id).label(label.text()).rounded_full().on_click(
+                            cx.listener(move |this, _, _, cx| this.choose_proxy(choice, cx)),
+                        );
+                        if choice == mode {
+                            button.secondary()
+                        } else {
+                            button.ghost()
+                        }
+                    })),
+            )
+            .when(manual, |form| {
+                form.child(field("login-proxy-host", messages::PROXY_HOST, &view.host))
+                    .child(field("login-proxy-port", messages::PROXY_PORT, &view.port))
+                    .child(field(
+                        "login-proxy-username",
+                        messages::PROXY_USERNAME,
+                        &view.username,
+                    ))
+                    .child(
+                        Button::new("login-proxy-apply")
+                            .primary()
+                            .label(messages::PROXY_APPLY.text())
+                            .rounded_full()
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_proxy(cx))),
+                    )
+            }),
+    )
 }
 
 /// O título da coluna: o estado do fluxo manda no texto (como no TidalFast).
@@ -303,6 +477,8 @@ mod tests {
     use crate::session::tests::{
         PKCE_TOKEN, REDIRECT, USER_JSON, endpoints, local_server, new_session, until,
     };
+    use crate::settings::{ProxyMode, Settings};
+    use desktop_platform::paths::AppDirs;
 
     /// Digitar no input e clicar "Continue" chama `submit_redirect` com o
     /// texto digitado: o código colado chega no corpo do POST do `/token`.
@@ -337,7 +513,10 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| LoginView::new(session.clone(), window, cx)),
+                |window, cx| {
+                    let settings = cx.new(|_| Settings::default());
+                    cx.new(|cx| LoginView::new(session.clone(), settings, None, window, cx))
+                },
             )
             .expect("janela de teste")
         });
@@ -375,5 +554,74 @@ mod tests {
             body.contains("code=abc-123"),
             "o código digitado no input chegou no /token; corpo: {body}"
         );
+    }
+
+    /// A coluna tem 340; "Proxy Settings" abre o formulário, e aplicar
+    /// grava o proxy.
+    #[gpui_kit::test]
+    async fn proxy_expander_applies_the_proxy(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let server = local_server();
+        let session = new_session(cx, Arc::new(MemoryStore::default()), endpoints(&server));
+        let settings = cx.update(|cx| cx.new(|_| Settings::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = AppDirs {
+            config: dir.path().join("config"),
+            state: dir.path().join("state"),
+            cache: dir.path().join("cache"),
+        };
+        let (window, _view) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(960.), px(800.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        LoginView::new(
+                            session.clone(),
+                            settings.clone(),
+                            Some(dirs.clone()),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .expect("janela de teste")
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("login-column").bounds().size.width, px(340.));
+            assert!(window.try_find("login-proxy-form").is_none());
+            window.click("login-proxy-toggle", cx);
+            window.render_frame(cx);
+            window.click("login-proxy-http", cx);
+            window.render_frame(cx);
+            window.click("login-proxy-host", cx);
+            window.input("proxy.local", cx);
+            window.click("login-proxy-port", cx);
+            window.input("3128", cx);
+            window.render_frame(cx);
+            window.click("login-proxy-apply", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        let saved = Settings::load(&dirs);
+        assert_eq!(saved.proxy_mode, ProxyMode::Http);
+        assert_eq!(saved.proxy_host.as_deref(), Some("proxy.local"));
+        assert_eq!(saved.proxy_port, Some(3128));
+        session.read_with(cx, |session, _| {
+            assert_eq!(session.proxy_mode(), ProxyMode::Http);
+        });
     }
 }

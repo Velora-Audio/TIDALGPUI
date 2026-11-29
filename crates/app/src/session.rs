@@ -284,6 +284,37 @@ impl Session {
         }
     }
 
+    /// Troca o proxy na tela de login: os clientes HTTP renascem. Um proxy
+    /// inválido deixa a sessão sem cliente, nunca em conexão direta.
+    pub fn apply_proxy(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        self.deps.settings.proxy_mode = settings.proxy_mode;
+        self.deps.settings.proxy_host = settings.proxy_host.clone();
+        self.deps.settings.proxy_port = settings.proxy_port;
+        self.deps.settings.proxy_username = settings.proxy_username.clone();
+        let config = self.deps.settings.http_config(&self.deps.user_agent);
+        let notice = match build_client(&config) {
+            Ok(http) => {
+                self.http = Some(http);
+                None
+            }
+            Err(error) => {
+                log::warn!("cliente HTTP não montou (confira o proxy): {error}");
+                self.http = None;
+                Some(messages::PROXY_INVALID.text().to_string())
+            }
+        };
+        self.download_http = build_download_client(&config).ok();
+        if matches!(self.state, AuthState::SignedOut { .. }) {
+            self.state = AuthState::SignedOut { notice };
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn proxy_mode(&self) -> crate::settings::ProxyMode {
+        self.deps.settings.proxy_mode
+    }
+
     /// O estado atual do fluxo de sessão.
     pub fn state(&self) -> &AuthState {
         &self.state

@@ -379,6 +379,13 @@ messages! {
     LOG_IN_MAX = "login.log-in-max" => "Log in with Max (hi-res)";
     CONTINUE = "login.continue" => "Continue";
     LOGIN_REOPEN = "login.reopen" => "Didn't open? Open the sign-in page again";
+    LOGIN_PROXY = "login.proxy" => "Proxy Settings";
+    PROXY_MODE_HTTP = "login.proxy.http" => "HTTP";
+    PROXY_MODE_SOCKS = "login.proxy.socks" => "SOCKS5";
+    PROXY_HOST = "login.proxy.host" => "Host";
+    PROXY_PORT = "login.proxy.port" => "Port";
+    PROXY_USERNAME = "login.proxy.username" => "Username";
+    PROXY_APPLY = "login.proxy.apply" => "Apply settings";
     CONNECTING = "login.connecting" => "Connecting to TIDAL…";
     PROXY_INVALID = "session.proxy-invalid" => "The proxy in the settings can't be used. Check it.";
     NO_CONNECTION = "session.no-connection" => "Can't reach TIDAL";
