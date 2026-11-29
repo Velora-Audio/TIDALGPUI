@@ -13,6 +13,17 @@ use crate::dto;
 use crate::error::ApiError;
 
 impl TidalApi {
+    /// Os metadados de um vídeo: `GET v1/videos/{id}`. É o que a rota
+    /// `Video(id)` precisa quando abre por deep link ou pelo top hit da
+    /// busca, sem nenhum vídeo corrente no player: título, artistas
+    /// (subtítulo), capa e duração. Nada de stream aqui — a rota de
+    /// playbackinfo é separada e protegida da mesma forma.
+    pub async fn video(&self, id: model::VideoId) -> Result<model::Video, ApiError> {
+        let path = format!("videos/{}", id.0);
+        let video: dto::pages::VideoDto = self.get_json(Base::V1, &path, &[]).await?;
+        Ok(video.into_video())
+    }
+
     /// O manifesto para tocar a faixa na qualidade pedida. O TIDAL pode
     /// devolver menos que o pedido — o `actual_quality` do manifesto diz
     /// o que veio. Um manifesto protegido é `ApiError::StreamProtected`.
@@ -379,6 +390,36 @@ mod tests {
             r#"{{"assetPresentation":"FULL","videoQuality":"HIGH","manifestMimeType":"{mime}","manifest":"{}"}}"#,
             STANDARD.encode(manifest)
         )
+    }
+
+    /// O `GET v1/videos/{id}` devolve os metadados do card: título,
+    /// artistas (o subtítulo), capa e duração.
+    #[tokio::test]
+    async fn video_id_resolves_its_own_page_metadata() {
+        let server = TestServer::start().await;
+        let path = format!("/v1/videos/{VIDEO}");
+        server.on(
+            "GET",
+            &path,
+            ScriptedResponse::json(
+                200,
+                r#"{"id":113264,"title":"Get Lucky (Video)","duration":372,"imageId":"aaaa1111-2222-3333-4444-555566667777","artists":[{"id":8847,"name":"Daft Punk"},{"id":3651,"name":"Pharrell Williams"}],"releaseDate":"2013-04-19"}"#,
+            ),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let video = api.video(model::VideoId(VIDEO)).await.expect("metadados");
+        assert_eq!(video.id, model::VideoId(VIDEO));
+        assert_eq!(video.title, "Get Lucky (Video)");
+        assert_eq!(video.duration_secs, 372);
+        assert_eq!(video.cover, Some(model::Image("aaaa1111-2222-3333-4444-555566667777".into())));
+        assert_eq!(
+            video.artists.iter().map(|artist| artist.name.as_str()).collect::<Vec<_>>(),
+            vec!["Daft Punk", "Pharrell Williams"]
+        );
+        assert_eq!(video.release_date.as_deref(), Some("2013-04-19"));
+        // Só a chamada de metadados: nada de playbackinfo nem download.
+        assert_eq!(server.requests().len(), 1);
+        assert_eq!(testing::gets_to(&server, &path).len(), 1);
     }
 
     #[tokio::test]
