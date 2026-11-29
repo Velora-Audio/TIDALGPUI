@@ -11,8 +11,6 @@
 use std::rc::Rc;
 
 use desktop_platform::paths::AppDirs;
-#[cfg(test)]
-use gpui_kit::App;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
@@ -21,15 +19,17 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
-    anchored, deferred, div, img, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Window, anchored, deferred, div, img, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::PlaylistId;
 
 use crate::feed;
-use crate::library::{Entry, LIKED_KEY, LibraryPrefs, SidebarSort, sidebar_entries};
+use crate::library::{
+    Entry, LIKED_KEY, LibraryPrefs, SidebarSort, sidebar_entries, unpinned_order,
+};
 use crate::messages;
 use crate::pages::store::Loadable;
 use crate::player::{PlayContext, Player};
@@ -45,6 +45,7 @@ use super::dialogs::{self, Request};
 use super::pages::cards::ContextPlay;
 use super::pages::collection::{self, CollectionSection};
 use super::pages::explore;
+use super::pages::track_table::TrackDrag;
 use super::{icon, is_narrow, playlist_menu, with_text_style};
 
 #[cfg(test)]
@@ -102,6 +103,27 @@ impl Playing {
             name: player.playing_from_name().map(str::to_string),
             playing: player.is_playing(),
         }
+    }
+}
+
+/// O arraste de uma linha da lista ("Liked Songs" ou uma playlist).
+#[derive(Clone)]
+struct SidebarDrag {
+    key: String,
+    title: String,
+}
+
+impl Render for SidebarDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        with_text_style(div().child(self.title.clone()), STRONG)
+            .max_w(px(220.0))
+            .px(px(space::SCALE[3]))
+            .py(px(space::SCALE[2]))
+            .rounded(px(radius::REGULAR))
+            .bg(tidal.floating_surface)
+            .text_color(tidal.text_10)
+            .truncate()
     }
 }
 
@@ -196,6 +218,46 @@ impl Sidebar {
         if let Some(account) = &self.account {
             edit_prefs(&self.settings, account, self.dirs.as_ref(), cx, edit);
         }
+    }
+
+    /// Uma linha solta sobre a linha `target`: vai para a pasta dela (ou
+    /// para a raiz) e, fora das pastas, toma o lugar dela na lista.
+    fn drop_on_row(&mut self, dragged: &str, target: &str, cx: &mut Context<Self>) {
+        if dragged == target {
+            return;
+        }
+        let prefs = self.prefs(cx);
+        if !prefs.is_pinned(target) && dragged != LIKED_KEY {
+            let folder = self.folder_of(target, cx);
+            self.move_to_folder(dragged, folder.clone(), cx);
+            // Dentro de uma pasta vale a ordem do TIDAL.
+            if folder.is_some() {
+                return;
+            }
+        }
+        let shown = {
+            let playlists = self.playlists.read(cx);
+            unpinned_order(playlists.all(), playlists.history(), &prefs)
+        };
+        self.edit_prefs(cx, |prefs| prefs.arrange(shown, dragged, target));
+    }
+
+    fn folder_of(&self, key: &str, cx: &App) -> Option<String> {
+        self.playlists
+            .read(cx)
+            .shown_folders()
+            .iter()
+            .find(|folder| folder.playlists.iter().any(|id| id.0 == key))
+            .map(|folder| folder.id.clone())
+    }
+
+    fn move_to_folder(&mut self, key: &str, folder: Option<String>, cx: &mut Context<Self>) {
+        if key == LIKED_KEY || self.folder_of(key, cx) == folder {
+            return;
+        }
+        let id = PlaylistId(key.to_string());
+        self.playlists
+            .update(cx, |playlists, cx| playlists.move_to_folder(id, folder, cx));
     }
 
     /// Recolhe/expande a sidebar (o botão dela; o Ctrl+B chama o mesmo
@@ -391,7 +453,10 @@ impl Sidebar {
 
     /// "All playlists" com os botões de criar e de ordem.
     fn list_header(&self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let sort = self.prefs(cx).sort();
+        let prefs = self.prefs(cx);
+        let sort = prefs.sort();
+        // A ordem própria só se oferece depois de arrumada.
+        let arranged = !prefs.playlist_order.is_empty();
         let sidebar = cx.entity();
         div()
             .id("sidebar-list-header")
@@ -426,7 +491,10 @@ impl Sidebar {
                     header_button("sidebar-sort", icon("arrow-up-down", 16.0), tidal)
                         .tooltip(messages::SORT_PLAYLISTS.text())
                         .dropdown_menu(move |menu, _, _| {
-                            SidebarSort::CHOICES.into_iter().fold(menu, |menu, choice| {
+                            let choices = SidebarSort::CHOICES
+                                .into_iter()
+                                .filter(|choice| arranged || *choice != SidebarSort::Custom);
+                            choices.fold(menu, |menu, choice| {
                                 let sidebar = sidebar.clone();
                                 menu.item(
                                     PopupMenuItem::new(choice.label())
@@ -567,6 +635,13 @@ impl Sidebar {
         let hovered_id = playlist.id.clone();
         let router = self.router.clone();
         let double = play.clone();
+        let drag = SidebarDrag {
+            key: playlist.id.0.clone(),
+            title: playlist.title.clone(),
+        };
+        let reordered = playlist.id.0.clone();
+        let added = playlist.id.clone();
+        let target = tidal.fill_30;
         library_row(
             Row {
                 id: &id,
@@ -589,6 +664,19 @@ impl Sidebar {
                 });
             }
         })
+        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+        .drag_over::<SidebarDrag>(move |style, _, _, _| style.bg(target))
+        .drag_over::<TrackDrag>(move |style, _, _, _| style.bg(target))
+        .on_drop(cx.listener(move |this, drag: &SidebarDrag, _, cx| {
+            this.drop_on_row(&drag.key, &reordered, cx);
+        }))
+        .on_drop(cx.listener(move |this, drag: &TrackDrag, _, cx| {
+            let tracks = drag.tracks(cx);
+            if !tracks.is_empty() {
+                this.playlists
+                    .update(cx, |playlists, cx| playlists.add(added.clone(), tracks, cx));
+            }
+        }))
         .on_click(move |event: &ClickEvent, _, cx| {
             if event.click_count() > 1 {
                 if !double.current {
@@ -617,6 +705,11 @@ impl Sidebar {
             .bg(tidal.fill_30)
             .child(icon("heart-filled", 16.0).text_color(tidal.text_10))
             .into_any_element();
+        let drag = SidebarDrag {
+            key: LIKED_KEY.into(),
+            title: messages::LIKED_SONGS.text().into(),
+        };
+        let target = tidal.fill_30;
         library_row(
             Row {
                 id: &id,
@@ -631,6 +724,11 @@ impl Sidebar {
             },
             tidal,
         )
+        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+        .drag_over::<SidebarDrag>(move |style, _, _, _| style.bg(target))
+        .on_drop(cx.listener(|this, drag: &SidebarDrag, _, cx| {
+            this.drop_on_row(&drag.key, LIKED_KEY, cx);
+        }))
         .on_click(move |_, _, cx| {
             router.update(cx, |router, cx| router.open(Route::LikedSongs, cx))
         })
@@ -690,6 +788,13 @@ impl Sidebar {
         if !confirmed {
             return row.into_any_element();
         }
+        let into = folder.id.clone();
+        let target = tidal.fill_30;
+        let row = row
+            .drag_over::<SidebarDrag>(move |style, _, _, _| style.bg(target))
+            .on_drop(cx.listener(move |this, drag: &SidebarDrag, _, cx| {
+                this.move_to_folder(&drag.key, Some(into.clone()), cx);
+            }));
         let playlists = self.playlists.clone();
         let folder = folder.id.clone();
         row.context_menu(move |menu, _, _| {
@@ -718,8 +823,7 @@ impl Sidebar {
         .into_any_element()
     }
 
-    /// O menu da playlist: o dela, mais fixar. "Sort by recently played"
-    /// pertence à ordem própria da sidebar, que ainda não existe.
+    /// O menu da playlist: o dela, mais fixar.
     fn playlist_menu(
         &self,
         id: &PlaylistId,

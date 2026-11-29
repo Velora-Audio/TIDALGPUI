@@ -1831,6 +1831,10 @@ msgctxt "sort.tidal-order"
 msgid "TIDAL order"
 msgstr "Порядок TIDAL"
 
+msgctxt "sort.custom-order"
+msgid "Local custom order"
+msgstr "Свой локальный порядок"
+
 msgctxt "sort.created"
 msgid "Created date"
 msgstr ""

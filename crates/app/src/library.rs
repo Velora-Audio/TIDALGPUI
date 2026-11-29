@@ -26,17 +26,20 @@ pub enum SidebarSort {
     Name,
     /// A ordem em que o TIDAL lista.
     Tidal,
+    /// A arrumada aqui, arrastando as linhas.
+    Custom,
 }
 
 impl SidebarSort {
     /// O que o menu oferece, na ordem dele.
-    pub const CHOICES: [Self; 3] = [Self::RecentlyPlayed, Self::Name, Self::Tidal];
+    pub const CHOICES: [Self; 4] = [Self::RecentlyPlayed, Self::Name, Self::Tidal, Self::Custom];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::RecentlyPlayed => messages::RECENTLY_PLAYED.text(),
             Self::Name => messages::SORT_NAME.text(),
             Self::Tidal => messages::SORT_TIDAL_ORDER.text(),
+            Self::Custom => messages::SORT_CUSTOM_ORDER.text(),
         }
     }
 }
@@ -103,6 +106,9 @@ pub struct LibraryPrefs {
     /// As chaves tocadas neste app, a mais recente primeiro.
     pub recent: Vec<String>,
     pub page_sort: BTreeMap<Shelf, PageSort>,
+    /// As playlists soltas na ordem arrumada arrastando.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub playlist_order: Vec<String>,
 }
 
 impl LibraryPrefs {
@@ -140,10 +146,46 @@ impl LibraryPrefs {
         }
     }
 
+    /// Leva a linha arrastada ao lugar da linha alvo: antes dela quando
+    /// sobe, depois quando desce. Alvo fixado arruma o bloco dos pins; alvo
+    /// solto solta o pin e grava a ordem própria, partindo de `shown` (as
+    /// soltas na ordem em que estavam).
+    pub fn arrange(&mut self, mut shown: Vec<String>, dragged: &str, target: &str) {
+        if dragged == target {
+            return;
+        }
+        if self.is_pinned(target) {
+            place(&mut self.pinned, dragged, target);
+            return;
+        }
+        // "Liked Songs" só existe na lista enquanto fixada.
+        if dragged == LIKED_KEY {
+            return;
+        }
+        let was_pinned = self.is_pinned(dragged);
+        self.pinned.retain(|key| key != dragged);
+        if was_pinned {
+            shown.retain(|key| key != dragged);
+        }
+        place(&mut shown, dragged, target);
+        self.playlist_order = shown;
+        self.sidebar_sort = Some(SidebarSort::Custom);
+    }
+
     pub fn note_played(&mut self, key: &str) {
         self.recent.retain(|held| held != key);
         self.recent.insert(0, key.to_string());
         self.recent.truncate(RECENT_CAP);
+    }
+}
+
+/// Põe `key` junto de `target`: depois se vinha antes dele, senão antes.
+fn place(keys: &mut Vec<String>, key: &str, target: &str) {
+    let at = |keys: &[String], wanted: &str| keys.iter().position(|held| held == wanted);
+    let down = matches!((at(keys, key), at(keys, target)), (Some(from), Some(to)) if from < to);
+    keys.retain(|held| held != key);
+    if let Some(to) = at(keys, target) {
+        keys.insert(to + usize::from(down), key.to_string());
     }
 }
 
@@ -165,16 +207,24 @@ pub enum Entry<'a> {
     },
 }
 
-/// A lista da sidebar: as fixadas (na ordem em que foram), as pastas com as
-/// playlists delas e, depois, as soltas na ordem escolhida. `history` são as
-/// tocadas segundo o TIDAL, mais antigas que as deste app. "Liked Songs" só
-/// entra fixada.
-pub fn sidebar_entries<'a>(
-    playlists: &'a [model::Playlist],
-    folders: &'a [model::PlaylistFolder],
+/// As chaves das playlists não fixadas, na ordem escolhida (sem as pastas).
+pub fn unpinned_order(
+    playlists: &[model::Playlist],
     history: &[model::PlaylistId],
     prefs: &LibraryPrefs,
-) -> Vec<Entry<'a>> {
+) -> Vec<String> {
+    sorted(playlists, history, prefs)
+        .into_iter()
+        .map(|playlist| playlist.id.0.clone())
+        .filter(|key| !prefs.is_pinned(key))
+        .collect()
+}
+
+fn sorted<'a>(
+    playlists: &'a [model::Playlist],
+    history: &[model::PlaylistId],
+    prefs: &LibraryPrefs,
+) -> Vec<&'a model::Playlist> {
     let mut rest: Vec<&model::Playlist> = playlists.iter().collect();
     match prefs.sort() {
         SidebarSort::Name => {
@@ -200,7 +250,30 @@ pub fn sidebar_entries<'a>(
             });
         }
         SidebarSort::Tidal => {}
+        // A que ainda não foi arrumada (nova) vem antes.
+        SidebarSort::Custom => {
+            rest.sort_by_cached_key(|playlist| {
+                prefs
+                    .playlist_order
+                    .iter()
+                    .position(|key| *key == playlist.id.0)
+            });
+        }
     }
+    rest
+}
+
+/// A lista da sidebar: as fixadas (na ordem em que foram), as pastas com as
+/// playlists delas e, depois, as soltas na ordem escolhida. `history` são as
+/// tocadas segundo o TIDAL, mais antigas que as deste app. "Liked Songs" só
+/// entra fixada.
+pub fn sidebar_entries<'a>(
+    playlists: &'a [model::Playlist],
+    folders: &'a [model::PlaylistFolder],
+    history: &[model::PlaylistId],
+    prefs: &LibraryPrefs,
+) -> Vec<Entry<'a>> {
+    let mut rest = sorted(playlists, history, prefs);
     let mut entries = Vec::new();
     for key in &prefs.pinned {
         if key == LIKED_KEY {

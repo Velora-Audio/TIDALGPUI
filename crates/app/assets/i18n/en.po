@@ -2000,6 +2000,10 @@ msgctxt "sort.tidal-order"
 msgid "TIDAL order"
 msgstr "TIDAL order"
 
+msgctxt "sort.custom-order"
+msgid "Local custom order"
+msgstr "Local custom order"
+
 msgctxt "sort.created"
 msgid "Created date"
 msgstr "Created date"

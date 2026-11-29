@@ -70,7 +70,7 @@ use crate::shell::track_menu::{self, PickedMenu, PlaylistRow, TrackMenu};
 use crate::shell::{icon, like, toast, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 /// O contexto de teclado da lista: só vale com o foco nela (um campo de
 /// texto fora dela não a atravessa).
@@ -330,6 +330,36 @@ struct ViewState {
     filter_placeholder: Option<Message>,
     filter: String,
     sort: Option<Sort>,
+}
+
+/// O arraste de uma linha (para uma playlist da sidebar).
+#[derive(Clone)]
+pub(crate) struct TrackDrag {
+    table: WeakEntity<TrackTable>,
+    index: usize,
+    title: String,
+}
+
+impl TrackDrag {
+    pub(crate) fn tracks(&self, cx: &App) -> Vec<model::Track> {
+        self.table.upgrade().map_or_else(Vec::new, |table| {
+            table.read(cx).dragged_tracks(self.index, cx)
+        })
+    }
+}
+
+impl Render for TrackDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        with_text_style(div().child(self.title.clone()), typography::BODY)
+            .max_w(px(220.0))
+            .px(px(space::SCALE[3]))
+            .py(px(space::SCALE[2]))
+            .rounded(px(radius::REGULAR))
+            .bg(tidal.floating_surface)
+            .text_color(tidal.text_10)
+            .truncate()
+    }
 }
 
 /// A tabela de faixas compartilhada.
@@ -1150,6 +1180,22 @@ impl TrackTable {
         })
     }
 
+    /// As faixas que o arraste da linha `index` leva: a seleção, quando a
+    /// linha é uma de várias escolhidas; senão só ela.
+    fn dragged_tracks(&self, index: usize, cx: &App) -> Vec<model::Track> {
+        let picked = self
+            .source_index(index)
+            .is_some_and(|source| self.selection.len() > 1 && self.selection.contains(source));
+        let rows = if picked {
+            self.picked_displayed(cx)
+        } else {
+            vec![index]
+        };
+        rows.iter()
+            .filter_map(|row| self.track_at(*row, cx))
+            .collect()
+    }
+
     /// Uma linha da tabela.
     fn row(
         &mut self,
@@ -1210,6 +1256,11 @@ impl TrackTable {
         let click_table = table.clone();
         let right_table = table.clone();
         let menu_table = self.handle.clone();
+        let drag = TrackDrag {
+            table: self.handle.clone(),
+            index,
+            title: track.title.clone(),
+        };
         // O grupo do hover: o coração aparece com o ponteiro na linha.
         let group = SharedString::from(id.clone());
         let mut row = h_flex()
@@ -1230,6 +1281,7 @@ impl TrackTable {
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                 right_table.update(cx, |this, cx| this.right_click_row(index, window, cx));
             })
+            .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .test_support()
             .w_full()
             .h(px(ROW_HEIGHT))

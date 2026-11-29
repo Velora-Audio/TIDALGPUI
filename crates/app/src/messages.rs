@@ -715,6 +715,7 @@ messages! {
     // Ordenação da biblioteca
     SORT_NAME = "sort.name" => "Name";
     SORT_TIDAL_ORDER = "sort.tidal-order" => "TIDAL order";
+    SORT_CUSTOM_ORDER = "sort.custom-order" => "Local custom order";
     SORT_CREATED = "sort.created" => "Created date";
     SORT_ADDED = "sort.added" => "Date added";
     SORT_ALPHABETICAL = "sort.alphabetical" => "Alphabetical";

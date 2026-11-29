@@ -1517,6 +1517,123 @@ async fn artist_menu_bio_and_credits_open_the_artist(cx: &mut TestAppContext) {
     }
 }
 
+// ------------------------------------------------- arrastar na sidebar --
+
+fn drag(cx: &mut TestAppContext, window: AnyWindowHandle, from: &str, to: &str) {
+    let (from, to) = (from.to_string(), to.to_string());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.drag_to(from, to, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Arrastar uma linha sobre outra a reposiciona; a ordem é da conta e volta
+/// depois de reabrir o app.
+#[gpui_kit::test]
+async fn drag_reorders_sidebar_playlists(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+
+    drag(cx, app.window, &row(BRAVO), &row(CHARLIE));
+    sidebar_order(cx, app.window, &[BRAVO, CHARLIE, ALPHA]).await;
+    assert_eq!(saved(&app, ADA)["sidebar_sort"], "custom");
+    assert_eq!(
+        saved(&app, ADA)["playlist_order"],
+        serde_json::json!([BRAVO, CHARLIE, ALPHA])
+    );
+    // Para baixo, a arrastada fica depois do alvo.
+    drag(cx, app.window, &row(BRAVO), &row(ALPHA));
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+
+    click(cx, app.window, "sidebar-sort");
+    wait(cx, "a ordem própria no menu", |cx| {
+        menu_index(cx, app.window, "Local custom order").is_some()
+    })
+    .await;
+    pick(cx, app.window, "Name").await;
+    sidebar_order(cx, app.window, &[ALPHA, BRAVO, CHARLIE]).await;
+    sort_sidebar(cx, &app, "Local custom order").await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+
+    switch_to(cx, &app, GRACE).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+    assert!(saved(&app, GRACE)["playlist_order"].is_null());
+
+    let (again, _shell) = open_window(cx, &app.session, &app.dirs);
+    sidebar_order(cx, again, &[CHARLIE, ALPHA, BRAVO]).await;
+}
+
+/// Uma faixa arrastada de uma tabela para a linha de uma playlist entra nela.
+#[gpui_kit::test]
+async fn drop_track_onto_playlist_adds_it(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/tracks"),
+        ScriptedResponse::json(
+            200,
+            &page_json(&[r#"{"item":{"id":31,"title":"Liked One","duration":200,"artists":[{"id":8847,"name":"Daft Punk"}]}}"#.into()]),
+        ),
+    );
+    let items = format!("/v1/playlists/{ALPHA}/items");
+    server.on(
+        "GET",
+        &items,
+        ScriptedResponse::json(200, &page_json(&[])).with_header("ETag", "v-1"),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{ALPHA}"),
+        ScriptedResponse::json(200, &playlist_json(ALPHA, "alpha")).with_header("ETag", "v-1"),
+    );
+    server.on("POST", &items, ScriptedResponse::json(200, "{}"));
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+    go(cx, &app, Route::LikedSongs);
+    until_visible(cx, app.window, "liked-row-0").await;
+
+    drag(cx, app.window, "liked-row-0", &row(ALPHA));
+    let post = until_sent(cx, &app, "POST", &items).await;
+    let form = String::from_utf8_lossy(&post.body).into_owned();
+    assert!(form.contains("trackIds=31"), "{form}");
+}
+
+/// Uma playlist solta sobre a linha de uma pasta vai para dentro dela; sobre
+/// uma linha solta, sai da pasta.
+#[gpui_kit::test]
+async fn drop_playlist_onto_folder_moves_it(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    one_folder(&server);
+    server.on(
+        "PUT",
+        &format!("{FOLDERS}/move"),
+        ScriptedResponse::json(200, "{}"),
+    );
+    let app = start(cx, server).await;
+    until_label(cx, app.window, "folder-row-f-1-subtitle", "1 item").await;
+
+    drag(cx, app.window, &row(BRAVO), FOLDER_ROW);
+    until_label(cx, app.window, "folder-row-f-1-subtitle", "2 items").await;
+    let put = until_sent(cx, &app, "PUT", &format!("{FOLDERS}/move")).await;
+    assert!(put.path.contains("folderId=f-1"), "{}", put.path);
+    assert!(put.path.contains(BRAVO), "{}", put.path);
+
+    drag(cx, app.window, &row(BRAVO), &row(CHARLIE));
+    until_label(cx, app.window, "folder-row-f-1-subtitle", "1 item").await;
+    wait(cx, "a volta para a raiz", |_| {
+        sent(&app.server, "PUT", &format!("{FOLDERS}/move"))
+            .iter()
+            .any(|put| put.path.contains("folderId=root"))
+    })
+    .await;
+}
+
 // --------------------------------------- cada seção da Coleção com dados --
 
 /// Abre a seção sem rede (aviso), volta a rede e espera os cards: o que
