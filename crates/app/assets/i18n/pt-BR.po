@@ -570,6 +570,10 @@ msgctxt "kind.videos"
 msgid "Videos"
 msgstr "Vídeos"
 
+msgctxt "kind.uploads"
+msgid "Uploads"
+msgstr "Uploads"
+
 msgctxt "kind.mixes-and-radio"
 msgid "Mixes & Radio"
 msgstr "Mixes e rádio"

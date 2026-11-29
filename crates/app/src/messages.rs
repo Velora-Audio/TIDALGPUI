@@ -285,6 +285,7 @@ messages! {
     PLAYLISTS_TITLE = "kind.playlists" => "Playlists";
     MIXES_TITLE = "kind.mixes" => "Mixes";
     VIDEOS_TITLE = "kind.videos" => "Videos";
+    UPLOADS_TITLE = "kind.uploads" => "Uploads";
     MIXES_AND_RADIO = "kind.mixes-and-radio" => "Mixes & Radio";
     LIKED_SONGS = "kind.liked-songs" => "Liked Songs";
     TITLE_LABEL = "kind.title" => "Title";

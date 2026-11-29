@@ -15,10 +15,10 @@ const TYPES: &str = "ARTISTS,ALBUMS,TRACKS,PLAYLISTS";
 /// O teto do TIDAL para o `limit` da busca.
 const MAX_LIMIT: u32 = 100;
 
-/// Os tipos pedidos à busca v2: os cinco que este cliente mostra (o
-/// player web pede também `UPLOADS`, as faixas enviadas pelo usuário —
-/// este cliente não as lista, e um `topHits` de upload é pulado).
-const TYPES_V2: &str = "ARTISTS,ALBUMS,TRACKS,VIDEOS,PLAYLISTS";
+/// Os tipos pedidos à busca v2, como o player web: os cinco do catálogo
+/// e `UPLOADS`, as faixas enviadas pelo usuário (um `topHits` de upload
+/// ainda é pulado).
+const TYPES_V2: &str = "ARTISTS,ALBUMS,TRACKS,VIDEOS,PLAYLISTS,UPLOADS";
 
 /// O `limit` das sugestões do dropdown (o que o TIDAL lista de cada vez).
 const SUGGEST_LIMIT: u32 = 8;
@@ -75,6 +75,7 @@ impl TidalApi {
                 artists: model::Page::empty(),
                 playlists: model::Page::empty(),
                 videos: model::Page::empty(),
+                uploads: model::Page::empty(),
                 did_you_mean: None,
             });
         }
@@ -315,6 +316,27 @@ mod tests {
         assert!(path.contains("includeDidYouMean=true"), "{path}");
     }
 
+    const SEARCH_V2_UPLOADS: &str = include_str!("../tests/fixtures/search_v2_uploads.json");
+
+    #[tokio::test]
+    async fn search_includes_uploads_type() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v2/search/",
+            ScriptedResponse::json(200, SEARCH_V2_UPLOADS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let results = api.search_v2("emi", 8).await.expect("busca v2");
+
+        assert_eq!(results.uploads.total, 1);
+        assert_eq!(results.uploads.items[0].id, model::TrackId(4));
+        assert_eq!(results.uploads.items[0].title, "Emi");
+
+        let gets = testing::gets_to(&server, "/v2/search/");
+        assert!(gets[0].path.contains("UPLOADS"), "{}", gets[0].path);
+    }
+
     #[tokio::test]
     async fn did_you_mean_surface() {
         let server = TestServer::start().await;
@@ -405,6 +427,7 @@ mod tests {
                     artists: model::Page::empty(),
                     playlists: model::Page::empty(),
                     videos: model::Page::empty(),
+                    uploads: model::Page::empty(),
                     did_you_mean: None,
                 },
                 "consulta {query:?} não devolve nada"

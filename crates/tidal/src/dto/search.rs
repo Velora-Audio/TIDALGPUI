@@ -81,6 +81,7 @@ pub(crate) struct SearchV2Dto {
     tracks: Option<Value>,
     playlists: Option<Value>,
     videos: Option<Value>,
+    uploads: Option<Value>,
     did_you_mean: Option<Value>,
 }
 
@@ -93,6 +94,7 @@ impl SearchV2Dto {
             artists: page(&self.artists, asked_limit, ArtistDto::into_artist),
             playlists: page(&self.playlists, asked_limit, PlaylistDto::into_playlist),
             videos: page(&self.videos, asked_limit, VideoDto::into_video),
+            uploads: page(&self.uploads, asked_limit, TrackDto::into_track),
             did_you_mean: did_you_mean(self.did_you_mean.as_ref()),
         }
     }

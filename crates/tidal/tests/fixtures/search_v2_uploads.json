@@ -1,0 +1,12 @@
+{
+ "topHits": [],
+ "tracks": {"limit": 8, "offset": 0, "totalNumberOfItems": 0, "items": []},
+ "uploads": {
+  "limit": 8,
+  "offset": 0,
+  "totalNumberOfItems": 1,
+  "items": [
+   {"id": 4, "title": "Emi", "duration": 100, "artists": [{"id": 1, "name": "Gus", "type": "MAIN"}]}
+  ]
+ }
+}

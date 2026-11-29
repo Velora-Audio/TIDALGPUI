@@ -61,6 +61,7 @@ enum SearchFilter {
     Artists,
     Playlists,
     Videos,
+    Uploads,
 }
 
 impl SearchFilter {
@@ -73,6 +74,7 @@ impl SearchFilter {
             Self::Artists => "artists",
             Self::Playlists => "playlists",
             Self::Videos => "videos",
+            Self::Uploads => "uploads",
         }
     }
 
@@ -84,6 +86,7 @@ impl SearchFilter {
             Self::Artists => messages::ARTISTS_TITLE.text(),
             Self::Playlists => messages::PLAYLISTS_TITLE.text(),
             Self::Videos => messages::VIDEOS_TITLE.text(),
+            Self::Uploads => messages::UPLOADS_TITLE.text(),
         }
     }
 }
@@ -211,6 +214,7 @@ impl SearchView {
             SearchFilter::Artists,
             SearchFilter::Playlists,
             SearchFilter::Videos,
+            SearchFilter::Uploads,
         ] {
             pills = pills.child(filter_pill(filter, self.filter == filter, tidal, cx));
         }
@@ -315,6 +319,7 @@ impl SearchView {
                     tidal,
                 ),
             ),
+            (SearchFilter::Uploads, uploads_section(results, tidal)),
         ];
         let mut any_visible = false;
         for (kind, section) in sections {
@@ -609,6 +614,50 @@ fn filter_pill(
         .into_any_element()
 }
 
+/// A seção dos uploads do usuário: título e artistas de cada faixa
+/// enviada; `None` quando a busca não trouxe nenhuma.
+fn uploads_section(results: &model::SearchResultsV2, tidal: &Palette) -> Option<AnyElement> {
+    if results.uploads.items.is_empty() {
+        return None;
+    }
+    let rows = results.uploads.items.iter().map(|track| {
+        let artists = track
+            .artists
+            .iter()
+            .map(|artist| artist.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        v_flex()
+            .w_full()
+            .child(
+                with_text_style(div().child(track.title.clone()), typography::PARAGRAPH_20)
+                    .text_color(tidal.text_10),
+            )
+            .when(!artists.is_empty(), |el| {
+                el.child(
+                    with_text_style(div().child(artists), typography::PARAGRAPH_20)
+                        .text_color(tidal.text_30),
+                )
+            })
+    });
+    Some(
+        v_flex()
+            .id("search-section-uploads")
+            .test_support()
+            .w_full()
+            .gap(px(space::SCALE[3]))
+            .child(
+                with_text_style(
+                    div().child(messages::UPLOADS_TITLE.text()),
+                    typography::HEADING_20,
+                )
+                .text_color(tidal.text_10),
+            )
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
 /// O esqueleto enquanto a busca carrega: pills + fileiras.
 fn skeleton(tidal: &Palette) -> AnyElement {
     v_flex()
@@ -620,7 +669,7 @@ fn skeleton(tidal: &Palette) -> AnyElement {
             h_flex()
                 .w_full()
                 .gap(px(space::SCALE[2]))
-                .children((0..6).map(|_| {
+                .children((0..7).map(|_| {
                     skeleton::block(tidal)
                         .w(px(80.0))
                         .h(px(36.0))
@@ -981,5 +1030,64 @@ mod tests {
             "a busca nova foi da consulta corrigida: {}",
             gets_to(&server, "/v2/search/")[1]
         );
+    }
+
+    /// `uploads_pill_filters_uploads`: a busca pede `UPLOADS`, a seção
+    /// de uploads aparece no All e o pill Uploads mostra só ela.
+    #[gpui_kit::test]
+    async fn uploads_pill_filters_uploads(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let with_uploads = SEARCH_V2.replacen(
+            r#""didYouMean""#,
+            r#""uploads": {"limit": 50, "offset": 0, "totalNumberOfItems": 1,
+                "items": [{"id": 4, "title": "Emi", "duration": 100}]},
+              "didYouMean""#,
+            1,
+        );
+        server.on(
+            "GET",
+            "/v2/search/",
+            ScriptedResponse::json(200, &with_uploads),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| {
+            router.open(
+                Route::Search {
+                    query: "emi".into(),
+                },
+                cx,
+            )
+        });
+        until_visible(cx, window, "search-section-uploads").await;
+        assert!(
+            gets_to(&server, "/v2/search/")[0].contains("UPLOADS"),
+            "a busca pede os uploads"
+        );
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("search-pill-uploads", cx);
+        })
+        .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("search-section-uploads").is_some());
+            assert!(
+                window.try_find("search-section-tracks").is_none(),
+                "o pill Uploads escondeu as faixas"
+            );
+        })
+        .unwrap();
     }
 }

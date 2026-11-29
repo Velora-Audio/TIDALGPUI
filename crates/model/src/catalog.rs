@@ -143,6 +143,8 @@ pub struct SearchResultsV2 {
     pub artists: Page<Artist>,
     pub playlists: Page<Playlist>,
     pub videos: Page<Video>,
+    /// As faixas enviadas pelo usuário (`UPLOADS`).
+    pub uploads: Page<Track>,
     pub did_you_mean: Option<String>,
 }
 

@@ -443,6 +443,10 @@ msgctxt "kind.videos"
 msgid "Videos"
 msgstr "Videolar"
 
+msgctxt "kind.uploads"
+msgid "Uploads"
+msgstr "Yüklemeler"
+
 msgctxt "kind.mixes-and-radio"
 msgid "Mixes & Radio"
 msgstr "Mixler ve radyo"
