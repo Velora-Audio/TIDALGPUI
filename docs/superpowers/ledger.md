@@ -167,3 +167,4 @@
 | 2026-11-29 | F8/épico FECHADO (código) | — | — | BOM | 6/6 tarefas + revisão; 966 testes; check.sh/build/smoke verdes; pendente do autor: fumaça ao vivo (roteiro no plano F8): vídeo mostra capa + "não suportado", upload sobe, feed lê, update avisa, AppImage abre |
 | 2026-11-29 | RULING Opus low em tudo | autor | — | — | Se os free derem problema, tudo em Opus low; conta com menos uso; se ambas toparem, Muse via console |
 | 2026-11-29 | UI auditoria TidalFast x ours (Muse) | meta/muse-spark-1.3-contributor#xhigh | 1 | BOM | 145 superfícies; 7 P0 + 9 P1 + 3 P2; relatório /tmp/opencode/ui-parity-audit.md (arquivar em docs/reviews no fechamento) |
+| 2026-11-29 | UI/P0 tabelas, shuffle, zoom | claude2/opus-5-5#low | 1 | BOM | tabelas antes de recs/créditos; Shuffle/Repeat ligados; duplo-clique sem zoom |
