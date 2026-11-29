@@ -88,6 +88,8 @@ pub enum Route {
     Blocked,
     /// A tela de ajustes do app.
     Settings,
+    /// O perfil da conta: nome, id e as playlists dela.
+    Profile,
 }
 
 impl Route {
@@ -120,6 +122,7 @@ impl Route {
             Route::Equalizer => "equalizer".into(),
             Route::Blocked => "blocked".into(),
             Route::Settings => "settings".into(),
+            Route::Profile => "profile".into(),
         }
     }
 }

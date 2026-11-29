@@ -193,6 +193,14 @@ messages! {
     PKCE_ID = "settings.advanced.pkce-id" => "PKCE client ID";
     VALUE_BUILT_IN = "settings.advanced.built-in" => "Built-in";
     VALUE_CUSTOM = "settings.advanced.custom" => "Custom";
+    PROFILE = "account.profile" => "Profile";
+    MANAGE_SUBSCRIPTION = "account.subscription" => "Manage subscription";
+    HELP = "account.help" => "Help";
+    LEGAL = "account.legal" => "Legal";
+    PROFILE_ACCOUNT_ID = "profile.account-id" => "Account ID {id}";
+    PROFILE_PLAYLISTS = "profile.playlists" => "Playlists";
+    PROFILE_NO_PLAYLISTS = "profile.playlists.none" => "You haven't made any playlists yet.";
+    PROFILE_SIGNED_OUT = "profile.signed-out" => "Sign in to see your profile.";
 
     // Bloqueados
     BLOCKED = "blocked.title" => "Blocked";

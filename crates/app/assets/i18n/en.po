@@ -2529,3 +2529,35 @@ msgstr "Built-in"
 msgctxt "settings.advanced.custom"
 msgid "Custom"
 msgstr "Custom"
+
+msgctxt "account.profile"
+msgid "Profile"
+msgstr "Profile"
+
+msgctxt "account.subscription"
+msgid "Manage subscription"
+msgstr "Manage subscription"
+
+msgctxt "account.help"
+msgid "Help"
+msgstr "Help"
+
+msgctxt "account.legal"
+msgid "Legal"
+msgstr "Legal"
+
+msgctxt "profile.account-id"
+msgid "Account ID {id}"
+msgstr "Account ID {id}"
+
+msgctxt "profile.playlists"
+msgid "Playlists"
+msgstr "Playlists"
+
+msgctxt "profile.playlists.none"
+msgid "You haven't made any playlists yet."
+msgstr "You haven't made any playlists yet."
+
+msgctxt "profile.signed-out"
+msgid "Sign in to see your profile."
+msgstr "Sign in to see your profile."

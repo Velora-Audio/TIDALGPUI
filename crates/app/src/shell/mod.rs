@@ -58,6 +58,7 @@ pub use pages::history::HistoryView;
 pub use pages::home::HomeView;
 pub use pages::mix::MixView;
 pub use pages::playlist::PlaylistView;
+pub use pages::profile::ProfileView;
 pub use pages::radio::RadioView;
 pub use pages::save_later::SaveLaterView;
 pub use pages::search::SearchView;
@@ -202,6 +203,8 @@ pub struct Shell {
     save_later: Entity<SaveLaterView>,
     /// Os Ajustes, despachados em `Route::Settings`.
     settings_page: Entity<SettingsView>,
+    /// O perfil da conta, despachado em `Route::Profile`.
+    profile_page: Entity<ProfileView>,
     /// Os bloqueados, despachados em `Route::Blocked`.
     blocked_page: Entity<BlockedView>,
     /// O equalizador, despachado em `Route::Equalizer`.
@@ -621,6 +624,7 @@ impl Shell {
                 cx,
             )
         });
+        let profile_page = cx.new(|cx| ProfileView::new(router.clone(), session.clone(), cx));
         let blocked_page =
             cx.new(|cx| BlockedView::new(router.clone(), player.clone(), session.clone(), cx));
         let equalizer = cx.new(|cx| {
@@ -693,6 +697,7 @@ impl Shell {
             downloads,
             save_later,
             settings_page,
+            profile_page,
             blocked_page,
             equalizer,
             theme,
@@ -955,6 +960,7 @@ impl Shell {
             Route::Blocked => self.blocked_page.clone().into_any_element(),
             Route::SaveForLater => self.save_later.clone().into_any_element(),
             Route::Settings => self.settings_page.clone().into_any_element(),
+            Route::Profile => self.profile_page.clone().into_any_element(),
         };
         // Com o modo offline ligado, a página que não pôde ser lida diz por
         // quê e oferece a saída.

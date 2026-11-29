@@ -939,6 +939,13 @@ fn now_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
+/// A página da assinatura na conta TIDAL.
+const SUBSCRIPTION_URL: &str = "https://account.tidal.com/subscription";
+/// A central de ajuda do TIDAL.
+const HELP_URL: &str = "https://support.tidal.com";
+/// Os termos do TIDAL.
+const LEGAL_URL: &str = "https://tidal.com/terms";
+
 /// Avatar da conta: no `SignedIn`, foto do usuário (ou a inicial do nome)
 /// com o nome no tooltip, abrindo o menu com "Log out"; fora dele, o
 /// placeholder circular.
@@ -962,8 +969,33 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                 )
                 .content(move |_, _, cx| {
                     let menu = cx.entity();
+                    let link = |id: &'static str, name: &'static str, url: &'static str| {
+                        let menu = menu.clone();
+                        Button::new(id).ghost().label(name).w_full().on_click(
+                            move |_, window, cx| {
+                                menu.update(cx, |menu, cx| menu.dismiss(window, cx));
+                                cx.open_url(url);
+                            },
+                        )
+                    };
                     v_flex()
-                        .w(px(180.0))
+                        .w(px(200.0))
+                        .child(
+                            Button::new("account-profile")
+                                .ghost()
+                                .label(messages::PROFILE.text())
+                                .w_full()
+                                .on_click({
+                                    let router = router.clone();
+                                    let menu = menu.clone();
+                                    move |_, window, cx| {
+                                        menu.update(cx, |menu, cx| menu.dismiss(window, cx));
+                                        router.update(cx, |router, cx| {
+                                            router.open(Route::Profile, cx)
+                                        });
+                                    }
+                                }),
+                        )
                         .child(
                             div().id("account-my-activity").test_support().child(
                                 Button::new("account-my-activity-button")
@@ -989,6 +1021,7 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                                 .w_full()
                                 .on_click({
                                     let router = router.clone();
+                                    let menu = menu.clone();
                                     move |_, window, cx| {
                                         menu.update(cx, |menu, cx| menu.dismiss(window, cx));
                                         router.update(cx, |router, cx| {
@@ -997,6 +1030,13 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                                     }
                                 }),
                         )
+                        .child(link(
+                            "account-subscription",
+                            messages::MANAGE_SUBSCRIPTION.text(),
+                            SUBSCRIPTION_URL,
+                        ))
+                        .child(link("account-help", messages::HELP.text(), HELP_URL))
+                        .child(link("account-legal", messages::LEGAL.text(), LEGAL_URL))
                         .child(
                             Button::new("log-out")
                                 .ghost()

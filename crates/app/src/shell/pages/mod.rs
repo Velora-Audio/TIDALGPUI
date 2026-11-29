@@ -21,6 +21,7 @@ pub mod home;
 pub mod mix;
 mod page_list;
 pub mod playlist;
+pub mod profile;
 pub mod radio;
 pub mod save_later;
 pub mod search;

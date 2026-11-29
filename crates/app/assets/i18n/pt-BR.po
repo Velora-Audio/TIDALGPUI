@@ -2531,3 +2531,35 @@ msgstr "Padrão do app"
 msgctxt "settings.advanced.custom"
 msgid "Custom"
 msgstr "Personalizado"
+
+msgctxt "account.profile"
+msgid "Profile"
+msgstr "Perfil"
+
+msgctxt "account.subscription"
+msgid "Manage subscription"
+msgstr "Gerenciar assinatura"
+
+msgctxt "account.help"
+msgid "Help"
+msgstr "Ajuda"
+
+msgctxt "account.legal"
+msgid "Legal"
+msgstr "Termos legais"
+
+msgctxt "profile.account-id"
+msgid "Account ID {id}"
+msgstr "ID da conta {id}"
+
+msgctxt "profile.playlists"
+msgid "Playlists"
+msgstr "Playlists"
+
+msgctxt "profile.playlists.none"
+msgid "You haven't made any playlists yet."
+msgstr "Você ainda não criou playlists."
+
+msgctxt "profile.signed-out"
+msgid "Sign in to see your profile."
+msgstr "Entre para ver seu perfil."
