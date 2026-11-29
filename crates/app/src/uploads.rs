@@ -18,8 +18,9 @@
 //! **Uma conta por vez**: a resposta atrasada de outra era é descartada.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use desktop_platform::paths::AppDirs;
 use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use tidalgpui_library::{
     LibraryError, NewUpload, UploadFault, UploadJob, UploadState, UploadStore,
@@ -86,6 +87,9 @@ pub struct Uploads {
     failure: Option<String>,
     /// A leitura dos lançamentos que vale (as anteriores são descartadas).
     read: u64,
+    /// Os diretórios do próprio app: nada daqui entra na fila (cópias
+    /// baixadas e cache, mesmo com nome trocado).
+    dirs: Option<AppDirs>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -113,6 +117,47 @@ fn title_of(path: &Path) -> String {
         .collect()
 }
 
+/// Um arquivo é aceito quando o TIDAL tem o formato e ele NÃO mora
+/// nos diretórios de dados/cache do app. A checagem é pelo DIRETÓRIO
+/// (canônico, sem `..`), não pela extensão: um `<sha>.bin` baixado e
+/// renomeado para `.flac` continua recusado.
+fn acceptable_upload(path: &Path, dirs: Option<&AppDirs>) -> bool {
+    if upload_content_type(path).is_err() {
+        return false;
+    }
+    let Some(dirs) = dirs else {
+        return true;
+    };
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let absolute = normalize_path(&absolute.canonicalize().unwrap_or(absolute));
+    [&dirs.state, &dirs.cache].iter().all(|root| {
+        let root = normalize_path(&root.canonicalize().unwrap_or_else(|_| (*root).clone()));
+        !absolute.starts_with(root)
+    })
+}
+
+/// `..` e `.` resolvidos sem tocar no disco (para caminhos que ainda não
+/// existem); `canonicalize` resolve symlinks quando o arquivo existe.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 impl Uploads {
     fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         let library = shared_library::shared(cx);
@@ -135,6 +180,7 @@ impl Uploads {
             releases: None,
             failure: None,
             read: 0,
+            dirs: AppDirs::for_app("com", "tidalgpui", "TidalGPUI"),
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -205,7 +251,7 @@ impl Uploads {
             // O banco guarda o caminho como texto.
             let Some(path) = file
                 .to_str()
-                .filter(|_| upload_content_type(&file).is_ok())
+                .filter(|_| acceptable_upload(&file, self.dirs.as_ref()))
                 .map(str::to_string)
             else {
                 refused = true;
@@ -666,5 +712,33 @@ impl Uploads {
             })
             .detach();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use desktop_platform::paths::AppDirs;
+
+    use super::*;
+
+    /// Um arquivo renomeado dentro da própria pasta de dados/cache do app
+    /// não entra na fila: é onde vivem as cópias baixadas (`<sha>.bin`).
+    #[test]
+    fn uploads_refuse_app_dirs() {
+        let root = tempfile::tempdir().expect("diretório temporário");
+        let dirs = AppDirs::under(root.path());
+        let state_file = dirs.state.join("12345678").join("copia-renomeada.flac");
+        let cache_file = dirs.cache.join("capas").join("copia-renomeada.flac");
+        let outside = root.path().join("minha-faixa.flac");
+        for path in [&state_file, &cache_file, &outside] {
+            fs::create_dir_all(path.parent().expect("pai")).expect("pasta");
+            fs::write(path, b"conteudo").expect("arquivo");
+        }
+        assert!(!acceptable_upload(&state_file, Some(&dirs)));
+        assert!(!acceptable_upload(&cache_file, Some(&dirs)));
+        assert!(acceptable_upload(&outside, Some(&dirs)));
+        assert!(acceptable_upload(&outside, None));
     }
 }
