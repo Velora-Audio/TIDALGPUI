@@ -2075,3 +2075,107 @@ msgid "{count} track couldn't be played: {reason}"
 msgid_plural "{count} tracks couldn't be played: {reason}"
 msgstr[0] "{count} track couldn't be played: {reason}"
 msgstr[1] "{count} tracks couldn't be played: {reason}"
+
+msgctxt "sidebar.upload"
+msgid "Upload"
+msgstr "Upload"
+
+msgctxt "uploads.empty.title"
+msgid "Find new fans for your music"
+msgstr "Find new fans for your music"
+
+msgctxt "uploads.empty.body"
+msgid "Upload your track and share it with listeners or collaborators right away"
+msgstr "Upload your track and share it with listeners or collaborators right away"
+
+msgctxt "uploads.drop-hint"
+msgid "Or drag and drop file"
+msgstr "Or drag and drop file"
+
+msgctxt "uploads.load-failed"
+msgid "An error occurred while loading your uploads. Please try again later."
+msgstr "An error occurred while loading your uploads. Please try again later."
+
+msgctxt "uploads.untitled"
+msgid "Untitled"
+msgstr "Untitled"
+
+msgctxt "uploads.status.waiting"
+msgid "Waiting"
+msgstr "Waiting"
+
+msgctxt "uploads.status.preparing"
+msgid "Preparing..."
+msgstr "Preparing..."
+
+msgctxt "uploads.status.sending"
+msgid "Uploading ({percent}%)..."
+msgstr "Uploading ({percent}%)..."
+
+msgctxt "uploads.status.paused"
+msgid "Paused"
+msgstr "Paused"
+
+msgctxt "uploads.status.failed"
+msgid "Error uploading file: {reason}"
+msgstr "Error uploading file: {reason}"
+
+msgctxt "uploads.status.done"
+msgid "Uploaded"
+msgstr "Uploaded"
+
+msgctxt "uploads.card.uploading"
+msgid "Uploading..."
+msgstr "Uploading..."
+
+msgctxt "uploads.resume"
+msgid "Resume"
+msgstr "Resume"
+
+msgctxt "uploads.retry"
+msgid "Retry"
+msgstr "Retry"
+
+msgctxt "uploads.error.unsupported"
+msgid "This file format isn't supported."
+msgstr "This file format isn't supported."
+
+msgctxt "uploads.error.empty"
+msgid "This file is empty."
+msgstr "This file is empty."
+
+msgctxt "uploads.error.too-large"
+msgid "This file is larger than 5 GB."
+msgstr "This file is larger than 5 GB."
+
+msgctxt "uploads.error.unreadable"
+msgid "The file could not be read."
+msgstr "The file could not be read."
+
+msgctxt "uploads.error.changed"
+msgid "The file changed during the upload."
+msgstr "The file changed during the upload."
+
+msgctxt "uploads.error.no-artist"
+msgid "Your account has no TIDAL artist profile yet."
+msgstr "Your account has no TIDAL artist profile yet."
+
+msgctxt "uploads.error.refused"
+msgid "TIDAL refused the upload."
+msgstr "TIDAL refused the upload."
+
+msgctxt "count.uploads-public"
+msgid "Public · {count} track"
+msgid_plural "Public · {count} tracks"
+msgstr[0] "Public · {count} track"
+msgstr[1] "Public · {count} tracks"
+
+msgctxt "count.uploads-link"
+msgid "· {count} track"
+msgid_plural "· {count} tracks"
+msgstr[0] "· {count} track"
+msgstr[1] "· {count} tracks"
+
+msgctxt "uploads.error.storage"
+msgid "The upload queue couldn't be saved."
+msgstr "The upload queue couldn't be saved."

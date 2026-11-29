@@ -59,10 +59,12 @@ pub enum UploadFault {
     RateLimited,
     SignedOut,
     Refused,
+    /// A própria fila não pôde ser gravada.
+    Storage,
 }
 
 impl UploadFault {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Unsupported,
         Self::Empty,
         Self::TooLarge,
@@ -73,6 +75,7 @@ impl UploadFault {
         Self::RateLimited,
         Self::SignedOut,
         Self::Refused,
+        Self::Storage,
     ];
 
     fn tag(self) -> &'static str {
@@ -87,6 +90,7 @@ impl UploadFault {
             Self::RateLimited => "rate_limited",
             Self::SignedOut => "signed_out",
             Self::Refused => "refused",
+            Self::Storage => "storage",
         }
     }
 

@@ -327,6 +327,15 @@ impl Sidebar {
                         }),
                     )
                     .child(nav_row(
+                        "nav-upload",
+                        icon("arrow-up", 18.0),
+                        messages::NAV_UPLOAD.text(),
+                        Route::Uploads,
+                        current == Route::Uploads,
+                        &self.router,
+                        tidal,
+                    ))
+                    .child(nav_row(
                         "nav-search",
                         Icon::new(IconName::Search).with_size(px(18.0)),
                         messages::SEARCH.text(),
@@ -940,6 +949,15 @@ impl Sidebar {
                     )
                 }),
             )
+            .child(rail_row(
+                "nav-upload",
+                icon("arrow-up", 18.0),
+                messages::NAV_UPLOAD.text(),
+                Route::Uploads,
+                current == Route::Uploads,
+                &self.router,
+                tidal,
+            ))
             .child(rail_row(
                 "nav-search",
                 Icon::new(IconName::Search).with_size(px(18.0)),

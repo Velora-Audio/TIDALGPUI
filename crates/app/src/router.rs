@@ -48,6 +48,8 @@ pub enum Route {
     Explore,
     /// O Feed da conta: lançamentos e mixes novos.
     Feed,
+    /// A página Uploads: a fila de envio e os lançamentos da conta.
+    Uploads,
     Search {
         query: String,
     },
@@ -93,6 +95,7 @@ impl Route {
             Route::Home => "home".into(),
             Route::Explore => "explore".into(),
             Route::Feed => "feed".into(),
+            Route::Uploads => "uploads".into(),
             Route::Search { query } => format!("search:{query}"),
             Route::Collection => "collection".into(),
             Route::Album(id) => format!("album:{id}"),

@@ -589,6 +589,31 @@ messages! {
     FEED_SINGLE_BY = "feed.single-by" => "Single by {artists}";
     FEED_EP_BY = "feed.ep-by" => "EP by {artists}";
     FEED_ALBUM_BY = "feed.album-by" => "Album · {artists}";
+    NAV_UPLOAD = "sidebar.upload" => "Upload";
+
+    // Uploads
+    UPLOAD_EMPTY_TITLE = "uploads.empty.title" => "Find new fans for your music";
+    UPLOAD_EMPTY_BODY = "uploads.empty.body" => "Upload your track and share it with listeners or collaborators right away";
+    UPLOAD_DROP_HINT = "uploads.drop-hint" => "Or drag and drop file";
+    UPLOAD_LOAD_FAILED = "uploads.load-failed" => "An error occurred while loading your uploads. Please try again later.";
+    UPLOAD_UNTITLED = "uploads.untitled" => "Untitled";
+    UPLOAD_WAITING = "uploads.status.waiting" => "Waiting";
+    UPLOAD_PREPARING = "uploads.status.preparing" => "Preparing...";
+    UPLOAD_SENDING = "uploads.status.sending" => "Uploading ({percent}%)...";
+    UPLOAD_PAUSED = "uploads.status.paused" => "Paused";
+    UPLOAD_FAILED = "uploads.status.failed" => "Error uploading file: {reason}";
+    UPLOAD_DONE = "uploads.status.done" => "Uploaded";
+    UPLOAD_UPLOADING = "uploads.card.uploading" => "Uploading...";
+    UPLOAD_RESUME = "uploads.resume" => "Resume";
+    UPLOAD_RETRY = "uploads.retry" => "Retry";
+    UPLOAD_UNSUPPORTED = "uploads.error.unsupported" => "This file format isn't supported.";
+    UPLOAD_EMPTY_FILE = "uploads.error.empty" => "This file is empty.";
+    UPLOAD_TOO_LARGE = "uploads.error.too-large" => "This file is larger than 5 GB.";
+    UPLOAD_UNREADABLE = "uploads.error.unreadable" => "The file could not be read.";
+    UPLOAD_CHANGED = "uploads.error.changed" => "The file changed during the upload.";
+    UPLOAD_NO_ARTIST = "uploads.error.no-artist" => "Your account has no TIDAL artist profile yet.";
+    UPLOAD_REFUSED = "uploads.error.refused" => "TIDAL refused the upload.";
+    UPLOAD_STORAGE = "uploads.error.storage" => "The upload queue couldn't be saved.";
     ALL_PLAYLISTS = "sidebar.all-playlists" => "All playlists";
     SORT_PLAYLISTS = "sidebar.sort" => "Sort playlists";
     SIDEBAR_EMPTY = "sidebar.empty" => "Nothing here yet.";
@@ -663,5 +688,7 @@ plurals! {
     TRACKS_WILL_BE_ADDED = "count.tracks-will-be-added" => "{count} track will be added.", "{count} tracks will be added.";
     REMOVED_TRACKS = "count.removed-tracks" => "Removed {count} track from playlist", "Removed {count} tracks from playlist";
     QUEUED_FROM = "count.queued-from" => "{count} track from {name} added to queue", "{count} tracks from {name} added to queue";
+    UPLOAD_PUBLIC_TRACKS = "count.uploads-public" => "Public · {count} track", "Public · {count} tracks";
+    UPLOAD_LINK_TRACKS = "count.uploads-link" => "· {count} track", "· {count} tracks";
     SKIPPED = "count.skipped" => "{count} track couldn't be played: {reason}", "{count} tracks couldn't be played: {reason}";
 }

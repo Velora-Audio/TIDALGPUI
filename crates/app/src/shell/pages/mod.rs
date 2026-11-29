@@ -27,4 +27,5 @@ pub mod selection;
 pub mod settings;
 pub mod shelf;
 pub mod track_table;
+pub mod uploads;
 pub mod video;

@@ -32,6 +32,8 @@ mod tests;
 pub(crate) mod toast;
 mod top_bar;
 mod track_menu;
+#[cfg(test)]
+mod upload_tests;
 mod window;
 
 pub use login::LoginView;
@@ -52,6 +54,7 @@ pub use pages::save_later::SaveLaterView;
 pub use pages::search::SearchView;
 pub use pages::settings::SettingsView;
 pub use pages::shelf::ShelfView;
+pub use pages::uploads::UploadsView;
 pub use pages::video::VideoView;
 pub use player_bar::PlayerBar;
 pub use sidebar::Sidebar;
@@ -92,6 +95,7 @@ use crate::session::{AuthState, Session};
 use crate::settings::{Settings, ThemeChoice};
 use crate::theme::tokens::{layout, space, typography};
 use crate::theme::{self, ActiveTidalTheme};
+use crate::uploads::{self, Uploads};
 use queue_panel::{PAGE_RESERVE, QueuePanel};
 
 // Recolher/expandir a sidebar (Ctrl+B, ligado em `init`) e o modo compacto
@@ -222,6 +226,11 @@ pub struct Shell {
     feed: Entity<FeedStore>,
     /// A página do Feed, despachada em `Route::Feed`.
     feed_page: Entity<FeedView>,
+    /// Os uploads da conta ([`uploads::shared`]): a shell diz quando a página
+    /// deles está aberta.
+    uploads: Option<Entity<Uploads>>,
+    /// A página Uploads, despachada em `Route::Uploads`.
+    uploads_page: Entity<UploadsView>,
     /// A rolagem do conteúdo, por rota (a chave é [`Route::encode`]): o
     /// handle mora na SHELL porque o estado de scroll do GPUI morre com o
     /// elemento ausente — voltar para uma rota reatacha o handle DELA e a
@@ -546,6 +555,8 @@ impl Shell {
                 cx,
             )
         });
+        let uploads = uploads::shared(cx);
+        let uploads_page = cx.new(|cx| UploadsView::new(uploads.clone(), router.clone(), cx));
         let history = cx.new(|cx| HistoryView::new(router.clone(), player.clone(), cx));
         let downloads = cx.new(|cx| {
             DownloadsView::new(
@@ -649,6 +660,8 @@ impl Shell {
             video,
             feed,
             feed_page,
+            uploads,
+            uploads_page,
             scroll_handles: HashMap::new(),
             scroll_order: VecDeque::new(),
             handoff: None,
@@ -734,6 +747,11 @@ impl Shell {
             .update(cx, |pages, cx| pages.ensure_loaded(&current, cx));
         self.feed
             .update(cx, |feed, cx| feed.set_visiting(current == Route::Feed, cx));
+        if let Some(uploads) = &self.uploads {
+            uploads.update(cx, |uploads, cx| {
+                uploads.set_visiting(current == Route::Uploads, cx)
+            });
+        }
         // Ids de favoritos que não vieram se pedem de novo.
         self.favorites
             .update(cx, |favorites, cx| favorites.refresh(cx));
@@ -852,6 +870,7 @@ impl Shell {
             Route::Search { .. } => self.search_page.clone().into_any_element(),
             Route::Explore | Route::Shelf { .. } => self.shelf.clone().into_any_element(),
             Route::Feed => self.feed_page.clone().into_any_element(),
+            Route::Uploads => self.uploads_page.clone().into_any_element(),
             Route::Radio(_) => self.radio.clone().into_any_element(),
             Route::Video(_) => self.video.clone().into_any_element(),
             Route::Downloads => self.downloads.clone().into_any_element(),
