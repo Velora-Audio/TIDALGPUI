@@ -31,6 +31,7 @@ use crate::settings::{AUDIO_BUFFER_MS_RANGE, MAX_CROSSFADE_SECS, PlayerBackgroun
 use crate::shell::audio_output::{self, AudioOutputMenu};
 use crate::shell::keys::ShowShortcuts;
 use crate::shell::offline::OfflineSwitch;
+use crate::shell::whats_new::{ShowWhatsNew, update_controls};
 use crate::shell::with_text_style;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -60,7 +61,7 @@ pub struct SettingsView {
     output: Entity<AudioOutputMenu>,
     /// Os Ajustes são a página aberta (abrir relista as saídas).
     open: bool,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsView {
@@ -73,7 +74,7 @@ impl SettingsView {
     ) -> Self {
         let output = cx
             .new(|_| AudioOutputMenu::new(player.clone(), offline.settings.clone(), dirs.clone()));
-        let _subscriptions = [
+        let mut _subscriptions = vec![
             cx.observe(&router, |this, router, cx| {
                 let open = *router.read(cx).current() == Route::Settings;
                 if open && !this.open {
@@ -90,6 +91,10 @@ impl SettingsView {
                 }
             }),
         ];
+        // O resultado da checagem de update aparece no Sobre.
+        if let Some(updates) = crate::updates::shared(cx) {
+            _subscriptions.push(cx.observe(&updates, |_, _, cx| cx.notify()));
+        }
         Self {
             router,
             player,
@@ -678,15 +683,40 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn about(&self, tidal: &Palette) -> AnyElement {
-        setting(
-            format!("TidalGPUI {}", env!("CARGO_PKG_VERSION")),
-            Some(messages::NOT_AFFILIATED),
-            Button::new("settings-shortcuts")
-                .label(messages::KEYBOARD_SHORTCUTS.text())
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowShortcuts), cx)),
-            tidal,
-        )
+    /// A versão, as novidades, a checagem manual de update e os atalhos.
+    fn about(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let buttons = h_flex()
+            .flex_wrap()
+            .gap(px(space::SCALE[2]))
+            .child(
+                Button::new("settings-whats-new")
+                    .label(messages::WHATS_NEW.text())
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowWhatsNew), cx)),
+            )
+            .child(
+                Button::new("settings-shortcuts")
+                    .label(messages::KEYBOARD_SHORTCUTS.text())
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowShortcuts), cx)),
+            );
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(setting(
+                format!("TidalGPUI {}", env!("CARGO_PKG_VERSION")),
+                Some(messages::NOT_AFFILIATED),
+                buttons,
+                tidal,
+            ))
+            .children(crate::updates::shared(cx).map(|updates| {
+                h_flex().w_full().justify_end().child(update_controls(
+                    "settings-check-updates",
+                    "",
+                    &updates,
+                    tidal,
+                    cx,
+                ))
+            }))
+            .into_any_element()
     }
 }
 
@@ -799,7 +829,7 @@ impl Render for SettingsView {
             ),
             ("language", messages::LANGUAGE, self.language(&tidal, cx)),
             ("storage", messages::STORAGE, self.storage(&tidal)),
-            ("about", messages::ABOUT, self.about(&tidal)),
+            ("about", messages::ABOUT, self.about(&tidal, cx)),
         ];
         v_flex().w_full().items_center().child(
             v_flex()

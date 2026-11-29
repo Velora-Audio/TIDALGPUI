@@ -175,6 +175,16 @@ pub struct Settings {
     /// sistema. Etiqueta desconhecida também segue o sistema.
     #[serde(default)]
     pub language: Option<String>,
+    /// A última versão cujas novidades (What's New) esta máquina viu; o
+    /// diálogo abre uma vez quando a versão que roda é outra. `None` =
+    /// instalação nova: grava a versão sem abrir.
+    #[serde(default)]
+    pub whats_new_seen: Option<String>,
+    /// O endereço da checagem manual de update (o `releases/latest` de um
+    /// repositório no formato da API do GitHub); `None` = o padrão
+    /// `RELEASES_URL` da checagem.
+    #[serde(default)]
+    pub update_url: Option<String>,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -234,6 +244,8 @@ impl Default for Settings {
             offline_mode: false,
             theme: ThemeChoice::Dark,
             language: None,
+            whats_new_seen: None,
+            update_url: None,
         }
     }
 }
@@ -485,6 +497,15 @@ impl Settings {
     }
 
     /// Escolhe o idioma (`None` = o do sistema) e grava o arquivo.
+    /// A versão cujas novidades esta máquina viu e grava o arquivo.
+    pub fn set_whats_new_seen(&mut self, version: &str, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.whats_new_seen = Some(version.to_string());
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
     pub fn set_language(
         &mut self,
         language: Option<Locale>,

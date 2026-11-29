@@ -213,6 +213,8 @@ impl Shell {
         let now_playing_open = self.player.read(cx).now_playing_open();
         if self.shortcuts_open {
             self.show_shortcuts(false, cx);
+        } else if self.whats_new_open {
+            self.show_whats_new(false, cx);
         } else if now_playing_open && self.now_playing.read(cx).lyrics_fullscreen() {
             self.now_playing
                 .update(cx, |now, cx| now.set_lyrics_fullscreen(false, cx));

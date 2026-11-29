@@ -30,6 +30,7 @@ mod shell;
 mod theme;
 #[cfg(target_os = "linux")]
 mod tray;
+mod updates;
 mod uploads;
 
 use std::sync::Arc;

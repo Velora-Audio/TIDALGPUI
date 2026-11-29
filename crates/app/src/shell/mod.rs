@@ -36,6 +36,9 @@ mod top_bar;
 mod track_menu;
 #[cfg(test)]
 mod upload_tests;
+mod whats_new;
+#[cfg(test)]
+mod whats_new_tests;
 mod window;
 
 pub use login::LoginView;
@@ -261,6 +264,8 @@ pub struct Shell {
     title: String,
     /// O cartão de atalhos está aberto.
     shortcuts_open: bool,
+    /// O What's New está aberto ([`crate::updates`]).
+    whats_new_open: bool,
     /// A gravação adiada do tamanho compacto.
     compact_save: Option<Task<()>>,
     /// Observa o tamanho da janela compacta.
@@ -577,6 +582,22 @@ impl Shell {
         });
         let save_later =
             cx.new(|cx| SaveLaterView::new(router.clone(), player.clone(), offline.clone(), cx));
+        // A checagem manual de update, antes dos Ajustes (eles a observam).
+        crate::updates::install(settings.read(cx).update_url.clone(), cx);
+        // O What's New abre uma vez por versão; a versão é gravada já.
+        let seen = settings.read(cx).whats_new_seen.clone();
+        let whats_new_open =
+            crate::updates::whats_new_due(seen.as_deref(), crate::updates::RUNNING);
+        if seen.as_deref() != Some(crate::updates::RUNNING) {
+            let save_dirs = dirs.clone();
+            settings.update(cx, |settings, _| {
+                if let Err(error) =
+                    settings.set_whats_new_seen(crate::updates::RUNNING, save_dirs.as_ref())
+                {
+                    log::warn!("não foi possível gravar a versão vista: {error}");
+                }
+            });
+        }
         let settings_page = cx.new(|cx| {
             SettingsView::new(
                 router.clone(),
@@ -628,6 +649,7 @@ impl Shell {
             _focus_lost: None,
             title: String::new(),
             shortcuts_open: false,
+            whats_new_open,
             compact_save: None,
             _compact_bounds: None,
             _quit_subscription: quit_subscription,
@@ -1046,8 +1068,12 @@ impl Render for Shell {
             .key_context(keys::CONTEXT);
         let root = Self::main_shortcuts(Self::player_shortcuts(root, cx), cx);
         let shortcuts = self.shortcuts_open.then(|| self.shortcuts_card(window, cx));
+        let whats_new = self.whats_new_open.then(|| self.whats_new_card(window, cx));
         root.on_action(
             cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &whats_new::ShowWhatsNew, _, cx| this.show_whats_new(true, cx)),
         )
         .on_action(
             cx.listener(|this, _: &ToggleCompact, window, cx| this.toggle_compact(window, cx)),
@@ -1096,6 +1122,7 @@ impl Render for Shell {
         // O painel da fila flutua sobre a coluna, à direita.
         .child(self.queue_panel.clone())
         .children(shortcuts)
+        .children(whats_new)
         .when(self.dialogs.read(cx).is_open(), |root| {
             root.child(self.dialogs.clone())
         })

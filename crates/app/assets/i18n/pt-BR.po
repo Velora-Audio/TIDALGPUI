@@ -230,6 +230,42 @@ msgctxt "settings.about.shortcuts"
 msgid "Keyboard shortcuts"
 msgstr "Atalhos de teclado"
 
+msgctxt "whats-new.title"
+msgid "What's new"
+msgstr "Novidades"
+
+msgctxt "whats-new.version"
+msgid "Version {version}"
+msgstr "Versão {version}"
+
+msgctxt "update.check"
+msgid "Check for updates"
+msgstr "Procurar atualizações"
+
+msgctxt "update.checking"
+msgid "Checking…"
+msgstr "Procurando…"
+
+msgctxt "update.up-to-date"
+msgid "You're up to date."
+msgstr "Você está na versão mais recente."
+
+msgctxt "update.available"
+msgid "TidalGPUI {version} is available."
+msgstr "O TidalGPUI {version} está disponível."
+
+msgctxt "update.failed"
+msgid "Couldn't check for updates."
+msgstr "Não foi possível procurar atualizações."
+
+msgctxt "update.retry"
+msgid "Retry"
+msgstr "Tentar de novo"
+
+msgctxt "update.open"
+msgid "Release notes"
+msgstr "Notas da versão"
+
 msgctxt "blocked.title"
 msgid "Blocked"
 msgstr "Bloqueados"

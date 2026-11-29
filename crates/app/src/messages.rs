@@ -158,6 +158,15 @@ messages! {
     ABOUT = "settings.about" => "About";
     NOT_AFFILIATED = "settings.about.not-affiliated" => "TidalGPUI is not affiliated with TIDAL.";
     KEYBOARD_SHORTCUTS = "settings.about.shortcuts" => "Keyboard shortcuts";
+    WHATS_NEW = "whats-new.title" => "What's new";
+    WHATS_NEW_VERSION = "whats-new.version" => "Version {version}";
+    CHECK_FOR_UPDATES = "update.check" => "Check for updates";
+    CHECKING_FOR_UPDATES = "update.checking" => "Checking…";
+    UP_TO_DATE = "update.up-to-date" => "You're up to date.";
+    UPDATE_AVAILABLE = "update.available" => "TidalGPUI {version} is available.";
+    UPDATE_CHECK_FAILED = "update.failed" => "Couldn't check for updates.";
+    UPDATE_RETRY = "update.retry" => "Retry";
+    UPDATE_OPEN = "update.open" => "Release notes";
 
     // Bloqueados
     BLOCKED = "blocked.title" => "Blocked";
