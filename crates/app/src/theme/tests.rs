@@ -58,21 +58,31 @@ fn app_assets_serve_own_and_component_icons() {
     );
 }
 
-/// A fonte embutida precisa ter a mesma família declarada em
-/// `tokens::typography::FAMILY`, senão o tema carrega uma fonte que não
-/// existe. Lê a tabela `name` (ID 1) direto do TTF, sem depender do sistema
-/// de texto da plataforma de teste.
+/// As fontes embutidas (Geist estática: o GPUI 0.3.14 não interpola o eixo
+/// `wght` de uma fonte variável — escolhe uma face por família e desenha
+/// no peso dela) precisam ter a família de `tokens::typography::FAMILY` e
+/// um arquivo por peso que a interface pede (400/500/600/700). Lê as
+/// tabelas `name` (ID 16, senão ID 1) e `OS/2` direto do TTF.
 #[test]
 fn embedded_font_family_matches_token() {
-    let face = ttf_parser::Face::parse(include_bytes!("../../assets/fonts/HankenGrotesk.ttf"), 0)
-        .expect("HankenGrotesk.ttf não é uma fonte válida");
-    let family = face
-        .names()
-        .into_iter()
-        .find(|name| name.name_id == ttf_parser::name_id::FAMILY)
-        .and_then(|name| name.to_string())
-        .expect("a fonte não tem name ID 1 (Family)");
-    assert_eq!(family, super::tokens::typography::FAMILY);
+    let mut weights = Vec::new();
+    for bytes in super::EMBEDDED_FONTS {
+        let face = ttf_parser::Face::parse(bytes, 0).expect("fonte embutida inválida");
+        let name = |id| {
+            face.names()
+                .into_iter()
+                .find(|name| name.name_id == id && name.is_unicode())
+                .and_then(|name| name.to_string())
+        };
+        let family = name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
+            .or_else(|| name(ttf_parser::name_id::FAMILY))
+            .expect("a fonte não tem nome de família");
+        assert_eq!(family, super::tokens::typography::FAMILY);
+        assert!(!face.is_variable(), "o GPUI não interpola fontes variáveis");
+        weights.push(face.weight().to_number());
+    }
+    weights.sort_unstable();
+    assert_eq!(weights, [400, 500, 600, 700]);
 }
 
 #[gpui_kit::test]
@@ -83,7 +93,7 @@ fn applies_tidal_dark(cx: &mut TestAppContext) {
     });
     cx.update(|cx| {
         let theme = cx.theme();
-        assert_eq!(&*theme.font_family, "Hanken Grotesk");
+        assert_eq!(&*theme.font_family, "Geist");
         assert_eq!(theme.background, hsla(color::dark::WINDOW_BG));
         assert!(theme.mode.is_dark());
     });
@@ -204,7 +214,7 @@ fn light_theme_uses_tokens_not_literals(cx: &mut TestAppContext) {
         assert_eq!(theme.foreground, tidal.text_10);
         assert_ne!(tidal.window_bg, Palette::dark().window_bg);
         assert_eq!(tidal.window_bg, Palette::light().window_bg);
-        assert_eq!(&*theme.font_family, "Hanken Grotesk");
+        assert_eq!(&*theme.font_family, "Geist");
     });
     for (name, palette) in [("escuro", Palette::dark()), ("claro", Palette::light())] {
         for background in [

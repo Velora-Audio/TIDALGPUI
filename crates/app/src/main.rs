@@ -99,7 +99,7 @@ fn main() {
         .run(move |cx| {
             // Obrigatório antes de qualquer recurso de componente GPUI.
             gpui_kit::init(cx);
-            // Registra a Hanken Grotesk e aplica o tema escuro do TIDAL.
+            // Registra a Geist e aplica o tema escuro do TIDAL.
             theme::init(cx);
             // As teclas da navegação (Alt+←/→ → roteador) e o Ctrl+B
             // (recolher a sidebar): ligados uma vez, depois do

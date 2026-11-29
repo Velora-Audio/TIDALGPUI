@@ -2,7 +2,7 @@
 //! derivado dos tokens de `tokens`.
 //!
 //! `init` deve rodar depois de `gpui_kit::init` e antes de abrir qualquer
-//! janela: registra a Hanken Grotesk no sistema de texto e aplica o tema.
+//! janela: registra a Geist no sistema de texto e aplica o tema.
 
 pub mod media;
 pub mod palette;
@@ -82,16 +82,24 @@ pub fn tidal_light() -> ThemeConfig {
     theme_config!(light, "TIDAL Light", ThemeMode::Light)
 }
 
+/// A Geist (OFL, `assets/fonts/Geist-OFL.txt`) em arquivos estáticos, um
+/// por peso usado na interface: o GPUI 0.3.14 escolhe uma face por família
+/// e desenha no peso dela, então uma fonte variável sairia toda em 400.
+pub(crate) const EMBEDDED_FONTS: [&[u8]; 4] = [
+    include_bytes!("../../assets/fonts/Geist-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Geist-Medium.ttf"),
+    include_bytes!("../../assets/fonts/Geist-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/Geist-Bold.ttf"),
+];
+
 /// Registra a fonte empacotada e aplica o tema escuro (o padrão; a shell
 /// aplica o gravado nas configurações).
 ///
 /// Deve rodar depois de `gpui_kit::init` e antes de abrir qualquer janela.
 pub fn init(cx: &mut App) {
     cx.text_system()
-        .add_fonts(vec![Cow::Borrowed(
-            include_bytes!("../../assets/fonts/HankenGrotesk.ttf").as_slice(),
-        )])
-        .expect("falha ao registrar a fonte Hanken Grotesk");
+        .add_fonts(EMBEDDED_FONTS.iter().copied().map(Cow::Borrowed).collect())
+        .expect("falha ao registrar a fonte Geist");
 
     apply(ThemeChoice::Dark, cx);
 }

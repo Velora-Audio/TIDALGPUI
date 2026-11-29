@@ -5,7 +5,14 @@ this repository, with their licenses.
 
 ## Assets
 
-### Hanken Grotesk (fonte da interface)
+### Geist (fonte da interface)
+
+- Arquivos: `crates/app/assets/fonts/Geist-{Regular,Medium,SemiBold,Bold}.ttf`
+  (estáticos de https://github.com/vercel/geist-font, `fonts/Geist/ttf`)
+- Licença: SIL Open Font License 1.1 — `crates/app/assets/fonts/Geist-OFL.txt`
+- Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font)
+
+### Hanken Grotesk (fonte anterior, não embutida)
 
 - Arquivos: `crates/app/assets/fonts/HankenGrotesk.ttf`
 - Licença: SIL Open Font License 1.1 — `crates/app/assets/fonts/HankenGrotesk-OFL.txt`

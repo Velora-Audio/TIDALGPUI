@@ -197,7 +197,7 @@ pub mod space {
 pub mod typography {
     //! Tipografia: família, estilos de texto e pesos.
 
-    pub const FAMILY: &str = "Hanken Grotesk";
+    pub const FAMILY: &str = "Geist";
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct TextStyle {
