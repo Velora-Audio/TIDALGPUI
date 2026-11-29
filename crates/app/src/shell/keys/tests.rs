@@ -518,3 +518,15 @@ async fn escape_leaves_fullscreen(cx: &mut TestAppContext) {
     press(cx, app.window, "escape");
     assert!(!open(cx), "o 3º Esc fecha o now playing");
 }
+
+/// Duplo clique no campo de busca (seleciona a palavra) não pode chegar à
+/// barra de título: a janela de teste entra em pânico se pedirem zoom.
+#[gpui_kit::test]
+async fn double_click_search_does_not_zoom(cx: &mut TestAppContext) {
+    let app = harness(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click("search-input", cx);
+    })
+    .unwrap();
+}

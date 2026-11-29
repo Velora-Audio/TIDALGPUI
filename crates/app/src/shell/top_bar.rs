@@ -19,7 +19,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{InteractiveElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::popover::Popover;
@@ -565,6 +565,9 @@ impl Render for SearchBar {
             .child(
                 h_flex()
                     .id("search-field")
+                    // O duplo clique seleciona a palavra; sem parar aqui ele
+                    // sobe até a `TitleBar`, que dá zoom na janela.
+                    .on_double_click(|_, _, cx| cx.stop_propagation())
                     .h(px(SEARCH_HEIGHT))
                     .w(px(SEARCH_WIDTH))
                     .items_center()
