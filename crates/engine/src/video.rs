@@ -8,12 +8,14 @@
 //! - DASH-vídeo: o [`DashManifest`] de sempre (init + segmentos em série);
 //!   `ContentProtection` recusa com [`VideoError::Protected`].
 //! - HLS: mestre (variantes por resolução) + mídia (segmentos TS + `EXT-X-MAP`
-//!   opcional); `EXT-X-KEY` com método que não `NONE` é protegido.
+//!   opcional); `EXT-X-KEY` com método que não `NONE` é protegido e um
+//!   `EXT-X-SESSION-KEY` recusa o mestre inteiro.
 //! - TS: varredura de sincronia (`0x47` a cada 188 bytes) e fatiamento em
 //!   pacotes — o demux mínimo sem decodificar aqui (sem dep nova: o
 //!   symphonia do workspace só tem flac/aac/isomp4).
 //! - [`AvClock`]: a apresentação do vídeo nunca passa do áudio.
 
+use std::fmt;
 use std::sync::Arc;
 
 use crate::dash::DashManifest;
@@ -74,8 +76,9 @@ pub enum VideoError {
     Malformed(String),
 }
 
-/// Uma variante do mestre HLS (uma resolução).
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Uma variante do mestre HLS (uma resolução). A URL é assinada: o `Debug`
+/// manual nunca a entrega (o derivado entregaria).
+#[derive(Clone, Default, PartialEq)]
 pub struct Variant {
     pub url: String,
     pub bandwidth: u64,
@@ -83,8 +86,20 @@ pub struct Variant {
     pub height: u32,
 }
 
-/// Um segmento da mídia HLS.
-#[derive(Clone, Debug, Default, PartialEq)]
+impl fmt::Debug for Variant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Variant")
+            .field("url", &"<stream url>")
+            .field("bandwidth", &self.bandwidth)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish()
+    }
+}
+
+/// Um segmento da mídia HLS. A URL também carrega token na query: `Debug`
+/// redigido, como no [`Variant`].
+#[derive(Clone, Default, PartialEq)]
 pub struct HlsSegment {
     pub url: String,
     /// Onde começa no vídeo, em milissegundos.
@@ -92,12 +107,20 @@ pub struct HlsSegment {
     pub duration_ms: u32,
 }
 
+impl fmt::Debug for HlsSegment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HlsSegment")
+            .field("url", &"<stream url>")
+            .field("start_ms", &self.start_ms)
+            .field("duration_ms", &self.duration_ms)
+            .finish()
+    }
+}
+
 /// A mídia HLS: os segmentos TS e o init opcional.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaPlaylist {
     pub segments: Vec<HlsSegment>,
-    /// `EXT-X-KEY` com método que não `NONE`: protegido, nunca descriptografa.
-    pub encrypted: bool,
     /// O init `EXT-X-MAP` (fragmentos MP4 — sem suporte nesta fase).
     pub init: Option<String>,
 }
@@ -125,7 +148,17 @@ pub fn is_master(text: &str) -> bool {
 }
 
 /// As variantes do mestre, com as URLs resolvidas contra `base`.
-pub fn parse_master(text: &str, base: &str) -> Vec<Variant> {
+///
+/// `EXT-X-SESSION-KEY` vale para todas as variantes: o mestre inteiro é
+/// recusado antes de devolver qualquer URL, sem tentar descriptografar.
+pub fn parse_master(text: &str, base: &str) -> Result<Vec<Variant>, VideoError> {
+    if text
+        .lines()
+        .map(str::trim)
+        .any(|line| line.starts_with("#EXT-X-SESSION-KEY"))
+    {
+        return Err(VideoError::Protected);
+    }
     let mut variants = Vec::new();
     let mut pending: Option<Variant> = None;
     for line in text.lines().map(str::trim) {
@@ -152,7 +185,7 @@ pub fn parse_master(text: &str, base: &str) -> Vec<Variant> {
             variants.push(variant);
         }
     }
-    variants
+    Ok(variants)
 }
 
 /// A mídia HLS: os segmentos com as URLs resolvidas contra `base`.
@@ -190,9 +223,6 @@ pub fn parse_media(text: &str, base: &str) -> Result<MediaPlaylist, VideoError> 
                 duration_ms: at_ms.saturating_sub(start_ms),
             });
         }
-    }
-    if playlist.encrypted {
-        return Err(VideoError::Protected);
     }
     if playlist.init.is_some() {
         return Err(VideoError::Malformed(
@@ -449,7 +479,8 @@ mod tests {
     fn master_lists_variants_and_chooses_by_window() {
         let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhigh.m3u8\n";
         assert!(is_master(master));
-        let variants = parse_master(master, "https://video.test/master.m3u8");
+        let variants =
+            parse_master(master, "https://video.test/master.m3u8").expect("mestre limpo");
         assert_eq!(variants.len(), 2);
         assert_eq!(variants[0].url, "https://video.test/low.m3u8");
         assert_eq!((variants[1].width, variants[1].height), (1920, 1080));
@@ -464,10 +495,35 @@ mod tests {
     }
 
     #[test]
+    fn hls_session_key_refused() {
+        // Uma chave de sessão cobre TODAS as variantes: recusar o mestre
+        // inteiro antes de devolver qualquer URL assinada.
+        let master = "#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"https://key.test/session\"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8?token=segredo\n";
+        let error = parse_master(master, "https://video.test/master.m3u8")
+            .expect_err("chave de sessão é protegida");
+        assert_eq!(error, VideoError::Protected);
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains("key.test"), "{text}");
+        assert!(!text.contains("segredo"), "{text}");
+    }
+
+    #[test]
+    fn hls_debug_redacts_signed_urls() {
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8?token=segredo-variante\n";
+        let variants = parse_master(master, "https://video.test/master.m3u8").expect("mestre");
+        let media = "#EXTM3U\n#EXTINF:6.0,\nseg0.ts?token=segredo-segmento\n";
+        let playlist = parse_media(media, "https://video.test/list.m3u8").expect("mídia");
+        let debug = format!("{variants:?} {playlist:?}");
+        assert!(!debug.contains("segredo-variante"), "{debug}");
+        assert!(!debug.contains("segredo-segmento"), "{debug}");
+        assert!(!debug.contains("video.test"), "{debug}");
+        assert!(debug.contains("<stream url>"), "{debug}");
+    }
+
+    #[test]
     fn media_lists_segments_and_seeks_by_time() {
         let media = "#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n#EXTINF:6.0,\nseg1.ts\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:4.0,\nseg2.ts\n";
         let playlist = parse_media(media, "https://video.test/list.m3u8").expect("mídia");
-        assert!(!playlist.encrypted);
         assert_eq!(playlist.duration_ms(), 16_000);
         assert_eq!(playlist.segments[1].url, "https://video.test/seg1.ts");
         assert_eq!(playlist.segment_at(0), 0);
