@@ -2034,6 +2034,10 @@ msgctxt "player.play-failed"
 msgid "Couldn't play {name}"
 msgstr "Não foi possível tocar {name}"
 
+msgctxt "player.video-not-supported"
+msgid "Video playback isn't supported yet"
+msgstr "A reprodução de vídeo ainda não é suportada"
+
 msgctxt "player.queue.loading"
 msgid "Loading {name} to queue…"
 msgstr "Adicionando {name} à fila…"

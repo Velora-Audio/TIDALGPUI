@@ -817,14 +817,18 @@ impl Player {
     ///
     /// Resolve o manifesto na hora, com guarda de geração como o áudio:
     /// um play mais novo descarta esta resolução. DASH limpo carrega a
-    /// trilha de vídeo do motor; HLS avisa (o som TS não decodifica nesta
-    /// fase) e protegido avisa sem baixar nada.
+    /// trilha de vídeo do motor; HLS avisa com a mensagem própria (o som
+    /// TS não decodifica nesta fase) e protegido avisa sem baixar nada.
+    /// Uma recusa com algo tocando para o motor antes do aviso (F8-FixA).
     pub fn play_video(&mut self, video: &model::Video, cx: &mut Context<Self>) {
         self.video_now = Some(video.clone());
         self.pending = None;
         self.pending_context = None;
         self.generation += 1;
         let era = self.generation;
+        // (F1) O que tocava quando o vídeo foi pedido: a recusa (HLS,
+        // protegido, erro) o para em vez de soar sob o aviso.
+        let was_playing = matches!(self.state, PlayerState::Playing { .. });
         self.state = PlayerState::Loading {
             id: TrackId(video.id.0),
         };
@@ -840,7 +844,7 @@ impl Player {
             })
             .await;
             let _ = this.update(cx, |player, cx| {
-                player.apply_video_resolved(era, video, resolved, cx)
+                player.apply_video_resolved(era, video, was_playing, resolved, cx)
             });
         });
         self._tasks.push(task);
@@ -850,10 +854,15 @@ impl Player {
     /// A resolução do vídeo chegou: SE a geração ainda é a atual, carrega
     /// a trilha de vídeo do motor. Uma geração velha é descartada — o
     /// play mais novo já tomou o estado.
+    ///
+    /// (F1) `was_playing` é o que tocava no clique: nas recusas o motor
+    /// para antes do aviso, espelhando o `apply_resolved` quando tudo
+    /// falha — o pedido do usuário vence o que estava em curso.
     fn apply_video_resolved(
         &mut self,
         era: u64,
         video: model::Video,
+        was_playing: bool,
         resolved: Result<Result<model::VideoStream, ApiError>, tokio::task::JoinError>,
         cx: &mut Context<Self>,
     ) {
@@ -863,11 +872,17 @@ impl Player {
         let stream = match resolved {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
+                if was_playing {
+                    self.handle.send(Command::Stop);
+                }
                 self.state = PlayerState::Notice(api_error_text(&error));
                 cx.notify();
                 return;
             }
             Err(_) => {
+                if was_playing {
+                    self.handle.send(Command::Stop);
+                }
                 self.state = PlayerState::Notice(messages::SOMETHING_WRONG.text().into());
                 cx.notify();
                 return;
@@ -875,10 +890,12 @@ impl Player {
         };
         if stream.mpd.is_none() {
             // HLS: o mestre resolveu (e a recusa DRM valeu antes de qualquer
-            // segmento), mas o som TS não decodifica nesta fase — a tela
-            // mostra o vídeo e o som fica para a trilha TS do engine.
-            self.state =
-                PlayerState::Notice(messages::COULDNT_PLAY.fill(&[("name", &video.title)]));
+            // segmento), mas o som TS não decodifica nesta fase — com algo
+            // tocando, o motor para antes do aviso com a mensagem própria.
+            if was_playing {
+                self.handle.send(Command::Stop);
+            }
+            self.state = PlayerState::Notice(messages::VIDEO_NOT_SUPPORTED.text().into());
             cx.notify();
             return;
         }

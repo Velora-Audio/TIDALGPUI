@@ -14,7 +14,7 @@ use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{App, AppContext, Entity, TestAppContext};
 use tidalgpui_engine::{Fetch, FetchError, ManifestSpec, Resolver, SuggestedQuality};
 use tidalgpui_library::{CollectionKind, CollectionRef, CollectionSlot, Library, LibraryHandle};
-use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId};
+use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId, Video, VideoId};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::auth::TidalGrant;
 use tidalgpui_tidal::config::{Endpoints, Flow};
@@ -24,6 +24,7 @@ use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
 
 use audio_out::fake::FakeStats;
 use audio_out::{Output, OutputError, OutputFactory, OutputOptions, PcmBuffer, StreamParams};
+use base64::Engine as _;
 
 use super::{AdaptiveQuality, PlayContext, Player, PlayerState, StartAt};
 use crate::blocks::{BlockTarget, ContentFilter};
@@ -3677,4 +3678,98 @@ async fn late_a_open_after_b_keeps_b_store(cx: &mut TestAppContext) {
             .to_owned()
     });
     assert_eq!(account, "999", "a abertura tardia de A não pode vencer B");
+}
+
+/// O vídeo dos testes (id numérico fora da faixa de catálogo usada aqui).
+fn model_video(id: u64) -> Video {
+    Video {
+        id: VideoId(id),
+        title: format!("Vídeo {id}"),
+        artists: vec![ArtistRef {
+            id: ArtistId(8847),
+            name: "Artista".into(),
+        }],
+        cover: None,
+        duration_secs: 244,
+        release_date: None,
+    }
+}
+
+/// A resposta `videos/{id}/playbackinfopostpaywall` com um mestre HLS
+/// (EMU limpo: sem DRM, com URL) — o caminho que todo vídeo real toma.
+fn hls_video_playbackinfo() -> String {
+    let emu = r#"{"mimeType":"video/mp4","codecs":"hls","encryptionType":"NONE","urls":["https://video-teste/master.m3u8"]}"#;
+    let manifest = base64::engine::general_purpose::STANDARD.encode(emu);
+    format!(
+        r#"{{"assetPresentation":"FULL","manifestMimeType":"application/vnd.tidal.emu","manifest":"{manifest}"}}"#
+    )
+}
+
+/// (F8-FixA/F1) A recusa do vídeo (HLS, sem demux TS) para o áudio velho
+/// e avisa com a mensagem própria — nada segue tocando sob o aviso.
+#[gpui_kit::test]
+async fn video_refusal_stops_old_audio(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/videos/113264/playbackinfopostpaywall",
+        ScriptedResponse::json(200, &hls_video_playbackinfo()),
+    );
+    let (factory, stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    until(cx, Duration::from_secs(5), || stats.played_frames() > 0).await;
+
+    player.update(cx, |player, cx| {
+        player.play_video(&model_video(113_264), cx)
+    });
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Notice(_))
+    })
+    .await;
+    player.read_with(cx, |player, _| match player.state() {
+        PlayerState::Notice(notice) => assert_eq!(
+            notice,
+            crate::messages::VIDEO_NOT_SUPPORTED.text(),
+            "o HLS avisa com a mensagem própria, não o genérico"
+        ),
+        other => panic!("esperava o aviso do HLS, veio {other:?}"),
+    });
+    let stops = stats.stops();
+    until(cx, Duration::from_secs(5), || stats.stops() > stops).await;
 }
