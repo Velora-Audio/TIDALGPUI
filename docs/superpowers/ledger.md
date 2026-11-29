@@ -156,3 +156,4 @@
 | 2026-11-29 | F8/T1 vídeos e PiP | meta/muse-spark-1.3-contributor#xhigh | 1 (+1 fix) | BOM c/ ressalvas | trilha de vídeo + PiP; stream resolve; HLS-TS sem demux (follow-up) |
 | 2026-11-29 | F8/T2 Explore e Feed | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | badge por conta que limpa ao abrir; offline mostra última leitura; pill testado após (com mutação) |
 | 2026-11-29 | F8/T3 uploads | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | upload assinado + fila persistida com progresso/pausa/retry sem duplicar |
+| 2026-11-29 | RULING modelos (Opus) | autor | — | — | Sonnet #medium sai; sempre Opus (padrão #low) — pesquisa do autor: Opus low > Sonnet medium |
