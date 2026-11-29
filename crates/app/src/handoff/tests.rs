@@ -273,3 +273,32 @@ fn play_search_and_links_come_from_the_command_line() {
         Some("tidal:album:7")
     );
 }
+
+/// O mudo do tray/remoto é o mesmo da barra: mudo na barra e o `mute`
+/// remoto devolve o volume de antes, sem ficar preso no zero.
+#[gpui_kit::test]
+async fn tray_mute_after_bar_mute_unmutes_to_previous_volume(cx: &mut TestAppContext) {
+    // #given
+    let fixture = fixture(cx);
+    fixture.player.update(cx, |player, cx| {
+        player.volume(0.8, cx);
+        player.toggle_mute(cx);
+    });
+    assert_eq!(fixture.player.read_with(cx, |p, _| p.volume_level()), 0.0);
+
+    // #when
+    assert_eq!(send(&fixture, "mute"), Reply::Ok);
+
+    // #then
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if fixture.player.read_with(cx, |p, _| p.volume_level()) > 0.0 {
+            break;
+        }
+        cx.executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+    }
+    let level = fixture.player.read_with(cx, |p, _| p.volume_level());
+    assert!((level - 0.8).abs() < 1e-6, "volume restaurado: {level}");
+}

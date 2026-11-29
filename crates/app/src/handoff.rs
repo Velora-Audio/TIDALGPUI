@@ -12,7 +12,6 @@
 //! Payloads de verbos (links, buscas) são texto do usuário: nada deles vai
 //! para o log, só o nome do verbo.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use desktop_platform::instance::{ControlCommand, Guard, NOTHING_PLAYING};
@@ -37,8 +36,6 @@ struct Remote {
     player: Entity<Player>,
     router: Entity<Router>,
     window: WindowSlot,
-    /// O volume de antes do `mute`, enquanto mudo.
-    muted: Cell<Option<f32>>,
 }
 
 /// Liga a instância única ao app: drena os verbos para `player`/`router` e
@@ -62,7 +59,6 @@ pub fn attach(
         player: player.clone(),
         router,
         window,
-        muted: Cell::new(None),
     });
 
     remote.publish(cx);
@@ -165,19 +161,9 @@ impl Remote {
         raise(self.window.get(), cx);
     }
 
+    /// O mesmo mudo da barra: um caminho só, que lembra o volume de antes.
     fn toggle_mute(&self, cx: &mut App) {
-        self.player.update(cx, |player, cx| {
-            match self.muted.take() {
-                Some(before) if player.volume_level() == 0.0 => player.volume(before, cx),
-                _ => {
-                    let now = player.volume_level();
-                    if now > 0.0 {
-                        self.muted.set(Some(now));
-                        player.volume(0.0, cx);
-                    }
-                }
-            };
-        });
+        self.player.update(cx, |player, cx| player.toggle_mute(cx));
     }
 
     /// `tidal:<tipo>:<id>` canônico: faixa toca; álbum/playlist/artista/mix
