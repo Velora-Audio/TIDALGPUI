@@ -61,6 +61,34 @@ pub(crate) fn into_favorite_page<T, U>(
     }
 }
 
+/// Uma entrada de `users/{id}/playlistsAndFavoritePlaylists`
+/// (`{type, created, playlist}`).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct PlaylistEntryDto {
+    pub playlist: Option<PlaylistDto>,
+}
+
+/// A página das playlists da coleção: entradas sem playlist somem.
+pub(crate) fn into_playlist_page(
+    page: PageDto<PlaylistEntryDto>,
+    asked_limit: u32,
+) -> model::Page<model::Playlist> {
+    let scanned = page.items.len() as u32;
+    model::Page {
+        items: page
+            .items
+            .into_iter()
+            .filter_map(|entry| entry.playlist)
+            .map(PlaylistDto::into_playlist)
+            .collect(),
+        offset: page.offset.unwrap_or(0),
+        limit: page.limit.unwrap_or(asked_limit),
+        total: page.total_number_of_items.unwrap_or(0),
+        scanned,
+    }
+}
+
 /// A resposta de `users/{id}/favorites/ids`: um vetor de ids em texto por
 /// tipo (`TRACK`, `ALBUM`, `ARTIST`, `PLAYLIST`, `VIDEO` — o TIDAL manda
 /// as chaves em maiúsculas).

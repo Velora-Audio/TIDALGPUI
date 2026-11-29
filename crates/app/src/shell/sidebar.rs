@@ -794,6 +794,7 @@ impl Sidebar {
             CollectionSection::Playlists,
             CollectionSection::Albums,
             CollectionSection::Tracks,
+            CollectionSection::Videos,
             CollectionSection::Artists,
         ]
         .map(|section| {
@@ -802,6 +803,7 @@ impl Sidebar {
                 CollectionSection::Playlists => icon("list-music", 16.0),
                 CollectionSection::Albums => icon("disc-3", 16.0),
                 CollectionSection::Tracks => icon("music", 16.0),
+                CollectionSection::Videos => icon("videos", 16.0),
                 CollectionSection::Artists => Icon::new(IconName::User).with_size(px(16.0)),
             };
             flyout_row(section.slug(), glyph, section.label(), tidal).on_click(cx.listener(

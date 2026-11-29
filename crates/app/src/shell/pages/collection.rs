@@ -1,7 +1,8 @@
 //! A Coleção (T12; inventário egui §20–§21): as páginas da conta com o
-//! trocador de seções — Mixes & Radio, Playlists, Albums, Tracks (a tabela
-//! janelada das faixas favoritadas, a MESMA página de [`Route::LikedSongs`]
-//! do armazenamento) e Profiles. Os grids são da própria tela (uma busca
+//! trocador de seções — Mixes & Radio, Playlists (próprias e seguidas),
+//! Albums, Tracks (a tabela janelada das faixas favoritadas, a MESMA página
+//! de [`Route::LikedSongs`] do armazenamento), Videos (ainda sem leitura:
+//! só o vazio) e Profiles. Os grids são da própria tela (uma busca
 //! por sessão, em todas as páginas, atrás de geração); as faixas vêm do
 //! armazenamento, que a tela garante carregado. Cada grid tem o título com
 //! o "…" da ordem (gravada por conta, [`crate::library`]) e, menos os
@@ -86,15 +87,17 @@ pub(crate) enum CollectionSection {
     Playlists,
     Albums,
     Tracks,
+    Videos,
     Artists,
 }
 
 impl CollectionSection {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Mixes,
         Self::Playlists,
         Self::Albums,
         Self::Tracks,
+        Self::Videos,
         Self::Artists,
     ];
 
@@ -105,6 +108,7 @@ impl CollectionSection {
             Self::Playlists => "playlists",
             Self::Albums => "albums",
             Self::Tracks => "tracks",
+            Self::Videos => "videos",
             Self::Artists => "artists",
         }
     }
@@ -115,18 +119,20 @@ impl CollectionSection {
             Self::Playlists => messages::PLAYLISTS_TITLE.text(),
             Self::Albums => messages::ALBUMS_TITLE.text(),
             Self::Tracks => messages::TRACKS_TITLE.text(),
+            Self::Videos => messages::VIDEOS_TITLE.text(),
             Self::Artists => messages::PROFILES.text(),
         }
     }
 
-    /// A página de grid da seção; as faixas são uma tabela.
+    /// A página de grid da seção; as faixas são uma tabela e os vídeos não
+    /// têm página.
     fn shelf(self) -> Option<Shelf> {
         match self {
             Self::Mixes => Some(Shelf::Mixes),
             Self::Playlists => Some(Shelf::Playlists),
             Self::Albums => Some(Shelf::Albums),
             Self::Artists => Some(Shelf::Artists),
-            Self::Tracks => None,
+            Self::Tracks | Self::Videos => None,
         }
     }
 }
@@ -211,6 +217,8 @@ pub struct CollectionView {
     era: u64,
     /// Os grids já foram pedidos para a conta corrente?
     started: bool,
+    /// A sessão estava sem rede na última vez que foi vista.
+    offline: bool,
     /// A conta dona dos grids carregados: trocou de conta (ou saiu), os
     /// grids caem e a conta nova recomeça do zero — o dado de uma conta
     /// nunca sobra na tela da outra.
@@ -239,6 +247,8 @@ struct CollectionGrids {
     albums: Vec<model::Album>,
     artists: Vec<model::Artist>,
     playlists: Vec<model::Playlist>,
+    /// As playlists de outros que a conta segue.
+    followed: Vec<model::Playlist>,
     mixes: Vec<model::Mix>,
     failed: BTreeMap<Shelf, Failure>,
 }
@@ -260,6 +270,25 @@ where
             return Ok(all);
         }
     }
+}
+
+/// Das playlists da coleção, as que não são próprias. Conta sem o endpoint
+/// combinado fica só com as próprias.
+fn followed_of(
+    combined: Result<Vec<model::Playlist>, ApiError>,
+    own: &[model::Playlist],
+    failed: &mut BTreeMap<Shelf, Failure>,
+) -> Vec<model::Playlist> {
+    let combined = match combined {
+        Err(ApiError::Status {
+            status: 400 | 404, ..
+        }) => return Vec::new(),
+        read => kept(Shelf::Playlists, read, failed),
+    };
+    combined
+        .into_iter()
+        .filter(|playlist| own.iter().all(|mine| mine.id != playlist.id))
+        .collect()
 }
 
 /// A lista lida, ou vazia com a falha anotada.
@@ -333,6 +362,7 @@ impl CollectionView {
             filters: BTreeMap::new(),
             era: 0,
             started: false,
+            offline: false,
             account_id: None,
             _tasks: Vec::new(),
             _router,
@@ -359,6 +389,7 @@ impl CollectionView {
         self.pages
             .update(cx, |pages, cx| pages.ensure_loaded(&Route::LikedSongs, cx));
         self.start_grids(cx);
+        self.retry_failed_grids(cx);
         cx.notify();
     }
 
@@ -371,7 +402,12 @@ impl CollectionView {
             AuthState::SignedIn { user, .. } => Some(user.id.to_string()),
             _ => None,
         };
+        let offline = self.session.read(cx).is_offline();
+        let reconnected = std::mem::replace(&mut self.offline, offline) && !offline;
         if self.account_id.as_deref() == account.as_deref() {
+            if reconnected {
+                self.retry_failed_grids(cx);
+            }
             cx.notify();
             return;
         }
@@ -403,6 +439,18 @@ impl CollectionView {
         self.fetch_grids(cx);
     }
 
+    /// Uma leitura que falhou (sem rede, por exemplo) é pedida de novo
+    /// quando a rede volta ou a Coleção é reaberta.
+    fn retry_failed_grids(&mut self, cx: &mut Context<Self>) {
+        let failed = self
+            .grids
+            .as_ref()
+            .is_some_and(|grids| !grids.failed.is_empty());
+        if failed && !self.session.read(cx).is_offline() {
+            self.fetch_grids(cx);
+        }
+    }
+
     /// Pede os grids no runtime e aplica pela geração.
     fn fetch_grids(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.session.read(cx).api() else {
@@ -416,10 +464,11 @@ impl CollectionView {
                 read_all(|offset| api.favorite_artists(offset, GRID_PAGE)),
                 read_all(|offset| api.user_playlists(offset, GRID_PAGE)),
                 read_all(|offset| api.favorite_mixes(offset, GRID_PAGE)),
+                read_all(|offset| api.collection_playlists(offset, GRID_PAGE)),
             )
         });
         let task = cx.spawn(async move |this, cx| {
-            let Ok((albums, artists, playlists, mixes)) = load.await else {
+            let Ok((albums, artists, playlists, mixes, combined)) = load.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -427,10 +476,12 @@ impl CollectionView {
                     return;
                 }
                 let mut failed = BTreeMap::new();
+                let playlists = kept(Shelf::Playlists, playlists, &mut failed);
                 let grids = CollectionGrids {
+                    followed: followed_of(combined, &playlists, &mut failed),
                     albums: kept(Shelf::Albums, albums, &mut failed),
                     artists: kept(Shelf::Artists, artists, &mut failed),
-                    playlists: kept(Shelf::Playlists, playlists, &mut failed),
+                    playlists,
                     mixes: kept(Shelf::Mixes, mixes, &mut failed),
                     failed,
                 };
@@ -498,6 +549,7 @@ impl CollectionView {
             )
             .children(shelf.map(|shelf| self.options_button(shelf, tidal, cx)));
         let body = match shelf {
+            None if active == CollectionSection::Videos => videos_blank(tidal),
             None => v_flex()
                 .w_full()
                 .mt(px(space::SCALE[4]))
@@ -700,7 +752,12 @@ impl CollectionView {
         let Some(grids) = &self.grids else {
             return column.child(skeleton_grid(&id, tidal)).into_any_element();
         };
-        let owned = live.as_deref().unwrap_or(&grids.playlists);
+        let own = live.as_deref().unwrap_or(&grids.playlists);
+        let followed: Vec<&model::Playlist> = grids
+            .followed
+            .iter()
+            .filter(|playlist| own.iter().all(|mine| mine.id != playlist.id))
+            .collect();
         let (total, cards) = match shelf {
             Shelf::Albums => (
                 grids.albums.len(),
@@ -721,11 +778,19 @@ impl CollectionView {
                     AuthState::SignedIn { user, .. } => user.name.clone(),
                     _ => String::new(),
                 };
+                let all: Vec<model::Playlist> = own
+                    .iter()
+                    .chain(followed.iter().copied())
+                    .cloned()
+                    .collect();
                 (
-                    owned.len(),
-                    library::playlist_view(owned, &needle, sort)
+                    all.len(),
+                    library::playlist_view(&all, &needle, sort)
                         .into_iter()
-                        .map(|playlist| playlist_card(playlist, &me))
+                        .map(|playlist| {
+                            let mine = own.iter().any(|mine| mine.id == playlist.id);
+                            playlist_card(playlist, if mine { &me } else { "" })
+                        })
                         .collect(),
                 )
             }
@@ -737,7 +802,11 @@ impl CollectionView {
                     .collect(),
             ),
         };
-        let failure = grids.failed.get(&shelf).filter(|_| live.is_none());
+        // Com a lista viva na mão, a falha só importa se nada há a mostrar.
+        let failure = grids
+            .failed
+            .get(&shelf)
+            .filter(|_| live.is_none() || total == 0);
         let body = if let Some(failure) = failure {
             if failure.offline {
                 offline_blank(format!("{id}-offline"), tidal)
@@ -1176,6 +1245,31 @@ fn empty_blank(id: &str, shelf: Shelf, tidal: &Palette) -> AnyElement {
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),
+        )
+        .into_any_element()
+}
+
+/// A seção de vídeos: ainda não há leitura dos vídeos salvos.
+fn videos_blank(tidal: &Palette) -> AnyElement {
+    let title = messages::NO_VIDEOS_YET.text();
+    v_flex()
+        .id("collection-videos-empty")
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[4]))
+        .py(px(space::SCALE[11]))
+        .child(icon("videos", 48.0).text_color(tidal.text_30))
+        .child(
+            with_text_style(
+                div()
+                    .id("collection-videos-empty-title")
+                    .aria_label(title)
+                    .test_support()
+                    .child(title),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
         )
         .into_any_element()
 }

@@ -443,6 +443,7 @@ messages! {
     CREATE_A_PLAYLIST = "collection.create-a-playlist" => "Create a playlist";
     NO_MIXES = "collection.mixes.empty" => "No mixes yet";
     MIXES_HERE = "collection.mixes.empty.help" => "Mixes and radios you add to your collection appear here.";
+    NO_VIDEOS_YET = "collection.videos.empty" => "Videos aren't available here yet";
     FILTER_ALBUMS = "collection.albums.filter" => "Filter albums";
     FILTER_PROFILES = "collection.profiles.filter" => "Filter profiles";
     FILTER_PLAYLISTS = "collection.playlists.filter" => "Filter playlists";

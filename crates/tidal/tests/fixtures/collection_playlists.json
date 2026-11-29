@@ -1,0 +1,30 @@
+{
+ "limit": 50,
+ "offset": 0,
+ "totalNumberOfItems": 3,
+ "items": [
+  {
+   "type": "USER_CREATED",
+   "created": "2026-10-02T10:00:00.000+0000",
+   "playlist": {
+    "uuid": "11111111-aaaa-4bbb-8ccc-000000000003",
+    "title": "My Friday",
+    "numberOfTracks": 3,
+    "duration": 900,
+    "creator": {"id": 12345678, "name": "Ada Lovelace"}
+   }
+  },
+  {
+   "type": "USER_FAVORITE",
+   "created": "2026-10-01T10:00:00.000+0000",
+   "playlist": {
+    "uuid": "44444444-dddd-4eee-8fff-000000000005",
+    "title": "Daily Delta",
+    "numberOfTracks": 9,
+    "duration": 1800,
+    "creator": {"id": 0}
+   }
+  },
+  {"type": "USER_FAVORITE", "created": "2026-09-01T10:00:00.000+0000", "playlist": null}
+ ]
+}

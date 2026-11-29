@@ -1139,6 +1139,10 @@ msgctxt "collection.mixes.empty.help"
 msgid "Mixes and radios you add to your collection appear here."
 msgstr "你添加到收藏的合辑和电台会显示在这里。"
 
+msgctxt "collection.videos.empty"
+msgid "Videos aren't available here yet"
+msgstr "这里暂时无法查看视频"
+
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
 msgstr "筛选专辑"

@@ -488,6 +488,31 @@ impl TidalApi {
         Ok(dto.into_page(asked_limit, dto::catalog::PlaylistDto::into_playlist))
     }
 
+    /// Uma página das playlists da coleção, próprias e seguidas
+    /// (`users/{id}/playlistsAndFavoritePlaylists`, embrulhadas em
+    /// `{type, playlist}`), da mais recente à mais antiga.
+    pub async fn collection_playlists(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> Result<model::Page<model::Playlist>, ApiError> {
+        let id = self.tokens().user_id();
+        let asked_limit = limit.min(PLAYLISTS_LIMIT_CAP);
+        let page: dto::catalog::PageDto<dto::collection::PlaylistEntryDto> = self
+            .get_json(
+                Base::V1,
+                &format!("users/{id}/playlistsAndFavoritePlaylists"),
+                &[
+                    ("offset", offset.to_string()),
+                    ("limit", asked_limit.to_string()),
+                    ("order", "DATE".to_string()),
+                    ("orderDirection", "DESC".to_string()),
+                ],
+            )
+            .await?;
+        Ok(dto::collection::into_playlist_page(page, asked_limit))
+    }
+
     /// As pastas de playlists da coleção (v2
     /// `my-collection/playlists/folders`), achatadas numa lista só com a
     /// pasta em que cada uma está (`parent`, `None` no nível raiz). A
@@ -729,6 +754,7 @@ mod tests {
     /// Sintética (o TidalFast não tem fixture de `users/{id}/playlists`):
     /// uma página v1 de playlists próprias, com criador com e sem nome.
     const USER_PLAYLISTS: &str = include_str!("../tests/fixtures/user_playlists.json");
+    const COLLECTION_PLAYLISTS: &str = include_str!("../tests/fixtures/collection_playlists.json");
     /// Sintética (o TidalFast só tem a página enlatada nos testes de
     /// pasta): a página raiz de `my-collection/playlists/folders`, com
     /// duas pastas e uma playlist solta.
@@ -1022,6 +1048,30 @@ mod tests {
         let path = &testing::gets_to(&server, &user_path("playlists"))[0].path;
         assert!(path.contains("limit=50"), "{path}");
         assert!(!path.contains("limit=500"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn collection_playlists_page() {
+        let server = TestServer::start().await;
+        let path = user_path("playlistsAndFavoritePlaylists");
+        server.on(
+            "GET",
+            &path,
+            ScriptedResponse::json(200, COLLECTION_PLAYLISTS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let page = api.collection_playlists(0, 500).await.expect("playlists");
+
+        assert_eq!(page.total, 3);
+        assert_eq!(page.limit, 50);
+        let titles: Vec<&str> = page.items.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["My Friday", "Daily Delta"], "sem playlist, some");
+        assert_eq!(page.items[1].creator_name, None);
+
+        let gets = testing::gets_to(&server, &path);
+        for part in ["limit=50", "offset=0", "order=DATE", "orderDirection=DESC"] {
+            assert!(gets[0].path.contains(part), "{part}: {}", gets[0].path);
+        }
     }
 
     #[tokio::test]

@@ -1516,3 +1516,98 @@ async fn artist_menu_bio_and_credits_open_the_artist(cx: &mut TestAppContext) {
         wait(cx, item, |cx| matches!(route(cx, &app), Route::Artist(_))).await;
     }
 }
+
+// --------------------------------------- cada seção da Coleção com dados --
+
+/// Abre a seção sem rede (aviso), volta a rede e espera os cards: o que
+/// falhou offline é relido sozinho.
+async fn section_after_reconnect(cx: &mut TestAppContext, app: &App, section: &str) {
+    app.session
+        .update(cx, |session, cx| session.set_offline_mode(true, cx));
+    open_section(cx, app, section).await;
+    if section != "playlists" {
+        until_visible(cx, app.window, &format!("collection-{section}-offline")).await;
+    }
+    app.session
+        .update(cx, |session, cx| session.set_offline_mode(false, cx));
+}
+
+#[gpui_kit::test]
+async fn mixes_section_lists_mixes(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    let app = start(cx, server).await;
+    section_after_reconnect(cx, &app, "mixes").await;
+    until_label(cx, app.window, &card_title("mixes", 0), "My Mix 1").await;
+    until_label(cx, app.window, &card_title("mixes", 1), "Get Lucky Radio").await;
+}
+
+/// As da conta e as seguidas, juntas.
+#[gpui_kit::test]
+async fn playlists_section_lists_playlists(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/playlistsAndFavoritePlaylists"),
+        ScriptedResponse::json(
+            200,
+            &page_json(&[
+                format!(
+                    r#"{{"type":"USER_CREATED","playlist":{}}}"#,
+                    playlist_json(ALPHA, "alpha")
+                ),
+                r#"{"type":"USER_FAVORITE","playlist":{"uuid":"dddddddd-1111-4222-8333-444444444444","title":"Daily Delta","numberOfTracks":9,"creator":{"id":0}}}"#.into(),
+            ]),
+        ),
+    );
+    let app = start(cx, server).await;
+    section_after_reconnect(cx, &app, "playlists").await;
+    for (index, title) in ["Charlie", "alpha", "Bravo", "Daily Delta"]
+        .iter()
+        .enumerate()
+    {
+        until_label(cx, app.window, &card_title("playlists", index), title).await;
+    }
+    assert!(!visible(cx, app.window, &card_title("playlists", 4)));
+}
+
+#[gpui_kit::test]
+async fn albums_section_lists_albums(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    albums(&server);
+    let app = start(cx, server).await;
+    section_after_reconnect(cx, &app, "albums").await;
+    until_label(cx, app.window, &card_title("albums", 0), "Zeta").await;
+    until_label(cx, app.window, &card_title("albums", 1), "alpha").await;
+}
+
+#[gpui_kit::test]
+async fn artists_section_lists_artists(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    albums(&server);
+    let app = start(cx, server).await;
+    section_after_reconnect(cx, &app, "artists").await;
+    until_label(cx, app.window, &card_title("artists", 0), "Yara").await;
+    until_label(cx, app.window, &card_title("artists", 1), "Abel").await;
+}
+
+#[gpui_kit::test]
+async fn videos_section_shows_empty_without_backend(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    open_section(cx, &app, "videos").await;
+    until_label(
+        cx,
+        app.window,
+        "collection-videos-empty-title",
+        "Videos aren't available here yet",
+    )
+    .await;
+    assert!(!visible(cx, app.window, "collection-filter"));
+    assert!(!visible(cx, app.window, "collection-options"));
+}

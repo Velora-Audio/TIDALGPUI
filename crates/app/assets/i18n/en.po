@@ -1264,6 +1264,10 @@ msgctxt "collection.mixes.empty.help"
 msgid "Mixes and radios you add to your collection appear here."
 msgstr "Mixes and radios you add to your collection appear here."
 
+msgctxt "collection.videos.empty"
+msgid "Videos aren't available here yet"
+msgstr "Videos aren't available here yet"
+
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
 msgstr "Filter albums"
