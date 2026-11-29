@@ -39,6 +39,7 @@ use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shell::item_menu::Subject;
+use crate::shell::offline;
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -757,6 +758,7 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
             )
             .text_color(tidal.text_30),
         )
+        .child(offline::page_go_online("home-offline-go-online"))
         .into_any_element()
 }
 

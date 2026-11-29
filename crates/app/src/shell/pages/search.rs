@@ -31,6 +31,7 @@ use crate::messages;
 use crate::pages::store::{Loadable, PageData, Pages, SearchData};
 use crate::player::Player;
 use crate::router::{Route, Router};
+use crate::shell::offline;
 use crate::shell::skeleton;
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
@@ -704,6 +705,7 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
             )
             .text_color(tidal.text_30),
         )
+        .child(offline::page_go_online("search-offline-go-online"))
         .into_any_element()
 }
 

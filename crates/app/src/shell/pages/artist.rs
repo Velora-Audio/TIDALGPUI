@@ -34,6 +34,7 @@ use crate::pages::store::{ArtistData, ArtistTopTracksData, Loadable, PageData, P
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::shell::item_menu::{ItemMenu, Subject};
+use crate::shell::offline;
 use crate::shell::skeleton;
 use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
@@ -738,6 +739,7 @@ fn offline_blank(id: &'static str, tidal: &Palette) -> AnyElement {
             )
             .text_color(tidal.text_30),
         )
+        .child(offline::page_go_online(format!("{id}-go-online")))
         .into_any_element()
 }
 

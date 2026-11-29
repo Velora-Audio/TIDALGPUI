@@ -7,7 +7,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
 };
 
@@ -17,6 +17,17 @@ use crate::settings::Settings;
 use crate::shell::{icon, with_text_style};
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
+
+gpui_kit::actions!(offline, [GoOnline]);
+
+/// O "Go online" do estado vazio offline de uma página: a shell desliga
+/// o modo offline, sonda a rede e pede a página da rota de novo.
+pub(crate) fn page_go_online(id: impl Into<ElementId>) -> AnyElement {
+    Button::new(id)
+        .label(messages::GO_ONLINE.text())
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(GoOnline), cx))
+        .into_any_element()
+}
 
 /// O que liga e desliga o modo offline: o ajuste (gravado) e a sessão.
 #[derive(Clone)]
@@ -46,7 +57,6 @@ impl OfflineSwitch {
 
     /// O botão que desliga o modo ligado à mão.
     fn go_online(&self, id: &'static str) -> AnyElement {
-        let switch = self.clone();
         div()
             .id(id)
             .test_support()
@@ -54,7 +64,7 @@ impl OfflineSwitch {
             .child(
                 Button::new(format!("{id}-button"))
                     .label(messages::GO_ONLINE.text())
-                    .on_click(move |_, _, cx| switch.set(false, cx)),
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(GoOnline), cx)),
             )
             .into_any_element()
     }

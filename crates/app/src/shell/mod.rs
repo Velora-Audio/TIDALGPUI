@@ -893,6 +893,19 @@ impl Shell {
     /// O toggle da sidebar (Ctrl+B): inverte `sidebar_collapsed` nas
     /// configurações e grava o arquivo (quando há diretórios).
     /// Na janela estreita o rail é fixo e o atalho não faz nada.
+    /// O "Go online": desliga o modo ligado à mão (ou sonda a rede, no
+    /// offline automático) e pede a página da rota de novo.
+    fn go_online(&mut self, cx: &mut Context<Self>) {
+        if self.offline.manual(cx) {
+            self.offline.set(false, cx);
+        } else {
+            self.session.update(cx, |session, cx| session.reconnect(cx));
+        }
+        let route = self.router.read(cx).current().clone();
+        self.pages
+            .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    }
+
     fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         if is_narrow(window) {
             return;
@@ -1156,6 +1169,7 @@ impl Render for Shell {
         .on_action(
             cx.listener(|this, _: &ToggleCompact, window, cx| this.toggle_compact(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &offline::GoOnline, _, cx| this.go_online(cx)))
         .relative()
         .items_stretch()
         .size_full()

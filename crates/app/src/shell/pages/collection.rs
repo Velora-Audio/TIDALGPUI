@@ -49,6 +49,7 @@ use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::shell::dialogs::{self, Request};
 use crate::shell::item_menu::Subject;
+use crate::shell::offline;
 use crate::shell::skeleton;
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
@@ -1276,8 +1277,9 @@ fn videos_blank(tidal: &Palette) -> AnyElement {
 /// O estado vazio offline (sem cache de página): texto curto, sem
 /// spinner — o `id` identifica a página.
 fn offline_blank(id: impl Into<gpui_kit::SharedString>, tidal: &Palette) -> AnyElement {
+    let id: gpui_kit::SharedString = id.into();
     v_flex()
-        .id(id.into())
+        .id(id.clone())
         .test_support()
         .w_full()
         .items_center()
@@ -1298,6 +1300,7 @@ fn offline_blank(id: impl Into<gpui_kit::SharedString>, tidal: &Palette) -> AnyE
             )
             .text_color(tidal.text_30),
         )
+        .child(offline::page_go_online(format!("{id}-go-online")))
         .into_any_element()
 }
 

@@ -1353,3 +1353,47 @@ async fn narrow_layout_keeps_queue_reachable(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// `go_online_retries_page_load`: sem rede (o offline automático), o
+/// estado vazio offline da página tem o "Go online" — desliga o modo
+/// offline, sonda a rede e pede a página de novo.
+#[gpui_kit::test]
+async fn go_online_retries_page_load(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on("GET", "/v2/search/", ScriptedResponse::json(200, "{}"));
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session.clone(), player);
+    session.update(cx, |session, cx| {
+        for _ in 0..3 {
+            session.note_network_error();
+        }
+        cx.notify();
+    });
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| {
+        router.open(Route::Search { query: "x".into() }, cx)
+    });
+    until_visible(cx, window, "search-offline").await;
+    assert!(gets_to(&server, "/v2/search/").is_empty());
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("search-offline-go-online", cx);
+    })
+    .unwrap();
+    until(cx, Duration::from_secs(3), || {
+        !gets_to(&server, "/v2/search/").is_empty()
+    })
+    .await;
+    cx.update(|cx| assert!(!settings_of(&shell, cx).offline_mode, "o modo offline saiu"));
+    session.read_with(cx, |session, _| {
+        assert!(!session.is_offline(), "online de novo")
+    });
+}
