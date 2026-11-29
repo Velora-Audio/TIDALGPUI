@@ -177,3 +177,5 @@
 | 2026-11-29 | UI/P1 letras, glyph, Geist | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | painel lateral com sync compartilhada; glyph genérico no rail; Geist estática 4 pesos (variável não interpola no GPUI) |
 | 2026-11-29 | UI/P2 polimento | claude2/opus-5-5#low | 1 | BOM c/ ressalvas | shimmer 1.2s; busca 280→400; login 340+proxy; pílula Uploads e Go online ficam p/ lote final |
 | 2026-11-29 | UI/pill Uploads + Go online | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | tipo UPLOADS do TidalFast; botão recarrega a página |
+| 2026-11-29 | UI/closeout mudo persiste | muse-spark#self | 1 | BOM | correio (mute=vol 0) decide a ressalva P1: volume_before_mute no settings, guardado nos 3 caminhos (barra/M/bandeja), boot reabre mutado; HandoffDeps; 1015 testes, check.sh verde |
+| 2026-11-29 | UI/closeout search-play fix | muse-spark#self | 1 | BOM | faixa no dropdown da busca toca; vídeo abre a tela de vídeo (bec5f62^: 9545471, 5051368) |
