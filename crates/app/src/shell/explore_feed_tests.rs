@@ -313,6 +313,75 @@ async fn explore_pills_page_when_they_overflow(cx: &mut TestAppContext) {
     );
 }
 
+/// A borda esquerda do elemento `id`.
+fn left(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> f32 {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        f32::from(window.find(id).bounds().left())
+    })
+    .unwrap()
+}
+
+/// A fileira de cards que passa da coluna pagina pelas setas, sem barra de
+/// rolagem, e a roda vertical sobre ela não a move de lado (simulada com um
+/// `ScrollEvent` de delta só vertical despachado na janela).
+#[gpui_kit::test]
+async fn shelf_arrows_page_without_wheel_steal(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent, ScrollDelta, ScrollEvent};
+    cx.executor().allow_parking();
+    let server = account_server();
+    let albums: Vec<String> = (0..30)
+        .map(|at| format!(r#"{{"id":{},"title":"Album {at}"}}"#, 700 + at))
+        .collect();
+    server.on(
+        "GET",
+        "/v1/pages/explore",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"rows":[{{"modules":[{{"type":"ALBUM_LIST","title":"Wide",
+                    "pagedList":{{"items":[{}]}}}}]}}]}}"#,
+                albums.join(",")
+            ),
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open(cx, &session, &dirs);
+    go(cx, &shell, Route::Explore);
+
+    let row = "explore-shelf-cards-0-wide";
+    until_shows(cx, window, &format!("{row}-next")).await;
+    assert!(!shows(cx, window, &format!("{row}-previous")));
+    let start = left(cx, window, "card-wide-0");
+    let at = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(row.to_string()).bounds().center()
+        })
+        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        let event = ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
+            ..Default::default()
+        };
+        window.dispatch_event(event.to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        left(cx, window, "card-wide-0"),
+        start,
+        "a roda vertical não rola a fileira de lado"
+    );
+
+    click(cx, window, &format!("{row}-next"));
+    until_shows(cx, window, &format!("{row}-previous")).await;
+    assert!(left(cx, window, "card-wide-0") < start, "a seta pagina");
+}
+
 /// O badge conta o que a conta não viu, abrir o Feed o zera (e avisa o
 /// TIDAL), e o "visto" fica guardado.
 #[gpui_kit::test]

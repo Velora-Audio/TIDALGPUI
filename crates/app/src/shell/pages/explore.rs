@@ -131,7 +131,7 @@ pub(super) fn module_header(
 }
 
 /// As setas que a fileira de pílulas mostra: `(para trás, para a frente)`.
-fn arrows(handle: &ScrollHandle) -> (bool, bool) {
+pub(super) fn arrows(handle: &ScrollHandle) -> (bool, bool) {
     let at = -f32::from(handle.offset().x);
     let end = f32::from(handle.max_offset().x);
     (at > 0.5, at < end - 0.5)
@@ -191,7 +191,12 @@ pub(super) fn pill_module(
         );
     for (back, visible) in [(true, shown.0), (false, shown.1)] {
         if visible {
-            row = row.child(arrow(index, back, handle, view, tidal));
+            row = row.child(arrow(
+                &format!("explore-pills-{index}"),
+                back,
+                handle,
+                tidal,
+            ));
         }
     }
     v_flex()
@@ -209,13 +214,9 @@ pub(super) fn pill_module(
         .into_any_element()
 }
 
-fn arrow(
-    index: usize,
-    back: bool,
-    handle: &ScrollHandle,
-    view: EntityId,
-    tidal: &Palette,
-) -> AnyElement {
+/// A seta (com o esmaecido) que pagina a fileira rolada por `handle`; o id
+/// é `{id}-previous` ou `{id}-next`. Ocupa a altura toda da fileira.
+pub(super) fn arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette) -> AnyElement {
     let (name, label, glyph) = if back {
         ("previous", messages::PREVIOUS.text(), IconName::ChevronLeft)
     } else {
@@ -228,7 +229,7 @@ fn arrow(
     div()
         .absolute()
         .top_0()
-        .h(px(PILL_HEIGHT))
+        .bottom_0()
         .w(px(FADE))
         .flex()
         .bg(linear_gradient(
@@ -245,7 +246,7 @@ fn arrow(
         })
         .child(
             div()
-                .id(format!("explore-pills-{index}-{name}"))
+                .id(format!("{id}-{name}"))
                 .aria_label(label)
                 // O clique na seta não chega à pílula debaixo dela.
                 .occlude()
@@ -257,13 +258,13 @@ fn arrow(
                 .cursor_pointer()
                 .text_color(tidal.text_10)
                 .child(Icon::new(glyph).with_size(px(24.0)))
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, _| {
                     let page = (f32::from(handle.bounds().size.width) * 0.8).max(200.0);
                     let at = -f32::from(handle.offset().x);
                     let end = f32::from(handle.max_offset().x);
                     let target = (at + if back { -page } else { page }).clamp(0.0, end);
                     handle.set_offset(point(px(-target), handle.offset().y));
-                    cx.notify(view);
+                    window.refresh();
                 })
                 .test_support(),
         )

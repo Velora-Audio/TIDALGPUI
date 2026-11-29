@@ -14,21 +14,24 @@
 //! 320, artista 320, playlist quadrada 320, promo 550x400 (único), mix
 //! é URL pronta.
 
-use gpui_kit::base::TestSupportExt;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, linear_color_stop, linear_gradient,
-    px, relative, size,
+    ScrollHandle, StatefulInteractiveElement, Styled, StyledImage, div, img, linear_color_stop,
+    linear_gradient, px, relative, size,
 };
 use tidalgpui_library::CollectionRef;
 use tidalgpui_model as model;
 
+use super::explore;
 use super::grid::page_grid;
 use crate::downloads;
 use crate::messages;
@@ -945,12 +948,12 @@ pub(crate) fn shelf_section(
             })
         })
         .collect();
-    let row = h_flex()
-        .id(format!("{prefix}-shelf-cards-{index}-{slug}"))
-        .w_full()
-        .gap(px(CARD_GAP))
-        .overflow_x_scrollbar()
-        .children(cards);
+    let row = paged_row(
+        &format!("{prefix}-shelf-cards-{index}-{slug}"),
+        cards,
+        tidal,
+        true,
+    );
     Some(
         v_flex()
             .w_full()
@@ -970,14 +973,57 @@ pub(crate) fn card_row(
     player: &Entity<Player>,
     tidal: &Palette,
 ) -> AnyElement {
-    h_flex()
+    paged_row(
+        id,
+        cards_row_elements(id, cards, router, player, tidal),
+        tidal,
+        false,
+    )
+}
+
+thread_local! {
+    /// A rolagem de cada fileira, pelo id: sobrevive aos redesenhos para as
+    /// setas saberem onde a fileira está.
+    static ROWS: RefCell<HashMap<String, ScrollHandle>> = RefCell::default();
+}
+
+/// Uma fileira de cards rolada de lado sem barra: as setas a paginam e a
+/// roda vertical passa direto para a página (`lock_scroll_axis`).
+/// `marked` expõe a fileira aos testes (as seções da busca já se expõem
+/// com o mesmo id).
+fn paged_row(id: &str, cards: Vec<AnyElement>, tidal: &Palette, marked: bool) -> AnyElement {
+    let handle = ROWS.with(|rows| rows.borrow_mut().entry(id.to_string()).or_default().clone());
+    let shown = explore::arrows(&handle);
+    let watched = handle.clone();
+    let cards = h_flex()
         .id(id.to_string())
-        .test_support()
         .w_full()
         .gap(px(CARD_GAP))
-        .overflow_x_scrollbar()
-        .children(cards_row_elements(id, cards, router, player, tidal))
-        .into_any_element()
+        .overflow_x_scroll()
+        .lock_scroll_axis()
+        .track_scroll(&handle)
+        .children(cards);
+    let cards = if marked {
+        cards.test_support().into_any_element()
+    } else {
+        cards.into_any_element()
+    };
+    let mut row = div()
+        // As medidas da rolagem só existem depois do layout.
+        .on_children_prepainted(move |_, window, cx| {
+            if explore::arrows(&watched) != shown {
+                window.defer(cx, |window, _| window.refresh());
+            }
+        })
+        .relative()
+        .w_full()
+        .child(cards);
+    for (back, visible) in [(true, shown.0), (false, shown.1)] {
+        if visible {
+            row = row.child(explore::arrow(id, back, &handle, tidal));
+        }
+    }
+    row.into_any_element()
 }
 
 /// Uma grade de cards que quebra linha (a discografia do artista, os
