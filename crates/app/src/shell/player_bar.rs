@@ -781,6 +781,12 @@ impl PlayerBar {
         } else {
             "player-volume"
         };
+        // O mudo é o volume a zero (`Player::toggle_mute` guarda o de antes).
+        let mute_label = if volume <= 0.0 {
+            messages::UNMUTE.text()
+        } else {
+            messages::MUTE.text()
+        };
         let mut slider = div()
             .id("volume-slider")
             .test_support()
@@ -836,7 +842,18 @@ impl PlayerBar {
         h_flex()
             .items_center()
             .gap(px(space::SCALE[2]))
-            .child(icon(icon_name, 24.0).text_color(tidal.text_20))
+            .child(
+                player_button(
+                    "volume-mute",
+                    icon(icon_name, 24.0).text_color(tidal.text_20),
+                    mute_label,
+                    false,
+                )
+                .accessibility_label(mute_label)
+                .on_click(window.listener_for(&this, |bar, _, _, cx| {
+                    bar.player.update(cx, |player, cx| player.toggle_mute(cx));
+                })),
+            )
             .child(slider)
     }
 }

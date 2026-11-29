@@ -1575,6 +1575,14 @@ msgctxt "player.pip"
 msgid "Picture in picture"
 msgstr ""
 
+msgctxt "player.mute"
+msgid "Mute"
+msgstr ""
+
+msgctxt "player.unmute"
+msgid "Unmute"
+msgstr ""
+
 msgctxt "tray.show"
 msgid "Show TidalGPUI"
 msgstr ""

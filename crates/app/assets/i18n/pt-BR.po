@@ -1702,6 +1702,14 @@ msgctxt "player.pip"
 msgid "Picture in picture"
 msgstr "Picture-in-picture"
 
+msgctxt "player.mute"
+msgid "Mute"
+msgstr "Silenciar"
+
+msgctxt "player.unmute"
+msgid "Unmute"
+msgstr "Ativar som"
+
 msgctxt "player.pip-back"
 msgid "Back to app"
 msgstr "Voltar ao app"

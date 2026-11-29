@@ -488,3 +488,54 @@ async fn player_bar_shows_cover_of_playing_track(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// `volume_icon_toggles_mute`: o ícone do volume muda e desmuda, com a dica
+/// acompanhando (Mute → Unmute → Mute).
+#[gpui_kit::test]
+async fn volume_icon_toggles_mute(cx: &mut TestAppContext) {
+    let server = local_server();
+    let (window, player) = idle_bar(cx, &server).await;
+    let before = player.read_with(cx, |player, _| player.volume_level());
+    assert!(before > 0.0);
+    let has_label = |cx: &mut TestAppContext, label: &'static str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find_by_label(label).is_some()
+        })
+        .unwrap()
+    };
+    assert!(has_label(cx, "Mute"));
+    click(cx, window, "volume-mute");
+    player.read_with(cx, |player, _| assert_eq!(player.volume_level(), 0.0));
+    assert!(has_label(cx, "Unmute"));
+    click(cx, window, "volume-mute");
+    player.read_with(cx, |player, _| assert_eq!(player.volume_level(), before));
+    assert!(has_label(cx, "Mute"));
+}
+
+/// `slider_still_commits_live`: clicar no slider muda o volume na hora.
+#[gpui_kit::test]
+async fn slider_still_commits_live(cx: &mut TestAppContext) {
+    // O slider só responde com faixa tocando.
+    let (window, player, _server) = playing_bar(cx).await;
+    let bounds = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("volume-slider").bounds()
+        })
+        .unwrap();
+    let at = point(
+        bounds.origin.x + bounds.size.width * 0.25,
+        bounds.origin.y + bounds.size.height / 2.0,
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.25).abs() < 0.05, "volume {level}");
+    });
+}
