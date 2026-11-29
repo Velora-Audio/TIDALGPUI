@@ -1702,6 +1702,10 @@ msgctxt "player.pip"
 msgid "Picture in picture"
 msgstr "Picture-in-picture"
 
+msgctxt "player.pip-back"
+msgid "Back to app"
+msgstr "Voltar ao app"
+
 msgctxt "tray.show"
 msgid "Show TidalGPUI"
 msgstr "Mostrar o TidalGPUI"

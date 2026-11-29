@@ -562,6 +562,7 @@ messages! {
     AUDIO_OUTPUT = "player.audio-output" => "Audio output";
     COMPACT_MODE = "player.compact" => "Compact mode";
     PICTURE_IN_PICTURE = "player.pip" => "Picture in picture";
+    BACK_TO_APP = "player.pip-back" => "Back to app";
     SHOW_APP = "tray.show" => "Show TidalGPUI";
 
     // Saída de áudio

@@ -12,9 +12,9 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, AppContext, Context, Entity, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Render, Styled, StyledImage, Subscription, WeakEntity, Window,
-    WindowKind, WindowOptions, div, img, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, Render, Styled, StyledImage, Subscription, WeakEntity,
+    Window, WindowBounds, WindowKind, WindowOptions, div, img, px, size,
 };
 use tidalgpui_model as model;
 
@@ -117,13 +117,20 @@ impl VideoPip {
     }
 }
 
-/// As opções da janela do PiP: pequena, sempre no topo (`PopUp`), sem
-/// foco ao abrir (a referência a mantém inativa).
-pub fn pip_window_options() -> WindowOptions {
+/// As opções da janela do PiP: pequena (400×225, centrada), sempre no
+/// topo (`PopUp`), sem barra de título e sem foco ao abrir (a referência
+/// a mantém inativa).
+pub fn pip_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         kind: WindowKind::PopUp,
         focus: false,
         is_movable: true,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(PIP_WIDTH), px(PIP_HEIGHT)),
+            cx,
+        ))),
+        titlebar: None,
         window_min_size: Some(size(px(PIP_MIN), px(PIP_MIN_HEIGHT))),
         ..Default::default()
     }
@@ -227,7 +234,7 @@ impl VideoView {
         self.pip.open(self.generation);
         let player = self.player.clone();
         let weak = cx.entity().downgrade();
-        let opened = gpui_kit::open_window(pip_window_options(), cx, |_, cx| {
+        let opened = gpui_kit::open_window(pip_window_options(cx), cx, |_, cx| {
             cx.new(|_| PipView::new(video, player, weak))
         });
         match opened {
@@ -454,7 +461,7 @@ impl Render for VideoView {
     }
 }
 
-/// A janela do PiP: o mínimo — a arte, o título e o fechar.
+/// A janela do PiP: o mínimo — a arte, o título e os controles.
 struct PipView {
     video: model::Video,
     player: Entity<Player>,
@@ -471,10 +478,18 @@ impl PipView {
     }
 }
 
+/// A janela do PiP: a arte, o título e os controles — play/pause (os
+/// comandos do player), voltar ao app e fechar. Voltar e fechar
+/// dispensam o PiP; o dono fecha junto pela guarda de geração.
 impl Render for PipView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
-        let _ = self.player.read(cx).is_playing();
+        let playing = self.player.read(cx).is_playing();
+        let (play_icon, play_tooltip) = if playing {
+            ("player-pause", messages::PAUSE.text())
+        } else {
+            ("player-play", messages::PLAY.text())
+        };
         let cover = self
             .video
             .cover
@@ -495,6 +510,8 @@ impl Render for PipView {
                     .into_any_element()
             });
         let owner = self.owner.clone();
+        let player = self.player.clone();
+        let back_owner = owner.clone();
         v_flex()
             .id("video-pip")
             .test_support()
@@ -515,26 +532,64 @@ impl Render for PipView {
                         .text_ellipsis(),
                     )
                     .child(
-                        Button::new("video-pip-close")
-                            .ghost()
-                            .tooltip(messages::CLOSE.text())
-                            .icon(
-                                Icon::new(IconName::Close)
-                                    .with_size(px(16.0))
-                                    .text_color(tidal.text_20),
+                        h_flex()
+                            .items_center()
+                            .gap(px(space::SCALE[2]))
+                            .child(
+                                Button::new("video-pip-play")
+                                    .ghost()
+                                    .tooltip(play_tooltip)
+                                    .icon(icon(play_icon, 16.0).text_color(tidal.text_20))
+                                    .h(px(30.0))
+                                    .w(px(30.0))
+                                    .p_0()
+                                    .rounded_full()
+                                    .on_click(move |_, _, cx| {
+                                        player.update(cx, |player, cx| player.toggle(cx));
+                                    }),
                             )
-                            .h(px(30.0))
-                            .w(px(30.0))
-                            .p_0()
-                            .rounded_full()
-                            .on_click(move |_, window, cx| {
-                                let _ = owner.update(cx, |view, cx| {
-                                    view.pip.close();
-                                    view.pip_window = None;
-                                    cx.notify();
-                                });
-                                window.remove_window();
-                            }),
+                            .child(
+                                Button::new("video-pip-back")
+                                    .ghost()
+                                    .tooltip(messages::BACK_TO_APP.text())
+                                    .icon(
+                                        icon("arrow-left-to-line", 16.0).text_color(tidal.text_20),
+                                    )
+                                    .h(px(30.0))
+                                    .w(px(30.0))
+                                    .p_0()
+                                    .rounded_full()
+                                    .on_click(move |_, window, cx| {
+                                        let _ = back_owner.update(cx, |view, cx| {
+                                            view.pip.close();
+                                            view.pip_window = None;
+                                            cx.notify();
+                                        });
+                                        window.remove_window();
+                                    }),
+                            )
+                            .child(
+                                Button::new("video-pip-close")
+                                    .ghost()
+                                    .tooltip(messages::CLOSE.text())
+                                    .icon(
+                                        Icon::new(IconName::Close)
+                                            .with_size(px(16.0))
+                                            .text_color(tidal.text_20),
+                                    )
+                                    .h(px(30.0))
+                                    .w(px(30.0))
+                                    .p_0()
+                                    .rounded_full()
+                                    .on_click(move |_, window, cx| {
+                                        let _ = owner.update(cx, |view, cx| {
+                                            view.pip.close();
+                                            view.pip_window = None;
+                                            cx.notify();
+                                        });
+                                        window.remove_window();
+                                    }),
+                            ),
                     ),
             )
             .into_any_element()
@@ -932,18 +987,116 @@ mod tests {
         assert!(!pip.is_open());
     }
 
-    /// A janela do PiP é sempre no topo e pequena.
-    #[test]
-    fn pip_window_is_small_and_on_top() {
-        let options = pip_window_options();
+    /// A janela do PiP é sempre no topo, pequena (400×225, centrada) e
+    /// sem barra de título.
+    #[gpui_kit::test]
+    async fn pip_window_is_small_and_on_top(cx: &mut TestAppContext) {
+        let options = cx.update(|cx| pip_window_options(cx));
         assert_eq!(options.kind, WindowKind::PopUp);
         assert!(!options.focus, "o PiP abre inativo");
         assert!(options.is_movable);
+        assert!(options.titlebar.is_none(), "o PiP abre sem barra de título");
         let min = options.window_min_size.expect("mínimo do PiP");
         assert_eq!(
             (f32::from(min.width), f32::from(min.height)),
             (PIP_MIN, PIP_MIN_HEIGHT)
         );
+        let bounds = match options.window_bounds {
+            Some(WindowBounds::Windowed(bounds)) => bounds,
+            other => panic!("o PiP abre pequeno e centralizado, veio {other:?}"),
+        };
+        assert_eq!(
+            (f32::from(bounds.size.width), f32::from(bounds.size.height)),
+            (PIP_WIDTH, PIP_HEIGHT),
+            "o PiP abre em 400×225"
+        );
+    }
+
+    /// A faixa do catálogo e o playbackinfo BTS dela, para tocar áudio.
+    fn audio_track_json(id: u64) -> String {
+        format!(
+            r#"{{"id":{id},"title":"Faixa {id}","duration":369,"allowStreaming":true,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+        )
+    }
+
+    /// O playbackinfo BTS com a URL de stream dada.
+    fn audio_playbackinfo(id: u64, stream_url: &str) -> String {
+        let manifest = format!(
+            r#"{{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["{stream_url}"]}}"#
+        );
+        let escaped = manifest.replace('"', "\\\"");
+        format!(
+            r#"{{"trackId":{id},"assetPresentation":"FULL","audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{escaped}"}}"#
+        )
+    }
+
+    /// A resposta do vídeo com um mestre HLS (recusado: sem demux TS).
+    fn hls_video_response() -> String {
+        let emu = r#"{"mimeType":"video/mp4","codecs":"hls","encryptionType":"NONE","urls":["https://video-teste/master.m3u8"]}"#;
+        let manifest = STANDARD.encode(emu);
+        format!(
+            r#"{{"assetPresentation":"FULL","manifestMimeType":"application/vnd.tidal.emu","manifest":"{manifest}"}}"#
+        )
+    }
+
+    /// (F8-FixA/F6) Tocar uma faixa limpa o vídeo: a tela esvazia e o PiP
+    /// aberto fecha junto (a guarda de geração do `sync_player`).
+    #[gpui_kit::test]
+    async fn pip_closes_when_audio_starts(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        const TRACK: u64 = 77_646_168;
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/tracks/77646168",
+            ScriptedResponse::json(200, &audio_track_json(TRACK)),
+        );
+        server.on(
+            "GET",
+            "/v1/tracks/77646168/playbackinfopostpaywall",
+            ScriptedResponse::json(
+                200,
+                &audio_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+            ),
+        );
+        server.on(
+            "GET",
+            "/v1/videos/113264/playbackinfopostpaywall",
+            ScriptedResponse::json(200, &hls_video_response()),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (_window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let video = test_video();
+
+        player.update(cx, |player, cx| player.play_video(&video, cx));
+        let view = shell.read_with(cx, |shell, _| shell.video_view().clone());
+        cx.condition(&view, |view, _| view.video() == Some(video.id))
+            .await;
+        view.update(cx, |view, cx| view.toggle_pip(cx));
+        view.read_with(cx, |view, _| {
+            assert!(view.pip().is_open(), "o PiP abriu para o vídeo");
+        });
+
+        player.update(cx, |player, cx| {
+            player.play_ids(&[model::TrackId(TRACK)], cx)
+        });
+        cx.condition(&view, |view, _| {
+            view.video().is_none() && !view.pip().is_open()
+        })
+        .await;
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.pip_window.is_none(),
+                "a janela do PiP fechou com o áudio"
+            );
+        });
     }
 
     /// Diretórios de teste isolados por teste.
