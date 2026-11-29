@@ -137,7 +137,7 @@ padrão GPUI (o deste repo, ver `runtime.rs`/`session.rs` e `task.md`):
 - egui `Visuals`/`Style` → `Theme`/`ThemeMode` do gpui-kit; cores do produto
   numa **paleta global** (aqui: `ActiveTidalTheme::tidal()` via `cx.tidal()`).
 - Fonte custom embutida: `rust-embed` + registro no `AssetSource`; pesos são
-  propriedades do text style (Hanken variável cobre 100–900 num arquivo).
+  propriedades do text style. (Nota 2026-11: a Hanken variável foi trocada por 4 pesos estáticos da Geist — o GPUI 0.3.14 não interpola variável e desenhava tudo no peso padrão.)
 - Unidades: `Vec2::new(12.0, 8.0)` vira `px(12.)`/`rem(0.5)`; espaçamentos
   via `gap_2()`/`p_4()` (nomes Tailwind) e flexbox no lugar do layout
   automático do egui.

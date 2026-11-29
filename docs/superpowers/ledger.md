@@ -174,3 +174,4 @@
 | 2026-11-29 | UI/P1 setas + cabeçalhos | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | setas com trava de eixo; badge com qualidade real do catálogo |
 | 2026-11-29 | UI/P1 settings em abas + conta | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | abas + filtro; Video/Storage/Updates/Advanced; menu da conta + Profile |
 | 2026-11-29 | UI/P1 sorts + controles | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | sidebar na ordem real do TidalFast; controles por plataforma fixados |
+| 2026-11-29 | UI/P1 letras, glyph, Geist | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | painel lateral com sync compartilhada; glyph genérico no rail; Geist estática 4 pesos (variável não interpola no GPUI) |
