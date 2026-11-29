@@ -180,6 +180,56 @@ async fn wait_ready(cx: &mut TestAppContext, pages: &Entity<Pages>, route: &Rout
     .await;
 }
 
+/// Um deep link `tidal://video/{id}` (ou o top hit da busca) carrega os
+/// metadados do vídeo pela rota dele — não pela de faixas — e guarda a
+/// geração da busca como qualquer outra página.
+#[gpui_kit::test]
+async fn video_id_resolves_its_own_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/videos/113264",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":113264,"title":"Get Lucky (Video)","duration":372,"imageId":"aaaa1111-2222-3333-4444-555566667777","artists":[{"id":8847,"name":"Daft Punk"}]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let router = cx.new(|cx| Router::new(Route::Home, cx));
+    let route = Route::Video(model::VideoId(113264));
+    router.update(cx, |router, cx| router.open(route.clone(), cx));
+    ensure_current(cx, &router, &pages);
+    wait_ready(cx, &pages, &route).await;
+
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Video(data),
+            ..
+        }) => {
+            assert_eq!(data.video.id, model::VideoId(113264));
+            assert_eq!(data.video.title, "Get Lucky (Video)");
+            assert_eq!(data.video.duration_secs, 372);
+        }
+        other => panic!("página do vídeo não carregou: {other:?}"),
+    });
+    assert_eq!(gets_to(&server, "/v1/videos/113264").len(), 1);
+    assert!(gets_to(&server, "/v1/tracks/113264").is_empty());
+
+    // Reabrir a mesma rota reusa a página pronta: uma geração, um pedido.
+    router.update(cx, |router, cx| router.open(Route::Home, cx));
+    router.update(cx, |router, cx| router.open(route.clone(), cx));
+    ensure_current(cx, &router, &pages);
+    cx.run_until_parked();
+    assert_eq!(gets_to(&server, "/v1/videos/113264").len(), 1);
+}
+
 /// Voltar/avançar restaura a página viva SEM re-buscar: o dado está no
 /// armazenamento, com a geração que o buscou (Review Focus 4).
 #[gpui_kit::test]

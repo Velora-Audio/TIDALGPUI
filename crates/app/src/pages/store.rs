@@ -98,6 +98,8 @@ pub enum PageData {
     Shelf(ShelfData),
     Search(SearchData),
     LikedSongs(LikedSongsData),
+    /// A tela de um vídeo aberto por id (card, busca ou deep link).
+    Video(VideoData),
 }
 
 /// A Home: as shelves do feed — offline-first: o snapshot da conta pinta
@@ -113,6 +115,13 @@ impl From<HomeSnapshot> for HomeData {
             shelves: snapshot.shelves,
         }
     }
+}
+
+/// A página de vídeo: os metadados da rota `Video(id)` (o stream é uma
+/// chamada à parte e fica no player).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoData {
+    pub video: model::Video,
 }
 
 /// A página de álbum: o herói e as faixas na ordem do disco.
@@ -979,13 +988,15 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
                 tracks: windowed(tracks),
             }))
         }
+        Route::Video(id) => Ok(PageData::Video(VideoData {
+            video: api.video(*id).await?,
+        })),
         Route::Feed
         | Route::Uploads
         | Route::MyActivity
         | Route::TopArtists
         | Route::Collection
         | Route::Radio(_)
-        | Route::Video(_)
         | Route::Downloads
         | Route::History
         | Route::SaveForLater
@@ -1027,7 +1038,6 @@ fn has_page(route: &Route) -> bool {
             | Route::TopArtists
             | Route::Collection
             | Route::Radio(_)
-            | Route::Video(_)
             | Route::Downloads
             | Route::History
             | Route::SaveForLater
@@ -1113,7 +1123,7 @@ fn windowed_tracks_mut(data: &mut PageData) -> Option<&mut WindowedList<model::T
         PageData::ArtistTopTracks(page) => Some(&mut page.tracks),
         PageData::Mix(page) => Some(&mut page.tracks),
         PageData::LikedSongs(page) => Some(&mut page.tracks),
-        PageData::Home(_) | PageData::Shelf(_) | PageData::Search(_) => None,
+        PageData::Home(_) | PageData::Shelf(_) | PageData::Search(_) | PageData::Video(_) => None,
     }
 }
 
