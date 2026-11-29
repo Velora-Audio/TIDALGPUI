@@ -241,8 +241,12 @@ fn album_script(server: &TestServer) {
 
 /// A shell logada na página do álbum de dois volumes, com as linhas prontas.
 async fn on_album_page(cx: &mut TestAppContext) -> Harness {
+    on_album_page_from(cx, local_server()).await
+}
+
+/// O mesmo, num servidor que já tem respostas próprias (servidas primeiro).
+async fn on_album_page_from(cx: &mut TestAppContext, server: TestServer) -> Harness {
     cx.executor().allow_parking();
-    let server = local_server();
     album_script(&server);
     let session = signed_in_session(cx, &server).await;
     let (player, gate) = gated_player(cx, &session);
@@ -963,4 +967,32 @@ async fn narrow_album_keeps_header_and_row_actions_visible(cx: &mut TestAppConte
         }
     })
     .unwrap();
+}
+
+/// A página do álbum não traz resenha nem lista de créditos no corpo, mesmo
+/// com o servidor tendo as duas.
+#[gpui_kit::test]
+async fn album_page_has_no_inline_credits(cx: &mut TestAppContext) {
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/albums/7/review",
+        ScriptedResponse::json(200, r#"{"text":"Uma resenha."}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/7/credits",
+        ScriptedResponse::json(
+            200,
+            r#"[{"type":"Producer","contributors":[{"name":"Bia"}]}]"#,
+        ),
+    );
+    let app = on_album_page_from(cx, server).await;
+    for _ in 0..50 {
+        cx.run_until_parked();
+        for id in ["album-review", "album-credits-section", "album-credits"] {
+            assert!(!visible(cx, app.window, id), "{id} no corpo do álbum");
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
 }

@@ -10,8 +10,7 @@
 //! contexto (além de Go to artist e Copy link).
 //!
 //! Layout: a página inteira rola junto (a tabela virtualizada não tem
-//! rolagem própria) e a seção de recomendações fica entre as ações e a
-//! tabela.
+//! rolagem própria) e a seção de recomendações fica depois da tabela.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -278,7 +277,7 @@ impl PlaylistView {
         })
     }
 
-    /// A página pronta: herói + ações + recomendações (se houver) + tabela.
+    /// A página pronta: herói + ações + tabela + recomendações (se houver).
     fn page(&mut self, data: &PlaylistData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let playlist = &data.playlist;
         let cover = playlist
@@ -347,7 +346,8 @@ impl PlaylistView {
             .gap(px(space::SCALE[4]))
             .child(hero)
             .child(header::measured(actions, &self.header_end));
-        // Recomendações (T4), acima da tabela; só aparecem quando há faixas
+        column = column.child(self.table.clone());
+        // Recomendações (T4), depois da tabela; só aparecem quando há faixas
         // recomendadas.
         let recs_len = self.recs.read(cx).len(cx);
         if recs_len > 0 {
@@ -367,7 +367,7 @@ impl PlaylistView {
                     .child(self.recs.clone()),
             );
         }
-        column.child(self.table.clone()).into_any_element()
+        column.into_any_element()
     }
 }
 
@@ -656,6 +656,39 @@ mod tests {
 
     #[gpui_kit::test]
     async fn playlist_page_renders_items_and_recommendations(cx: &mut TestAppContext) {
+        let (window, shell, _keep) = on_playlist_page(cx).await;
+
+        // A tabela da página tem os 2 itens carregados.
+        let playlist_view = shell.read_with(cx, |shell, _| shell.playlist_view().clone());
+        let len = playlist_view.read_with(cx, |view, cx| view.table().read(cx).len(cx));
+        assert_eq!(len, 2, "os itens da playlist estão na tabela");
+        until_visible(cx, window, "playlist-recs-row-1").await;
+    }
+
+    /// A tabela da playlist vem antes; Recommended fica depois dela.
+    #[gpui_kit::test]
+    async fn playlist_table_renders_before_recs(cx: &mut TestAppContext) {
+        let (window, _shell, _keep) = on_playlist_page(cx).await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let last_row = window.find("playlist-row-1").bounds();
+            let recs = window.find("playlist-recs-section").bounds();
+            assert!(
+                recs.top() >= last_row.bottom(),
+                "Recommended acima da tabela: {recs:?} {last_row:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A shell logada na página da playlist, com itens e recomendações.
+    async fn on_playlist_page(
+        cx: &mut TestAppContext,
+    ) -> (
+        AnyWindowHandle,
+        Entity<Shell>,
+        (TestServer, tempfile::TempDir),
+    ) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -704,7 +737,7 @@ mod tests {
         );
         let session = signed_in_session(cx, &server).await;
         let player = test_player(cx, &session);
-        let (_dir, dirs) = test_dirs();
+        let (dir, dirs) = test_dirs();
         let (window, shell) = open_shell(cx, session, player, dirs);
         let router = shell.read_with(cx, |shell, _| shell.router().clone());
 
@@ -718,10 +751,6 @@ mod tests {
         until_visible(cx, window, "playlist-recs-section").await;
         until_visible(cx, window, "playlist-recs-row-0").await;
         until_visible(cx, window, "playlist-recs-row-1").await;
-
-        // A tabela da página tem os 2 itens carregados.
-        let playlist_view = shell.read_with(cx, |shell, _| shell.playlist_view().clone());
-        let len = playlist_view.read_with(cx, |view, cx| view.table().read(cx).len(cx));
-        assert_eq!(len, 2, "os itens da playlist estão na tabela");
+        (window, shell, (server, dir))
     }
 }

@@ -8,11 +8,7 @@
 //! viva. O Shuffle liga o modo aleatório do player e toca o mesmo
 //! contexto; Share copia o link e More tem o Refresh ([`super::header`]).
 //!
-//! As seções de **review** (texto) e **créditos** (lista `Credit`) vêm
-//! dos extras do álbum (T4: `albums/{id}/review` e `albums/{id}/credits`),
-//! buscados a cada rota com geração; aparecem quando há dados, entre as
-//! ações e a tabela. A página inteira rola junto (a tabela não tem rolagem
-//! própria).
+//! A página inteira rola junto (a tabela não tem rolagem própria).
 //!
 //! Estados como na Home (T10): `Loading` → esqueleto; `Failed` → aviso
 //! legível + "Try again" (falha de rede → estado vazio offline).
@@ -22,7 +18,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use tidalgpui_model as model;
 
@@ -65,30 +61,16 @@ const STICKY_IDS: header::ActionIds = header::ActionIds {
 pub struct AlbumView {
     /// Onde a linha de ações termina (a barra fixa depende dela).
     header_end: header::HeaderEnd,
-    session: Entity<Session>,
     router: Entity<Router>,
     pages: Entity<Pages>,
     /// A tabela de faixas do álbum (segue a rota corrente; ela guarda o
     /// player para o play da página).
     table: Entity<TrackTable>,
-    /// Review + créditos (T4), buscados por rota; `None` enquanto carrega.
-    extras: Option<Extras>,
-    /// A geração dos extras em voo.
-    era: u64,
-    /// O álbum cujos extras já foram pedidos (não repete por notify).
-    extras_for: Option<model::AlbumId>,
-    _tasks: Vec<Task<()>>,
     _table: Subscription,
     _router: Subscription,
     _pages: Subscription,
     _session: Subscription,
     _favorites: Option<Subscription>,
-}
-
-/// Os extras do álbum (T4): a resenha em texto corrido e os créditos.
-struct Extras {
-    review: Option<String>,
-    credits: Vec<model::Credit>,
 }
 
 impl AlbumView {
@@ -121,27 +103,20 @@ impl AlbumView {
         });
         // O Play liga e desliga com a vista da tabela (filtro, ordem).
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
-        let _router = cx.observe(&router, |this, _, cx| this.route_changed(cx));
+        let _router = cx.observe(&router, |_, _, cx| cx.notify());
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
-        let _session = cx.observe(&session, |this, _, cx| this.route_changed(cx));
-        let mut this = Self {
-            session,
+        let _session = cx.observe(&session, |_, _, cx| cx.notify());
+        Self {
             router,
             pages,
             table,
-            extras: None,
-            era: 0,
-            extras_for: None,
-            _tasks: Vec::new(),
             _table,
             _router,
             _pages,
             _session,
             _favorites: favorites::observe(cx),
             header_end: header::HeaderEnd::default(),
-        };
-        this.route_changed(cx);
-        this
+        }
     }
 
     /// A tabela da página (os testes tocam por ela).
@@ -150,53 +125,11 @@ impl AlbumView {
         &self.table
     }
 
-    /// A rota mudou (ou a sessão chegou): busca os extras do álbum da rota.
-    fn route_changed(&mut self, cx: &mut Context<Self>) {
-        if let Route::Album(id) = self.router.read(cx).current().clone() {
-            self.fetch_extras(id, cx);
-        }
-        cx.notify();
-    }
-
     /// O "tentar de novo" do aviso de falha: re-emite a página da rota.
     fn retry(&mut self, cx: &mut Context<Self>) {
         let route = self.router.read(cx).current().clone();
         self.pages
             .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
-    }
-
-    /// Busca review + créditos (T4) no runtime, aplicando pela geração.
-    /// Só marca "pedido" DEPOIS de ter API na mão: sem sessão, a página
-    /// aberta não trava o pedido — o login que chega busca os extras.
-    fn fetch_extras(&mut self, id: model::AlbumId, cx: &mut Context<Self>) {
-        if self.extras_for == Some(id) {
-            return;
-        }
-        let Some(api) = self.session.read(cx).api() else {
-            return;
-        };
-        self.extras_for = Some(id);
-        self.extras = None;
-        self.era = self.era.wrapping_add(1);
-        let era = self.era;
-        let load = crate::runtime::spawn(async move {
-            let (review, credits) = tokio::join!(api.album_review(id), api.album_credits(id));
-            // Falha de um dos dois não derruba o outro: o que veio, entra.
-            (review.ok().flatten(), credits.unwrap_or_default())
-        });
-        let task = cx.spawn(async move |this, cx| {
-            let Ok((review, credits)) = load.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                if this.era != era {
-                    return;
-                }
-                this.extras = Some(Extras { review, credits });
-                cx.notify();
-            });
-        });
-        self._tasks.push(task);
     }
 
     /// Os botões do cabeçalho — e da barra fixa, com outros ids. Play e
@@ -255,7 +188,7 @@ impl AlbumView {
         })
     }
 
-    /// A página pronta: herói + ações + extras (se houver) + a tabela.
+    /// A página pronta: herói + ações + a tabela.
     fn page(&mut self, data: &AlbumData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let album = &data.album;
         let cover = album.cover.as_ref().map(|image| image.url(320, 320));
@@ -317,60 +250,13 @@ impl AlbumView {
             .w_full()
             .flex_wrap()
             .pt(px(space::SCALE[4]));
-        let mut column = v_flex()
+        v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))
             .child(hero)
-            .child(header::measured(actions, &self.header_end));
-        // Review e créditos (T4), quando há — acima da tabela.
-        if let Some(extras) = &self.extras {
-            if let Some(review) = &extras.review {
-                column = column.child(section(
-                    "album-review",
-                    messages::REVIEW.text(),
-                    with_text_style(div().child(review.clone()), typography::PARAGRAPH_20)
-                        .text_color(tidal.text_20)
-                        .w_full(),
-                    tidal,
-                ));
-            }
-            if !extras.credits.is_empty() {
-                let mut list = v_flex()
-                    .id("album-credits")
-                    .test_support()
-                    .w_full()
-                    .gap(px(space::SCALE[1]));
-                for (index, credit) in extras.credits.iter().enumerate() {
-                    list = list.child(
-                        h_flex()
-                            .id(format!("album-credit-{index}"))
-                            .w_full()
-                            .justify_between()
-                            .child(
-                                with_text_style(
-                                    div().child(credit.name.clone()),
-                                    typography::PARAGRAPH_20,
-                                )
-                                .text_color(tidal.text_10),
-                            )
-                            .child(
-                                with_text_style(
-                                    div().child(credit.role.clone().unwrap_or_default()),
-                                    typography::PARAGRAPH_20,
-                                )
-                                .text_color(tidal.text_30),
-                            ),
-                    );
-                }
-                column = column.child(section(
-                    "album-credits-section",
-                    messages::CREDITS.text(),
-                    list,
-                    tidal,
-                ));
-            }
-        }
-        column.child(self.table.clone()).into_any_element()
+            .child(header::measured(actions, &self.header_end))
+            .child(self.table.clone())
+            .into_any_element()
     }
 }
 
@@ -422,25 +308,6 @@ impl Render for AlbumView {
             .pt(px(space::SCALE[6]))
             .child(body)
     }
-}
-
-/// Uma seção com título (Review, Credits, …).
-fn section(
-    id: &'static str,
-    title: &'static str,
-    body: impl IntoElement,
-    tidal: &Palette,
-) -> AnyElement {
-    v_flex()
-        .id(id)
-        .test_support()
-        .w_full()
-        .gap(px(space::SCALE[2]))
-        .child(
-            with_text_style(div().child(title), typography::HEADING_20).text_color(tidal.text_10),
-        )
-        .child(body)
-        .into_any_element()
 }
 
 /// O esqueleto enquanto a página carrega: capa + linhas de texto + linhas
@@ -562,29 +429,6 @@ mod tests {
             r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#,
             now_secs() + 3600
         )
-    }
-
-    /// A sessão sobre o cofre dado (o teste entra na conta depois, como o
-    /// app faz com o cofre do sistema).
-    fn session_with_store(
-        cx: &mut TestAppContext,
-        server: &TestServer,
-        store: Arc<MemoryStore>,
-    ) -> Entity<Session> {
-        cx.new(|cx| {
-            Session::new(
-                SessionDeps {
-                    store,
-                    settings: Settings {
-                        proxy_mode: ProxyMode::Off,
-                        ..Settings::default()
-                    },
-                    endpoints: endpoints(server),
-                    user_agent: "TidalGPUI-teste/0.1".into(),
-                },
-                cx,
-            )
-        })
     }
 
     /// A sessão logada no servidor local — a conta 12345678 do `USER_JSON`.
@@ -759,17 +603,6 @@ mod tests {
             "GET",
             "/v1/albums/1/tracks",
             ScriptedResponse::json(200, ALBUM_TRACKS_TWO),
-        );
-        // Extras do álbum (T4): sem review, sem créditos.
-        server.on(
-            "GET",
-            "/v1/albums/1/review",
-            ScriptedResponse::json(404, "{}"),
-        );
-        server.on(
-            "GET",
-            "/v1/albums/1/credits",
-            ScriptedResponse::json(200, "[]"),
         );
         // A faixa morta: 404 no catálogo. A viva: resolve o manifesto.
         server.on(
@@ -965,103 +798,5 @@ mod tests {
             gets_to(&server, "/v1/albums/3/tracks").len() >= 2
         })
         .await;
-    }
-
-    /// `extras_fetch_after_sign_in`: a página aberta SEM sessão não marca
-    /// os extras como pedidos — quando o login chega, review e créditos
-    /// são buscados (nada fica preso no esqueleto para sempre).
-    #[gpui_kit::test]
-    async fn extras_fetch_after_sign_in(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::theme::init(cx);
-            crate::router::init(cx);
-            crate::shell::init(cx);
-        });
-        let server = local_server();
-        server.on(
-            "GET",
-            "/v1/users/12345678",
-            ScriptedResponse::json(200, USER_JSON),
-        );
-        server.on(
-            "GET",
-            "/v1/albums/9",
-            ScriptedResponse::json(
-                200,
-                r#"{"id":9,"title":"Album Nine","artists":[{"id":8847,"name":"Daft Punk"}],"numberOfTracks":2,"duration":600}"#,
-            ),
-        );
-        server.on(
-            "GET",
-            "/v1/albums/9/tracks",
-            ScriptedResponse::json(200, ALBUM_TRACKS_TWO),
-        );
-        // Os extras: resenha 404 (não há) e um crédito.
-        server.on(
-            "GET",
-            "/v1/albums/9/review",
-            ScriptedResponse::json(404, "{}"),
-        );
-        server.on(
-            "GET",
-            "/v1/albums/9/credits",
-            ScriptedResponse::json(
-                200,
-                r#"[{"type":"Producer","contributors":[{"name":"Thomas Bangalter"}]}]"#,
-            ),
-        );
-
-        // A sessão começa FORA: a página abre sem API.
-        let store = Arc::new(MemoryStore::default());
-        let session = session_with_store(cx, &server, store.clone());
-        session.update(cx, |session, cx| session.restore(cx));
-        cx.condition(&session, |session, _| {
-            matches!(session.state(), AuthState::SignedOut { .. })
-        })
-        .await;
-        let player = test_player(cx, &session);
-        let (_dir, dirs) = test_dirs();
-        let (_window, shell) = open_shell(cx, session.clone(), player, dirs);
-        let router = shell.read_with(cx, |shell, _| shell.router().clone());
-        router.update(cx, |router, cx| {
-            router.open(Route::Album(model::AlbumId(9)), cx)
-        });
-        cx.executor().timer(Duration::from_millis(100)).await;
-
-        // O login chega (grant no cofre + restore).
-        store
-            .save(VAULT_KEY, &grant_json())
-            .expect("grant no cofre de teste");
-        session.update(cx, |session, cx| session.restore(cx));
-        cx.condition(&session, |session, _| {
-            matches!(session.state(), AuthState::SignedIn { .. })
-        })
-        .await;
-
-        // Os extras são buscados AGORA (nada de esqueleto para sempre).
-        crate::session::tests::until(cx, Duration::from_secs(4), || {
-            shell.read_with(cx, |shell, cx| shell.album_view().read(cx).extras.is_some())
-        })
-        .await;
-        shell.read_with(cx, |shell, cx| {
-            let extras = shell.album_view().read(cx).extras.as_ref().unwrap();
-            assert_eq!(extras.review, None, "a resenha 404 é None");
-            assert_eq!(extras.credits.len(), 1);
-            assert_eq!(extras.credits[0].name, "Thomas Bangalter");
-        });
-        assert_eq!(
-            server
-                .requests()
-                .into_iter()
-                .filter(|request| {
-                    request.method == "GET"
-                        && request.path.split('?').next() == Some("/v1/albums/9/credits")
-                })
-                .count(),
-            1,
-            "os créditos foram pedidos uma vez, depois do login"
-        );
     }
 }

@@ -425,7 +425,6 @@ messages! {
     OFFLINE_INDICATOR = "offline.indicator" => "Offline";
 
     // Páginas
-    REVIEW = "album.review" => "Review";
     ARTIST_RADIO_BUTTON = "artist.radio" => "Artist radio";
     TOP_TRACKS = "artist.top-tracks" => "Top tracks";
     SHOW_ALL = "artist.show-all" => "Show all";

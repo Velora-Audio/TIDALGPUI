@@ -1067,10 +1067,6 @@ msgctxt "offline.indicator"
 msgid "Offline"
 msgstr ""
 
-msgctxt "album.review"
-msgid "Review"
-msgstr ""
-
 msgctxt "artist.radio"
 msgid "Artist radio"
 msgstr "Radio de l'artiste"
