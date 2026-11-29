@@ -29,8 +29,9 @@ use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, FontFeatures,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px, relative,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels,
+    Point, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img,
+    px, relative,
 };
 
 use tidalgpui_engine::RepeatMode;
@@ -308,6 +309,11 @@ impl PlayerBar {
         let CurrentTrack { id: current, liked } = track;
         let player = self.player.clone();
         let cover_player = player.clone();
+        let cover = menu_track
+            .as_ref()
+            .and_then(|track| track.album.as_ref())
+            .and_then(|album| album.cover.as_ref())
+            .map(|cover| cover.url(160, 160));
         h_flex()
             .id("player-track")
             .test_support()
@@ -326,6 +332,16 @@ impl PlayerBar {
                     .flex_shrink_0()
                     .rounded(px(radius::COVER))
                     .bg(tidal.image_placeholder)
+                    .when_some(cover, |div, url| {
+                        div.child(
+                            img(url)
+                                .object_fit(ObjectFit::Cover)
+                                .size_full()
+                                .rounded(px(radius::COVER))
+                                .id("player-cover")
+                                .test_support(),
+                        )
+                    })
                     .when(enabled, |cover| {
                         cover
                             .cursor_pointer()

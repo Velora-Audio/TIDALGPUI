@@ -38,7 +38,7 @@ const WRITE_PACE: Duration = Duration::from_millis(100);
 /// do fixture (6 s) para o seek cair dentro dela.
 fn track_json(id: u64) -> String {
     format!(
-        r#"{{"id":{id},"title":"Faixa {id}","duration":6,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+        r#"{{"id":{id},"title":"Faixa {id}","duration":6,"artists":[{{"id":8847,"name":"Artista"}}],"album":{{"id":1,"title":"Album","cover":"cccc1111-2222-3333-4444-555566667780"}}}}"#
     )
 }
 
@@ -434,4 +434,57 @@ async fn repeat_button_cycles_repeat(cx: &mut TestAppContext) {
         click(cx, window, "repeat");
         player.read_with(cx, |player, _| assert_eq!(player.repeat(), mode));
     }
+}
+
+/// A shell tocando a faixa `TRACK` (fixture de 6 s, capa no catálogo); o
+/// `Idle` antes do play não tem capa.
+async fn playing_bar(
+    cx: &mut TestAppContext,
+) -> (gpui_kit::AnyWindowHandle, Entity<Player>, TestServer) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let window = open_shell(cx, session, player.clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("player-cover").is_none(),
+            "sem capa no Idle"
+        );
+    })
+    .unwrap();
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    (window, player, server)
+}
+
+/// `player_bar_shows_cover_of_playing_track`: sem faixa, só o placeholder;
+/// tocando uma faixa com capa, a barra pinta a capa 52x52.
+#[gpui_kit::test]
+async fn player_bar_shows_cover_of_playing_track(cx: &mut TestAppContext) {
+    let (window, player, _server) = playing_bar(cx).await;
+    cx.condition(&player, |player, _| {
+        player.current_catalog_track().is_some()
+    })
+    .await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let cover = window.find("player-cover").bounds();
+        assert_eq!(cover.size, size(px(52.), px(52.)), "{cover:?}");
+    })
+    .unwrap();
 }
