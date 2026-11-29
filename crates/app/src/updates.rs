@@ -12,18 +12,14 @@
 //! nada é baixado nem instalado — a resposta é um aviso com o link da
 //! página da versão. O pedido é um `GET` ao `releases/latest` no formato
 //! da API do GitHub (`tag_name`, `html_url`), como o TidalFast faz contra
-//! o dele; nenhum dado pessoal vai junto (só o user agent). O endereço é
-//! [`RELEASES_URL`], ou o `update_url` das configurações.
+//! o dele; nenhum dado pessoal vai junto (só o user agent). O endereço vem
+//! SÓ do `update_url` das configurações: sem ele não há botão nem pedido.
 
 use std::cmp::Ordering;
 use std::time::Duration;
 
 use gpui_kit::{App, AppContext, Context, Entity, Global};
 use serde::Deserialize;
-
-/// O endereço padrão da checagem. Provisório até o repositório público
-/// existir: a falha cai no estado "Couldn't check", sem efeito colateral.
-pub const RELEASES_URL: &str = "https://api.github.com/repos/tidalgpui/tidalgpui/releases/latest";
 
 /// A versão que roda.
 pub const RUNNING: &str = env!("CARGO_PKG_VERSION");
@@ -164,20 +160,25 @@ impl Global for Shared {}
 
 /// A checagem manual de update.
 pub struct Updates {
-    url: String,
+    /// `None` enquanto o autor não configurar o repositório: sem URL não
+    /// há controle na interface e nenhum pedido sai do app.
+    url: Option<String>,
     check: Check,
     /// A checagem no ar: a resposta de uma anterior é descartada.
     era: u64,
 }
 
-/// Cria a checagem e a publica para [`shared`].
+/// Cria a checagem. Sem repositório configurado ela NÃO é publicada:
+/// Ajustes e What's New escondem o botão (não há para onde apontar).
 pub fn install(url: Option<String>, cx: &mut App) -> Entity<Updates> {
     let updates = cx.new(|_| Updates {
-        url: url.unwrap_or_else(|| RELEASES_URL.to_string()),
+        url,
         check: Check::Idle,
         era: 0,
     });
-    cx.set_global(Shared(updates.clone()));
+    if updates.read(cx).url.is_some() {
+        cx.set_global(Shared(updates.clone()));
+    }
     updates
 }
 
@@ -191,15 +192,18 @@ impl Updates {
         &self.check
     }
 
-    /// Pergunta a versão publicada mais recente.
+    /// Pergunta a versão publicada mais recente. Sem URL configurada não
+    /// sai nenhum pedido (nem mesmo de um botão que tenha sobrevivido).
     pub fn check(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self.url.clone() else {
+            return;
+        };
         if self.check == Check::Checking {
             return;
         }
         self.era += 1;
         let era = self.era;
         self.check = Check::Checking;
-        let url = self.url.clone();
         let read = crate::runtime::spawn(async move { latest(&url).await });
         cx.spawn(async move |this, cx| {
             let result = read.await;
@@ -246,7 +250,31 @@ async fn latest(url: &str) -> Option<Release> {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
+
     use super::*;
+
+    /// Sem repositório configurado o controle de update não é publicado
+    /// (Ajustes e What's New escondem o botão) e nada dispara rede.
+    #[gpui_kit::test]
+    async fn update_check_hidden_without_url(cx: &mut TestAppContext) {
+        let no_url = cx.update(|cx| {
+            let updates = install(None, cx);
+            assert!(shared(cx).is_none(), "sem URL não há botão de update");
+            updates
+        });
+        no_url.update(cx, |updates, cx| updates.check(cx));
+        assert_eq!(
+            no_url.read_with(cx, |updates, _| updates.check_state().clone()),
+            Check::Idle,
+            "sem URL a checagem não sai do lugar"
+        );
+
+        cx.update(|cx| {
+            let _configured = install(Some("https://example.invalid/latest".into()), cx);
+            assert!(shared(cx).is_some(), "com URL o botão volta");
+        });
+    }
 
     #[test]
     fn versions_compare_numerically() {
