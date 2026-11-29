@@ -993,11 +993,20 @@ impl Sidebar {
             .child(
                 h_flex()
                     .id("sidebar-rail-header")
+                    .test_support()
                     .h(px(HEAD_HEIGHT))
                     .flex_shrink_0()
                     .w_full()
                     .items_center()
                     .justify_center()
+                    .gap(px(2.0))
+                    // Marca genérica (glifo de música, sem logo da TIDAL).
+                    .child(
+                        div()
+                            .id("sidebar-rail-mark")
+                            .test_support()
+                            .child(icon("music", 18.0).text_color(tidal.text_10)),
+                    )
                     .child(
                         Button::new("expand-sidebar")
                             .ghost()

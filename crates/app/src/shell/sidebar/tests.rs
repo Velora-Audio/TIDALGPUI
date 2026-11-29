@@ -836,6 +836,29 @@ async fn playlist_menu_hides_recently_played_without_custom_order(cx: &mut TestA
     assert_eq!(menu_index(cx, app.window, "Sort by recently played"), None);
 }
 
+/// O topo do rail tem a marca (glifo genérico de música, sem logo da
+/// TIDAL) ao lado do botão expandir.
+#[gpui_kit::test]
+async fn rail_header_has_mark_and_expand(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "collapse-sidebar").await;
+    click(cx, app.window, "collapse-sidebar");
+    until_visible(cx, app.window, "expand-sidebar").await;
+
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let header = window.find("sidebar-rail-header").bounds();
+        let mark = window.find("sidebar-rail-mark").bounds();
+        let expand = window.find("expand-sidebar").bounds();
+        assert!(header.contains(&mark.center()), "{header:?} {mark:?}");
+        assert!(header.contains(&expand.center()), "{header:?} {expand:?}");
+        assert!(mark.right() <= expand.left(), "{mark:?} {expand:?}");
+    })
+    .unwrap();
+}
+
 /// Recolhida, a sidebar mostra as capas das playlists, que abrem a página.
 #[gpui_kit::test]
 async fn rail_lists_playlist_covers(cx: &mut TestAppContext) {
