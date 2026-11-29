@@ -27,6 +27,7 @@ use crate::router::{Route, Router};
 use crate::save_later::{self, SaveKey, SaveLater};
 use crate::session::{AuthState, Session};
 use crate::shell::offline::{self, OfflineSwitch};
+use crate::shell::skeleton;
 use crate::shell::with_text_style;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -308,9 +309,11 @@ impl SaveLaterView {
                         _ => div()
                             .id(format!("{id}-skeleton"))
                             .test_support()
-                            .size(px(width))
-                            .rounded(px(radius::EXTRA_SMALL))
-                            .bg(tidal.surface_10)
+                            .child(
+                                skeleton::block(&tidal)
+                                    .size(px(width))
+                                    .rounded(px(radius::EXTRA_SMALL)),
+                            )
                             .into_any_element(),
                     }
                 })
@@ -401,11 +404,10 @@ impl Render for SaveLaterView {
                 .flex_wrap()
                 .gap(px(cards::CARD_GAP))
                 .children((0..5).map(|_| {
-                    div()
+                    skeleton::block(&tidal)
                         .size(px(cards::COLLECTION_CARD_WIDTH))
                         .flex_shrink_0()
                         .rounded(px(radius::EXTRA_SMALL))
-                        .bg(tidal.surface_10)
                 }))
                 .into_any_element()
         };

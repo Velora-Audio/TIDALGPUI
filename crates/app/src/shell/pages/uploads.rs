@@ -18,6 +18,7 @@ use tidalgpui_tidal::upload::UploadRelease;
 use super::explore::{HEADING_GAP, HEADLINE};
 use crate::messages;
 use crate::router::{Route, Router};
+use crate::shell::skeleton;
 use crate::shell::{icon, offline, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -499,10 +500,9 @@ fn skeleton(tidal: &Palette) -> AnyElement {
         .flex_wrap()
         .gap(px(CARD_GAP))
         .children((0..SKELETON_CARDS).map(|_| {
-            div()
+            skeleton::block(tidal)
                 .size(px(CARD))
                 .rounded(px(radius::SMALL))
-                .bg(tidal.surface_10)
         }))
         .into_any_element()
 }

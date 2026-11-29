@@ -32,6 +32,7 @@ mod playlist_picker;
 pub mod quality_pill;
 mod queue_panel;
 mod sidebar;
+mod skeleton;
 #[cfg(test)]
 mod tests;
 pub(crate) mod toast;

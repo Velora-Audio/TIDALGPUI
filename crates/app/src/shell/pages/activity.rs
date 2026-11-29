@@ -31,6 +31,7 @@ use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shared_library;
 use crate::shell::item_menu::{self, ItemMenu, Subject};
+use crate::shell::skeleton;
 use crate::shell::{icon, offline, toast, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::media;
@@ -1300,12 +1301,11 @@ fn supports_note(tidal: &Palette) -> AnyElement {
 /// O destaque e seis linhas enquanto o mês vem.
 fn skeleton_ranking(tidal: &Palette) -> AnyElement {
     let block = |height: f32| {
-        div()
+        skeleton::block(tidal)
             .w_full()
             .h(px(height))
             .flex_shrink_0()
             .rounded(px(radius::SMALL))
-            .bg(tidal.surface_10)
     };
     v_flex()
         .id("top-artists-skeleton")

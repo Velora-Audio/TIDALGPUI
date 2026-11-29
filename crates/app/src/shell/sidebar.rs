@@ -46,6 +46,7 @@ use super::pages::cards::ContextPlay;
 use super::pages::collection::{self, CollectionSection};
 use super::pages::explore;
 use super::pages::track_table::TrackDrag;
+use super::skeleton;
 use super::window::MAC_SIDEBAR_INSET;
 use super::{icon, is_narrow, playlist_menu, with_text_style};
 
@@ -567,18 +568,12 @@ impl Sidebar {
                         .items_center()
                         .gap(px(space::SCALE[3]))
                         .px(px(ROW_PADDING))
+                        .child(skeleton::block(tidal).size(px(ROW_ART)).rounded(px(2.0)))
                         .child(
-                            div()
-                                .size(px(ROW_ART))
-                                .rounded(px(2.0))
-                                .bg(tidal.surface_10),
-                        )
-                        .child(
-                            div()
+                            skeleton::block(tidal)
                                 .w(px(120.0))
                                 .h(px(12.0))
-                                .rounded_full()
-                                .bg(tidal.surface_10),
+                                .rounded_full(),
                         )
                         .into_any_element()
                 })
@@ -1150,12 +1145,11 @@ impl Sidebar {
         if loading {
             return (0..SKELETON_ROWS)
                 .map(|_| {
-                    div()
+                    skeleton::block(tidal)
                         .size(px(ROW_ART))
                         .my(px((RAIL_TILE - ROW_ART) / 2.0))
                         .flex_shrink_0()
                         .rounded(px(2.0))
-                        .bg(tidal.surface_10)
                         .into_any_element()
                 })
                 .collect();

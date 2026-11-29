@@ -35,6 +35,7 @@ use super::explore;
 use super::grid::page_grid;
 use crate::downloads;
 use crate::messages;
+use crate::shell::skeleton;
 use crate::shell::track_menu::{self, TrackMenu};
 
 use crate::player::{PlayContext, Player};
@@ -1071,23 +1072,21 @@ pub(crate) fn skeleton_row(prefix: &str, id: &str, tidal: &Palette) -> AnyElemen
         .w_full()
         .gap(px(space::SCALE[3]))
         .child(
-            div()
+            skeleton::block(tidal)
                 .w(px(220.0))
                 .h(px(20.0))
-                .rounded_full()
-                .bg(tidal.surface_10),
+                .rounded_full(),
         )
         .child(
             h_flex()
                 .w_full()
                 .gap(px(CARD_GAP))
                 .children((0..5).map(|_| {
-                    div()
+                    skeleton::block(tidal)
                         .w(px(CARD_WIDTH))
                         .h(px(CARD_WIDTH))
                         .flex_shrink_0()
                         .rounded(px(radius::EXTRA_SMALL))
-                        .bg(tidal.surface_10)
                 })),
         )
         .into_any_element()

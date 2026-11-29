@@ -22,6 +22,7 @@ use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::shell::item_menu::{self, ItemMenu, Subject};
 use crate::shell::offline::{self, OfflineSwitch};
+use crate::shell::skeleton;
 use crate::shell::with_text_style;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -331,12 +332,11 @@ impl Render for FeedView {
 /// A barra do grupo e oito linhas enquanto o Feed vem.
 fn skeleton(tidal: &Palette) -> AnyElement {
     let block = |width: f32, height: f32| {
-        div()
+        skeleton::block(tidal)
             .w(px(width))
             .h(px(height))
             .flex_shrink_0()
             .rounded(px(radius::EXTRA_SMALL))
-            .bg(tidal.surface_10)
     };
     v_flex()
         .id("feed-skeleton")

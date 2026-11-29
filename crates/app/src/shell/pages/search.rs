@@ -31,6 +31,7 @@ use crate::messages;
 use crate::pages::store::{Loadable, PageData, Pages, SearchData};
 use crate::player::Player;
 use crate::router::{Route, Router};
+use crate::shell::skeleton;
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -620,11 +621,10 @@ fn skeleton(tidal: &Palette) -> AnyElement {
                 .w_full()
                 .gap(px(space::SCALE[2]))
                 .children((0..6).map(|_| {
-                    div()
+                    skeleton::block(tidal)
                         .w(px(80.0))
                         .h(px(36.0))
                         .rounded_full()
-                        .bg(tidal.surface_10)
                 })),
         )
         .children((0..3).map(|index| cards::skeleton_row("search", &index.to_string(), tidal)))

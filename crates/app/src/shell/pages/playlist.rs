@@ -33,6 +33,7 @@ use crate::playlists;
 use crate::router::{Route, Router};
 use crate::session::Session;
 use crate::shell::item_menu::{ItemMenu, Subject};
+use crate::shell::skeleton;
 use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -430,19 +431,17 @@ fn skeleton(tidal: &Palette) -> AnyElement {
         .gap(px(space::SCALE[4]))
         .child(
             h_flex().w_full().gap(px(space::SCALE[6])).child(
-                div()
+                skeleton::block(tidal)
                     .w(px(HERO_COVER))
                     .h(px(HERO_COVER))
-                    .rounded(px(radius::EXTRA_SMALL))
-                    .bg(tidal.surface_10),
+                    .rounded(px(radius::EXTRA_SMALL)),
             ),
         )
         .children((0..5).map(|_| {
-            div()
+            skeleton::block(tidal)
                 .w_full()
                 .h(px(48.0))
                 .rounded(px(radius::EXTRA_SMALL))
-                .bg(tidal.surface_10)
         }))
         .into_any_element()
 }

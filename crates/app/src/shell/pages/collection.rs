@@ -49,6 +49,7 @@ use crate::session::{AuthState, Session};
 use crate::settings::Settings;
 use crate::shell::dialogs::{self, Request};
 use crate::shell::item_menu::Subject;
+use crate::shell::skeleton;
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -1164,11 +1165,10 @@ fn skeleton_rows(tidal: &Palette) -> AnyElement {
         .w_full()
         .gap(px(space::SCALE[2]))
         .children((0..8).map(|_| {
-            div()
+            skeleton::block(tidal)
                 .w_full()
                 .h(px(48.0))
                 .rounded(px(radius::EXTRA_SMALL))
-                .bg(tidal.surface_10)
         }))
         .into_any_element()
 }
@@ -1182,11 +1182,10 @@ fn skeleton_grid(id: &str, tidal: &Palette) -> AnyElement {
         .flex_wrap()
         .gap(px(cards::CARD_GAP))
         .children((0..5).map(|_| {
-            div()
+            skeleton::block(tidal)
                 .size(px(cards::COLLECTION_CARD_WIDTH))
                 .flex_shrink_0()
                 .rounded(px(radius::EXTRA_SMALL))
-                .bg(tidal.surface_10)
         }))
         .into_any_element()
 }
