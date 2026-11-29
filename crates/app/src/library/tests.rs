@@ -41,6 +41,42 @@ fn shape(entries: &[Entry]) -> Vec<String> {
         .collect()
 }
 
+/// O menu da prateleira de playlists do TidalFast: "Library order" fica
+/// fora dela e "Recently added" não a suporta (o modelo também não traz a
+/// data em que a playlist entrou na biblioteca).
+#[test]
+fn sidebar_sort_lists_all_supported_orders() {
+    let labels: Vec<&str> = SidebarSort::CHOICES
+        .into_iter()
+        .map(SidebarSort::label)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Recently played",
+            "Name",
+            "Local custom order",
+            "TIDAL order"
+        ]
+    );
+}
+
+#[test]
+fn library_order_is_default_manual_order() {
+    let fresh = LibraryPrefs::default();
+    assert_eq!(fresh.sort(), SidebarSort::RecentlyPlayed);
+    let arranged = LibraryPrefs {
+        playlist_order: vec!["b".into(), "a".into()],
+        ..LibraryPrefs::default()
+    };
+    assert_eq!(arranged.sort(), SidebarSort::Custom);
+    let chosen = LibraryPrefs {
+        sidebar_sort: Some(SidebarSort::Name),
+        ..arranged
+    };
+    assert_eq!(chosen.sort(), SidebarSort::Name);
+}
+
 #[test]
 fn local_plays_come_before_tidals_history() {
     let playlists = ["a", "b", "c", "d"].map(|id| playlist(id, id, None));

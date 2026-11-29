@@ -31,8 +31,10 @@ pub enum SidebarSort {
 }
 
 impl SidebarSort {
-    /// O que o menu oferece, na ordem dele.
-    pub const CHOICES: [Self; 4] = [Self::RecentlyPlayed, Self::Name, Self::Tidal, Self::Custom];
+    /// O que o menu oferece, na ordem do menu de playlists do TidalFast. Lá,
+    /// "Library order" não aparece na prateleira de playlists e "Recently
+    /// added" não a suporta (nem o `model::Playlist` traz a data de entrada).
+    pub const CHOICES: [Self; 4] = [Self::RecentlyPlayed, Self::Name, Self::Custom, Self::Tidal];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -112,8 +114,14 @@ pub struct LibraryPrefs {
 }
 
 impl LibraryPrefs {
+    /// A escolhida; sem escolha, a arrumada à mão quando existe, como o
+    /// TidalFast.
     pub fn sort(&self) -> SidebarSort {
-        self.sidebar_sort.unwrap_or_default()
+        match self.sidebar_sort {
+            Some(sort) => sort,
+            None if !self.playlist_order.is_empty() => SidebarSort::Custom,
+            None => SidebarSort::default(),
+        }
     }
 
     /// A ordem da página; a que ela não oferece vale a do TIDAL.
