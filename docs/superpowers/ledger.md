@@ -155,3 +155,4 @@
 | 2026-11-28 | F7/épico FECHADO | — | — | BOM | T0-T4 + fix; 891 testes; check.sh/build/smoke verdes; pendente do autor: copy nova (M7 F3.5 + toasts F6 + eq/playback), fumaça visual logada pt-BR/claro/estreita (roteiro no plano) |
 | 2026-11-29 | F8/T1 vídeos e PiP | meta/muse-spark-1.3-contributor#xhigh | 1 (+1 fix) | BOM c/ ressalvas | trilha de vídeo + PiP; stream resolve; HLS-TS sem demux (follow-up) |
 | 2026-11-29 | F8/T2 Explore e Feed | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | badge por conta que limpa ao abrir; offline mostra última leitura; pill testado após (com mutação) |
+| 2026-11-29 | F8/T3 uploads | claude2/claude-sonnet-5-5#medium | 1 | BOM c/ ressalvas | upload assinado + fila persistida com progresso/pausa/retry sem duplicar |
