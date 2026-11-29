@@ -170,3 +170,4 @@
 | 2026-11-29 | UI/P0 tabelas, shuffle, zoom | claude2/opus-5-5#low | 1 | BOM | tabelas antes de recs/créditos; Shuffle/Repeat ligados; duplo-clique sem zoom |
 | 2026-11-29 | UI/P0 Max + busca | claude2/opus-5-5#low | 1 | BOM | Max no login PKCE com override manual; dropdown com scroll/Enter/linhas ricas/fora fecha |
 | 2026-11-29 | UI/P0 sidebar DnD + coleção | claude2/opus-5-5#low | 1 | BOM | reorder/drop faixa/drop pasta; seções relidas ao reconectar; seguidas via endpoint novo |
+| 2026-11-29 | UI/P1 capa + volume | claude1/opus-5-5#low | 1 | BOM c/ ressalvas | capa 160 na barra; ícone alterna mudo (mute=volume 0 — decisão pendente) |
