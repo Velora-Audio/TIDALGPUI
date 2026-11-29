@@ -185,7 +185,7 @@ fn album_script(server: &TestServer) {
         "/v1/albums/7",
         ScriptedResponse::json(
             200,
-            r#"{"id":7,"title":"Dois Discos","artists":[{"id":8847,"name":"Ana"}],"numberOfTracks":4,"duration":650}"#,
+            r#"{"id":7,"title":"Dois Discos","artists":[{"id":8847,"name":"Ana"}],"numberOfTracks":4,"duration":650,"audioQuality":"HI_RES_LOSSLESS"}"#,
         ),
     );
     let item = |id: u64, title: &str, secs: u32, volume: u32| {
@@ -340,6 +340,38 @@ fn album_gets(server: &TestServer) -> usize {
 }
 
 /// O álbum de dois volumes mostra os dois títulos na janela.
+/// O cabeçalho do álbum traz Shuffle, coração, Share e More ao lado do Play.
+#[gpui_kit::test]
+async fn header_has_shuffle_like_share_more(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    for id in [
+        "album-play",
+        "album-shuffle",
+        "album-like",
+        "album-share",
+        "album-more",
+    ] {
+        assert!(visible(cx, app.window, id), "falta {id}");
+    }
+}
+
+/// O badge do cabeçalho mostra a qualidade que o catálogo resolveu para o
+/// álbum (MAX), não a pedida nos ajustes (Lossless por padrão).
+#[gpui_kit::test]
+async fn quality_badge_shows_actual_quality(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    render(cx, app.window);
+    let label = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("album-quality")
+                .and_then(|found| found.label().map(str::to_string))
+        })
+        .unwrap();
+    assert_eq!(label.as_deref(), Some("MAX"));
+}
+
 #[gpui_kit::test]
 async fn album_page_shows_volume_headings(cx: &mut TestAppContext) {
     let app = on_album_page(cx).await;

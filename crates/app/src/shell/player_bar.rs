@@ -758,7 +758,9 @@ impl PlayerBar {
                     true,
                 ))
             })
-            .when_some(quality, |row, q| row.child(quality_pill(q, tidal)))
+            .when_some(quality, |row, q| {
+                row.child(quality_pill("quality-pill", q, tidal))
+            })
     }
 
     /// O controle de volume: ícone conforme o nível e um slider 0–100 que

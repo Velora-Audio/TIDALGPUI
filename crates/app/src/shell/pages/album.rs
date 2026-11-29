@@ -16,6 +16,7 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
@@ -32,6 +33,7 @@ use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::session::Session;
 use crate::shell::item_menu::{ItemMenu, Subject};
+use crate::shell::quality_pill::quality_pill;
 use crate::shell::{icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
@@ -239,8 +241,18 @@ impl AlbumView {
                             .text_color(tidal.text_10),
                     )
                     .child(
-                        with_text_style(div().child(meta), typography::PARAGRAPH_20)
-                            .text_color(tidal.text_30),
+                        h_flex()
+                            .items_center()
+                            .gap(px(space::SCALE[2]))
+                            // A qualidade que o catálogo dá ao álbum, não a
+                            // pedida nos ajustes.
+                            .when_some(album.quality, |row, quality| {
+                                row.child(quality_pill("album-quality", quality, tidal))
+                            })
+                            .child(
+                                with_text_style(div().child(meta), typography::PARAGRAPH_20)
+                                    .text_color(tidal.text_30),
+                            ),
                     ),
             );
         let actions = self
