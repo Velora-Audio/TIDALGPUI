@@ -434,6 +434,8 @@ messages! {
     NO_LYRICS = "now-playing.lyrics.empty" => "No lyrics for this track.";
     INSTRUMENTAL = "now-playing.lyrics.instrumental" => "Instrumental";
     SYNC_LYRICS = "now-playing.lyrics.sync" => "Sync Lyrics";
+    LYRICS_PANEL = "now-playing.lyrics.panel" => "Lyrics panel";
+    CLOSE_LYRICS_PANEL = "now-playing.lyrics.panel-close" => "Close lyrics panel";
     LYRICS_BUSY = "lyrics.error.busy" => "The lyrics service is busy. Try again shortly.";
     LYRICS_UNREACHABLE = "lyrics.error.service-unreachable" => "Couldn't reach the lyrics service.";
     LRCLIB_STATUS = "lyrics.error.status" => "LRCLIB answered {status}";

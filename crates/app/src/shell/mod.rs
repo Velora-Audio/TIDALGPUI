@@ -301,6 +301,8 @@ pub struct Shell {
     /// Re-renderiza a coluna principal quando o painel da fila abre/fecha
     /// (a página recua `PAGE_RESERVE` com ele aberto).
     _queue_panel_subscription: Subscription,
+    /// O painel lateral de letras mora no now playing; a shell o encaixa.
+    _now_playing_subscription: Subscription,
     /// Re-renderiza o shell quando um diálogo abre ou fecha.
     _dialogs_subscription: Subscription,
     /// Re-renderiza o shell (top bar e sidebar) quando a rota muda.
@@ -653,6 +655,7 @@ impl Shell {
         });
         let router_subscription = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
+        let now_playing_subscription = cx.observe(&now_playing, |_, _, cx| cx.notify());
         let dialogs_subscription = cx.observe(&dialogs, |_, _, cx| cx.notify());
         let settings_subscription = cx.observe(&settings, |this, _, cx| this.settings_changed(cx));
         // A energia: inibidor de sono enquanto toca e salvamento da sessão
@@ -729,6 +732,7 @@ impl Shell {
             quality_choice,
             _player_subscription: player_subscription,
             _queue_panel_subscription: queue_panel_subscription,
+            _now_playing_subscription: now_playing_subscription,
             _dialogs_subscription: dialogs_subscription,
             _router_subscription: router_subscription,
             _settings_subscription: settings_subscription,
@@ -1117,6 +1121,12 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .key_context(keys::CONTEXT);
         let root = Self::main_shortcuts(Self::player_shortcuts(root, cx), cx);
+        let lyrics_panel = if signed_in {
+            self.now_playing
+                .update(cx, |now, cx| now.lyrics_panel(window, cx))
+        } else {
+            None
+        };
         let shortcuts = self.shortcuts_open.then(|| self.shortcuts_card(window, cx));
         let whats_new = self.whats_new_open.then(|| self.whats_new_card(window, cx));
         root.on_action(
@@ -1161,6 +1171,9 @@ impl Render for Shell {
                 .children(offline::banner(&self.offline, &tidal, cx))
                 .child(content),
         )
+        // O painel lateral de letras encaixa à direita da coluna (o now
+        // playing, quando aberto, passa por cima dele).
+        .children(lyrics_panel)
         // O now playing sobe sobre a coluna e a sidebar; a player bar
         // fica por cima dele (o TIDAL mantém a barra no pé) e o painel
         // da fila, por último, sobre ambos.

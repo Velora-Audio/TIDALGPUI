@@ -16,8 +16,11 @@
 //!   conteúdo é SINCRONIZADO com a posição (Task 12): linha ativa, clique
 //!   busca, ♪ nas vazias, instrumental some com a aba, seguidor com spring
 //!   ω=11 e linha a 25% do topo, pausa manual + botão Sync, `rtl` à direita.
-//!   Sem o painel lateral do TidalFast (a aba cobre a necessidade — ver o
-//!   relatório da Task 12).
+//! - **Painel lateral de letras** (TidalFast `lyrics.rs` side panel): o
+//!   botão "Lyrics panel" encaixa as mesmas letras à direita da página
+//!   (`lyrics_panel`, montado pela shell). Aba e painel passam pelo mesmo
+//!   `synced_lyrics` (linha ativa, spring, clique-busca); cada superfície
+//!   tem o próprio `LyricsFollower`. O Esc fecha o painel por último.
 //! - **Tilt da capa**: o GPUI não inclina imagens; o ponteiro desloca a
 //!   capa em até 6 px (parallax), o mais próximo do tilt do TIDAL.
 //! - **Data loading** é guardado pela geração da faixa: uma resposta de
@@ -35,14 +38,15 @@ use desktop_platform::paths::AppDirs;
 use gpui_kit::base::{Easing, Transition};
 use gpui_kit::base::{ElementExt, TestSupportExt, box_shadow, transition};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::h_flex;
 use gpui_kit::component::v_flex;
+use gpui_kit::component::{Icon, IconName, Selectable, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, Context, Entity, Global,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ObjectFit, ParentElement, Pixels,
-    Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, point, px,
+    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, point,
+    px,
 };
 use tidalgpui_model as model;
 
@@ -54,6 +58,7 @@ use crate::router::{RadioSeed, Route, Router};
 use crate::runtime;
 use crate::session::Session;
 use crate::settings::{PlayerBackground, Settings};
+use crate::theme::ActiveTidalTheme;
 use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
@@ -324,21 +329,82 @@ pub struct NowPlaying {
     /// O deslocamento do parallax da capa (até 6 px).
     cover_tilt: (f32, f32),
     cover_bounds: Option<Bounds<Pixels>>,
-    /// (Task 12) O seguidor das letras sincronizadas: seguindo ou pausado
-    /// pela rolagem manual (≥2 px); o botão Sync retoma.
-    lyrics_follow: FollowState,
+    /// (Task 12) O seguidor das letras da aba.
+    tab_lyrics: LyricsFollower,
+    /// O seguidor do painel lateral de letras (rola e pausa por conta
+    /// própria; a sincronia é a mesma da aba).
+    panel_lyrics: LyricsFollower,
+    /// O painel lateral de letras, encaixado à direita da página.
+    lyrics_panel_open: bool,
     /// As letras em tela cheia: a aba Lyrics ocupa a janela toda (sem capa
     /// e sem abas). O Esc sai daqui primeiro.
     lyrics_fullscreen: bool,
-    /// (Task 12) A rolagem da aba de letras (o seguidor escreve aqui).
-    lyrics_scroll: ScrollHandle,
-    /// (Task 12) O último passo do spring do seguidor.
-    lyrics_last_step: Option<Instant>,
     /// Os pedidos em voo: morrem com a entidade.
     _tasks: Vec<Task<()>>,
     _player: Subscription,
     _settings: Subscription,
 }
+
+/// O seguidor de uma superfície de letras sincronizadas: seguindo ou
+/// pausado pela rolagem manual (≥2 px; o botão Sync retoma), a rolagem em
+/// que o spring escreve e o último passo dele.
+struct LyricsFollower {
+    follow: FollowState,
+    scroll: ScrollHandle,
+    last_step: Option<Instant>,
+}
+
+impl LyricsFollower {
+    fn new() -> Self {
+        Self {
+            follow: FollowState::following(),
+            scroll: ScrollHandle::new(),
+            last_step: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.follow.resume();
+        self.last_step = None;
+    }
+}
+
+/// Onde as letras aparecem: a aba do now playing ou o painel lateral. As
+/// duas usam a mesma renderização (linha ativa, spring, clique-busca).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LyricsSurface {
+    Tab,
+    Panel,
+}
+
+impl LyricsSurface {
+    /// O prefixo dos ids das linhas, dos estados e do botão Sync.
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Tab => "np-lyrics",
+            Self::Panel => "lyrics-panel",
+        }
+    }
+
+    fn column_id(self) -> &'static str {
+        match self {
+            Self::Tab => "np-lyrics",
+            Self::Panel => "lyrics-panel-lines",
+        }
+    }
+
+    fn content_id(self) -> &'static str {
+        match self {
+            Self::Tab => "np-tab-content",
+            Self::Panel => "lyrics-panel-content",
+        }
+    }
+}
+
+/// A largura do painel lateral de letras.
+const LYRICS_PANEL_WIDTH: f32 = 360.0;
+/// A faixa de título do painel lateral.
+const LYRICS_PANEL_HEAD: f32 = 48.0;
 
 #[derive(Clone, Copy)]
 struct Coast {
@@ -383,10 +449,10 @@ impl NowPlaying {
             last_frame: Instant::now(),
             cover_tilt: (0.0, 0.0),
             cover_bounds: None,
-            lyrics_follow: FollowState::following(),
+            tab_lyrics: LyricsFollower::new(),
+            panel_lyrics: LyricsFollower::new(),
+            lyrics_panel_open: false,
             lyrics_fullscreen: false,
-            lyrics_scroll: ScrollHandle::new(),
-            lyrics_last_step: None,
             _tasks: Vec::new(),
             _player: player_subscription,
             _settings: settings_subscription,
@@ -437,8 +503,8 @@ impl NowPlaying {
             self.angle = 0.0;
             self.coast = None;
             self.cover_tilt = (0.0, 0.0);
-            self.lyrics_follow.resume();
-            self.lyrics_last_step = None;
+            self.tab_lyrics.reset();
+            self.panel_lyrics.reset();
             if let Some(id) = id {
                 self.load_track(id, cx);
             }
@@ -686,6 +752,38 @@ impl NowPlaying {
         }
     }
 
+    /// O painel lateral de letras está aberto?
+    pub fn lyrics_panel_open(&self) -> bool {
+        self.lyrics_panel_open
+    }
+
+    /// O botão "Lyrics panel": abre o painel encaixado ao lado da página
+    /// (o now playing sai da frente para ele aparecer) ou o fecha.
+    pub fn toggle_lyrics_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.lyrics_panel_open = !self.lyrics_panel_open;
+        if self.lyrics_panel_open {
+            self.panel_lyrics.reset();
+            if self.player.read(cx).now_playing_open() {
+                self.close(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn close_lyrics_panel(&mut self, cx: &mut Context<Self>) {
+        if self.lyrics_panel_open {
+            self.lyrics_panel_open = false;
+            cx.notify();
+        }
+    }
+
+    fn follower(&mut self, surface: LyricsSurface) -> &mut LyricsFollower {
+        match surface {
+            LyricsSurface::Tab => &mut self.tab_lyrics,
+            LyricsSurface::Panel => &mut self.panel_lyrics,
+        }
+    }
+
     /// O now playing fecha por aqui (o X, o Esc): sai das letras em tela
     /// cheia e da tela cheia da janela que ele mesmo abriu.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -856,6 +954,7 @@ impl NowPlaying {
         let current = self.effective_tab(tabs);
         let lyrics_full = self.lyrics_fullscreen && current == NowPlayingTab::Lyrics;
         let window_full = window.is_fullscreen();
+        let panel_open = self.lyrics_panel_open;
         let mut tab_pills = h_flex().items_center().gap(px(space::SCALE[1]));
         for tab in tabs {
             let tab = *tab;
@@ -952,6 +1051,24 @@ impl NowPlaying {
                                 .child(with_text_style(div().child(background_label), TAB_LABEL)),
                         )
                     })
+                    .when(
+                        !lyrics_full && tabs.contains(&NowPlayingTab::Lyrics),
+                        |group| {
+                            group.child(
+                                Button::new("np-lyrics-panel")
+                                    .ghost()
+                                    .selected(panel_open)
+                                    .tooltip(messages::LYRICS_PANEL.text())
+                                    .icon(icon("mic", 16.0).text_color(tidal.text_20))
+                                    .label(messages::LYRICS_PANEL.text())
+                                    .h(px(TAB_HEIGHT))
+                                    .rounded_full()
+                                    .on_click(cx.listener(|now, _, window, cx| {
+                                        now.toggle_lyrics_panel(window, cx)
+                                    })),
+                            )
+                        },
+                    )
                     .when(!lyrics_full, |group| group.child(tab_pills))
                     .when(current == NowPlayingTab::Lyrics, |group| {
                         group.child(
@@ -1461,39 +1578,107 @@ impl NowPlaying {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let body = self.lyrics_body(LyricsSurface::Tab, tidal, rect.height, window, cx);
+        div()
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.width))
+            .h(px(rect.height))
+            .child(body)
+            .into_any_element()
+    }
+
+    /// O painel lateral de letras (encaixado à direita da página pela
+    /// shell): o título, o X e as mesmas letras da aba, com o seguidor
+    /// próprio. `None` com o painel fechado.
+    pub fn lyrics_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.lyrics_panel_open {
+            return None;
+        }
+        let tidal = cx.tidal().clone();
+        let height = (f32::from(window.viewport_size().height)
+            - layout::HEADER_HEIGHT
+            - layout::PLAYER_BAR_HEIGHT
+            - LYRICS_PANEL_HEAD)
+            .max(120.0);
+        let body = self.lyrics_body(LyricsSurface::Panel, &tidal, height, window, cx);
+        Some(
+            v_flex()
+                .id("lyrics-panel")
+                .test_support()
+                .w(px(LYRICS_PANEL_WIDTH))
+                .h_full()
+                .flex_shrink_0()
+                .pb(px(layout::PLAYER_BAR_HEIGHT))
+                .bg(tidal.window_bg)
+                .border_l_1()
+                .border_color(tidal.divider_20)
+                .child(
+                    h_flex()
+                        .h(px(LYRICS_PANEL_HEAD))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .px(px(space::SCALE[4]))
+                        .child(with_text_style(
+                            div().child(messages::LYRICS.text()),
+                            typography::SMALL_HEADER_TITLE,
+                        ))
+                        .child(
+                            Button::new("lyrics-panel-close")
+                                .ghost()
+                                .tooltip(messages::CLOSE_LYRICS_PANEL.text())
+                                .icon(Icon::new(IconName::Close).text_color(tidal.text_30))
+                                .h(px(28.0))
+                                .w(px(28.0))
+                                .p_0()
+                                .rounded_full()
+                                .on_click(cx.listener(|now, _, _, cx| now.close_lyrics_panel(cx))),
+                        ),
+                )
+                .child(div().flex_1().min_h_0().px(px(space::SCALE[4])).child(body))
+                .into_any_element(),
+        )
+    }
+
+    /// As letras de uma superfície (aba ou painel), ocupando o pai: os
+    /// estados de busca, instrumental, sem sincronia ou sincronizadas.
+    fn lyrics_body(
+        &mut self,
+        surface: LyricsSurface,
+        tidal: &Palette,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let prefix = surface.prefix();
+        let note = |id: String, text: SharedString| {
+            with_text_style(
+                div().id(id).test_support().child(text),
+                typography::PARAGRAPH_10,
+            )
+            .text_color(tidal.text_30)
+            .into_any_element()
+        };
         let body: AnyElement = match &self.lyrics {
-            DataState::Loading => with_text_style(
-                div()
-                    .id("np-lyrics-loading")
-                    .test_support()
-                    .child(messages::LOADING_LYRICS.text()),
-                typography::PARAGRAPH_10,
-            )
-            .text_color(tidal.text_30)
-            .into_any_element(),
-            DataState::Failed(notice) => with_text_style(
-                div()
-                    .id("np-lyrics-failed")
-                    .test_support()
-                    .child(notice.clone()),
-                typography::PARAGRAPH_10,
-            )
-            .text_color(tidal.text_30)
-            .into_any_element(),
-            DataState::Ready(None) => with_text_style(
-                div()
-                    .id("np-lyrics-empty")
-                    .test_support()
-                    .child(messages::NO_LYRICS.text()),
-                typography::PARAGRAPH_10,
-            )
-            .text_color(tidal.text_30)
-            .into_any_element(),
+            DataState::Loading => note(
+                format!("{prefix}-loading"),
+                messages::LOADING_LYRICS.text().into(),
+            ),
+            DataState::Failed(notice) => note(format!("{prefix}-failed"), notice.clone().into()),
+            DataState::Ready(None) => {
+                note(format!("{prefix}-empty"), messages::NO_LYRICS.text().into())
+            }
             DataState::Ready(Some(lyrics)) => {
                 if lyrics.instrumental {
                     with_text_style(
                         div()
-                            .id("np-lyrics-instrumental")
+                            .id(format!("{prefix}-instrumental"))
                             .test_support()
                             .child(messages::INSTRUMENTAL.text()),
                         LYRIC_LINE,
@@ -1501,20 +1686,16 @@ impl NowPlaying {
                     .text_color(tidal.text_10)
                     .into_any_element()
                 } else if lyrics.synced {
-                    return self.synced_lyrics(lyrics.clone(), tidal, &rect, window, cx);
+                    return self.synced_lyrics(surface, lyrics.clone(), tidal, height, window, cx);
                 } else {
-                    self.plain_lyrics(lyrics.clone(), tidal, cx)
+                    self.plain_lyrics(surface, lyrics.clone(), tidal, cx)
                 }
             }
         };
         div()
-            .id("np-tab-content")
+            .id(surface.content_id())
             .test_support()
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.width))
-            .h(px(rect.height))
+            .size_full()
             .flex()
             .flex_col()
             .overflow_y_scroll()
@@ -1526,10 +1707,12 @@ impl NowPlaying {
     /// (a fração ouvida da faixa); sem clique, sem seguidor.
     fn plain_lyrics(
         &self,
+        surface: LyricsSurface,
         lyrics: model::Lyrics,
         tidal: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let prefix = surface.prefix();
         let position_secs = self.player.read(cx).position_secs();
         let duration_secs = match self.player.read(cx).state() {
             PlayerState::Playing { duration_secs, .. } => *duration_secs as f64,
@@ -1541,7 +1724,7 @@ impl NowPlaying {
             0.0
         };
         let mut column = v_flex()
-            .id("np-lyrics")
+            .id(surface.column_id())
             .test_support()
             .w_full()
             .max_w(px(760.0))
@@ -1561,7 +1744,7 @@ impl NowPlaying {
                         - (index as f32 / lyrics.lines.len().max(1) as f32 - fraction).abs() * 2.0)
                         .clamp(0.0, 1.0);
             let mut row = div()
-                .id(format!("np-lyrics-line-{index}"))
+                .id(format!("{prefix}-line-{index}"))
                 .test_support()
                 .child(with_text_style(div().child(text), LYRIC_LINE))
                 .text_color(tidal.text_10)
@@ -1574,47 +1757,50 @@ impl NowPlaying {
         column.into_any_element()
     }
 
-    /// As letras sincronizadas com o seguidor (spring ω=11, descanso a 25%
-    /// do topo, transições .46 s após 90 ms, pausa manual + Sync).
+    /// As letras sincronizadas com o seguidor da superfície (spring ω=11,
+    /// descanso a 25% do topo, transições .46 s após 90 ms, pausa manual +
+    /// Sync). A aba e o painel passam por aqui: a linha ativa vem da mesma
+    /// posição do player, cada um rola com o próprio seguidor.
     fn synced_lyrics(
         &mut self,
+        surface: LyricsSurface,
         lyrics: model::Lyrics,
         tidal: &Palette,
-        rect: &PlacementRect,
+        height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let prefix = surface.prefix();
         let track_key = self.track_id.map(|id| id.0).unwrap_or_default();
         let position_secs = self.player.read(cx).position_secs();
         let playing = self.player.read(cx).is_playing();
-        let duration_secs = match self.player.read(cx).state() {
-            PlayerState::Playing { duration_secs, .. } => *duration_secs as f64,
-            _ => 0.0,
-        };
         let heard = crate::lyrics::heard_position((position_secs * 1000.0) as u32, 0);
         let active = crate::lyrics::active_line(&lyrics, heard);
         // O alvo da linha ativa: o topo dela a 25% da vista.
         let target = active.map(|index| {
-            (LYRIC_TOP_PAD + index as f32 * LYRIC_ROW_HEIGHT
-                - rect.height * crate::lyrics::LINE_REST_AT)
+            (LYRIC_TOP_PAD + index as f32 * LYRIC_ROW_HEIGHT - height * crate::lyrics::LINE_REST_AT)
                 .max(0.0)
         });
         // O passo do spring (o relógio do quadro).
         let now = Instant::now();
-        let dt = self
-            .lyrics_last_step
+        let follower = self.follower(surface);
+        let dt = follower
+            .last_step
             .map(|last| (now - last).as_secs_f32())
             .unwrap_or(1.0 / 60.0);
-        self.lyrics_last_step = Some(now);
-        let actual = -f32::from(self.lyrics_scroll.offset().y);
-        if self.lyrics_follow.check_drift(actual) {
+        follower.last_step = Some(now);
+        let actual = -f32::from(follower.scroll.offset().y);
+        if follower.follow.check_drift(actual) {
             cx.notify();
         }
-        if let Some(next) = self.lyrics_follow.step(actual, target, dt) {
-            self.lyrics_scroll.set_offset(point(px(0.0), px(-next)));
+        if let Some(next) = follower.follow.step(actual, target, dt) {
+            follower.scroll.set_offset(point(px(0.0), px(-next)));
         }
+        let animating = follower.follow.animating();
+        let following = follower.follow.following;
+        let scroll = follower.scroll.clone();
         if playing
-            && (self.lyrics_follow.animating()
+            && (animating
                 || crate::lyrics::until_next_line(&lyrics, heard).is_some_and(|wait| wait < 500))
         {
             // O spring desliza ou a próxima linha chega em <500 ms: o
@@ -1624,13 +1810,13 @@ impl NowPlaying {
         }
         let player = self.player.clone();
         let mut column = v_flex()
-            .id("np-lyrics")
+            .id(surface.column_id())
             .test_support()
             .w_full()
             .max_w(px(760.0))
             .mx_auto()
             .gap(px(space::SCALE[2]))
-            .pb(px(rect.height.max(60.0)))
+            .pb(px(height.max(60.0)))
             .pt(px(LYRIC_TOP_PAD));
         for (index, line) in lyrics.lines.iter().enumerate() {
             let is_active = active == Some(index);
@@ -1656,12 +1842,11 @@ impl NowPlaying {
             } else {
                 tidal.text_20
             };
-            let animating = is_active;
             let line_text = with_text_style(div().child(text), LYRIC_LINE)
                 .text_color(base_color)
                 .with_animation(
                     format!(
-                        "np-lyrics-line-anim-{track_key}-{index}-{}",
+                        "{prefix}-line-anim-{track_key}-{index}-{}",
                         u8::from(is_active)
                     ),
                     Animation::new(LYRIC_TRANSITION),
@@ -1671,7 +1856,7 @@ impl NowPlaying {
                         let lit = ease_out_cubic(crate::lyrics::transition_lit(
                             Duration::from_secs_f32(progress * 0.55),
                         ));
-                        let lit = if animating { lit } else { 1.0 - lit };
+                        let lit = if is_active { lit } else { 1.0 - lit };
                         let style = crate::lyrics::LineStyle::at(lit);
                         element
                             .text_size(px(20.0 * style.scale))
@@ -1679,9 +1864,14 @@ impl NowPlaying {
                     },
                 );
             let mut row = div()
-                .id(format!("np-lyrics-line-{index}"))
+                .id(format!("{prefix}-line-{index}"))
                 .test_support()
-                .child(line_text);
+                .child(line_text)
+                .when(is_active, |row| {
+                    // A marca da linha ativa (sem tamanho): os testes
+                    // conferem que a aba e o painel seguem a mesma linha.
+                    row.child(div().id(format!("{prefix}-active-{index}")).test_support())
+                });
             if lyrics.rtl {
                 row = row.flex().justify_end();
             }
@@ -1693,7 +1883,7 @@ impl NowPlaying {
                     .on_click(cx.listener(move |now, _, _, cx| {
                         // O clique busca e volta a seguir (o `click_line`
                         // decide o seek; sem carimbo não há busca).
-                        if let Some(secs) = now.lyrics_follow.click_line(&line) {
+                        if let Some(secs) = now.follower(surface).follow.click_line(&line) {
                             player.update(cx, |player, cx| player.seek(secs, cx));
                             cx.notify();
                         }
@@ -1701,10 +1891,8 @@ impl NowPlaying {
             }
             column = column.child(row);
         }
-        // A última linha sobe até o descanso: o respiro embaixo.
-        let _ = duration_secs;
         let scrolled = div()
-            .id("np-tab-content")
+            .id(surface.content_id())
             .test_support()
             .flex_1()
             .min_h_0()
@@ -1712,29 +1900,22 @@ impl NowPlaying {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .track_scroll(&self.lyrics_scroll)
-            .on_scroll(cx.listener(|now, event: &ScrollEvent, _, cx| {
-                if f32::from(event.delta.pixel_delta(px(16.0)).y).abs() >= 2.0 {
-                    now.lyrics_follow
-                        .manual_scroll(f32::from(event.delta.pixel_delta(px(16.0)).y));
+            .track_scroll(&scroll)
+            .on_scroll(cx.listener(move |now, event: &ScrollEvent, _, cx| {
+                let delta = f32::from(event.delta.pixel_delta(px(16.0)).y);
+                if delta.abs() >= 2.0 {
+                    now.follower(surface).follow.manual_scroll(delta);
                     cx.notify();
                 }
             }))
             .child(v_flex().flex_none().w_full().child(column));
         let wide_enough = f32::from(window.viewport_size().width) >= 768.0;
-        let sync_shown = !self.lyrics_follow.following && wide_enough;
-        let mut stack = div()
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.width))
-            .h(px(rect.height))
-            .relative()
-            .child(scrolled);
+        let sync_shown = !following && wide_enough;
+        let mut stack = div().size_full().relative().child(scrolled);
         if sync_shown {
             stack = stack.child(
                 div().absolute().bottom(px(32.0)).right(px(16.0)).child(
-                    gpui_kit::component::button::Button::new("np-lyrics-sync")
+                    Button::new(SharedString::from(format!("{prefix}-sync")))
                         .custom(
                             ButtonCustomVariant::new(cx)
                                 .color(media::ink())
@@ -1744,8 +1925,8 @@ impl NowPlaying {
                         )
                         .label(messages::SYNC_LYRICS.text())
                         .icon(icon("audio-lines", 16.0))
-                        .on_click(cx.listener(|now, _, _, cx| {
-                            now.lyrics_follow.resume();
+                        .on_click(cx.listener(move |now, _, _, cx| {
+                            now.follower(surface).follow.resume();
                             cx.notify();
                         })),
                 ),
@@ -1767,8 +1948,8 @@ impl NowPlaying {
         self.credits = DataState::Loading;
         self.suggested = DataState::Loading;
         self.tab = NowPlayingTab::Similar;
-        self.lyrics_follow.resume();
-        self.lyrics_last_step = None;
+        self.tab_lyrics.reset();
+        self.panel_lyrics.reset();
         self.load_extras(cx);
         cx.notify();
     }

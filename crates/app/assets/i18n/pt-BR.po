@@ -1110,6 +1110,14 @@ msgctxt "now-playing.lyrics.sync"
 msgid "Sync Lyrics"
 msgstr "Sincronizar letra"
 
+msgctxt "now-playing.lyrics.panel"
+msgid "Lyrics panel"
+msgstr "Painel de letras"
+
+msgctxt "now-playing.lyrics.panel-close"
+msgid "Close lyrics panel"
+msgstr "Fechar painel de letras"
+
 msgctxt "lyrics.error.busy"
 msgid "The lyrics service is busy. Try again shortly."
 msgstr "O serviço de letras está ocupado. Tente de novo em instantes."

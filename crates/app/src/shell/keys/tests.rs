@@ -519,6 +519,122 @@ async fn escape_leaves_fullscreen(cx: &mut TestAppContext) {
     assert!(!open(cx), "o 3º Esc fecha o now playing");
 }
 
+fn click_id(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+async fn until(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    for _ in 0..300 {
+        if visible(cx, window, id) {
+            return;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("{id} never appeared");
+}
+
+/// O now playing aberto na aba Lyrics, com letras sincronizadas cuja
+/// primeira linha já vale na posição 0.
+async fn synced_lyrics_tab(
+    cx: &mut TestAppContext,
+    app: &Harness,
+) -> Entity<crate::shell::NowPlaying> {
+    app._server.on(
+        "GET",
+        "/openapi/tracks/42/relationships/lyrics",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[{"id":"l1","type":"lyrics"}],"included":[{"id":"l1","type":"lyrics","attributes":{"lrcText":"[00:00.00]Hello\n[00:03.00]World"}}]}"#,
+        ),
+    );
+    let now = app
+        .shell
+        .read_with(cx, |shell, _| shell.now_playing.clone());
+    now.update(cx, |now, cx| now.show_track_for_test(track("Artista"), cx));
+    app.player
+        .update(cx, |player, cx| player.set_now_playing_open(true, cx));
+    until(cx, app.window, "np-tab-lyrics").await;
+    click_id(cx, app.window, "np-tab-lyrics");
+    until(cx, app.window, "np-lyrics-line-0").await;
+    now
+}
+
+/// O painel lateral de letras abre pelo botão do now playing, encaixa ao
+/// lado da página (o now playing sai da frente) e mostra a MESMA sincronia
+/// da aba: a mesma linha ativa, linhas clicáveis.
+#[gpui_kit::test]
+async fn lyrics_panel_opens_synced_with_tab(cx: &mut TestAppContext) {
+    let app = harness(cx).await;
+    let _now = synced_lyrics_tab(cx, &app).await;
+    assert!(
+        visible(cx, app.window, "np-lyrics-active-0"),
+        "a aba ativa a 1ª linha"
+    );
+    assert!(!visible(cx, app.window, "lyrics-panel"));
+
+    click_id(cx, app.window, "np-lyrics-panel");
+    let open = |cx: &mut TestAppContext| app.player.read_with(cx, |p, _| p.now_playing_open());
+    assert!(!open(cx), "o now playing sai da frente do painel");
+    assert!(visible(cx, app.window, "lyrics-panel"));
+    assert!(visible(cx, app.window, "lyrics-panel-line-1"));
+    assert!(
+        visible(cx, app.window, "lyrics-panel-active-0"),
+        "o painel segue a mesma linha ativa da aba"
+    );
+
+    // O botão do now playing também fecha o painel; o X dele idem.
+    app.player
+        .update(cx, |player, cx| player.set_now_playing_open(true, cx));
+    until(cx, app.window, "np-lyrics-panel").await;
+    click_id(cx, app.window, "np-lyrics-panel");
+    assert!(!visible(cx, app.window, "lyrics-panel"));
+    click_id(cx, app.window, "np-lyrics-panel");
+    assert!(visible(cx, app.window, "lyrics-panel"));
+    click_id(cx, app.window, "lyrics-panel-close");
+    assert!(!visible(cx, app.window, "lyrics-panel"));
+}
+
+/// Com o painel aberto, a ordem do Esc continua: letras em tela cheia →
+/// tela cheia → now playing; só depois o Esc fecha o painel.
+#[gpui_kit::test]
+async fn escape_order_covers_panel(cx: &mut TestAppContext) {
+    let app = harness(cx).await;
+    let now = synced_lyrics_tab(cx, &app).await;
+    click_id(cx, app.window, "np-lyrics-panel");
+    assert!(visible(cx, app.window, "lyrics-panel"));
+    app.player
+        .update(cx, |player, cx| player.set_now_playing_open(true, cx));
+    until(cx, app.window, "np-fullscreen").await;
+    click_id(cx, app.window, "np-fullscreen");
+    click_id(cx, app.window, "np-lyrics-fullscreen");
+
+    let fullscreen = |cx: &mut TestAppContext| {
+        cx.update_window(app.window, |_, window, _| window.is_fullscreen())
+            .unwrap()
+    };
+    let open = |cx: &mut TestAppContext| app.player.read_with(cx, |p, _| p.now_playing_open());
+    let lyrics_full = |cx: &mut TestAppContext| now.read_with(cx, |now, _| now.lyrics_fullscreen());
+    assert!(lyrics_full(cx) && fullscreen(cx) && open(cx));
+
+    press(cx, app.window, "escape");
+    assert!(!lyrics_full(cx) && fullscreen(cx) && open(cx));
+    press(cx, app.window, "escape");
+    assert!(!fullscreen(cx) && open(cx));
+    press(cx, app.window, "escape");
+    assert!(!open(cx), "o 3º Esc fecha o now playing");
+    assert!(visible(cx, app.window, "lyrics-panel"), "o painel fica");
+    press(cx, app.window, "escape");
+    assert!(
+        !visible(cx, app.window, "lyrics-panel"),
+        "o 4º Esc fecha o painel"
+    );
+}
+
 /// Duplo clique no campo de busca (seleciona a palavra) não pode chegar à
 /// barra de título: a janela de teste entra em pânico se pedirem zoom.
 #[gpui_kit::test]

@@ -223,6 +223,9 @@ impl Shell {
             cx.notify();
         } else if now_playing_open {
             self.close_now_playing(window, cx);
+        } else if self.now_playing.read(cx).lyrics_panel_open() {
+            self.now_playing
+                .update(cx, |now, cx| now.close_lyrics_panel(cx));
         } else {
             cx.propagate();
         }
