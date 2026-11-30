@@ -1,5 +1,5 @@
 //! A seção Áudio dos Ajustes: a saída, o buffer, a liberação da placa e
-//! o equalizador.
+//! o equalizador embutido (a rota do equalizador segue abrindo a página).
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
@@ -182,6 +182,7 @@ impl SettingsView {
                     }),
                 tidal,
             ))
+            .child(self.equalizer_embedded(tidal, cx))
             .into_any_element()
     }
 }

@@ -5,6 +5,9 @@
 //! ajuste da conta em [`Settings`] e o empurra com [`Player::apply_eq`].
 //! A troca de conta reaplica o EQ dela pelo observador da sessão. Os
 //! textos vêm de [`crate::messages`] (o catálogo i18n é a F7/T4).
+//!
+//! O conteúdo é reutilizado embutido na seção Áudio dos Ajustes (T40):
+//! os construtores moram em [`Refs`] e a página só os compõe.
 
 #[cfg(test)]
 mod tests;
@@ -95,13 +98,69 @@ impl EqualizerView {
         self.player.update(cx, |player, cx| player.apply_eq(eq, cx));
     }
 
+    /// Os handles partilhados para os callbacks dos controles.
+    fn clone_refs(&self) -> Refs {
+        Refs::new(
+            self.player.clone(),
+            self.settings.clone(),
+            self.dirs.clone(),
+        )
+    }
+}
+
+/// Os handles que os controles capturam, partilhados com o embutido nos
+/// Ajustes (T40: o mesmo conteúdo, a mesma conta, o mesmo motor).
+#[derive(Clone)]
+pub(crate) struct Refs {
+    player: Entity<Player>,
+    settings: Entity<Settings>,
+    dirs: Option<AppDirs>,
+}
+
+impl Refs {
+    /// Os handles partilhados para os controles.
+    pub(crate) fn new(
+        player: Entity<Player>,
+        settings: Entity<Settings>,
+        dirs: Option<AppDirs>,
+    ) -> Self {
+        Self {
+            player,
+            settings,
+            dirs,
+        }
+    }
+
+    /// Lê o ajuste da conta, edita, grava e empurra ao motor.
+    pub(crate) fn commit(&self, cx: &mut App, account: &str, edit: impl FnOnce(&mut EqSettings)) {
+        let eq = self.settings.update(cx, |settings, _| {
+            if let Err(error) = settings.edit_eq(account, self.dirs.as_ref(), edit) {
+                log::warn!("não foi possível gravar o equalizador: {error}");
+            }
+            settings.eq_of(Some(account))
+        });
+        self.player.update(cx, |player, cx| player.apply_eq(eq, cx));
+    }
+
     /// A seção das bandas: liga/desliga, preamp, as 5 bandas e o reset.
-    fn bands(&self, eq: &EqSettings, account: &str, tidal: &Palette) -> AnyElement {
-        let mut rows = Vec::with_capacity(BAND_COUNT + 3);
+    pub(crate) fn bands(&self, eq: &EqSettings, account: &str, tidal: &Palette) -> AnyElement {
+        let mut rows = Vec::with_capacity(2);
         rows.push(self.enable_row(eq, account, tidal));
         if !eq.is_active() {
             rows.push(note(messages::EQ_ENABLE_HELP.text(), tidal));
         }
+        rows.push(self.bands_body(eq, account, tidal));
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// O corpo das bandas sem o liga/desliga: preamp, as 5 bandas e o
+    /// reset.
+    pub(crate) fn bands_body(&self, eq: &EqSettings, account: &str, tidal: &Palette) -> AnyElement {
+        let mut rows = Vec::with_capacity(BAND_COUNT + 2);
         rows.push(self.gain_row(
             "eq-preamp",
             messages::EQ_PREAMP.text().to_string(),
@@ -120,7 +179,7 @@ impl EqualizerView {
                 tidal,
             ));
         }
-        let this = self.clone_refs();
+        let this = self.clone();
         let account = account.to_string();
         let enabled = eq.enabled();
         rows.push(
@@ -141,8 +200,8 @@ impl EqualizerView {
     }
 
     /// O liga/desliga do EQ.
-    fn enable_row(&self, eq: &EqSettings, account: &str, tidal: &Palette) -> AnyElement {
-        let this = self.clone_refs();
+    pub(crate) fn enable_row(&self, eq: &EqSettings, account: &str, tidal: &Palette) -> AnyElement {
+        let this = self.clone();
         let account = account.to_string();
         setting(
             messages::EQ_ENABLE.text(),
@@ -162,7 +221,7 @@ impl EqualizerView {
     /// Uma linha de ganho: o nome e o valor à esquerda, −/+ à direita. Sem
     /// `band` é o preamp. No teto (±12 dB) o botão correspondente mostra
     /// `disabled` (não é um no-op silencioso).
-    fn gain_row(
+    pub(crate) fn gain_row(
         &self,
         id: &str,
         name: String,
@@ -177,8 +236,8 @@ impl EqualizerView {
         let up_id = format!("{id}-up");
         let down_account = account.to_string();
         let up_account = account.to_string();
-        let down_refs = self.clone_refs();
-        let up_refs = self.clone_refs();
+        let down_refs = self.clone();
+        let up_refs = self.clone();
         h_flex()
             .w_full()
             .flex_wrap()
@@ -251,14 +310,14 @@ impl EqualizerView {
     }
 
     /// A seção dos presets, com o ativo nomeado embaixo.
-    fn presets(&self, eq: &EqSettings, account: &str, tidal: &Palette) -> AnyElement {
+    pub(crate) fn presets(&self, eq: &EqSettings, account: &str, tidal: &Palette) -> AnyElement {
         let current = PRESETS.iter().find(|preset| {
             eq.enabled() && eq.preamp_db() == preset.preamp_db && eq.gains() == preset.gains
         });
         let mut rows: Vec<AnyElement> = PRESETS
             .iter()
             .map(|preset| {
-                let this = self.clone_refs();
+                let this = self.clone();
                 let account = account.to_string();
                 let preset = *preset;
                 Button::new(format!("eq-preset-{}", preset.slug))
@@ -291,14 +350,14 @@ impl EqualizerView {
     }
 
     /// A seção do AutoEq, com o modelo ativo nomeado embaixo.
-    fn autoeq(&self, eq: &EqSettings, account: &str, tidal: &Palette) -> AnyElement {
+    pub(crate) fn autoeq(&self, eq: &EqSettings, account: &str, tidal: &Palette) -> AnyElement {
         let current = AUTOEQ_MODELS.iter().find(|model| {
             eq.enabled() && eq.preamp_db() == model.preamp_db && eq.gains() == model.gains
         });
         let mut rows: Vec<AnyElement> = AUTOEQ_MODELS
             .iter()
             .map(|model| {
-                let this = self.clone_refs();
+                let this = self.clone();
                 let account = account.to_string();
                 let model = *model;
                 Button::new(format!("eq-autoeq-{}", model.slug))
@@ -322,36 +381,6 @@ impl EqualizerView {
             .gap(px(space::SCALE[3]))
             .children(rows)
             .into_any_element()
-    }
-
-    /// Os handles partilhados para os callbacks dos controles.
-    fn clone_refs(&self) -> Refs {
-        Refs {
-            player: self.player.clone(),
-            settings: self.settings.clone(),
-            dirs: self.dirs.clone(),
-        }
-    }
-}
-
-/// Os handles que os callbacks dos controles capturam.
-#[derive(Clone)]
-struct Refs {
-    player: Entity<Player>,
-    settings: Entity<Settings>,
-    dirs: Option<AppDirs>,
-}
-
-impl Refs {
-    /// Lê o ajuste da conta, edita, grava e empurra ao motor.
-    fn commit(&self, cx: &mut App, account: &str, edit: impl FnOnce(&mut EqSettings)) {
-        let eq = self.settings.update(cx, |settings, _| {
-            if let Err(error) = settings.edit_eq(account, self.dirs.as_ref(), edit) {
-                log::warn!("não foi possível gravar o equalizador: {error}");
-            }
-            settings.eq_of(Some(account))
-        });
-        self.player.update(cx, |player, cx| player.apply_eq(eq, cx));
     }
 }
 
@@ -426,8 +455,9 @@ fn setting(
         .into_any_element()
 }
 
-/// Uma seção: o título e o cartão com o conteúdo.
-fn section(slug: &str, title: Message, body: AnyElement, tidal: &Palette) -> AnyElement {
+/// Uma seção: o título e o cartão com o conteúdo (reutilizada no
+/// embutido dos Ajustes, com os mesmos ids).
+pub(crate) fn section(slug: &str, title: Message, body: AnyElement, tidal: &Palette) -> AnyElement {
     v_flex()
         .id(format!("eq-section-{slug}"))
         .test_support()
@@ -459,16 +489,17 @@ impl Render for EqualizerView {
                 .child(note(messages::ACCOUNT_SIGNED_OUT.text(), &tidal));
         };
         let eq = self.settings.read(cx).eq_of(Some(&account));
+        let refs = self.clone_refs();
         let body = [
             (
                 "bands",
                 messages::EQ_BANDS,
-                self.bands(&eq, &account, &tidal),
+                refs.bands(&eq, &account, &tidal),
             ),
             (
                 "presets",
                 messages::EQ_PRESETS,
-                self.presets(&eq, &account, &tidal),
+                refs.presets(&eq, &account, &tidal),
             ),
             (
                 "autoeq",
@@ -477,7 +508,7 @@ impl Render for EqualizerView {
                     .w_full()
                     .gap(px(space::SCALE[3]))
                     .child(note(messages::EQ_AUTOEQ_HELP.text(), &tidal))
-                    .child(self.autoeq(&eq, &account, &tidal))
+                    .child(refs.autoeq(&eq, &account, &tidal))
                     .into_any_element(),
             ),
         ];

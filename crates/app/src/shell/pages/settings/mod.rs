@@ -11,8 +11,8 @@
 //!
 //! **Desvios do inventário** (d-conta §10–§23): proxy e client ids são
 //! leitura (valem no próximo início, sem setter no motor); a qualidade de
-//! vídeo é gravada nas configurações e no player. O equalizador é rota
-//! própria.
+//! vídeo é gravada nas configurações e no player. O equalizador mora na
+//! seção Áudio e segue como rota própria.
 //!
 //! Cada seção mora num módulo próprio, na ordem em que o TidalFast desenha
 //! cada aba (`ui/settings.rs`): a moldura comum (coluna, cartão, linha,
@@ -25,6 +25,7 @@ pub(crate) mod appearance;
 pub(crate) mod audio;
 pub(crate) mod common;
 pub(crate) mod downloads;
+pub(crate) mod equalizer;
 pub(crate) mod language;
 pub(crate) mod playback;
 pub(crate) mod storage;
@@ -472,6 +473,18 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::RELEASE_HELP,
             messages::EQUALIZER,
             messages::EQUALIZER_HELP,
+            messages::EQ_BANDS,
+            messages::EQ_PREAMP,
+            messages::EQ_PRESETS,
+            messages::EQ_PRESET_FLAT,
+            messages::EQ_PRESET_BASS_BOOST,
+            messages::EQ_PRESET_TREBLE_BOOST,
+            messages::EQ_PRESET_VOCAL,
+            messages::EQ_PRESET_LOUDNESS,
+            messages::EQ_AUTOEQ,
+            messages::EQ_AUTOEQ_HELP,
+            messages::EQ_CUSTOM,
+            messages::EQ_RESET,
         ],
         (SettingsTab::Playback, "video") => {
             &[messages::VIDEO_QUALITY, messages::VIDEO_QUALITY_HELP]

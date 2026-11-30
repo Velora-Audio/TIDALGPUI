@@ -327,7 +327,7 @@ async fn content_switches_apply_at_once(cx: &mut TestAppContext) {
         player.clone(),
         Settings::default(),
         dirs.clone(),
-        (1200., 2400.),
+        (1200., 3600.),
     );
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
@@ -392,7 +392,7 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
         player,
         Settings::default(),
         dirs.clone(),
-        (1200., 2400.),
+        (1200., 3600.),
     );
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
@@ -1411,4 +1411,84 @@ async fn about_shows_logo_version_credit_and_buttons(cx: &mut TestAppContext) {
     // Os botões abrem o que o app já tem.
     click(cx, window, "settings-whats-new");
     assert!(shown(cx, window, "whats-new-card"), "o novidades abre");
+}
+
+/// (T40) O equalizador embutido na seção Áudio: o interruptor e o conteúdo
+/// da página moram nos Ajustes; mexer numa banda muda o EQ do player e
+/// grava na conta. A rota do equalizador segue abrindo a página própria.
+#[gpui_kit::test]
+async fn embedded_equalizer_drives_player(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs.clone(),
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    // O interruptor e o conteúdo da página moram na seção Áudio.
+    click(cx, window, "settings-tab-playback");
+    assert!(
+        shown(cx, window, "eq-enable"),
+        "falta o interruptor embutido"
+    );
+    assert!(shown(cx, window, "eq-band-60-up"), "falta a banda embutida");
+    assert!(
+        shown(cx, window, "eq-preset-bass-boost"),
+        "falta o preset embutido"
+    );
+    assert!(
+        shown(cx, window, "eq-autoeq-hd-650"),
+        "falta o autoeq embutido"
+    );
+
+    // Mexer numa banda muda o EQ do player e grava na conta.
+    click(cx, window, "eq-band-60-up");
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.player_for_test().read(cx).eq_for_test().band(0),
+            0.5,
+            "a banda chega ao player"
+        );
+    });
+    assert_eq!(
+        Settings::load(&dirs).eq_of(Some("12345678")).band(0),
+        0.5,
+        "a banda grava"
+    );
+
+    // O interruptor liga e manda ao motor.
+    click(cx, window, "eq-enable");
+    shell.read_with(cx, |shell, cx| {
+        assert!(
+            shell.player_for_test().read(cx).eq_for_test().is_active(),
+            "ligar ativa o motor"
+        );
+    });
+    assert!(
+        Settings::load(&dirs).eq_of(Some("12345678")).enabled(),
+        "ligar grava"
+    );
+
+    // A rota do equalizador segue abrindo a página própria.
+    router.update(cx, |router, cx| router.open(Route::Equalizer, cx));
+    cx.run_until_parked();
+    assert!(
+        shown(cx, window, "eq-section-bands"),
+        "a rota segue abrindo"
+    );
 }
