@@ -47,6 +47,7 @@ use std::rc::Rc;
 use gpui_kit::base::{InteractiveElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -67,7 +68,7 @@ use crate::player::{PlayContext, Player, PlayerState, StartAt};
 use crate::playlists;
 use crate::router::{Route, Router};
 use crate::shell::track_menu::{self, PickedMenu, PlaylistRow, TrackMenu};
-use crate::shell::{icon, like, toast, with_text_style};
+use crate::shell::{icon, like, playlist_picker, toast, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -123,6 +124,15 @@ const PREFETCH_ROWS: u32 = 100;
 const ROW_COVER: f32 = 32.0;
 /// A largura da coluna do artista.
 const ARTIST_COL: f32 = 240.0;
+/// O cabeçalho de colunas: 12 semibold em maiúsculas (o TIDAL usa caps 12
+/// branco 60%: aqui `text_20`, com a coluna ordenada em `text_10`).
+const HEAD_CELL: typography::TextStyle = typography::TextStyle {
+    size: 12.0,
+    line_height: 16.0,
+    weight: 600,
+    uppercase: true,
+    letter_spacing: 0.6,
+};
 /// Abaixo desta largura a tabela fica só com a coluna do título, e os
 /// artistas passam para baixo dele.
 const TIGHT_WIDTH: f32 = 600.0;
@@ -378,6 +388,8 @@ pub struct TrackTable {
     heart_focus: HashMap<usize, FocusHandle>,
     /// O foco do `…` de cada linha (mesma regra do coração).
     more_focus: HashMap<usize, FocusHandle>,
+    /// O foco do `+` de cada linha (mesma regra do coração).
+    add_focus: HashMap<usize, FocusHandle>,
     /// A linha com o menu `…` aberto.
     menu_open: Option<usize>,
     /// Filtro, ordem e cabeçalho de colunas (ver [`Self::enable_sorting`]).
@@ -463,6 +475,7 @@ impl TrackTable {
             context: None,
             heart_focus: HashMap::new(),
             more_focus: HashMap::new(),
+            add_focus: HashMap::new(),
             menu_open: None,
             handle: cx.weak_entity(),
             width: Rc::default(),
@@ -751,7 +764,11 @@ impl TrackTable {
             PageData::ArtistTopTracks(page) => &page.tracks,
             PageData::Mix(page) => &page.tracks,
             PageData::LikedSongs(page) => &page.tracks,
-            PageData::Home(_) | PageData::Shelf(_) | PageData::Search(_) | PageData::Video(_) => {
+            PageData::Home(_)
+            | PageData::Shelf(_)
+            | PageData::Search(_)
+            | PageData::Video(_)
+            | PageData::AlbumCredits(_) => {
                 return None;
             }
         };
@@ -1307,7 +1324,8 @@ impl TrackTable {
                     .test_support(),
             );
         }
-        // 1ª coluna: capa (playlist/Home) ou o número — e o ícone de tocando.
+        // 1ª coluna: capa (playlist/Home), o número — que vira o play no
+        // hover — ou o ícone de tocando.
         if self.config.covers {
             let cover = track
                 .album
@@ -1315,18 +1333,44 @@ impl TrackTable {
                 .and_then(|album| album.cover.as_ref())
                 .map(|image| image.url(80, 80));
             row = row.child(cover_image(&cover, ROW_COVER, false, tidal));
+        } else if playing {
+            row = row.child(
+                div().w(px(32.0)).flex_shrink_0().child(
+                    div()
+                        .id(format!("{id}-playing"))
+                        .test_support()
+                        .child(icon("audio-lines", 16.0).text_color(tidal.accent))
+                        .into_any_element(),
+                ),
+            );
         } else {
-            row = row.child(div().w(px(32.0)).flex_shrink_0().child(if playing {
+            row = row.child(
                 div()
-                    .id(format!("{id}-playing"))
-                    .test_support()
-                    .child(icon("audio-lines", 16.0).text_color(tidal.accent))
-                    .into_any_element()
-            } else {
-                with_text_style(div().child(format!("{number}")), typography::PARAGRAPH_10)
-                    .text_color(tidal.text_30)
-                    .into_any_element()
-            }));
+                    .w(px(32.0))
+                    .flex_shrink_0()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        with_text_style(div().child(format!("{number}")), typography::PARAGRAPH_10)
+                            .text_color(tidal.text_30)
+                            .group_hover(group.clone(), |style| style.opacity(0.0)),
+                    )
+                    .child(
+                        div()
+                            .id(format!("{id}-row-play"))
+                            .test_support()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("play-filled", 14.0).text_color(tidal.text_10))
+                            .opacity(0.0)
+                            .group_hover(group.clone(), |style| style.opacity(1.0)),
+                    ),
+            );
         }
         // Título (com a versão) + a tag explícita.
         let mut title = track.title.clone();
@@ -1365,7 +1409,7 @@ impl TrackTable {
             if position > 0 {
                 artist_cell = artist_cell.child(
                     with_text_style(div().child(", "), typography::PARAGRAPH_10)
-                        .text_color(tidal.text_30),
+                        .text_color(tidal.text_10),
                 );
             }
             let router = self.router.clone();
@@ -1379,7 +1423,7 @@ impl TrackTable {
                         .child(artist.name.clone()),
                     typography::PARAGRAPH_10,
                 )
-                .text_color(tidal.text_20)
+                .text_color(tidal.text_10)
                 .cursor_pointer()
                 .hover(|style| style.text_color(tidal.text_10))
                 .overflow_hidden()
@@ -1419,7 +1463,7 @@ impl TrackTable {
                             .child(album.title.clone()),
                         typography::PARAGRAPH_10,
                     )
-                    .text_color(tidal.text_20)
+                    .text_color(tidal.text_10)
                     .cursor_pointer()
                     .hover(|style| style.text_color(tidal.text_10))
                     .overflow_hidden()
@@ -1431,6 +1475,7 @@ impl TrackTable {
             }
             row = row.child(album_cell);
         }
+        row = row.child(self.row_add(&id, index, &track, group.clone(), tidal, window, cx));
         row = row.child(self.row_heart(&id, index, &track, group.clone(), tidal, window, cx));
         // Duração, à direita.
         row = row.child(
@@ -1439,7 +1484,7 @@ impl TrackTable {
                     div().child(format_duration(track.duration_secs)),
                     typography::PARAGRAPH_10,
                 )
-                .text_color(tidal.text_30),
+                .text_color(tidal.text_10),
             ),
         );
         // O menu de contexto da faixa: o `…` e o clique direito abrem o mesmo.
@@ -1519,6 +1564,55 @@ impl TrackTable {
             .flex_shrink_0()
             .opacity(if shown { 1.0 } else { 0.0 })
             .group_hover(group, |style| style.opacity(1.0))
+            .into_any_element()
+    }
+
+    /// O `+` da linha: abre o seletor de playlist ancorado nele. Aparece
+    /// com o ponteiro na linha, com o seletor aberto ou com o foco.
+    #[allow(clippy::too_many_arguments)]
+    fn row_add(
+        &mut self,
+        row_id: &str,
+        index: usize,
+        track: &model::Track,
+        group: SharedString,
+        tidal: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focus = self
+            .add_focus
+            .entry(index)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        let shown = self.menu_open == Some(index) || focus.contains_focused(window, cx);
+        let owner = self.handle.clone();
+        let tracks = vec![track.clone()];
+        div()
+            .track_focus(&focus)
+            .flex_shrink_0()
+            .opacity(if shown { 1.0 } else { 0.0 })
+            .group_hover(group, |style| style.opacity(1.0))
+            .child(
+                Button::new(SharedString::from(format!("{row_id}-add")))
+                    .ghost()
+                    .tooltip(messages::ADD_TO_PLAYLIST.text())
+                    .icon(icon("row-add", 16.0).text_color(tidal.text_30))
+                    .h(px(28.0))
+                    .w(px(28.0))
+                    .p_0()
+                    .rounded_full()
+                    .dropdown_menu(move |popup, _, cx| playlist_picker::submenu(popup, &tracks, cx))
+                    .on_open_change(move |open, _, cx| {
+                        owner
+                            .update(cx, |this, cx| {
+                                this.menu_open = open.then_some(index);
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .into_any_element(),
+            )
             .into_any_element()
     }
 
@@ -1645,8 +1739,8 @@ impl TrackTable {
                 .gap(px(space::SCALE[1]))
                 .cursor_pointer()
                 .child(
-                    with_text_style(div().child(label), typography::PARAGRAPH_10)
-                        .text_color(if lit { tidal.text_10 } else { tidal.text_30 }),
+                    with_text_style(div().child(label.to_uppercase()), HEAD_CELL)
+                        .text_color(if lit { tidal.text_10 } else { tidal.text_20 }),
                 );
             if let Some(dir) = arrow {
                 cell = cell.child(
@@ -1673,7 +1767,7 @@ impl TrackTable {
             .id(format!("{prefix}-header"))
             .test_support()
             .w_full()
-            .h(px(32.0))
+            .h(px(36.0))
             .items_center()
             .px(px(space::SCALE[2]))
             .gap(px(space::SCALE[4]))
@@ -1705,6 +1799,8 @@ impl TrackTable {
                     handle.clone(),
                 )))
             })
+            // Sem título: o `+` e o coração da linha.
+            .child(div().w(px(28.0)).flex_shrink_0())
             .child(div().w(px(28.0)).flex_shrink_0())
             .child(
                 h_flex()

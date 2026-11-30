@@ -273,6 +273,8 @@ impl PlaylistView {
         };
         Some(header::Sticky {
             title: data.playlist.title.clone(),
+            cover: None,
+            byline: String::new(),
             actions: self
                 .actions(&data.playlist, STICKY_IDS, cx)
                 .into_any_element(),

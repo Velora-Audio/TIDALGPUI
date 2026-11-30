@@ -6,7 +6,8 @@
 //! (`menus.rs:1084-1136`): *Play next*, *Add to queue*, *Remove from queue*,
 //! *Add to playlist* (submenu), *Remove from playlist*, o coração da coleção,
 //! *Go to track radio*, *Go to album*, *Credits*, *Go to artist* (submenu com
-//! vários artistas), *Copy link* e *Download*/*Remove download*.
+//! vários artistas), *Share* (submenu com o aviso e o embed) e
+//! *Download*/*Remove download*.
 //!
 //! - A faixa que está tocando não tem *Play next* (o menu "tocando").
 //! - Faixa bloqueada ou barrada pelo filtro de conteúdo não tem *Play next*
@@ -27,7 +28,7 @@ use gpui_kit::component::menu::{
     ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem,
 };
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::{
     App, ClipboardItem, Context, Entity, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -38,6 +39,7 @@ use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, PlaylistId, TrackId};
 use crate::messages;
 use crate::save_later::SaveKey;
 
+use super::pages::cards::cover_image;
 use super::{icon, like, now_playing, playlist_picker, toast, with_text_style};
 use crate::downloads;
 use crate::player::Player;
@@ -52,6 +54,12 @@ mod tests;
 
 /// A largura do menu (`menus.rs:1-11`).
 const MENU_WIDTH: f32 = 240.0;
+
+/// A largura do submenu Compartilhar com o aviso (`menus.rs:32-33`).
+const SHARE_WIDTH: f32 = 345.0;
+
+/// A capa no cabeçalho do menu (`menus.rs`, a mesma do item).
+const HEAD_COVER: f32 = 38.0;
 
 /// Uma entrada do menu, na ordem em que aparece.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +84,9 @@ pub(super) enum Entry {
     Credits,
     /// Um artista: o item direto; vários: um submenu.
     GoToArtist(Vec<(ArtistId, String)>),
-    CopyLink,
+    /// O submenu "Share": o aviso do que qualquer um abre, o link e o
+    /// código embed.
+    Share,
     /// "Download" / "Remove download"; `requested`: guardada ou na fila.
     Download {
         requested: bool,
@@ -180,7 +190,7 @@ pub(super) fn entries(
     if !artists.is_empty() {
         list.push(Entry::GoToArtist(artists));
     }
-    list.push(Entry::CopyLink);
+    list.push(Entry::Share);
     list.push(Entry::Download {
         requested: facts.requested,
     });
@@ -231,7 +241,11 @@ impl TrackMenu {
             playlists::shared(cx).is_some_and(|playlists| playlists.read(cx).owns(&row.playlist))
         });
         let list = entries(track, self.queue_row, &facts);
-        let mut menu = menu.min_w(px(MENU_WIDTH)).max_w(px(MENU_WIDTH));
+        let mut menu = menu
+            .min_w(px(MENU_WIDTH))
+            .max_w(px(MENU_WIDTH))
+            .item(self.head())
+            .separator();
         let mut previous = None;
         for entry in list {
             let group = group_of(&entry);
@@ -248,6 +262,16 @@ impl TrackMenu {
                         window,
                         cx,
                         move |sub, _, cx| playlist_picker::submenu(sub, &tracks, cx),
+                    )
+                }
+                Entry::Share => {
+                    let id = track.id;
+                    menu.submenu_with_icon(
+                        Some(icon("share", 16.0)),
+                        messages::SHARE.text(),
+                        window,
+                        cx,
+                        move |sub, _, _| share_submenu(sub, id),
                     )
                 }
                 Entry::GoToArtist(artists) if artists.len() > 1 => {
@@ -274,6 +298,43 @@ impl TrackMenu {
             };
         }
         menu
+    }
+
+    /// O cabeçalho: a capa 38, o título e os artistas. Não é clicável.
+    fn head(&self) -> PopupMenuItem {
+        let track = self.track.clone();
+        PopupMenuItem::element(move |_, cx| {
+            let tidal = cx.tidal().clone();
+            let cover = track
+                .album
+                .as_ref()
+                .and_then(|album| album.cover.as_ref())
+                .map(|image| image.url(80, 80));
+            h_flex()
+                .id("track-menu-head")
+                .test_support()
+                .w_full()
+                .h(px(54.0))
+                .gap(px(12.0))
+                .items_center()
+                .child(cover_image(&cover, HEAD_COVER, false, &tidal))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            with_text_style(div().child(track.title.clone()), HEAD_TITLE)
+                                .text_color(tidal.text_10)
+                                .truncate(),
+                        )
+                        .child(
+                            with_text_style(div().child(artist_names(&track)), HEAD_SUBTITLE)
+                                .text_color(tidal.text_secondary)
+                                .truncate(),
+                        ),
+                )
+        })
+        .disabled(true)
     }
 
     fn item(&self, entry: Entry) -> PopupMenuItem {
@@ -348,9 +409,8 @@ impl TrackMenu {
                     .icon(icon("mic", 16.0))
                     .on_click(move |_, _, cx| open(&router, route.clone(), cx))
             }
-            Entry::CopyLink => PopupMenuItem::new(messages::COPY_LINK.text())
-                .icon(icon("link", 16.0))
-                .on_click(move |_, _, cx| copy_link(id, cx)),
+            // O submenu é montado no `fill`.
+            Entry::Share => PopupMenuItem::new(messages::SHARE.text()),
             Entry::Download { requested } => PopupMenuItem::new(like::download_label(requested))
                 .icon(icon("arrow-down-to-line", 16.0))
                 .on_click(move |_, _, cx| download(std::slice::from_ref(&track), requested, cx)),
@@ -643,6 +703,15 @@ const HEAD_TITLE: typography::TextStyle = typography::TextStyle {
     letter_spacing: 0.0,
 };
 
+/// A segunda linha do cabeçalho: 12 semibold.
+const HEAD_SUBTITLE: typography::TextStyle = typography::TextStyle {
+    size: 12.0,
+    line_height: 16.0,
+    weight: 600,
+    uppercase: false,
+    letter_spacing: 0.0,
+};
+
 /// O grupo de uma entrada: entre grupos vai um separador.
 fn group_of(entry: &Entry) -> u8 {
     match entry {
@@ -652,7 +721,7 @@ fn group_of(entry: &Entry) -> u8 {
         | Entry::Like { .. }
         | Entry::SaveLater { .. } => 1,
         Entry::TrackRadio | Entry::GoToAlbum(_) | Entry::Credits | Entry::GoToArtist(_) => 2,
-        Entry::CopyLink | Entry::Download { .. } => 3,
+        Entry::Share | Entry::Download { .. } => 3,
         Entry::Block { .. } => 4,
     }
 }
@@ -688,6 +757,75 @@ pub(super) fn link(id: TrackId) -> String {
 fn copy_link(id: TrackId, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(link(id)));
     toast::info(messages::LINK_COPIED.text(), cx);
+}
+
+/// Os nomes dos artistas da faixa, juntos por vírgula.
+fn artist_names(track: &model::Track) -> String {
+    track
+        .artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// O aviso do Compartilhar: o que qualquer um abre (`menus.rs:304-338`).
+/// Não é clicável.
+fn share_heading() -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        let tidal = cx.tidal().clone();
+        v_flex()
+            .id("track-menu-share-heading")
+            .test_support()
+            .w_full()
+            .gap(px(4.0))
+            .py(px(8.0))
+            .child(
+                with_text_style(div().child(messages::SHARE_WITH_ANYONE.text()), HEAD_TITLE)
+                    .text_color(tidal.text_10),
+            )
+            .child(
+                with_text_style(div().child(messages::SHARE_NOTE.text()), HEAD_SUBTITLE)
+                    .text_color(tidal.text_secondary),
+            )
+    })
+    .disabled(true)
+}
+
+/// O submenu Compartilhar da faixa: o aviso, o link e o código embed
+/// (`menus.rs:441-479`).
+fn share_submenu(sub: PopupMenu, id: TrackId) -> PopupMenu {
+    let link_id = id;
+    let embed_id = id;
+    sub.min_w(px(SHARE_WIDTH))
+        .max_w(px(SHARE_WIDTH))
+        .item(share_heading())
+        .separator()
+        .item(
+            PopupMenuItem::new(messages::COPY_LINK.text())
+                .icon(icon("link", 16.0))
+                .on_click(move |_, _, cx| copy_link(link_id, cx)),
+        )
+        .item(
+            PopupMenuItem::new(messages::COPY_EMBED.text())
+                .icon(icon("code", 16.0))
+                .on_click(move |_, _, cx| copy_embed(embed_id, cx)),
+        )
+}
+
+/// O HTML que embute o player do TIDAL para a faixa (o `embed_code` do
+/// `util.rs:272-289` do TidalFast): só faixa tem embed.
+fn embed_code(id: TrackId) -> String {
+    format!(
+        "<iframe src=\"https://embed.tidal.com/tracks/{}\" width=\"500\" height=\"96\" allow=\"encrypted-media; fullscreen; clipboard-write https://embed.tidal.com; web-share\" sandbox=\"allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox\" style=\"color-scheme: light dark\" title=\"TIDAL Embed Player\" />",
+        id.0
+    )
+}
+
+/// O código embed da faixa, via área de transferência.
+fn copy_embed(id: TrackId, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(embed_code(id)));
+    toast::info(messages::EMBED_COPIED.text(), cx);
 }
 
 /// O clique direito: o menu abre no ponteiro. `element` precisa de id (a

@@ -47,6 +47,10 @@ const EXPLORE_PATH: &str = "pages/explore";
 /// outras (o `playlist_items` da API cala em 100).
 const WINDOW: u32 = 100;
 
+/// Quantas faixas e créditos por faixa a página de créditos lê, no máximo
+/// (como o TidalFast: cem por página, até mil).
+const MAX_CREDITS_TRACKS: u32 = 1000;
+
 /// Quantos itens de discografia/vídeos a página do artista traz de cada
 /// grupo (o teto do `artists/{id}/albums` do v1): as grades de cards não
 /// são janeladas nesta fase — a primeira página de cada filtro basta.
@@ -91,6 +95,7 @@ pub enum Loadable<T> {
 pub enum PageData {
     Home(HomeData),
     Album(AlbumData),
+    AlbumCredits(AlbumCreditsData),
     Playlist(PlaylistData),
     Artist(ArtistData),
     ArtistTopTracks(ArtistTopTracksData),
@@ -129,6 +134,27 @@ pub struct VideoData {
 pub struct AlbumData {
     pub album: model::Album,
     pub tracks: WindowedList<model::Track>,
+    /// As shelves do rodapé (`album_page`: outras versões, mais álbuns do
+    /// artista, relacionados) — esforço melhor: o erro nelas não derruba a
+    /// página.
+    pub shelves: Vec<model::Shelf>,
+}
+
+/// A página de créditos do álbum: o mesmo herói (com a data por extenso e
+/// sem o botão Créditos), as abas Créditos e Info.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumCreditsData {
+    /// O álbum do herói.
+    pub album: model::Album,
+    /// As faixas na ordem do disco (número, título e artistas dos cards).
+    pub tracks: Vec<model::Track>,
+    /// A resenha do TIDAL (`None` quando ele não tem — a Info mostra só
+    /// os créditos gerais).
+    pub review: Option<String>,
+    /// Os créditos do lançamento (a seção geral da Info).
+    pub credits: Vec<model::Credit>,
+    /// Os créditos por faixa (a aba Créditos), na ordem da API.
+    pub track_credits: Vec<model::TrackCredits>,
 }
 
 /// A página de playlist: o herói e os itens na ordem em que foram
@@ -917,10 +943,48 @@ pub fn all_windows_arrived(list: &WindowedList<model::Track>) -> bool {
 async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
     match route {
         Route::Album(id) => {
-            let (album, tracks) = tokio::join!(api.album(*id), api.album_tracks(*id, 0, WINDOW));
+            let (album, tracks, shelves) = tokio::join!(
+                api.album(*id),
+                api.album_tracks(*id, 0, WINDOW),
+                api.album_page(*id),
+            );
             Ok(PageData::Album(AlbumData {
                 album: album?,
                 tracks: windowed(tracks?),
+                // O rodapé é esforço melhor: sem shelves, a página segue.
+                shelves: shelves.unwrap_or_default(),
+            }))
+        }
+        Route::AlbumCredits(id) => {
+            let (album, first) = tokio::join!(api.album(*id), api.album_tracks(*id, 0, WINDOW));
+            let album = album?;
+            let first = first?;
+            // A lista cheia das faixas (os cards precisam de todas): até
+            // mil, em janelas.
+            let total = first.total.min(MAX_CREDITS_TRACKS);
+            let mut tracks = first.items;
+            let mut offset = tracks.len() as u32;
+            while offset < total {
+                let page = api.album_tracks(*id, offset, WINDOW).await?;
+                if page.items.is_empty() {
+                    break;
+                }
+                offset += page.items.len() as u32;
+                tracks.extend(page.items);
+            }
+            let (review, credits, track_credits) = tokio::join!(
+                api.album_review(*id),
+                api.album_credits(*id),
+                album_track_credits_all(api, *id),
+            );
+            Ok(PageData::AlbumCredits(AlbumCreditsData {
+                album,
+                tracks,
+                // O 404 da resenha é `None` na API; outro erro também não
+                // derruba a página — a Info mostra só os créditos gerais.
+                review: review.ok().flatten(),
+                credits: credits.unwrap_or_default(),
+                track_credits: track_credits.unwrap_or_default(),
             }))
         }
         Route::Playlist(id) => {
@@ -1069,6 +1133,30 @@ fn log_key(route: &Route) -> String {
     }
 }
 
+/// Os créditos por faixa do álbum, em janelas de cem, até mil (como o
+/// TidalFast): o vídeo que anda junto nas listas sai na conversão.
+async fn album_track_credits_all(
+    api: &TidalApi,
+    id: model::AlbumId,
+) -> Result<Vec<model::TrackCredits>, ApiError> {
+    let mut all = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = api.album_track_credits(id, offset, WINDOW).await?;
+        let total = page.total.min(MAX_CREDITS_TRACKS);
+        let count = page.items.len() as u32;
+        if count == 0 {
+            break;
+        }
+        offset += count;
+        all.extend(page.items);
+        if offset >= total {
+            break;
+        }
+    }
+    Ok(all)
+}
+
 /// A primeira janela de uma lista como `WindowedList`.
 fn windowed(page: model::Page<model::Track>) -> WindowedList<model::Track> {
     let mut list = WindowedList::new();
@@ -1135,7 +1223,11 @@ fn windowed_tracks_mut(data: &mut PageData) -> Option<&mut WindowedList<model::T
         PageData::ArtistTopTracks(page) => Some(&mut page.tracks),
         PageData::Mix(page) => Some(&mut page.tracks),
         PageData::LikedSongs(page) => Some(&mut page.tracks),
-        PageData::Home(_) | PageData::Shelf(_) | PageData::Search(_) | PageData::Video(_) => None,
+        PageData::Home(_)
+        | PageData::Shelf(_)
+        | PageData::Search(_)
+        | PageData::Video(_)
+        | PageData::AlbumCredits(_) => None,
     }
 }
 
@@ -1155,7 +1247,7 @@ enum Bucket {
 fn bucket_of(route: &Route) -> Option<Bucket> {
     match route {
         Route::Playlist(_) => Some(Bucket::Playlist),
-        Route::Album(_) => Some(Bucket::Album),
+        Route::Album(_) | Route::AlbumCredits(_) => Some(Bucket::Album),
         Route::Artist(_) | Route::ArtistTopTracks(_) => Some(Bucket::Artist),
         Route::Mix(_) => Some(Bucket::Mix),
         Route::Shelf { .. } => Some(Bucket::Shelf),

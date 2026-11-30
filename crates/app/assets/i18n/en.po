@@ -1352,6 +1352,22 @@ msgctxt "header.share"
 msgid "Share"
 msgstr "Share"
 
+msgctxt "share.title"
+msgid "Share with anyone"
+msgstr "Share with anyone"
+
+msgctxt "share.note"
+msgid "Music shared from TIDAL can be opened on other services"
+msgstr "Music shared from TIDAL can be opened on other services"
+
+msgctxt "share.copy-embed"
+msgid "Copy embed code"
+msgstr "Copy embed code"
+
+msgctxt "share.embed-copied"
+msgid "Embed code copied"
+msgstr "Embed code copied"
+
 msgctxt "home.recently-played"
 msgid "Recently played"
 msgstr "Recently played"
@@ -2311,6 +2327,26 @@ msgstr "This Month"
 msgctxt "activity.tab"
 msgid "{month} ’{year}"
 msgstr "{month} ’{year}"
+
+msgctxt "album.long-date"
+msgid "{month} {day}, {year}"
+msgstr "{month} {day}, {year}"
+
+msgctxt "album.info-tab"
+msgid "Info"
+msgstr "Info"
+
+msgctxt "album.review.title"
+msgid "Album Review"
+msgstr "Album Review"
+
+msgctxt "album.credits.additional"
+msgid "Additional Credits"
+msgstr "Additional Credits"
+
+msgctxt "album.credits.empty"
+msgid "No credits for this album."
+msgstr "No credits for this album."
 
 msgctxt "activity.updated"
 msgid "Updated once a day"

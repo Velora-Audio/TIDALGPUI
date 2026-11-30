@@ -50,6 +50,7 @@ pub use login::LoginView;
 pub use now_playing::NowPlaying;
 pub use pages::activity::ActivityView;
 use pages::album::AlbumView;
+use pages::album_credits::AlbumCreditsView;
 pub use pages::artist::ArtistView;
 pub use pages::blocked::BlockedView;
 pub use pages::collection::{CollectionView, LikedSongsView};
@@ -153,6 +154,18 @@ pub(crate) fn is_narrow(window: &Window) -> bool {
     window.viewport_size().width < px(layout::NARROW_WIDTH)
 }
 
+/// A largura da coluna principal: a janela menos a sidebar (o rail quando
+/// estreita) e as duas margens da página. O herói empilha em ≤600 dela.
+pub(crate) fn content_width(window: &Window) -> f32 {
+    let viewport = f32::from(window.viewport_size().width);
+    let (sidebar, inset) = if is_narrow(window) {
+        (sidebar::RAIL_WIDTH, layout::NARROW_SIDE_INSET)
+    } else {
+        (layout::SIDEBAR_WIDTH, layout::PAGE_SIDE_INSET)
+    };
+    (viewport - sidebar - 2.0 * inset).max(200.0)
+}
+
 /// Ícone próprio de `assets/icons`, servido como `tidal/icons/<nome>.svg`:
 /// `icon("house", 24.)` monta o caminho `tidal/icons/house.svg`.
 pub(crate) fn icon(name: &str, size: f32) -> Icon {
@@ -203,6 +216,8 @@ pub struct Shell {
     home: Entity<HomeView>,
     /// A página de álbum (T11), despachada em `Route::Album`.
     album: Entity<AlbumView>,
+    /// A página de créditos (T19), despachada em `Route::AlbumCredits`.
+    album_credits: Entity<AlbumCreditsView>,
     /// A página de playlist (T11), despachada em `Route::Playlist`.
     playlist: Entity<PlaylistView>,
     /// A página do histórico, despachada em `Route::History`.
@@ -554,6 +569,15 @@ impl Shell {
                 cx,
             )
         });
+        let album_credits = cx.new(|cx| {
+            AlbumCreditsView::new(
+                session.clone(),
+                router.clone(),
+                pages.clone(),
+                player.clone(),
+                cx,
+            )
+        });
         let playlist = cx.new(|cx| {
             PlaylistView::new(
                 session.clone(),
@@ -718,6 +742,7 @@ impl Shell {
             pages,
             home,
             album,
+            album_credits,
             playlist,
             history,
             downloads,
@@ -991,6 +1016,7 @@ impl Shell {
         let page: AnyElement = match route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Album(_) => self.album.clone().into_any_element(),
+            Route::AlbumCredits(_) => self.album_credits.clone().into_any_element(),
             Route::Playlist(_) => self.playlist.clone().into_any_element(),
             Route::Artist(_) | Route::ArtistTopTracks(_) => self.artist.clone().into_any_element(),
             Route::Mix(_) => self.mix.clone().into_any_element(),
@@ -1119,7 +1145,7 @@ impl Shell {
             Route::Radio(_) => self.radio.read(cx).sticky(self.radio.clone()),
             _ => None,
         }?;
-        Some(pages::header::sticky_bar(sticky, inset, cx.tidal()))
+        Some(pages::header::sticky_bar(sticky, inset, cx.tidal(), cx))
     }
 }
 

@@ -186,6 +186,8 @@ impl MixView {
                 .actions(data, &title, STICKY_IDS, cx)
                 .into_any_element(),
             title,
+            cover: None,
+            byline: String::new(),
         })
     }
 

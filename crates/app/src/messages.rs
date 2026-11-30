@@ -300,6 +300,10 @@ messages! {
     REMOVE_FROM_QUEUE = "menu.remove-from-queue" => "Remove from queue";
     ADD_TO_PLAYLIST = "menu.add-to-playlist" => "Add to playlist";
     REMOVE_FROM_PLAYLIST = "menu.remove-from-playlist" => "Remove from playlist";
+    SHARE_WITH_ANYONE = "share.title" => "Share with anyone";
+    SHARE_NOTE = "share.note" => "Music shared from TIDAL can be opened on other services";
+    COPY_EMBED = "share.copy-embed" => "Copy embed code";
+    EMBED_COPIED = "share.embed-copied" => "Embed code copied";
     GO_TO = "menu.go-to" => "Go to";
     GO_TO_ARTIST = "menu.go-to-artist" => "Go to artist";
     GO_TO_ALBUM = "menu.go-to-album" => "Go to album";
@@ -469,6 +473,13 @@ messages! {
     PAGE_OFFLINE = "offline.page.shelf" => "This page will be here when you're back online.";
     SEARCH_OFFLINE = "offline.page.search" => "Search will work when you're back online.";
     OFFLINE_INDICATOR = "offline.indicator" => "Offline";
+
+    // Álbum e créditos
+    ALBUM_LONG_DATE = "album.long-date" => "{month} {day}, {year}";
+    ALBUM_INFO_TAB = "album.info-tab" => "Info";
+    ALBUM_REVIEW_TITLE = "album.review.title" => "Album Review";
+    ALBUM_ADDITIONAL_CREDITS = "album.credits.additional" => "Additional Credits";
+    ALBUM_NO_CREDITS = "album.credits.empty" => "No credits for this album.";
 
     // Páginas
     ARTIST_RADIO_BUTTON = "artist.radio" => "Artist radio";

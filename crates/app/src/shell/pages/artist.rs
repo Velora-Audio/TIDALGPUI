@@ -260,6 +260,8 @@ impl ArtistView {
         };
         Some(header::Sticky {
             title: data.artist.name.clone(),
+            cover: None,
+            byline: String::new(),
             actions: self
                 .actions(&data.artist, STICKY_IDS, cx)
                 .into_any_element(),

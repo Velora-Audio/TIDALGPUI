@@ -734,9 +734,17 @@ impl ItemMenu {
                         }
                     });
                 }),
-            Entry::Credits => PopupMenuItem::new(messages::CREDITS.text())
-                .icon(icon("music", 16.0))
-                .on_click(move |_, _, cx| open(&router, subject.route(), cx)),
+            Entry::Credits => {
+                // Os créditos do álbum abrem a página deles (T14); os
+                // demais itens seguem para a rota do item.
+                let route = match &subject {
+                    Subject::Album { id, .. } => Route::AlbumCredits(*id),
+                    _ => subject.route(),
+                };
+                PopupMenuItem::new(messages::CREDITS.text())
+                    .icon(icon("music", 16.0))
+                    .on_click(move |_, _, cx| open(&router, route.clone(), cx))
+            }
             Entry::Bio => PopupMenuItem::new(messages::BIO.text())
                 .icon(icon("mic", 16.0))
                 .on_click(move |_, _, cx| {

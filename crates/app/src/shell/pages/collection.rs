@@ -1017,6 +1017,8 @@ impl LikedSongsView {
     pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
         Some(header::Sticky {
             title: messages::LIKED_SONGS.text().into(),
+            cover: None,
+            byline: String::new(),
             actions: h_flex()
                 .items_center()
                 .gap(px(space::SCALE[3]))

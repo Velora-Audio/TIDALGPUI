@@ -287,6 +287,15 @@ async fn open_submenu(cx: &mut TestAppContext, window: AnyWindowHandle, text: &s
 /// playlist → o item `item` do submenu.
 async fn add_from_row(cx: &mut TestAppContext, app: &App, item: &str) {
     click(cx, app.window, "artist-top-row-1-menu-button");
+    // O menu abre sob o cursor parado: conforme a altura do cabeçalho, o
+    // item sob ele já abre o submenu sozinho e o `within("popup-menu")`
+    // exige um só. Estaciona o mouse fora antes de abrir de propósito.
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("artist-top-row-0-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     open_submenu(cx, app.window, "Add to playlist").await;
     pick(cx, app.window, "submenu", item).await;
 }
@@ -358,6 +367,13 @@ async fn add_to_playlist_calls_add_tracks_with_etag(cx: &mut TestAppContext) {
     let app = on_artist(cx, server).await;
 
     click(cx, app.window, "artist-top-row-1-menu-button");
+    // Como em `add_from_row`: estaciona o mouse fora do menu recém-aberto.
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("artist-top-row-0-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     open_submenu(cx, app.window, "Add to playlist").await;
     for item in ["Create new playlist", "Show all playlists", "My Friday"] {
         assert!(

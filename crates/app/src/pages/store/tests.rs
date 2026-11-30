@@ -1059,3 +1059,204 @@ fn eviction_caps_hold() {
     );
     assert!(pages.contains_key(&playlist(1)), "a retocada sobreviveu");
 }
+
+/// As shelves do rodapé do álbum, vindas de `pages/album`.
+fn album_shelves_json() -> String {
+    r#"{"rows":[{"modules":[
+        {"type":"ALBUM_LIST","title":"More Albums","pagedList":{"items":[{"id":11,"title":"Onze","artists":[{"id":8847,"name":"Ana"}],"duration":100,"numberOfTracks":1}],"totalNumberOfItems":1}},
+        {"type":"ARTIST_LIST","title":"Related Artists","pagedList":{"items":[{"id":8847,"name":"Ana"}],"totalNumberOfItems":1}}
+    ]}]}"#
+    .into()
+}
+
+/// As três faixas do álbum 21, com os ids que os créditos por faixa usam.
+fn credit_tracks_json() -> String {
+    let items: Vec<String> = [101u64, 102, 103]
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            format!(
+                r#"{{"id":{id},"title":"Faixa {}","duration":200,"trackNumber":{},"volumeNumber":1,"artists":[{{"id":8847,"name":"Ana"}}],"album":{{"id":21,"title":"Vinte Um"}}}}"#,
+                index + 1,
+                index + 1,
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"limit":100,"offset":0,"totalNumberOfItems":3,"items":[{}]}}"#,
+        items.join(",")
+    )
+}
+
+/// Os créditos por faixa do álbum 21: três faixas com papéis.
+fn album_items_credits_json() -> String {
+    r#"{"limit":100,"offset":0,"totalNumberOfItems":3,"items":[
+        {"type":"track","credits":[{"type":"Producer","contributors":[{"id":8847,"name":"Ana"}]}],"item":{"id":101,"title":"Faixa 1"}},
+        {"type":"track","credits":[{"type":"Composer","contributors":[{"name":"Bo"}]}],"item":{"id":102,"title":"Faixa 2"}},
+        {"type":"track","credits":[],"item":{"id":103,"title":"Faixa 3"}}
+    ]}"#
+    .into()
+}
+
+/// O álbum 21 com resenha, créditos gerais, por faixa e shelves.
+fn script_credits_album(server: &TestServer, review: ScriptedResponse) {
+    server.on(
+        "GET",
+        "/v1/albums/21",
+        ScriptedResponse::json(200, &album_json(21, "Vinte Um")),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/21/tracks",
+        ScriptedResponse::json(200, &credit_tracks_json()),
+    );
+    server.on("GET", "/v1/albums/21/review", review);
+    server.on(
+        "GET",
+        "/v1/albums/21/credits",
+        ScriptedResponse::json(
+            200,
+            r#"[{"type":"Producer","contributors":[{"id":8847,"name":"Ana"}]}]"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/21/items/credits",
+        ScriptedResponse::json(200, &album_items_credits_json()),
+    );
+    server.on(
+        "GET",
+        "/v1/pages/album",
+        ScriptedResponse::json(200, &album_shelves_json()),
+    );
+}
+
+/// A T17: o rodapé do álbum traz as shelves de `pages/album`.
+#[gpui_kit::test]
+async fn album_footer_shelves_come_from_album_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_album(&server, 1, "Album One");
+    server.on(
+        "GET",
+        "/v1/pages/album",
+        ScriptedResponse::json(200, &album_shelves_json()),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let route = Route::Album(model::AlbumId(1));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Album(album),
+            ..
+        }) => {
+            assert_eq!(album.shelves.len(), 2, "as duas shelves do rodapé");
+            assert_eq!(
+                album.shelves[0].title.as_deref(),
+                Some("More Albums"),
+                "o título do módulo"
+            );
+        }
+        other => panic!("a página do álbum não carregou: {other:?}"),
+    });
+    assert_eq!(gets_to(&server, "/v1/pages/album").len(), 1);
+}
+
+/// A T17: a `album_page` que falha não derruba a página do álbum.
+#[gpui_kit::test]
+async fn album_page_error_keeps_album_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_album(&server, 1, "Album One");
+    server.on("GET", "/v1/pages/album", ScriptedResponse::json(500, "{}"));
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let route = Route::Album(model::AlbumId(1));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Album(album),
+            ..
+        }) => {
+            assert_eq!(album.album.title, "Album One");
+            assert!(album.shelves.is_empty(), "sem shelves, com a página viva");
+        }
+        other => panic!("o erro da album_page derrubou a página: {other:?}"),
+    });
+}
+
+/// A T19: a página de créditos junta a resenha, os créditos gerais e um
+/// card por faixa (três na fixture).
+#[gpui_kit::test]
+async fn album_credits_loads_review_and_track_cards(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_credits_album(
+        &server,
+        ScriptedResponse::json(200, r#"{"text":"Um disco diário.","source":"TiVo"}"#),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let route = Route::AlbumCredits(model::AlbumId(21));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::AlbumCredits(credits),
+            ..
+        }) => {
+            assert_eq!(credits.album.title, "Vinte Um");
+            assert_eq!(credits.review.as_deref(), Some("Um disco diário."));
+            assert_eq!(credits.credits.len(), 1, "os créditos gerais");
+            assert_eq!(credits.tracks.len(), 3, "as três faixas do disco");
+            assert_eq!(credits.track_credits.len(), 3, "um card por faixa");
+        }
+        other => panic!("a página de créditos não carregou: {other:?}"),
+    });
+}
+
+/// A T19: a resenha que falta (404) deixa a Info só com os créditos gerais.
+#[gpui_kit::test]
+async fn album_credits_review_404_keeps_general_credits(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_credits_album(&server, ScriptedResponse::json(404, "{}"));
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let route = Route::AlbumCredits(model::AlbumId(21));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::AlbumCredits(credits),
+            ..
+        }) => {
+            assert!(credits.review.is_none(), "sem resenha, sem seção dela");
+            assert_eq!(credits.credits.len(), 1, "só os créditos gerais");
+        }
+        other => panic!("o 404 da resenha derrubou a página: {other:?}"),
+    });
+}

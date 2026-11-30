@@ -60,6 +60,8 @@ pub enum Route {
     },
     Collection,
     Album(model::AlbumId),
+    /// Os créditos do álbum (T14: aqui o esqueleto; a página é da T19).
+    AlbumCredits(model::AlbumId),
     Artist(model::ArtistId),
     ArtistTopTracks(model::ArtistId),
     Playlist(model::PlaylistId),
@@ -108,6 +110,7 @@ impl Route {
             Route::Search { query } => format!("search:{query}"),
             Route::Collection => "collection".into(),
             Route::Album(id) => format!("album:{id}"),
+            Route::AlbumCredits(id) => format!("album-credits:{id}"),
             Route::Artist(id) => format!("artist:{id}"),
             Route::ArtistTopTracks(id) => format!("toptracks:{id}"),
             Route::Playlist(id) => format!("playlist:{id}"),

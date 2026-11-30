@@ -210,6 +210,8 @@ impl RadioView {
         };
         Some(header::Sticky {
             title: station_title(seed_name),
+            cover: None,
+            byline: String::new(),
             actions: action_row(view, !page.tracks.is_empty(), STICKY_IDS).into_any_element(),
         })
     }

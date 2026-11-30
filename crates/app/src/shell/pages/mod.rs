@@ -6,16 +6,19 @@
 
 pub mod activity;
 pub mod album;
+pub mod album_credits;
 pub mod artist;
 pub mod blocked;
 pub mod cards;
 pub mod collection;
+pub mod cover_backdrop;
 pub mod downloads;
 pub mod equalizer;
 pub mod explore;
 pub mod feed;
 mod grid;
 pub mod header;
+pub mod hero;
 pub mod history;
 pub mod home;
 pub mod mix;

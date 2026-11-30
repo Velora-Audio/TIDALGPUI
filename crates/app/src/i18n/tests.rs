@@ -326,6 +326,8 @@ const ALLOWED: &[&str] = &[
     "o upload respondeu",
     // A assinatura de um PNG.
     r"\x89PNG\r\n\x1a\n",
+    // O HTML do embed (vai para a área de transferência, não para a tela).
+    r#"<iframe src=\"https://embed.tidal.com/tracks/{}\" width=\"500\" height=\"96\" allow=\"encrypted-media; fullscreen; clipboard-write https://embed.tidal.com; web-share\" sandbox=\"allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox\" style=\"color-scheme: light dark\" title=\"TIDAL Embed Player\" />"#,
     // Os nomes do protocolo da bandeja (StatusNotifierItem).
     "org.kde.StatusNotifierItem",
     "/StatusNotifierItem",

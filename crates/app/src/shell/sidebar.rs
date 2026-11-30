@@ -85,7 +85,7 @@ const INDENT: f32 = 14.0;
 /// A margem das linhas dentro do painel.
 const ROW_INSET: f32 = 10.0;
 /// Largura do rail (sidebar recolhida).
-const RAIL_WIDTH: f32 = 72.0;
+pub(crate) const RAIL_WIDTH: f32 = 72.0;
 /// A caixa de uma playlist no rail.
 const RAIL_TILE: f32 = 52.0;
 const FLYOUT_ROW: (f32, f32) = (190.0, 40.0);

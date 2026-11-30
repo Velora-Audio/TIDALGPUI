@@ -13,8 +13,8 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    Hsla, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    px,
+    ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, div, px,
 };
 use tidalgpui_model::AudioQuality;
 
@@ -62,7 +62,11 @@ fn pill_colors(q: AudioQuality, tidal: &Palette) -> (Hsla, Hsla) {
 /// A pílula da qualidade `q` (na barra do player e no cabeçalho do álbum),
 /// com o id `id`. O rótulo também é o rótulo acessível do elemento
 /// (`aria_label`), o que os testes de UI consultam.
-pub(crate) fn quality_pill(id: &'static str, q: AudioQuality, tidal: &Palette) -> impl IntoElement {
+pub(crate) fn quality_pill(
+    id: impl Into<ElementId>,
+    q: AudioQuality,
+    tidal: &Palette,
+) -> impl IntoElement {
     let label = quality_pill_label(q);
     let (foreground, background) = pill_colors(q, tidal);
     div()
