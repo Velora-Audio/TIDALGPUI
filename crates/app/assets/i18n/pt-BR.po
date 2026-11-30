@@ -2900,8 +2900,8 @@ msgid "Download over metered connections"
 msgstr "Baixar em conexões limitadas"
 
 msgctxt "settings.downloads.metered.help"
-msgid "Off: downloads wait while the system reports a metered or charged connection."
-msgstr "Desligado: os downloads esperam enquanto o sistema indicar conexão limitada ou tarifada."
+msgid "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
+msgstr "Ligado: os downloads automáticos esperam em segundo plano; só os que você mesmo iniciar partem."
 
 msgctxt "settings.downloads.concurrency"
 msgid "Downloads at once"

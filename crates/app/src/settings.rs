@@ -203,10 +203,10 @@ pub struct Settings {
     /// [`Settings::downloads_at_once`]).
     #[serde(default = "default_download_concurrency")]
     pub download_concurrency: u32,
-    /// Baixar em conexão limitada: ligado, os downloads seguem mesmo quando
-    /// o sistema indica conexão limitada ou tarifada; desligado, eles
-    /// esperam. Padrão DESLIGADO. Arquivos antigos, sem o campo, carregam
-    /// com `false`.
+    /// Baixar em conexão limitada: ligado, o fundo espera — a sincronização
+    /// das coleções não pede faixa nova e a fila só parte o pedido manual;
+    /// desligado, tudo segue. Padrão DESLIGADO. Arquivos antigos, sem o
+    /// campo, carregam com `false`.
     #[serde(default)]
     pub download_metered: bool,
     /// Modo offline manual: ligado, a sessão não faz nenhuma requisição ao

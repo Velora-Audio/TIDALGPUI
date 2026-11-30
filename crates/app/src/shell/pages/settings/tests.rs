@@ -1258,6 +1258,13 @@ async fn download_prefs_persist_and_stay_in_range(cx: &mut TestAppContext) {
     click(cx, window, "settings-download-metered");
     assert!(!Settings::load(&dirs).download_metered);
 
+    // A ajuda é honesta: sem detecção do sistema — ligada, o fundo
+    // espera e só o pedido manual parte.
+    assert_eq!(
+        messages::DOWNLOAD_METERED_HELP.text(),
+        "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
+    );
+
     // O modo offline daqui vale como o da página de Downloads.
     click(cx, window, "settings-downloads-offline");
     session.read_with(cx, |session, _| assert!(session.is_offline()));

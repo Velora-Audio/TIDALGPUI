@@ -2898,8 +2898,8 @@ msgid "Download over metered connections"
 msgstr "Download over metered connections"
 
 msgctxt "settings.downloads.metered.help"
-msgid "Off: downloads wait while the system reports a metered or charged connection."
-msgstr "Off: downloads wait while the system reports a metered or charged connection."
+msgid "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
+msgstr "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
 
 msgctxt "settings.downloads.concurrency"
 msgid "Downloads at once"

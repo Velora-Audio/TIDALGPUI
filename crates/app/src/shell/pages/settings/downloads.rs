@@ -50,8 +50,8 @@ impl SettingsView {
         });
     }
 
-    /// Baixar em conexão limitada e grava (o motor ainda não a enxerga: a
-    /// preferência fica guardada para a fase que o ligar).
+    /// Baixar em conexão limitada e grava (o motor segura o fundo: a
+    /// sincronização não pede faixa nova, só o pedido manual parte).
     pub(super) fn set_download_metered(&mut self, metered: bool, cx: &mut Context<Self>) {
         let dirs = self.dirs.clone();
         self.offline.settings.update(cx, |settings, cx| {

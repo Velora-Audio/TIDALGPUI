@@ -622,7 +622,7 @@ messages! {
     DOWNLOAD_QUALITY_HELP = "settings.downloads.quality.help" => "Downloads are kept inside TidalGPUI for offline listening, never as files to copy.";
     DOWNLOAD_QUALITY_SAME = "settings.downloads.quality.same" => "Same as streaming";
     DOWNLOAD_METERED = "settings.downloads.metered" => "Download over metered connections";
-    DOWNLOAD_METERED_HELP = "settings.downloads.metered.help" => "Off: downloads wait while the system reports a metered or charged connection.";
+    DOWNLOAD_METERED_HELP = "settings.downloads.metered.help" => "On: automatic downloads wait in the background; only the ones you start yourself go ahead.";
     DOWNLOADS_AT_ONCE = "settings.downloads.concurrency" => "Downloads at once";
     DOWNLOADS_AT_ONCE_HELP = "settings.downloads.concurrency.help" => "How many tracks download at the same time.";
     REMOVE_ALL_DOWNLOADS = "downloads.remove-all" => "Remove all downloads";
