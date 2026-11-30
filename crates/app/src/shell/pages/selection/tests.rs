@@ -194,6 +194,23 @@ fn ctrl_click(cx: &mut TestAppContext, app: &App, row: usize) {
     click_with(cx, app, row, Modifiers::control());
 }
 
+/// Rola a página para trazer o fim à vista: a barra do player flutua
+/// sobre a base e retém os cliques (ver `gap_click_does_not_pass_through`);
+/// sem rolar, o centro das últimas linhas cai embaixo dela e o clique não
+/// chega, como para o usuário que precisa rolar até elas.
+fn scroll_down(cx: &mut TestAppContext, app: &App) {
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "playlist-row-0",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(-200.0))),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
 fn press(cx: &mut TestAppContext, app: &App, key: &str) {
     cx.update_window(app.window, |_, window, cx| {
         window.render_frame(cx);
@@ -273,7 +290,9 @@ async fn shift_click_selects_range(cx: &mut TestAppContext) {
     // O âncora fica: Shift de novo em outra linha refaz o intervalo.
     shift_click(cx, &app, 0);
     assert_eq!(picked(cx, &table), [0, 1]);
-    // Um clique simples volta a uma linha só.
+    // Um clique simples volta a uma linha só (rolando até ela, que nasce
+    // embaixo da barra do player).
+    scroll_down(cx, &app);
     click(cx, &app, 4);
     assert_eq!(picked(cx, &table), [4]);
 }
@@ -288,6 +307,8 @@ async fn ctrl_click_toggles_row(cx: &mut TestAppContext) {
     assert_eq!(picked(cx, &table), [0, 2]);
     ctrl_click(cx, &app, 0);
     assert_eq!(picked(cx, &table), [2]);
+    // A última linha nasce embaixo da barra do player: rola até ela.
+    scroll_down(cx, &app);
     ctrl_click(cx, &app, 4);
     assert_eq!(picked(cx, &table), [2, 4]);
 }

@@ -706,6 +706,20 @@ async fn refused_add_rolls_back_and_toasts(cx: &mut TestAppContext) {
     go(cx, &app, Route::Playlist(model::PlaylistId(FRIDAY.into())));
     until_visible(cx, app.window, "playlist-recs-row-0").await;
 
+    // As recomendações nascem embaixo da barra do player (que retém os
+    // cliques): rola até elas, como o usuário, e estaciona o mouse fora
+    // do menu recém-aberto (como em `add_from_row`).
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "playlist-row-0",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(-200.0))),
+            cx,
+        );
+        window.hover("playlist-row-0-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     click(cx, app.window, "playlist-recs-row-0-menu-button");
     open_submenu(cx, app.window, "Add to playlist").await;
     pick(cx, app.window, "submenu", "My Friday").await;
