@@ -16,6 +16,7 @@ pub mod decode;
 pub mod dedupe;
 pub mod download;
 pub mod eq;
+pub mod latency;
 pub mod limiter;
 pub mod player;
 pub mod queue;

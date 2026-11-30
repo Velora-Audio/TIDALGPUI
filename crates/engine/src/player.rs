@@ -1224,6 +1224,8 @@ impl Engine {
         let Some(track) = self.queue.load(context_uri, tracks, start, &self.blocked) else {
             return;
         };
+        // r7 §1 etapa 7: o Load chegou à thread do motor.
+        crate::latency::span(track.id, "engine_begin");
         // (§21-44) o contexto é só a faixa nomeada: a janela abre —
         // Repeat all não dá a volta nela sozinha (§38-39) e os passos
         // esperam o resto
@@ -1263,7 +1265,10 @@ impl Engine {
         } else {
             Status::Paused
         };
-        let manifest = match self.resolver.resolve(track) {
+        let outcome = self.resolver.resolve(track);
+        // r7 §1 etapa 8: o manifesto voltou (a thread do motor esperou).
+        crate::latency::span(track.id, "engine_resolve");
+        let manifest = match outcome {
             Ok(manifest) => manifest,
             Err(error) => {
                 self.on_resolve_failed(track, error);
@@ -1271,7 +1276,7 @@ impl Engine {
             }
         };
         // pausada, a carga nasce estacionada (só corre no `Resume`)
-        let shared = spawn_load(&manifest, base_secs, &self.fetch, !play);
+        let shared = spawn_load(&manifest, base_secs, &self.fetch, !play, track.id);
         self.current = Some(Current {
             track: track.clone(),
             manifest,
@@ -1706,7 +1711,7 @@ impl Engine {
             None => self.position.set_secs(target),
         }
         let parked = self.status == Status::Paused;
-        let shared = spawn_load(&manifest, target, &self.fetch, parked);
+        let shared = spawn_load(&manifest, target, &self.fetch, parked, track.id);
         self.current = Some(Current {
             track,
             manifest,
@@ -1879,7 +1884,7 @@ impl Engine {
         let Ok(manifest) = self.resolver.resolve(&track) else {
             return; // sem pré-carga; o avanço real trata a falha
         };
-        let shared = spawn_load(&manifest, 0.0, &self.fetch, false);
+        let shared = spawn_load(&manifest, 0.0, &self.fetch, false, track.id);
         self.next = Some(NextSlot::Loading {
             track,
             manifest,
@@ -1918,6 +1923,8 @@ impl Engine {
         if !self.ensure_output(params) {
             return; // a saída falhou: o handler já recolheu o estado
         }
+        // r7 §1 etapas 12-13: a saída abriu e o fluxo começou.
+        crate::latency::span(id, "output_open_start");
         if let Some(current) = self.current.as_mut() {
             current.origin = self.install_played + self.enqueued;
         }
@@ -1928,7 +1935,11 @@ impl Engine {
             self.flush_pending_finished();
             match self.pending_finished.as_mut() {
                 Some(pending) => pending.start_next = Some((id, params)),
-                None => self.emit(Event::Started { id, params }),
+                None => {
+                    self.emit(Event::Started { id, params });
+                    // r7 §1 etapa 15: o Started saiu para a UI.
+                    crate::latency::span(id, "started");
+                }
             }
         }
     }
@@ -2354,7 +2365,7 @@ impl Engine {
             },
         };
         let parked = self.status == Status::Paused;
-        let shared = spawn_load(&manifest, base_secs, &self.fetch, parked);
+        let shared = spawn_load(&manifest, base_secs, &self.fetch, parked, hold_id);
         self.current = Some(Current {
             track,
             manifest,
@@ -2506,6 +2517,10 @@ impl Engine {
                 let frames = (took / frame_size) as u64;
                 self.enqueued += frames;
                 if let Some(current) = self.current.as_mut() {
+                    // r7 §1 etapa 14: o primeiro bloco chegou à saída.
+                    if current.written == 0 {
+                        crate::latency::span(current.track.id, "first_write");
+                    }
                     current.written += frames;
                 }
                 true

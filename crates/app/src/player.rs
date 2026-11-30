@@ -846,6 +846,8 @@ impl Player {
             self.pending = Some(ids.to_vec());
             return;
         };
+        // (T41) r7 §1 etapa 1: o clique ancora o relógio da latência.
+        tidalgpui_engine::latency::click(ids[0].0);
         self.resolve_and_play(api, era, ids.to_vec(), cx);
     }
 
@@ -1073,6 +1075,10 @@ impl Player {
             StartAt::Index(index) => index.min(ids.len() - 1),
         };
         let clicked = ids[start_index];
+        // (T41) r7 §1 etapa 1: o clique ancora o relógio da latência.
+        tidalgpui_engine::latency::click(clicked.0);
+        // O id latido viaja para a fase 2 (o `phase2_total` o usa).
+        let clicked_lat = clicked.0;
         let context_uri = context.uri(ids);
         // O contexto já nomeia o report; a barra só assume a linha clicada
         // quando o catálogo confirma que ela existe (a fase 1 abaixo). Um
@@ -1098,6 +1104,8 @@ impl Player {
         let feed = self.feed_era;
         self.context_pending = Some((era, feed));
         let local = self.local_store();
+        // (T41) r7 §1 etapa 2: a fase 1 saiu para o runtime.
+        tidalgpui_engine::latency::span(clicked.0, "f1_spawn");
         let task = cx.spawn(async move |this, cx| {
             // Fase 1: SÓ a linha pedida — o som começa sem esperar as
             // outras faixas do contexto chegarem.
@@ -1121,6 +1129,8 @@ impl Player {
                         player.meta.insert(track.id, meta.clone());
                         player.sync_blocked();
                         player.state = PlayerState::Loading { id: clicked };
+                        // (T41) r7 etapa 7: a fase 1 resolveu, o Load saiu.
+                        tidalgpui_engine::latency::span(track.id, "f1_load_send");
                         player.handle.send(Command::Load {
                             context_uri: context_uri.clone(),
                             tracks: vec![track.clone()],
@@ -1222,6 +1232,8 @@ impl Player {
                     } else {
                         PlayerState::Notice(skip_notice(&skipped))
                     };
+                    // (T41) r7 etapa 7: a fase 2 resolveu, o Load saiu.
+                    tidalgpui_engine::latency::span(tracks[0].id, "f1_load_send");
                     player.handle.send(Command::Load {
                         context_uri: context_uri.clone(),
                         tracks,
@@ -1233,6 +1245,9 @@ impl Player {
                 cx.notify();
                 true
             });
+            // (T41) r7 etapa 16: a fase 2 terminou (o resto do
+            // contexto resolveu, com ou sem Place).
+            tidalgpui_engine::latency::span(clicked_lat, "phase2_total");
             // Fase 3: as páginas que o pedido não trazia.
             if let Some(offset) = rest.filter(|_| placed.unwrap_or(false)) {
                 let name = name.as_deref().unwrap_or(messages::THIS_LIST.text());
@@ -1601,6 +1616,8 @@ impl Player {
         let quality = self.quality;
         let content = self.content;
         let local = self.local_store();
+        // (T41) r7 §1 etapa 2: a fase 1 saiu para o runtime.
+        tidalgpui_engine::latency::span(ids[0].0, "f1_spawn");
         let task = cx.spawn(async move |this, cx| {
             let resolved: Result<Resolved, String> =
                 crate::runtime::spawn(
@@ -1678,6 +1695,8 @@ impl Player {
                     // vazio; a faixa que ainda toca é do contexto velho e
                     // não entra nele
                     self.history.start_context();
+                    // (T41) r7 etapa 7: a fase 1 resolveu, o Load saiu.
+                    tidalgpui_engine::latency::span(tracks[0].id, "f1_load_send");
                     self.handle.send(Command::Load {
                         context_uri,
                         tracks,
@@ -1716,6 +1735,8 @@ impl Player {
                 // O som começou: outra sessão de listen com PLAYBACK_START.
                 self.report_seq += 1;
                 self.report_state(Playback::Playing, 0);
+                // (T41) r7 etapa 15: a UI assumiu o som (Playing).
+                tidalgpui_engine::latency::span(id, "started_ui");
             }
             Event::Paused => {
                 let mut position_secs = 0.0;
@@ -4081,6 +4102,8 @@ async fn resolve_one(
     id: TrackId,
     local: Option<DownloadStore>,
 ) -> Result<(EngineTrack, TrackMeta), String> {
+    // (T41) r7 §1 etapa 3: a loja local foi consultada (acerto ou não).
+    tidalgpui_engine::latency::span(id.0, "f1_local_store");
     if let Some(store) = &local {
         match resolve_local(store, id, quality, content).await {
             Ok(Some(found)) => return Ok(found),
@@ -4090,10 +4113,16 @@ async fn resolve_one(
     }
     let online = async {
         let track = api.track(id).await?;
+        // (T41) r7 §1 etapa 4: o catálogo voltou (GET 1).
+        tidalgpui_engine::latency::span(id.0, "f1_track_get");
         if let Some(reason) = content.refusal(&track) {
             return Ok(Err(reason.to_string()));
         }
+        // (T41) r7 §1 etapa 5: o filtro de conteúdo passou.
+        tidalgpui_engine::latency::span(id.0, "f1_filter");
         let info = api.playback_info(track.id, quality).await?;
+        // (T41) r7 §1 etapa 6: o playbackinfo voltou (GET 2).
+        tidalgpui_engine::latency::span(id.0, "f1_playbackinfo");
         Ok::<_, ApiError>(Ok((track, info.actual_quality)))
     }
     .await;
@@ -4323,6 +4352,8 @@ impl Resolver for LibraryResolver {
                 model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
             }))
         });
+        // (T41) r7 etapa 8: o manifesto voltou na thread do motor.
+        tidalgpui_engine::latency::span(track.id, "resolver_playbackinfo");
         // Sem rede, a cópia que houver toca, mesmo abaixo do pedido.
         if matches!(manifest, Err(ApiError::Network(_) | ApiError::Offline))
             && let Some(file) = self.local_file(track, ANY_COPY, content)

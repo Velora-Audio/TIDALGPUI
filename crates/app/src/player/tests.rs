@@ -447,6 +447,145 @@ async fn play_ids_starts_and_sets_playing(cx: &mut TestAppContext) {
     assert!(stats.played_frames() > 0, "o motor escreveu na saída");
 }
 
+/// (T41) Bancada de latência do clique ao primeiro som (r7 §1): com
+/// os spans ligados, um `play_context` de 2 faixas emite um span por
+/// etapa na ordem do caminho crítico, e a fase 2 (atrasada de propósito
+/// no `TestServer`) fecha por último sem atrasar o som.
+#[gpui_kit::test]
+async fn latencia_spans_em_ordem_com_atraso_configuravel(cx: &mut TestAppContext) {
+    use tidalgpui_engine::latency;
+    cx.executor().allow_parking();
+    // Ids únicos neste binário: os spans de outros testes em paralelo
+    // carregam outros ids e o filtro por faixa os ignora.
+    const CLICKED: u64 = 81_000_001;
+    const OTHER: u64 = 81_000_002;
+    // O atraso configurável da bancada: só as rotas da OUTRA faixa
+    // atrasam — a fase 2 fica lenta sem tocar no caminho do som.
+    const OTHER_DELAY: Duration = Duration::from_millis(250);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{CLICKED}"),
+        ScriptedResponse::json(200, &track_json(CLICKED)),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{CLICKED}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(CLICKED, "https://cdn-teste/lat.mp4?token=t1~x"),
+        ),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{OTHER}"),
+        ScriptedResponse::json(200, &track_json(OTHER)).with_delay(OTHER_DELAY),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{OTHER}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(OTHER, "https://cdn-teste/lat2.mp4?token=t1~y"),
+        )
+        .with_delay(OTHER_DELAY),
+    );
+    latency::set_forced(true);
+    latency::clear();
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+    player.update(cx, |player, cx| {
+        player.play_context(
+            PlayContext::List,
+            None,
+            &[TrackId(CLICKED), TrackId(OTHER)],
+            StartAt::Beginning,
+            cx,
+        )
+    });
+    // O som: a clicada assume Playing sem esperar a fase 2.
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(CLICKED))
+    })
+    .await;
+    // A fase 2 termina (o resto do contexto resolve com o atraso).
+    let fim = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let pronto = latency::recorded_for(CLICKED)
+            .iter()
+            .any(|span| span.op == "phase2_total");
+        if pronto {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < fim,
+            "a fase 2 não terminou (sem `phase2_total`)"
+        );
+        cx.executor().timer(Duration::from_millis(20)).await;
+    }
+    let spans = latency::recorded_for(CLICKED);
+    latency::set_forced(false);
+    let ops: Vec<&str> = spans.iter().map(|span| span.op).collect();
+    // Um span por etapa do caminho crítico (r7 §1), na ordem.
+    let em_ordem = [
+        "click",
+        "f1_spawn",
+        "f1_local_store",
+        "f1_track_get",
+        "f1_filter",
+        "f1_playbackinfo",
+        "f1_load_send",
+        "engine_begin",
+        "resolver_playbackinfo",
+        "engine_resolve",
+        "load_first_byte",
+        "load_first_pcm",
+        "output_open_start",
+        "started",
+    ];
+    let mut at = 0;
+    for wanted in em_ordem {
+        let achou = ops[at..]
+            .iter()
+            .position(|op| *op == wanted)
+            .unwrap_or_else(|| panic!("sem span `{wanted}` em ordem: {ops:?}"));
+        at += achou + 1;
+    }
+    // O primeiro bloco e a UI chegam depois do Started (a ordem entre os
+    // dois atravessa threads e não é fixa).
+    let started_em = ops
+        .iter()
+        .position(|op| *op == "started")
+        .expect("o `started` passou na ordem");
+    for wanted in ["first_write", "started_ui"] {
+        let em = ops
+            .iter()
+            .position(|op| *op == wanted)
+            .unwrap_or_else(|| panic!("sem span `{wanted}`: {ops:?}"));
+        assert!(em > started_em, "`{wanted}` antes do Started: {ops:?}");
+    }
+    // A fase 2 fecha tudo (o som não esperou por ela).
+    assert_eq!(
+        ops.last(),
+        Some(&"phase2_total"),
+        "a fase 2 não fechou por último: {ops:?}"
+    );
+    // Nenhum span carrega URL nem token: só nomes fixos + id numérico (o
+    // tipo `Span` nem tem campo para segredo).
+    for span in &spans {
+        assert!(
+            em_ordem.contains(&span.op)
+                || ["first_write", "started_ui", "phase2_total"].contains(&span.op),
+            "span fora do catálogo: {}",
+            span.op
+        );
+    }
+}
+
 #[gpui_kit::test]
 async fn event_skip_sets_notice(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

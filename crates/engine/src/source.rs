@@ -13,7 +13,7 @@
 use std::fmt;
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -256,6 +256,8 @@ pub(crate) struct LoadShared {
     fetch: Mutex<FetchStat>,
     /// Consulta rápida de cancelamento (o leitor DASH checa entre segmentos).
     cancelled: AtomicBool,
+    /// O id da faixa dona da carga (só os spans de latência leem).
+    track: AtomicU64,
 }
 
 impl LoadShared {
@@ -274,7 +276,13 @@ impl LoadShared {
             }),
             fetch: Mutex::new(FetchStat::default()),
             cancelled: AtomicBool::new(false),
+            track: AtomicU64::new(0),
         }
+    }
+
+    /// O id da faixa dona da carga (0 = desconhecido, fora dos spans).
+    pub(crate) fn lat_track(&self) -> u64 {
+        self.track.load(Ordering::Relaxed)
     }
 
     /// Fase atual da carga (clonada — barata).
@@ -384,6 +392,8 @@ fn become_streaming(shared: &LoadShared, params: StreamParams) {
     let mut inner = shared.inner.lock().expect("anel envenenado");
     inner.ring = Some(PcmRing::new(params));
     inner.phase = LoadPhase::Streaming(params);
+    // r7 §1 etapa 11: o primeiro PCM existe (params definitivos).
+    crate::latency::span(shared.lat_track(), "load_first_pcm");
 }
 
 /// Fase final: todo o PCM entregue.
@@ -411,8 +421,11 @@ pub(crate) fn spawn_load(
     start_secs: f64,
     fetch: &Arc<dyn Fetch>,
     parked: bool,
+    track_id: u64,
 ) -> Arc<LoadShared> {
     let shared = Arc::new(LoadShared::new(parked));
+    // O dono sai junto da carga: sem corrida com os spans da thread nova.
+    shared.track.store(track_id, Ordering::Relaxed);
     let thread_shared = Arc::clone(&shared);
     let thread_manifest = manifest.clone();
     let thread_fetch = Arc::clone(fetch);
@@ -614,6 +627,9 @@ fn feed(
     // leitor de segmentos; o slot guarda a classe para o carregador
     let slot: Arc<Mutex<Option<FetchError>>> = Arc::new(Mutex::new(None));
     let opened = open_source(manifest, start_secs, fetch, shared, &slot)?;
+    // r7 §1 etapas 9-10: a fonte abriu (BTS: o arquivo inteiro; DASH: o
+    // init — o 1.º segmento vem no leitor progressivo).
+    crate::latency::span(shared.lat_track(), "load_first_byte");
     let mut stream = match decode(opened.reader, opened.container) {
         Ok(stream) => stream,
         Err(error) => return Err(decode_or_fetch_error(error, &slot)),
