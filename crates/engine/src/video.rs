@@ -324,6 +324,49 @@ pub fn split_ts_packets(bytes: &[u8]) -> Vec<&[u8]> {
         .collect()
 }
 
+/// Uma amostra de vídeo H.264 com o seu tempo no relógio do vídeo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoSample {
+    /// Onde a amostra aparece, em milissegundos a partir de `start_ms`.
+    pub pts_ms: u32,
+    /// A amostra (unidades Annex B do PES).
+    pub bytes: Vec<u8>,
+}
+
+/// As amostras H.264 de um segmento TS, com o tempo em ms: a âncora é o
+/// menor PTS do segmento (som ou vídeo) valendo `start_ms`.
+pub fn video_samples(segment: &[u8], start_ms: u32) -> Vec<VideoSample> {
+    let demuxed = crate::ts::demux(segment);
+    let ancora = demuxed
+        .first_audio_pts()
+        .into_iter()
+        .chain(demuxed.first_video_pts())
+        .min()
+        .unwrap_or(0);
+    demuxed
+        .video
+        .into_iter()
+        .map(|pes| VideoSample {
+            pts_ms: pes.pts.map_or(start_ms, |pts| {
+                let delta = pts as i64 - ancora as i64;
+                (start_ms as i64 + delta * 1000 / crate::ts::TS_CLOCK as i64).max(0) as u32
+            }),
+            bytes: pes.data,
+        })
+        .collect()
+}
+
+/// O som de um segmento TS como fluxo ADTS: é o que o
+/// [`decode`](crate::decode::decode) do motor toca
+/// ([`Container::Adts`](crate::decode::Container::Adts)).
+pub fn audio_adts(segment: &[u8]) -> Vec<u8> {
+    crate::ts::demux(segment)
+        .audio
+        .into_iter()
+        .flat_map(|pes| pes.data)
+        .collect()
+}
+
 /// O MPD de vídeo: recusa `ContentProtection` (DRM) ANTES de devolver
 /// qualquer URL — nada é buscado além do próprio MPD.
 pub fn parse_video_mpd(xml: &str) -> Result<DashManifest, VideoError> {
@@ -563,5 +606,56 @@ mod tests {
             video_segment_urls(&clean_mpd()).expect("URLs"),
             manifest.segment_urls()
         );
+    }
+
+    #[test]
+    fn ts_fixture_demux_counts_samples_with_rising_pts() {
+        // Seis quadros a 25 fps a partir de 10 s (90000 * 10 em 90 kHz).
+        let bytes = crate::ts::fixture::segment(900_000, 6);
+        let demuxed = crate::ts::demux(&bytes);
+        assert_eq!(demuxed.video.len(), 6, "um PES por quadro H.264");
+        assert_eq!(demuxed.audio.len(), 6, "um PES por quadro de som");
+        let pts: Vec<u64> = demuxed
+            .video
+            .iter()
+            .map(|pes| pes.pts.expect("quadro sem tempo"))
+            .collect();
+        assert!(
+            pts.windows(2).all(|par| par[1] > par[0]),
+            "PTS sempre sobe: {pts:?}"
+        );
+        assert_eq!(demuxed.frame_rate(), Some(25.0));
+        // As amostras do vídeo carregam o tempo em ms a partir do início.
+        let samples = super::video_samples(&bytes, 0);
+        assert_eq!(samples.len(), 6);
+        assert_eq!(samples[0].pts_ms, 0);
+        assert!(samples.windows(2).all(|par| par[1].pts_ms > par[0].pts_ms));
+        assert_eq!(samples[1].pts_ms - samples[0].pts_ms, 40);
+    }
+
+    #[test]
+    fn ts_fixture_audio_plays_through_engine_decoder() {
+        use std::io::Cursor;
+
+        use crate::decode::{Container, decode};
+
+        // O som do segmento sai como ADTS e toca no `decode` do motor.
+        let bytes = crate::ts::fixture::playable_segment(0, 4);
+        let adts = super::audio_adts(&bytes);
+        assert!(!adts.is_empty(), "sem ADTS não há som");
+        let mut stream = decode(Cursor::new(adts), Container::Adts).expect("ADTS do demux");
+        let params = stream.params();
+        assert_eq!(params.sample_rate, 44_100);
+        assert_eq!(params.channels, 2);
+        let pcm = stream.next_pcm().expect("decodifica").expect("tem áudio");
+        assert!(!pcm.bytes.is_empty(), "silêncio também é PCM");
+    }
+
+    #[test]
+    fn ts_protected_media_refused_before_demux() {
+        // Criptografada recusa no manifesto: o demux nunca vê os bytes.
+        let media = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://key.test/k\"\n#EXTINF:4.0,\nseg0.ts\n";
+        let error = parse_media(media, "https://video.test/list.m3u8").expect_err("DRM recusa");
+        assert_eq!(error, VideoError::Protected);
     }
 }
