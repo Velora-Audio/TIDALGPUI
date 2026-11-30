@@ -103,6 +103,12 @@ fn protected_mpd() -> String {
 struct FakeResolver {
     manifests: HashMap<u64, ManifestSpec>,
     errors: Mutex<Vec<(u64, FetchError)>>,
+    /// Atraso artificial por faixa (T43): prova que a thread de comandos
+    /// segue livre durante uma resolução lenta.
+    delays: HashMap<u64, Duration>,
+    /// As faixas resolvidas, na ordem (T43/T42): prova re-resoluções.
+    /// `Arc` para o teste ler depois de entregar o resolver ao motor.
+    calls: Arc<Mutex<Vec<u64>>>,
 }
 
 impl FakeResolver {
@@ -110,7 +116,20 @@ impl FakeResolver {
         Self {
             manifests: HashMap::new(),
             errors: Mutex::new(Vec::new()),
+            delays: HashMap::new(),
+            calls: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// A resolução da faixa `id` dorme `delay` antes de responder.
+    fn with_delay_for(mut self, id: u64, delay: Duration) -> Self {
+        self.delays.insert(id, delay);
+        self
+    }
+
+    /// O diário de resoluções, partilhado com o teste antes da entrega.
+    fn call_log(&self) -> Arc<Mutex<Vec<u64>>> {
+        Arc::clone(&self.calls)
     }
 
     /// A faixa `id` resolve para este manifesto.
@@ -168,6 +187,10 @@ impl FakeResolver {
 
 impl Resolver for FakeResolver {
     fn resolve(&self, track: &Track) -> Result<ManifestSpec, FetchError> {
+        self.calls.lock().expect("mutex").push(track.id);
+        if let Some(delay) = self.delays.get(&track.id) {
+            thread::sleep(*delay);
+        }
         let mut errors = self.errors.lock().expect("mutex");
         if let Some(at) = errors.iter().position(|(id, _)| *id == track.id) {
             let (_, error) = errors.remove(at);
@@ -1178,6 +1201,85 @@ fn resolver_permanent_skips_to_next() {
     }
     wait_for(&harness.events, started(2));
     wait_for(&harness.events, queue_ended);
+}
+
+/// (T43) Com a resolução lenta, o Stop responde antes dela terminar: a
+/// thread de comandos não bloqueia mais no `resolve` (o Talune resolve
+/// no runtime e consome por `loads_rx` do mesmo jeito). No caminho
+/// antigo o `Stopped` só sairia depois dos 15 s da resolução (bem além
+/// do orçamento do `wait_for`).
+#[test]
+fn stop_answers_before_a_slow_resolve_finishes() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new()
+        .mp4s(&[1], URL_A)
+        .with_delay_for(1, Duration::from_secs(15));
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[1]));
+    // O Load passa na frente na fila de comandos: o despacho da
+    // resolução acontece antes do Stop, então o Stop a invalida.
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
+/// (T43) Com a resolução lenta da 1, o Next troca antes dela terminar:
+/// a resposta morta é ignorada e a 2 toca sem a 1 ter soado.
+#[test]
+fn next_answers_before_a_slow_resolve_finishes() {
+    let bytes = fixture("gapless.mp4");
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+    let resolver = FakeResolver::new()
+        .mp4s(&[1, 2], URL_A)
+        .with_delay_for(1, Duration::from_secs(15));
+    let log = resolver.call_log();
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[1, 2]));
+    harness.send(Command::Next);
+    wait_for(&harness.events, started(2));
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::Started { id: 1, .. })),
+        "a resolução morta da 1 nunca virou som"
+    );
+    // A 1 chegou a ser resolvida em voo (antes do sono) e foi invalidada
+    // pelo Next; a 2 resolveu para valer.
+    assert_eq!(
+        *log.lock().expect("mutex"),
+        vec![1, 2],
+        "a 1 em voo + a 2 da troca"
+    );
+    wait_for(&harness.events, queue_ended);
+}
+
+/// (T42) O link expirou no meio da carga: o hold volta SEM o manifesto
+/// e cada retry resolve DE NOVO (manifesto novo, URL nova) em vez de
+/// reutilizar a URL velha — que falharia para sempre.
+#[test]
+fn expired_load_resolves_again_instead_of_reusing() {
+    let fetch = Arc::new(FakeFetch::new().with_error(URL_A, FetchError::Expired, 10));
+    let resolver = FakeResolver::new().mp4s(&[5], URL_A);
+    let log = resolver.call_log();
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[5]));
+    wait_for(&harness.events, |event| {
+        matches!(event, Event::Held { id: 5, attempt: 1 })
+    });
+    harness.clock.advance(hold_backoff(1));
+    wait_for(&harness.events, |event| {
+        matches!(event, Event::Held { id: 5, attempt: 2 })
+    });
+    harness.clock.advance(hold_backoff(2));
+    wait_for(&harness.events, |event| {
+        matches!(event, Event::Held { id: 5, attempt: 3 })
+    });
+    assert_eq!(
+        *log.lock().expect("mutex"),
+        vec![5, 5, 5],
+        "um resolve por tentativa: nada de manifesto velho reutilizado"
+    );
 }
 
 /// (queue.md §71-73) A costura do dir de state: o que tocou vira

@@ -447,6 +447,132 @@ async fn play_ids_starts_and_sets_playing(cx: &mut TestAppContext) {
     assert!(stats.played_frames() > 0, "o motor escreveu na saída");
 }
 
+/// (T42) O manifesto da fase 1 segue para o motor SEM refetch: uma faixa
+/// nova custa exatamente 1 `playbackinfo` (antes eram 2: fase 1 + resolve)
+/// e nenhum catálogo extra no resolver (o filtro padrão permite tudo).
+#[gpui_kit::test]
+async fn fase1_manifesto_sem_refetch_no_motor(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+        ),
+    );
+    let (factory, stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // O motor resolveu sem rede: 1 playbackinfo (fase 1) e 1 catálogo.
+    assert_eq!(
+        hits(&server, "GET", PLAYBACK_PATH).len(),
+        1,
+        "um playbackinfo por faixa nova — sem GET 3 no resolver"
+    );
+    assert_eq!(
+        hits(&server, "GET", TRACK_PATH).len(),
+        1,
+        "nenhum catálogo extra no resolver"
+    );
+    // O motor de fato tocou: espera a posição avançar antes de contar.
+    until(cx, Duration::from_secs(3), || {
+        player.read_with(cx, |player, _| match player.state() {
+            PlayerState::Playing { position_secs, .. } => *position_secs > 0.0,
+            _ => false,
+        })
+    })
+    .await;
+    assert!(stats.played_frames() > 0, "o motor escreveu na saída");
+}
+
+/// (T42) Manifesto de uso único: expirado (ou uma faixa tocada de novo),
+/// é buscado de novo em vez de reutilizar o velho — cada play resolve o
+/// seu na rede.
+#[gpui_kit::test]
+async fn manifesto_expirado_e_buscado_de_novo(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    // A última resposta se repete: os dois plays resolvem na rede.
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+        ),
+    );
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    for _ in 0..2 {
+        player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+        // Espera a resolução DESTE play chegar à rede (não o `Playing`
+        // velho): o playbackinfo deste play é o que conta.
+        let esperado = hits(&server, "GET", PLAYBACK_PATH).len() + 1;
+        until(cx, Duration::from_secs(10), || {
+            hits(&server, "GET", PLAYBACK_PATH).len() >= esperado
+        })
+        .await;
+    }
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // Um playbackinfo por play: nada de manifesto velho reutilizado.
+    assert_eq!(
+        hits(&server, "GET", PLAYBACK_PATH).len(),
+        2,
+        "cada play busca o seu manifesto"
+    );
+}
+
 /// (T41) Bancada de latência do clique ao primeiro som (r7 §1): com
 /// os spans ligados, um `play_context` de 2 faixas emite um span por
 /// etapa na ordem do caminho crítico, e a fase 2 (atrasada de propósito
@@ -1927,6 +2053,7 @@ async fn the_engine_resolver_applies_the_content_filter(cx: &mut TestAppContext)
         local: Arc::new(Mutex::new(Some(store))),
         content: Arc::new(Mutex::new(NO_EXPLICIT)),
         videos: Arc::new(Mutex::new(HashSet::new())),
+        manifests: Arc::new(Mutex::new(HashMap::new())),
     });
     // O resolve bloqueia a thread do motor: aqui, uma thread à parte.
     let resolve = {

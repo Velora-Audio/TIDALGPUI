@@ -520,6 +520,9 @@ pub struct Player {
     content: ContentFilter,
     /// (regra 14) O mesmo filtro, no slot que o resolver lê.
     resolver_content: Arc<Mutex<ContentFilter>>,
+    /// (T42) Os manifestos que a fase 1 já buscou: o resolver do motor os
+    /// consome sem refetch (uso único). Partilhado com o `LibraryResolver`.
+    manifests: ManifestCache,
     /// A bomba de eventos do motor e o relógio da posição.
     _tasks: Vec<Task<()>>,
     /// Observa a sessão: api nova e o logout que para a reprodução.
@@ -1104,6 +1107,8 @@ impl Player {
         let feed = self.feed_era;
         self.context_pending = Some((era, feed));
         let local = self.local_store();
+        // (T42) O manifesto da fase 1 segue para o motor sem refetch.
+        let manifests = self.manifests.clone();
         // (T41) r7 §1 etapa 2: a fase 1 saiu para o runtime.
         tidalgpui_engine::latency::span(clicked.0, "f1_spawn");
         let task = cx.spawn(async move |this, cx| {
@@ -1112,7 +1117,8 @@ impl Player {
             let early = match crate::runtime::spawn({
                 let api = api.clone();
                 let local = local.clone();
-                async move { resolve_one(&api, quality, content, clicked, local).await }
+                let manifests = manifests.clone();
+                async move { resolve_one(&api, quality, content, clicked, local, &manifests).await }
             })
             .await
             {
@@ -1157,6 +1163,7 @@ impl Player {
                 let api = api.clone();
                 let ids = ids.clone();
                 let local = local.clone();
+                let manifests = manifests.clone();
                 async move {
                     let mut slots: Vec<Option<(EngineTrack, TrackMeta)>> =
                         std::iter::repeat_with(|| None).take(ids.len()).collect();
@@ -1165,7 +1172,9 @@ impl Player {
                         if index == start_index {
                             continue;
                         }
-                        match resolve_one(&api, quality, content, id, local.clone()).await {
+                        match resolve_one(&api, quality, content, id, local.clone(), &manifests)
+                            .await
+                        {
                             Ok(item) => slots[index] = Some(item),
                             Err(reason) => skipped.push((id, reason)),
                         }
@@ -1401,6 +1410,9 @@ impl Player {
         let resolver_content = Arc::new(Mutex::new(content));
         // (F8) Os ids de vídeo que o resolver resolve pela rota de vídeo.
         let video_ids: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
+        // (T42) Os manifestos que a fase 1 já buscou (o resolver consome
+        // sem refetch; o retry de um expirado resolve de novo).
+        let manifests: ManifestCache = Arc::new(Mutex::new(HashMap::new()));
         let resolver: Arc<dyn Resolver> = Arc::new(LibraryResolver {
             slot: Arc::clone(&api),
             adaptive: Arc::clone(&adaptive),
@@ -1408,6 +1420,7 @@ impl Player {
             local: Arc::clone(&local),
             content: Arc::clone(&resolver_content),
             videos: Arc::clone(&video_ids),
+            manifests: Arc::clone(&manifests),
         });
         let (events_tx, events) = async_channel::unbounded();
         // O dir de state alimenta também o play report (fila em disco); o
@@ -1499,6 +1512,7 @@ impl Player {
             blocked_user: None,
             content,
             resolver_content,
+            manifests,
             _tasks: vec![position],
             _observe: observe,
             _on_quit: on_quit,
@@ -1616,15 +1630,16 @@ impl Player {
         let quality = self.quality;
         let content = self.content;
         let local = self.local_store();
+        // (T42) O manifesto da fase 1 segue para o motor sem refetch.
+        let manifests = self.manifests.clone();
         // (T41) r7 §1 etapa 2: a fase 1 saiu para o runtime.
         tidalgpui_engine::latency::span(ids[0].0, "f1_spawn");
         let task = cx.spawn(async move |this, cx| {
-            let resolved: Result<Resolved, String> =
-                crate::runtime::spawn(
-                    async move { resolve(&api, quality, content, &ids, local).await },
-                )
-                .await
-                .map_err(|_| messages::SOMETHING_WRONG.text().to_string());
+            let resolved: Result<Resolved, String> = crate::runtime::spawn(async move {
+                resolve(&api, quality, content, &ids, local, &manifests).await
+            })
+            .await
+            .map_err(|_| messages::SOMETHING_WRONG.text().to_string());
             // A entidade pode ter sumido; a resolução morre com ela.
             let _ = this.update(cx, |player, cx| player.apply_resolved(era, resolved, cx));
         });
@@ -4090,10 +4105,38 @@ fn light_track_of_entry(id: u64, entry: &DownloadEntry) -> model::Track {
 /// A qualidade que qualquer cópia atende: o pedido de quando não há rede.
 const ANY_COPY: AudioQuality = AudioQuality::Low;
 
+/// A faixa leve e os metadados a partir do catálogo e do `playbackinfo`
+/// que a fase 1 já trouxe — mais o manifesto guardado para o motor
+/// consumir SEM refetch (T42, uso único).
+fn finish_online_resolve(
+    id: TrackId,
+    track: model::Track,
+    info: model::PlaybackManifest,
+    quality: AudioQuality,
+    manifests: &ManifestCache,
+) -> (EngineTrack, TrackMeta) {
+    manifests
+        .lock()
+        .expect("manifestos da fase 1")
+        .insert(id.0, (quality, manifest_spec_of(&info)));
+    let engine = EngineTrack {
+        id: id.0,
+        title: track.title.clone(),
+        artist: artist_names(&track),
+        duration_secs: track.duration_secs,
+        // O catálogo traz ISRC desde a F4/T4; a dedupe por gravação
+        // (Task 2) usa.
+        isrc: track.isrc.clone(),
+        artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
+    };
+    let meta = TrackMeta::catalog(&track, info.actual_quality);
+    (engine, meta)
+}
+
 /// Resolve UMA faixa: primeiro a cópia guardada (sem rede, metadados da
-/// loja), senão catálogo (metadados) + `playbackinfo` (a qualidade
-/// REAL) — o manifesto em si o motor pede na hora de tocar, pela costura
-/// [`Resolver`]. O filtro de conteúdo (regra 14) é aplicado aqui: E/IA
+/// loja), senão catálogo (metadados) + `playbackinfo` (o manifesto e a
+/// qualidade REAL) — o manifesto segue para o motor SEM refetch (T42,
+/// uso único). O filtro de conteúdo (regra 14) é aplicado aqui: E/IA
 /// desligados não entram na fila nem tocam. A recusa é a razão legível.
 async fn resolve_one(
     api: &TidalApi,
@@ -4101,6 +4144,7 @@ async fn resolve_one(
     content: ContentFilter,
     id: TrackId,
     local: Option<DownloadStore>,
+    manifests: &ManifestCache,
 ) -> Result<(EngineTrack, TrackMeta), String> {
     // (T41) r7 §1 etapa 3: a loja local foi consultada (acerto ou não).
     tidalgpui_engine::latency::span(id.0, "f1_local_store");
@@ -4110,6 +4154,20 @@ async fn resolve_one(
             Ok(None) => {}
             Err(refused) => return Err(refused),
         }
+    }
+    // (T42) Sem filtro ativo o catálogo não barra nada: ele e o manifesto
+    // vêm EM PARALELO em vez de seriais.
+    if content.allows_all() {
+        let (track, info) = tokio::join!(api.track(id), api.playback_info(id, quality));
+        let track = track.map_err(|error| api_error_text(&error))?;
+        // (T41) r7 §1 etapa 4: o catálogo voltou (GET 1).
+        tidalgpui_engine::latency::span(id.0, "f1_track_get");
+        // (T41) r7 §1 etapa 5: o filtro de conteúdo passou (tudo permitido).
+        tidalgpui_engine::latency::span(id.0, "f1_filter");
+        let info = info.map_err(|error| api_error_text(&error))?;
+        // (T41) r7 §1 etapa 6: o playbackinfo voltou (GET 2).
+        tidalgpui_engine::latency::span(id.0, "f1_playbackinfo");
+        return Ok(finish_online_resolve(id, track, info, quality, manifests));
     }
     let online = async {
         let track = api.track(id).await?;
@@ -4123,10 +4181,10 @@ async fn resolve_one(
         let info = api.playback_info(track.id, quality).await?;
         // (T41) r7 §1 etapa 6: o playbackinfo voltou (GET 2).
         tidalgpui_engine::latency::span(id.0, "f1_playbackinfo");
-        Ok::<_, ApiError>(Ok((track, info.actual_quality)))
+        Ok::<_, ApiError>(Ok((track, info)))
     }
     .await;
-    let (track, actual_quality) = match online {
+    let (track, info) = match online {
         Ok(answer) => answer?,
         // Sem rede, a cópia que houver toca, qualquer que seja a qualidade.
         Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
@@ -4139,18 +4197,7 @@ async fn resolve_one(
         }
         Err(error) => return Err(api_error_text(&error)),
     };
-    let engine = EngineTrack {
-        id: id.0,
-        title: track.title.clone(),
-        artist: artist_names(&track),
-        duration_secs: track.duration_secs,
-        // O catálogo traz ISRC desde a F4/T4; a dedupe por gravação
-        // (Task 2) usa.
-        isrc: track.isrc.clone(),
-        artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
-    };
-    let meta = TrackMeta::catalog(&track, actual_quality);
-    Ok((engine, meta))
+    Ok(finish_online_resolve(id, track, info, quality, manifests))
 }
 
 /// Resolve os metadados de cada id (a fila leve para o motor) e o que a
@@ -4164,12 +4211,13 @@ async fn resolve(
     content: ContentFilter,
     ids: &[TrackId],
     local: Option<DownloadStore>,
+    manifests: &ManifestCache,
 ) -> Resolved {
     let mut tracks = Vec::with_capacity(ids.len());
     let mut meta = HashMap::with_capacity(ids.len());
     let mut skipped = Vec::new();
     for &id in ids {
-        match resolve_one(api, quality, content, id, local.clone()).await {
+        match resolve_one(api, quality, content, id, local.clone(), manifests).await {
             Ok((track, track_meta)) => {
                 meta.insert(id.0, track_meta);
                 tracks.push(track);
@@ -4217,8 +4265,28 @@ fn video_manifest_spec(title: &str, stream: &model::VideoStream) -> Result<Manif
     }
 }
 
+/// (T42) O manifesto que a fase 1 (`resolve_one`) já buscou, por faixa:
+/// o resolver do motor o consome SEM refetch (uso único — o retry de um
+/// manifesto expirado resolve de novo na rede). Guarda a qualidade pedida
+/// junto: se o adaptativo desceu o degrau, o guardado não serve.
+type ManifestCache = Arc<Mutex<HashMap<u64, (AudioQuality, ManifestSpec)>>>;
+
+/// O manifesto do motor a partir do `playback_info` que a fase 1 já
+/// trouxe: a mesma tradução que o resolver fazia sozinho (BTS vira
+/// arquivo HTTP, DASH vira o XML).
+fn manifest_spec_of(info: &model::PlaybackManifest) -> ManifestSpec {
+    match &info.source {
+        model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
+            url: url.clone(),
+            container: container_of(&info.codec),
+        },
+        model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml.clone() },
+    }
+}
+
 /// A costura `Resolver` do motor: primeiro a cópia guardada da biblioteca
-/// (sem rede nenhuma), senão o manifesto na hora de tocá-la, que sai do
+/// (sem rede nenhuma), depois o manifesto que a fase 1 já buscou (T42:
+/// sem refetch), senão o manifesto na hora de tocá-la, que sai do
 /// `playback_info` no runtime tokio da F1 — a thread do motor só bloqueia
 /// até a resposta. A URL assinada carrega token: nunca logada (o
 /// `TidalApi` garante). O engine segue TIDAL-free e `library`-free: só
@@ -4241,6 +4309,8 @@ struct LibraryResolver {
     /// (F8) Os ids numéricos que são vídeos: resolvem pelo
     /// `video_playbackinfo`, nunca pela rota de faixas nem pela loja.
     videos: Arc<Mutex<HashSet<u64>>>,
+    /// (T42) Os manifestos que a fase 1 já buscou (uso único).
+    manifests: ManifestCache,
 }
 
 impl LibraryResolver {
@@ -4330,6 +4400,60 @@ impl Resolver for LibraryResolver {
         if let Some(file) = self.local_file(track, quality, content) {
             return file.map_err(|reason| self.refused(reason));
         }
+        // (T42) A fase 1 já buscou o manifesto: consome SEM refetch (uso
+        // único — o retry de um expirado resolve de novo na rede). Com
+        // filtro ativo, o catálogo é reconferido (o filtro pode ter mudado
+        // desde a fase 1); com tudo permitido, zero GET.
+        if let Some((cached_quality, spec)) = self
+            .manifests
+            .lock()
+            .expect("manifestos da fase 1")
+            .remove(&track.id)
+            && cached_quality == quality
+        {
+            // Clone curto dentro do lock; a conferência corre fora dele.
+            let api = self.slot.lock().expect("slot da api").clone();
+            if !content.allows_all() {
+                let Some(api) = api else {
+                    return Err(FetchError::Permanent(api_error_text(
+                        &ApiError::NotSignedIn,
+                    )));
+                };
+                // O filtro pode ter mudado desde a fase 1: o catálogo é
+                // reconferido (só ele — o manifesto já está guardado). A
+                // classe do erro espelha o caminho online abaixo.
+                let catalog = crate::runtime::runtime()
+                    .block_on(async { api.track(TrackId(track.id)).await });
+                match catalog {
+                    Ok(catalog) => {
+                        if let Some(reason) = content.refusal(&catalog) {
+                            return Err(self.refused(reason));
+                        }
+                    }
+                    Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
+                        if let Some(file) = self.local_file(track, ANY_COPY, content) {
+                            return file.map_err(|reason| self.refused(reason));
+                        }
+                        return Err(FetchError::Permanent(api_error_text(&error)));
+                    }
+                    Err(ApiError::Status { status, .. })
+                        if status == 429 || (500..600).contains(&status) =>
+                    {
+                        return Err(FetchError::Transient);
+                    }
+                    Err(ApiError::RateLimited) => return Err(FetchError::Transient),
+                    // (regra 9) Na janela da restauração a recusa segura,
+                    // como no caminho online.
+                    Err(_) if self.restoring.load(Ordering::SeqCst) => {
+                        return Err(FetchError::Transient);
+                    }
+                    Err(error) => return Err(FetchError::Permanent(api_error_text(&error))),
+                }
+            }
+            // (T41) r7 etapa 8: o manifesto voltou (da fase 1, sem rede).
+            tidalgpui_engine::latency::span(track.id, "resolver_playbackinfo");
+            return Ok(spec);
+        }
         // Clone curto dentro do lock; a resolução corre fora dele.
         let Some(api) = self.slot.lock().expect("slot da api").clone() else {
             return Err(FetchError::Permanent(api_error_text(
@@ -4344,13 +4468,8 @@ impl Resolver for LibraryResolver {
                 }
             }
             let info = api.playback_info(TrackId(track.id), quality).await?;
-            Ok(Ok(match info.source {
-                model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
-                    url,
-                    container: container_of(&info.codec),
-                },
-                model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
-            }))
+            // (T42) A mesma tradução da fase 1 (`manifest_spec_of`).
+            Ok(Ok(manifest_spec_of(&info)))
         });
         // (T41) r7 etapa 8: o manifesto voltou na thread do motor.
         tidalgpui_engine::latency::span(track.id, "resolver_playbackinfo");

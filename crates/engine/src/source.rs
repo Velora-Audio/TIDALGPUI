@@ -198,6 +198,9 @@ pub enum FetchError {
 pub(crate) enum LoadError {
     /// Transitória: segurar a mesma faixa e retentar.
     Transient(String),
+    /// O link do stream expirou (401/403 na URL assinada): segurar a
+    /// faixa e resolve-la DE NOVO (o manifesto guardado não vale mais).
+    Expired(String),
     /// Definitiva: pular para a próxima.
     Permanent(String),
 }
@@ -562,7 +565,7 @@ fn open_source(
 fn fetch_error(error: FetchError) -> LoadError {
     match error {
         FetchError::Transient => LoadError::Transient("falha de rede".to_string()),
-        FetchError::Expired => LoadError::Transient("o link do stream expirou".to_string()),
+        FetchError::Expired => LoadError::Expired("o link do stream expirou".to_string()),
         FetchError::RateLimited => {
             LoadError::Transient("o TIDAL está limitando as requisições".to_string())
         }

@@ -393,6 +393,17 @@ enum Msg {
     FullView(Sender<QueueView>),
     /// O relógio acordou a thread (prazo do hold).
     Tick,
+    /// Uma resolução de manifesto em voo terminou (T43): o `id`
+    /// casa com o pendente vigente; respostas de ids mortos — a faixa
+    /// que um Next/Stop/Load já invalidou — são ignoradas.
+    ResolveDone {
+        /// O id único da resolução (o da pendência que a gerou).
+        id: u64,
+        /// A faixa resolvida.
+        track: Track,
+        /// O manifesto, ou a classe da falha (nunca com URL).
+        result: Result<ManifestSpec, FetchError>,
+    },
     Shutdown,
 }
 
@@ -630,6 +641,37 @@ enum NextSlot {
     },
 }
 
+/// (T43) O que uma resolução de manifesto em voo vai virar quando
+/// voltar: a corrente (vira `Current`) ou a pré-carga (vira `NextSlot`).
+#[derive(Clone)]
+enum ResolveKind {
+    /// A faixa corrente (começo novo ou retry do hold).
+    Current {
+        /// Posição inicial (o hold retoma do ouvido).
+        base_secs: f64,
+        /// `Started` ainda não saiu para esta faixa.
+        ever_started: bool,
+        /// Tentativas de hold já gastas (conta os `Held` emitidos).
+        attempts: u32,
+    },
+    /// A pré-carga da próxima faixa (gapless).
+    Preload,
+}
+
+/// (T43) Uma resolução de manifesto em voo, FORA da thread de comandos
+/// (como o Talune resolve no runtime e consome por `loads_rx`): a thread
+/// do motor segue drenando comandos — Next/Stop respondem antes de uma
+/// resolução lenta terminar — e a resposta volta por
+/// [`Msg::ResolveDone`], casada pelo `id`.
+struct PendingResolve {
+    /// O id único da resolução (respostas de ids mortos são ignoradas).
+    id: u64,
+    /// A faixa que vai tocar (ou pré-carregar).
+    track: Track,
+    /// O que a resposta vira ao chegar.
+    kind: ResolveKind,
+}
+
 impl NextSlot {
     fn track_id(&self) -> u64 {
         match self {
@@ -715,6 +757,13 @@ struct Engine {
     current: Option<Current>,
     /// Pré-carga da próxima faixa (gapless).
     next: Option<NextSlot>,
+    /// (T43) Resoluções de manifesto em voo, fora da thread de comandos:
+    /// a corrente que vai começar (ou o retry do hold) e a pré-carga.
+    pending_current: Option<PendingResolve>,
+    pending_preload: Option<PendingResolve>,
+    /// (T43) O próximo id único de resolução (respostas de ids que já
+    /// saíram das pendências acima são ignoradas).
+    next_resolve_id: u64,
     pending_finished: Option<PendingFinish>,
     /// Faixa segurada esperando o backoff.
     hold: Option<Hold>,
@@ -799,6 +848,9 @@ impl Engine {
             enqueued: 0,
             current: None,
             next: None,
+            pending_current: None,
+            pending_preload: None,
+            next_resolve_id: 0,
             pending_finished: None,
             hold: None,
             consecutive_skips: 0,
@@ -893,6 +945,9 @@ impl Engine {
                 let _ = reply.send(self.queue.view(usize::MAX, &self.blocked));
             }
             Msg::Tick => {} // o hold reavalia o prazo no seu ramo do run()
+            // (T43) Uma resolução em voo terminou: vira corrente ou
+            // pré-carga — ou morre, se um comando já a invalidou.
+            Msg::ResolveDone { id, track, result } => self.on_resolve_done(id, track, result),
             Msg::Shutdown => {}
         }
     }
@@ -1252,7 +1307,22 @@ impl Engine {
     /// nascem pausados — o anel estaciona e a barra mostra a posição; o
     /// `Resume` abre o som. Transitória segura (o hold mantém o pausar:
     /// inacessível NÃO pula — regra 9); definitiva pula.
+    ///
+    /// (T43) O manifesto resolve FORA da thread de comandos (como o
+    /// Talune resolve no runtime e consome por `loads_rx`): este método
+    /// só ancora o estado e despacha a resolução — Next/Stop/Load que
+    /// chegarem antes da resposta invalidam o pendente pelo id, sem
+    /// esperar a rede. A resposta volta por [`Msg::ResolveDone`] e vira
+    /// corrente em [`Self::adopt_resolved`] (ou segura/pula em
+    /// [`Self::on_resolve_failed`]).
     fn begin_track_at(&mut self, track: &Track, base_secs: f64, play: bool) {
+        // A pré-carga em voo da MESMA faixa vira a corrente: o trabalho
+        // já feito não se perde (gapless); a de outra faixa morre aqui
+        // (o `cancel_next_slot` abaixo a enterraria de todo jeito).
+        let transferred = match self.pending_preload.take() {
+            Some(pending) if pending.track.id == track.id => Some(pending),
+            _ => None,
+        };
         self.abandon_current();
         self.cancel_next_slot();
         self.position.clear();
@@ -1265,20 +1335,121 @@ impl Engine {
         } else {
             Status::Paused
         };
-        let outcome = self.resolver.resolve(track);
-        // r7 §1 etapa 8: o manifesto voltou (a thread do motor esperou).
-        crate::latency::span(track.id, "engine_resolve");
-        let manifest = match outcome {
-            Ok(manifest) => manifest,
-            Err(error) => {
-                self.on_resolve_failed(track, error);
-                return;
-            }
+        if let Some(pending) = transferred {
+            // O voo continua valendo, agora como corrente.
+            self.pending_current = Some(PendingResolve {
+                id: pending.id,
+                track: pending.track,
+                kind: ResolveKind::Current {
+                    base_secs,
+                    ever_started: false,
+                    attempts: 0,
+                },
+            });
+        } else {
+            self.start_current_resolve(track.clone(), base_secs, false, 0);
+        }
+        if !play {
+            // a barra mostra onde a faixa espera (o primeiro PCM troca
+            // pela taxa de verdade)
+            self.position.set_secs(base_secs);
+        }
+    }
+
+    /// Despacha a resolução do manifesto da faixa corrente numa thread
+    /// própria e ancora a pendência: a thread de comandos segue livre.
+    fn start_current_resolve(
+        &mut self,
+        track: Track,
+        base_secs: f64,
+        ever_started: bool,
+        attempts: u32,
+    ) {
+        self.next_resolve_id += 1;
+        let id = self.next_resolve_id;
+        let kind = ResolveKind::Current {
+            base_secs,
+            ever_started,
+            attempts,
         };
-        // pausada, a carga nasce estacionada (só corre no `Resume`)
+        let resolver = Arc::clone(&self.resolver);
+        let tx = self.tx.clone();
+        let send_track = track.clone();
+        thread::spawn(move || {
+            let result = resolver.resolve(&send_track);
+            // O motor pode ter morrido: a resposta morre com ele.
+            let _ = tx.send(Msg::ResolveDone {
+                id,
+                track: send_track,
+                result,
+            });
+        });
+        self.pending_current = Some(PendingResolve { id, track, kind });
+    }
+
+    /// Uma resolução em voo terminou: vira corrente ou pré-carga — ou é
+    /// ignorada, se um comando (Next/Stop/Load) já invalidou o pendente.
+    fn on_resolve_done(&mut self, id: u64, track: Track, result: Result<ManifestSpec, FetchError>) {
+        if self
+            .pending_current
+            .as_ref()
+            .is_some_and(|pending| pending.id == id)
+        {
+            let pending = self.pending_current.take().expect("pendente vigente");
+            // r7 §1 etapa 8: o manifesto voltou (fora da thread do motor).
+            crate::latency::span(track.id, "engine_resolve");
+            let ResolveKind::Current {
+                base_secs,
+                ever_started,
+                attempts,
+            } = pending.kind
+            else {
+                return;
+            };
+            match result {
+                Ok(manifest) => {
+                    self.adopt_resolved(track, manifest, base_secs, ever_started, attempts)
+                }
+                Err(error) => {
+                    self.on_resolve_failed(&track, error, base_secs, ever_started, attempts)
+                }
+            }
+            return;
+        }
+        if self
+            .pending_preload
+            .as_ref()
+            .is_some_and(|pending| pending.id == id)
+        {
+            self.pending_preload = None;
+            // Sem pré-carga: o avanço real resolve de novo e trata a
+            // falha (a mesma política do caminho síncrono antigo).
+            let Ok(manifest) = result else {
+                return;
+            };
+            self.adopt_preloaded(track, manifest);
+        }
+        // Id morto: um comando mais novo já tomou a fila — ignora.
+    }
+
+    /// O manifesto da corrente voltou: abre o anel dela. Pausada, a carga
+    /// nasce estacionada (só corre no `Resume`); o `play` vale do estado
+    /// VIVO — um Pause/Resume no meio da resolução é respeitado.
+    fn adopt_resolved(
+        &mut self,
+        track: Track,
+        manifest: ManifestSpec,
+        base_secs: f64,
+        ever_started: bool,
+        attempts: u32,
+    ) {
+        if self.status == Status::Idle {
+            return; // um Stop passou no meio do voo: nada a adotar
+        }
+        let play = self.status == Status::Playing;
         let shared = spawn_load(&manifest, base_secs, &self.fetch, !play, track.id);
         self.current = Some(Current {
-            track: track.clone(),
+            track,
             manifest,
             shared,
             params: None,
@@ -1287,33 +1458,65 @@ impl Engine {
             base_secs,
             written: 0,
             ended: false,
-            announce_at_ready: true,
-            ever_started: false,
-            attempts: 0,
+            announce_at_ready: !ever_started,
+            ever_started,
+            attempts,
             starved: false,
         });
-        if !play {
-            // a barra mostra onde a faixa espera (o primeiro PCM troca
-            // pela taxa de verdade)
-            self.position.set_secs(base_secs);
-        }
+        self.queue_changed();
     }
 
-    /// A resolução do manifesto falhou: transitória segura a MESMA
-    /// faixa (o hold resolve de novo no prazo); definitiva pula.
-    fn on_resolve_failed(&mut self, track: &Track, error: FetchError) {
+    /// O manifesto da pré-carga voltou: vira o segundo anel (gapless) se
+    /// a mesma faixa ainda for a próxima — senão é descartado.
+    fn adopt_preloaded(&mut self, track: Track, manifest: ManifestSpec) {
+        if !self.gapless || self.next.is_some() {
+            return;
+        }
+        let current_ok = self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.params.is_some());
+        if !current_ok {
+            return;
+        }
+        let wanted = match self.queue.peek(&self.blocked) {
+            Advance::Track(track, _) => track,
+            Advance::NeedAutoplay => return,
+        };
+        if wanted.id != track.id {
+            return;
+        }
+        let shared = spawn_load(&manifest, 0.0, &self.fetch, false, track.id);
+        self.next = Some(NextSlot::Loading {
+            track,
+            manifest,
+            shared,
+        });
+    }
+
+    /// A resolução do manifesto falhou: transitória ou expirada segura a
+    /// MESMA faixa (o hold resolve de novo no prazo, com manifesto NOVO
+    /// quando o link expirou); definitiva pula.
+    fn on_resolve_failed(
+        &mut self,
+        track: &Track,
+        error: FetchError,
+        base_secs: f64,
+        ever_started: bool,
+        attempts: u32,
+    ) {
         match error {
-            // Link expirado e limite de requisições seguram como a rede:
-            // o hold resolve de novo (a URL nova vem no manifesto novo).
+            // Rede, link expirado e limite de requisições seguram: o hold
+            // resolve de novo (a URL nova vem no manifesto novo).
             FetchError::Transient | FetchError::Expired | FetchError::RateLimited => {
-                let attempt = 1;
+                let attempt = attempts + 1;
                 self.hold = Some(Hold {
                     track: track.clone(),
                     manifest: None,
-                    base_secs: 0.0,
+                    base_secs,
                     attempt,
                     retry_at: self.clock.now() + hold_backoff(attempt),
-                    ever_started: false,
+                    ever_started,
                 });
                 // o despertar ANTES do evento: quem vê o `Held` pode
                 // adiantar o relógio com a garantia de que o prazo já
@@ -1323,6 +1526,10 @@ impl Engine {
                     id: track.id,
                     attempt,
                 });
+                // (T43) A resposta é assíncrona: o retrato do despacho já
+                // saiu sem a corrente — publica o de depois do hold, como
+                // o caminho síncrono antigo fazia no fim do `begin`.
+                self.queue_changed();
                 // o status não muda: a thread espera o prazo no run()
             }
             FetchError::Permanent(reason) => {
@@ -1335,11 +1542,14 @@ impl Engine {
         }
     }
     /// Cancela a carga corrente, a fronteira pendente e o hold (a saída
-    /// fica; a pré-carga é decisão de quem chama).
+    /// fica; a pré-carga é decisão de quem chama). Uma resolução em voo
+    /// (T43) morre junto: a resposta que chegar depois tem id morto e é
+    /// ignorada.
     fn abandon_current(&mut self) {
         if let Some(current) = self.current.take() {
             current.shared.cancel();
         }
+        self.pending_current = None;
         self.pending_finished = None;
         self.hold = None;
         // skip manual (Next/Prev), load novo, seek, fim da fila: a faixa
@@ -1347,11 +1557,12 @@ impl Engine {
         self.outgoing = None;
     }
 
-    /// Cancela a pré-carga.
+    /// Cancela a pré-carga (o slot e a resolução em voo, T43).
     fn cancel_next_slot(&mut self) {
         if let Some(slot) = self.next.take() {
             slot.cancel();
         }
+        self.pending_preload = None;
     }
 
     /// `Next`: abandona a atual e anda a fila (a linha de cima sai NA
@@ -1674,6 +1885,21 @@ impl Engine {
     /// na decodificação; Dash começa no segmento certo (via `tfdt`).
     /// Vale para a faixa corrente e para a que está segurada em hold.
     fn seek(&mut self, secs: f64) {
+        // (T43) A faixa ainda resolve: o alvo entra na pendência e vale
+        // quando a resposta chegar (antes o seek corria na hora porque o
+        // resolve bloqueava junto).
+        if let Some(pending) = self.pending_current.as_mut()
+            && let ResolveKind::Current { base_secs, .. } = &mut pending.kind
+        {
+            let mut target = secs.max(0.0);
+            if pending.track.duration_secs > 0 {
+                target = target.min(f64::from(pending.track.duration_secs));
+            }
+            *base_secs = target;
+            self.position.clear();
+            self.position.set_secs(target);
+            return;
+        }
         let info = self.current.as_ref().map(|current| {
             (
                 current.track.clone(),
@@ -1819,7 +2045,9 @@ impl Engine {
             return;
         };
         match error {
-            LoadError::Transient(_) => {} // solta sem evento
+            // Solta sem evento: o avanço real resolve de novo (o expirado
+            // busca manifesto novo; o transitório retenta).
+            LoadError::Transient(_) | LoadError::Expired(_) => {}
             LoadError::Permanent(reason) => {
                 let id = slot.track_id();
                 if self.register_skip(id, reason) {
@@ -1834,15 +2062,19 @@ impl Engine {
     }
 
     /// Faltando ≤ 15 s para o fim, pré-carrega o que a fila diz que vem
-    /// num segundo anel (gapless) — o manifesto resolve na hora, como
-    /// o da faixa corrente.
+    /// num segundo anel (gapless).
+    ///
+    /// (T43) O manifesto da pré-carga também resolve fora da thread de
+    /// comandos: despacha numa thread própria e instala o anel em
+    /// [`Self::adopt_preloaded`] quando a resposta volta — a bomba nunca
+    /// bloqueia na rede no meio da faixa.
     fn maybe_preload(&mut self) {
         // gapless desligado: nada de segundo anel (a próxima faixa só
         // resolve quando a atual termina, com uma pausa entre elas).
         if !self.gapless {
             return;
         }
-        if self.next.is_some() {
+        if self.next.is_some() || self.pending_preload.is_some() {
             return;
         }
         let Some(current) = self.current.as_ref() else {
@@ -1881,14 +2113,26 @@ impl Engine {
                 return;
             }
         };
-        let Ok(manifest) = self.resolver.resolve(&track) else {
-            return; // sem pré-carga; o avanço real trata a falha
-        };
-        let shared = spawn_load(&manifest, 0.0, &self.fetch, false, track.id);
-        self.next = Some(NextSlot::Loading {
+        // (T43) Despacha a resolução e instala o anel na volta: sem
+        // pré-carga agora, o avanço real resolve e trata a falha.
+        self.next_resolve_id += 1;
+        let id = self.next_resolve_id;
+        let resolver = Arc::clone(&self.resolver);
+        let tx = self.tx.clone();
+        let send_track = track.clone();
+        thread::spawn(move || {
+            let result = resolver.resolve(&send_track);
+            // O motor pode ter morrido: a resposta morre com ele.
+            let _ = tx.send(Msg::ResolveDone {
+                id,
+                track: send_track,
+                result,
+            });
+        });
+        self.pending_preload = Some(PendingResolve {
+            id,
             track,
-            manifest,
-            shared,
+            kind: ResolveKind::Preload,
         });
     }
 
@@ -2275,7 +2519,9 @@ impl Engine {
     }
 
     /// A carga corrente morreu: transitória segura a MESMA faixa com
-    /// backoff; definitiva pula para a próxima.
+    /// backoff (o manifesto guardado vale de novo); expirada segura SEM
+    /// o manifesto (o retry resolve de novo — a URL velha não vale mais);
+    /// definitiva pula para a próxima.
     fn on_load_failed(&mut self, error: LoadError) {
         let Some(current) = self.current.take() else {
             return;
@@ -2307,6 +2553,26 @@ impl Engine {
                 self.emit(Event::Held { id, attempt });
                 // o status não muda: a thread espera o prazo no run()
             }
+            // (T42) O link do stream expirou: o manifesto guardado não
+            // vale mais — o hold volta SEM ele para o retry resolver de
+            // novo (manifesto novo, URL nova).
+            LoadError::Expired(_) => {
+                let attempt = attempts + 1;
+                let heard = self.position.position_secs().unwrap_or(base_secs.max(0.0));
+                let id = track.id;
+                self.hold = Some(Hold {
+                    track,
+                    manifest: None,
+                    base_secs: heard,
+                    attempt,
+                    retry_at: self.clock.now() + hold_backoff(attempt),
+                    ever_started,
+                });
+                // o despertar antes do evento (ver on_resolve_failed)
+                self.schedule_retry();
+                self.emit(Event::Held { id, attempt });
+                // o status não muda: a thread espera o prazo no run()
+            }
             LoadError::Permanent(reason) => {
                 if self.register_skip(track.id, reason) {
                     self.stop_after_skips();
@@ -2318,7 +2584,9 @@ impl Engine {
     }
 
     /// O prazo do hold chegou: recarrega a mesma faixa na posição ouvida.
-    /// O manifesto que nem tinha resolvido resolve de novo.
+    /// Com manifesto guardado, reabre direto; sem ele (nem resolveu, ou
+    /// expirou), resolve de novo — (T43) fora da thread de comandos, com
+    /// a resposta voltando por [`Msg::ResolveDone`].
     fn retry_hold(&mut self) {
         let Some(hold) = self.hold.take() else {
             return;
@@ -2331,39 +2599,11 @@ impl Engine {
             retry_at: _,
             ever_started,
         } = hold;
-        let hold_id = track.id;
-        let manifest = match held {
-            Some(manifest) => manifest,
-            None => match self.resolver.resolve(&track) {
-                Ok(manifest) => manifest,
-                Err(FetchError::Transient | FetchError::Expired | FetchError::RateLimited) => {
-                    let attempt = attempt + 1;
-                    self.hold = Some(Hold {
-                        track,
-                        manifest: None,
-                        base_secs,
-                        attempt,
-                        retry_at: self.clock.now() + hold_backoff(attempt),
-                        ever_started,
-                    });
-                    // o despertar antes do evento (ver on_resolve_failed)
-                    self.schedule_retry();
-                    self.emit(Event::Held {
-                        id: hold_id,
-                        attempt,
-                    });
-                    return;
-                }
-                Err(FetchError::Permanent(reason)) => {
-                    if self.register_skip(track.id, reason) {
-                        self.stop_after_skips();
-                        return;
-                    }
-                    self.advance_play(false);
-                    return;
-                }
-            },
+        let Some(manifest) = held else {
+            self.start_current_resolve(track, base_secs, ever_started, attempt);
+            return;
         };
+        let hold_id = track.id;
         let parked = self.status == Status::Paused;
         let shared = spawn_load(&manifest, base_secs, &self.fetch, parked, hold_id);
         self.current = Some(Current {
