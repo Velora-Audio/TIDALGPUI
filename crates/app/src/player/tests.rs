@@ -4672,3 +4672,83 @@ fn cache_respeita_o_filtro_mesmo_sem_rede() {
         "o motor recebe o manifesto local sem refetch"
     );
 }
+
+/// (T46) Os controles do player valem na hora: baixar o teto apaga o
+/// excedente do disco e desligar para de servir (o disco fica intacto e
+/// volta ao religar).
+#[gpui_kit::test]
+async fn cache_controles_do_player_valem_na_hora(cx: &mut TestAppContext) {
+    use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+    use tidalgpui_engine::decode::Container;
+
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 4096);
+    for id in [TRACK, TRACK + 1, TRACK + 2] {
+        cache
+            .store_meta(
+                id,
+                &CacheMeta {
+                    title: "Faixa".to_string(),
+                    artist: "Artista".to_string(),
+                    duration_secs: 369,
+                    explicit: false,
+                    ai: false,
+                },
+            )
+            .expect("lado");
+        cache
+            .store(id, "HIGH", Container::Mp4, &[7u8; 400])
+            .expect("áudio");
+    }
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (factory, _stats) = pacing_factory();
+    let fetch = Arc::new(FakeFetch {
+        bytes: Vec::new(),
+        calls: AtomicUsize::new(0),
+    });
+    let player = cx.new(|cx| {
+        Player::with_cached_parts(
+            Box::new(factory),
+            fetch,
+            session,
+            AudioQuality::Lossless,
+            cache.clone(),
+            cx,
+        )
+    });
+
+    // Baixar o teto apaga o excedente na hora.
+    player.update(cx, |player, cx| player.set_audio_cache_max_bytes(800, cx));
+    assert!(
+        cache.total_bytes() <= 800,
+        "o excedente saiu do disco: {}",
+        cache.total_bytes()
+    );
+
+    // Desligar para de servir, sem apagar o disco.
+    player.update(cx, |player, cx| player.set_audio_cache_enabled(false, cx));
+    assert!(
+        player
+            .read_with(cx, |player, _| player
+                .audio_cache_for_test()
+                .expect("há cache"))
+            .find(TRACK + 2, "HIGH")
+            .is_none(),
+        "desligado não serve"
+    );
+    assert!(cache.total_bytes() > 0, "desligar não apaga o guardado");
+
+    // Religar serve de novo.
+    player.update(cx, |player, cx| player.set_audio_cache_enabled(true, cx));
+    assert!(
+        cache.find(TRACK + 2, "HIGH").is_some(),
+        "religou, serve de novo"
+    );
+}

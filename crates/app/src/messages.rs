@@ -220,7 +220,14 @@ messages! {
     FREE_SPACE = "settings.storage.free" => "Free space";
     SIZE_MB = "settings.storage.size-mb" => "{size} MB";
     CLEAR_CACHE = "settings.storage.clear" => "Clear cache";
-    CLEAR_CACHE_HELP = "settings.storage.clear.help" => "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse.";
+    CLEAR_CACHE_HELP = "settings.storage.clear.help" => "Removes saved audio, lyrics and the offline copies of Home and your collection. They come back as you browse and play.";
+    AUDIO_CACHE = "settings.storage.audio-cache" => "Audio cache";
+    AUDIO_CACHE_HELP = "settings.storage.audio-cache.help" => "When on, played tracks are saved on disk and replay without network. Turn it off to stop saving new tracks.";
+    AUDIO_CACHE_SIZE = "settings.storage.audio-cache.size" => "Audio cache size";
+    AUDIO_CACHE_SIZE_HELP = "settings.storage.audio-cache.size.help" => "Older saved tracks are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved.";
+    AUDIO_CACHE_4GB = "settings.storage.audio-cache.4gb" => "4 GB";
+    AUDIO_CACHE_1GB = "settings.storage.audio-cache.1gb" => "1 GB";
+    AUDIO_CACHE_512MB = "settings.storage.audio-cache.512mb" => "512 MB";
     UPDATES = "settings.updates" => "Updates";
     UPDATE_SOURCE = "settings.updates.source" => "Update source";
     UPDATE_SOURCE_NONE = "settings.updates.source.none" => "Not configured";

@@ -2734,8 +2734,36 @@ msgid "Clear cache"
 msgstr "Clear cache"
 
 msgctxt "settings.storage.clear.help"
-msgid "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse."
-msgstr "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse."
+msgid "Removes saved audio, lyrics and the offline copies of Home and your collection. They come back as you browse and play."
+msgstr "Removes saved audio, lyrics and the offline copies of Home and your collection. They come back as you browse and play."
+
+msgctxt "settings.storage.audio-cache"
+msgid "Audio cache"
+msgstr "Audio cache"
+
+msgctxt "settings.storage.audio-cache.help"
+msgid "When on, played tracks are saved on disk and replay without network. Turn it off to stop saving new tracks."
+msgstr "When on, played tracks are saved on disk and replay without network. Turn it off to stop saving new tracks."
+
+msgctxt "settings.storage.audio-cache.size"
+msgid "Audio cache size"
+msgstr "Audio cache size"
+
+msgctxt "settings.storage.audio-cache.size.help"
+msgid "Older saved tracks are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+msgstr "Older saved tracks are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+
+msgctxt "settings.storage.audio-cache.4gb"
+msgid "4 GB"
+msgstr "4 GB"
+
+msgctxt "settings.storage.audio-cache.1gb"
+msgid "1 GB"
+msgstr "1 GB"
+
+msgctxt "settings.storage.audio-cache.512mb"
+msgid "512 MB"
+msgstr "512 MB"
 
 msgctxt "settings.updates"
 msgid "Updates"

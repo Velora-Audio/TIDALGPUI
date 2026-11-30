@@ -699,8 +699,15 @@ impl Player {
             slot: Arc::clone(&api),
         });
         // Sem dir (testes sem cache), repasse puro: o `start` só envolve
-        // o fetch quando há cache.
-        let audio_cache = cache_dir.map(AudioCache::with_defaults);
+        // o fetch quando há cache. O teto é o das configurações (a
+        // variável de ambiente o troca sem recompilar); desligado, o
+        // objeto nasce inerte e o guardado volta ao religar.
+        let audio_cache = cache_dir.map(|dir| {
+            let max = AudioCache::max_bytes_override().unwrap_or(settings.audio_cache_max_bytes);
+            let cache = AudioCache::new(dir, max);
+            cache.set_enabled(settings.audio_cache_enabled);
+            cache
+        });
         Self::from_settings(
             Arc::new(system_outputs),
             fetch,
@@ -2934,6 +2941,33 @@ impl Player {
         cx.notify();
     }
 
+    /// O cache de áudio novo (os Ajustes): vale na hora para o app, o
+    /// resolver e o fetch — os três guardam clones do mesmo objeto. Sem
+    /// cache (testes sem dir), não há o que mover.
+    pub fn set_audio_cache_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(cache) = &self.audio_cache {
+            cache.set_enabled(enabled);
+        }
+        cx.notify();
+    }
+
+    /// O teto novo do cache de áudio (os Ajustes): vale na hora para os
+    /// clones e o excedente sai do disco em seguida.
+    pub fn set_audio_cache_max_bytes(&mut self, max: u64, cx: &mut Context<Self>) {
+        if let Some(cache) = &self.audio_cache {
+            cache.set_max_bytes(max);
+            cache.prune();
+        }
+        cx.notify();
+    }
+
+    /// O cache de áudio, para os testes dos Ajustes lerem o que cada
+    /// controle levou ao player (só testes).
+    #[cfg(test)]
+    pub(crate) fn audio_cache_for_test(&self) -> Option<AudioCache> {
+        self.audio_cache.clone()
+    }
+
     /// A qualidade de vídeo nova (os Ajustes): só guardada (o teto que a
     /// escolha de variante do vídeo lê).
     pub fn set_video_quality(&mut self, quality: VideoQuality, cx: &mut Context<Self>) {
@@ -4371,6 +4405,9 @@ fn note_online_cached(
     let Some(cache) = cache else {
         return;
     };
+    if !cache.is_enabled() {
+        return;
+    }
     let _ = cache.store_meta(
         id,
         &CacheMeta {

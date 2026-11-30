@@ -7,6 +7,7 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
@@ -15,13 +16,15 @@ use gpui_kit::{
 
 use crate::messages;
 use crate::router::Route;
+use crate::settings::AUDIO_CACHE_SIZES;
 use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
 use desktop_platform::diskspace::available_space;
 
 use super::SettingsView;
-use super::common::{CONTROL_WIDTH, TEXT_MIN_WIDTH, label_owned, megabytes, setting};
+use super::common::{CONTROL_WIDTH, TEXT_MIN_WIDTH, label, label_owned, megabytes, setting};
+use super::common::{setting_frame, setting_switch};
 
 /// Os tamanhos medidos fora da UI; `None` = ainda medindo.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,11 +36,106 @@ pub(crate) struct Sizes {
     pub clearable: Option<u64>,
 }
 
-/// As pastas do cache que se refazem sozinhas (letras e as cópias de Home
-/// e da coleção); o resto do cache não é apagado por aqui.
-pub(crate) const CLEARABLE_CACHE: [&str; 3] = ["lyrics", "home", "library"];
+/// As pastas do cache que se refazem sozinhas (o áudio guardado, as
+/// letras e as cópias de Home e da coleção); o resto do cache não é
+/// apagado por aqui.
+pub(crate) const CLEARABLE_CACHE: [&str; 4] = ["audio", "lyrics", "home", "library"];
 
 impl SettingsView {
+    /// Liga/desliga o cache de áudio: grava e move o player na hora (o
+    /// guardado fica no disco e volta ao religar).
+    pub(super) fn set_audio_cache(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_audio_cache_enabled(enabled, dirs.as_ref()) {
+                log::warn!("não foi possível gravar o cache de áudio: {error}");
+            }
+            cx.notify();
+        });
+        self.player
+            .update(cx, |player, cx| player.set_audio_cache_enabled(enabled, cx));
+    }
+
+    /// O teto do cache de áudio: grava (baixar o teto apaga o excedente
+    /// na hora) e move o player na hora.
+    pub(super) fn set_audio_cache_max(&mut self, max: u64, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_audio_cache_max_bytes(max, dirs.as_ref()) {
+                log::warn!("não foi possível gravar o teto do cache: {error}");
+            }
+            cx.notify();
+        });
+        self.player
+            .update(cx, |player, cx| player.set_audio_cache_max_bytes(max, cx));
+    }
+
+    /// O cache de áudio: o liga/desliga e os três tetos (4 GiB, 1 GiB,
+    /// 512 MiB), com o Limpar abaixo apagando tudo o que foi guardado.
+    fn audio_cache(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let (enabled, max) = {
+            let settings = self.offline.settings.read(cx);
+            (settings.audio_cache_enabled, settings.audio_cache_max_bytes)
+        };
+        let sizes = [
+            (
+                "settings-audio-cache-4gb",
+                AUDIO_CACHE_SIZES[0],
+                messages::AUDIO_CACHE_4GB,
+            ),
+            (
+                "settings-audio-cache-1gb",
+                AUDIO_CACHE_SIZES[1],
+                messages::AUDIO_CACHE_1GB,
+            ),
+            (
+                "settings-audio-cache-512mb",
+                AUDIO_CACHE_SIZES[2],
+                messages::AUDIO_CACHE_512MB,
+            ),
+        ]
+        .map(|(id, size, name)| {
+            Radio::new(id)
+                .label(name.text())
+                .checked(max == size)
+                .disabled(!enabled)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_audio_cache_max(size, cx)))
+                .into_any_element()
+        });
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(setting(
+                messages::AUDIO_CACHE.text(),
+                Some(messages::AUDIO_CACHE_HELP),
+                setting_frame(
+                    "settings-audio-cache",
+                    setting_switch("settings-audio-cache-track")
+                        .accessibility_label(messages::AUDIO_CACHE.text())
+                        .checked(enabled)
+                        .on_click(
+                            cx.listener(move |this, on: &bool, _, cx| {
+                                this.set_audio_cache(*on, cx)
+                            }),
+                        ),
+                ),
+                tidal,
+            ))
+            .child(
+                v_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(space::SCALE[3]))
+                    .child(label(
+                        messages::AUDIO_CACHE_SIZE.text(),
+                        Some(messages::AUDIO_CACHE_SIZE_HELP),
+                        tidal,
+                    ))
+                    .children(sizes),
+            )
+            .into_any_element()
+    }
+
     /// Uma pasta: o nome com o caminho à esquerda e o tamanho à direita
     /// (vazio enquanto mede, fora da thread da UI).
     fn folder_row(
@@ -142,6 +240,7 @@ impl SettingsView {
                 sizes.clearable,
             ))
             .child(size("settings-free-space", messages::FREE_SPACE, free))
+            .child(self.audio_cache(tidal, cx))
             .child(setting(
                 messages::CLEAR_CACHE.text(),
                 Some(messages::CLEAR_CACHE_HELP),

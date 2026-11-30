@@ -2736,8 +2736,36 @@ msgid "Clear cache"
 msgstr "Limpar cache"
 
 msgctxt "settings.storage.clear.help"
-msgid "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse."
-msgstr "Apaga as letras salvas e as cópias offline da Home e da sua coleção. Elas voltam conforme você navega."
+msgid "Removes saved audio, lyrics and the offline copies of Home and your collection. They come back as you browse and play."
+msgstr "Apaga o áudio guardado, as letras e as cópias offline da Home e da sua coleção. Elas voltam conforme você navega e toca."
+
+msgctxt "settings.storage.audio-cache"
+msgid "Audio cache"
+msgstr "Cache de áudio"
+
+msgctxt "settings.storage.audio-cache.help"
+msgid "When on, played tracks are saved on disk and replay without network. Turn it off to stop saving new tracks."
+msgstr "Ligado, as faixas tocadas são guardadas em disco e repetem sem rede. Desligue para parar de guardar faixas novas."
+
+msgctxt "settings.storage.audio-cache.size"
+msgid "Audio cache size"
+msgstr "Tamanho do cache de áudio"
+
+msgctxt "settings.storage.audio-cache.size.help"
+msgid "Older saved tracks are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+msgstr "As faixas guardadas mais antigas são apagadas a partir deste limite. Baixar o teto apaga o excedente na hora. O Limpar cache abaixo remove tudo o que foi guardado."
+
+msgctxt "settings.storage.audio-cache.4gb"
+msgid "4 GB"
+msgstr "4 GB"
+
+msgctxt "settings.storage.audio-cache.1gb"
+msgid "1 GB"
+msgstr "1 GB"
+
+msgctxt "settings.storage.audio-cache.512mb"
+msgid "512 MB"
+msgstr "512 MB"
 
 msgctxt "settings.updates"
 msgid "Updates"

@@ -18,6 +18,7 @@ use desktop_platform::paths::AppDirs;
 use desktop_platform::secrets::{SecretError, SecretStore};
 use serde::{Deserialize, Serialize};
 use tidalgpui_engine::EqSettings;
+use tidalgpui_engine::cache::AudioCache;
 use tidalgpui_engine::video::VideoQuality;
 use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::config::ClientIds;
@@ -259,6 +260,16 @@ pub struct Settings {
     /// sem o campo, carregam com `false`.
     #[serde(default)]
     pub start_minimized: bool,
+    /// Guardar o áudio tocado em disco (T46): ligado, a 2.ª reprodução
+    /// não paga rede. Padrão LIGADO; arquivos antigos, sem o campo,
+    /// carregam com `true`.
+    #[serde(default = "default_true")]
+    pub audio_cache_enabled: bool,
+    /// O teto do cache de áudio em bytes (T46, um de [`AUDIO_CACHE_SIZES`]
+    /// pelos Ajustes). Padrão 4 GiB; arquivos antigos, sem o campo,
+    /// carregam com ele.
+    #[serde(default = "default_audio_cache_max_bytes")]
+    pub audio_cache_max_bytes: u64,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -266,6 +277,20 @@ pub const AUDIO_BUFFER_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=500;
 
 /// A faixa válida de downloads simultâneos.
 pub const DOWNLOAD_CONCURRENCY_RANGE: std::ops::RangeInclusive<u32> = 1..=6;
+
+/// O dir do áudio guardado, dentro do cache do app (T46).
+pub const AUDIO_CACHE_DIR: &str = "audio";
+
+/// O teto padrão do cache de áudio: 4 GiB.
+pub const AUDIO_CACHE_DEFAULT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Os tetos que os Ajustes oferecem para o cache de áudio (T46): 4 GiB,
+/// 1 GiB e 512 MiB.
+pub const AUDIO_CACHE_SIZES: [u64; 3] = [
+    4 * 1024 * 1024 * 1024,
+    1024 * 1024 * 1024,
+    512 * 1024 * 1024,
+];
 
 /// A faixa válida do zoom da interface (75% a 150%).
 pub const UI_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.75..=1.5;
@@ -301,6 +326,11 @@ pub const CROSSFADE_STEP_SECS: f32 = 0.5;
 /// Padrão de `true` para os campos `bool` que nascem ligados.
 fn default_true() -> bool {
     true
+}
+
+/// O teto padrão do cache de áudio (T46): 4 GiB.
+fn default_audio_cache_max_bytes() -> u64 {
+    AUDIO_CACHE_DEFAULT_BYTES
 }
 
 impl Default for Settings {
@@ -352,6 +382,8 @@ impl Default for Settings {
             show_collection: true,
             close_keeps_playing: true,
             start_minimized: false,
+            audio_cache_enabled: true,
+            audio_cache_max_bytes: AUDIO_CACHE_DEFAULT_BYTES,
         }
     }
 }
@@ -415,6 +447,8 @@ impl fmt::Debug for Settings {
             .field("show_collection", &self.show_collection)
             .field("close_keeps_playing", &self.close_keeps_playing)
             .field("start_minimized", &self.start_minimized)
+            .field("audio_cache_enabled", &self.audio_cache_enabled)
+            .field("audio_cache_max_bytes", &self.audio_cache_max_bytes)
             .finish()
     }
 }
@@ -806,6 +840,42 @@ impl Settings {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
         }
+    }
+
+    /// O dir do áudio guardado dentro do cache do app (T46).
+    pub fn audio_cache_dir(dirs: &AppDirs) -> PathBuf {
+        dirs.cache.join(AUDIO_CACHE_DIR)
+    }
+
+    /// Liga/desliga o cache de áudio e grava o arquivo (T46): desligar
+    /// para de guardar (o guardado fica no disco e volta ao religar).
+    /// Sem diretórios, só a memória muda.
+    pub fn set_audio_cache_enabled(
+        &mut self,
+        enabled: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.audio_cache_enabled = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// O teto do cache de áudio em bytes e grava o arquivo (T46): baixar
+    /// o teto apaga o excedente do disco na hora. Sem diretórios, só a
+    /// memória muda (sem poda).
+    pub fn set_audio_cache_max_bytes(
+        &mut self,
+        max: u64,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.audio_cache_max_bytes = max;
+        if let Some(dirs) = dirs {
+            AudioCache::new(Self::audio_cache_dir(dirs), max).prune();
+            return self.save(dirs);
+        }
+        Ok(())
     }
 
     /// Liga/desliga o início com o sistema e grava o arquivo. Quem chama
@@ -1751,5 +1821,64 @@ mod tests {
             None,
             "sem bit-perfect, compartilhado"
         );
+    }
+
+    /// (T46) O cache de áudio nasce ligado com 4 GiB, e baixar o teto
+    /// apaga o excedente do disco na hora.
+    #[test]
+    fn audio_cache_defaults_and_lowering_the_ceiling_prunes() {
+        use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+        use tidalgpui_engine::decode::Container;
+
+        let defaults = Settings::default();
+        assert!(defaults.audio_cache_enabled, "o cache nasce ligado");
+        assert_eq!(
+            defaults.audio_cache_max_bytes, AUDIO_CACHE_DEFAULT_BYTES,
+            "o teto nasce em 4 GiB"
+        );
+        // Arquivos antigos, sem os campos, carregam o padrão.
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), br#"{"audio_buffer_ms":100}"#).unwrap();
+        let loaded = Settings::load(&dirs);
+        assert!(loaded.audio_cache_enabled);
+        assert_eq!(loaded.audio_cache_max_bytes, AUDIO_CACHE_DEFAULT_BYTES);
+
+        // Três áudios de 400 bytes no dir do cache.
+        let audio = Settings::audio_cache_dir(&dirs);
+        let seed = AudioCache::new(audio.clone(), 4096);
+        for id in [1u64, 2, 3] {
+            seed.store_meta(
+                id,
+                &CacheMeta {
+                    title: "Faixa".to_string(),
+                    artist: "Artista".to_string(),
+                    duration_secs: 369,
+                    explicit: false,
+                    ai: false,
+                },
+            )
+            .unwrap();
+            seed.store(id, "HIGH", Container::Mp4, &[7u8; 400]).unwrap();
+        }
+        assert_eq!(seed.total_bytes(), 1200);
+
+        // Baixar o teto para 800 grava e apaga o excedente na hora.
+        let mut settings = Settings::default();
+        settings
+            .set_audio_cache_max_bytes(800, Some(&dirs))
+            .unwrap();
+        assert_eq!(Settings::load(&dirs).audio_cache_max_bytes, 800);
+        assert!(
+            AudioCache::new(audio, 4096).total_bytes() <= 800,
+            "o excedente saiu do disco"
+        );
+
+        // Desligar grava sem apagar: o guardado volta ao religar.
+        settings
+            .set_audio_cache_enabled(false, Some(&dirs))
+            .unwrap();
+        assert!(!Settings::load(&dirs).audio_cache_enabled);
     }
 }

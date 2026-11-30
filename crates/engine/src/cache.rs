@@ -19,6 +19,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use crate::decode::Container;
@@ -60,34 +62,54 @@ pub struct CacheHit {
     pub container: Container,
 }
 
-/// O cache de áudio: um dir + um teto. Barato de clonar (só caminho e
-/// número) — as resoluções o carregam por valor, como a loja local.
+/// O estado móvel do cache (T46): o liga/desliga e o teto que os
+/// Ajustes movem. Vive num `Arc` para que o app, o resolver e o fetch —
+/// que guardam cada um o seu clone — passem a respeitar o novo valor na
+/// hora, sem recriar o motor.
+#[derive(Debug)]
+struct CacheState {
+    enabled: AtomicBool,
+    max_bytes: AtomicU64,
+}
+
+/// O cache de áudio: um dir + o estado móvel partilhado. Barato de
+/// clonar — e os clones PARTILHAM o liga/desliga e o teto: `set_enabled`
+/// e `set_max_bytes` num clone valem em todos. As resoluções o carregam
+/// por valor, como a loja local.
 #[derive(Debug, Clone)]
 pub struct AudioCache {
     dir: PathBuf,
-    max_bytes: u64,
+    state: Arc<CacheState>,
 }
 
 impl AudioCache {
-    /// Um cache no `dir` com o teto dado em bytes.
+    /// Um cache no `dir` com o teto dado em bytes, LIGADO.
     pub fn new(dir: PathBuf, max_bytes: u64) -> Self {
-        Self { dir, max_bytes }
-    }
-
-    /// Um cache no `dir` com o teto da variável de ambiente (ou o padrão).
-    pub fn with_defaults(dir: PathBuf) -> Self {
         Self {
             dir,
-            max_bytes: Self::max_bytes_from_env(),
+            state: Arc::new(CacheState {
+                enabled: AtomicBool::new(true),
+                max_bytes: AtomicU64::new(max_bytes),
+            }),
         }
+    }
+
+    /// Um cache no `dir` com o teto da variável de ambiente (ou o padrão),
+    /// LIGADO.
+    pub fn with_defaults(dir: PathBuf) -> Self {
+        Self::new(dir, Self::max_bytes_from_env())
     }
 
     /// O teto em vigor: a variável, ou o padrão quando ausente ou zerada.
     pub fn max_bytes_from_env() -> u64 {
+        Self::max_bytes_override().unwrap_or(DEFAULT_MAX_BYTES)
+    }
+
+    /// O teto da variável, quando definida e válida (`None` = ausente ou
+    /// zerada — aí vale o das configurações).
+    pub fn max_bytes_override() -> Option<u64> {
         let raw = std::env::var(MAX_BYTES_ENV).unwrap_or_default();
-        parse_bytes(&raw)
-            .filter(|bytes| *bytes > 0)
-            .unwrap_or(DEFAULT_MAX_BYTES)
+        parse_bytes(&raw).filter(|bytes| *bytes > 0)
     }
 
     /// O dir do cache (para os testes o observarem).
@@ -97,13 +119,36 @@ impl AudioCache {
 
     /// O teto em bytes (para os testes o conferirem).
     pub fn max_bytes(&self) -> u64 {
-        self.max_bytes
+        self.state.max_bytes.load(Ordering::Relaxed)
+    }
+
+    /// O teto novo, na hora e para todos os clones (T46: os Ajustes movem
+    /// sem recriar o motor). Não poda sozinho: quem baixa o teto chama
+    /// [`Self::prune`] em seguida para o excedente sair do disco.
+    pub fn set_max_bytes(&self, max_bytes: u64) {
+        self.state.max_bytes.store(max_bytes, Ordering::Relaxed);
+    }
+
+    /// Se o cache serve e guarda (o liga/desliga dos Ajustes).
+    pub fn is_enabled(&self) -> bool {
+        self.state.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Liga/desliga o cache, na hora e para todos os clones: desligado,
+    /// `find`/`find_best` não servem e `store`/`store_meta` recusam — o
+    /// guardado fica no disco e volta a valer ao religar.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.state.enabled.store(enabled, Ordering::Relaxed);
     }
 
     /// O áudio guardado de `(faixa, qualidade)`, se COMPLETO: `.part`,
-    /// vazio e ausente dão `None` (parcial nunca é servido). O acerto
-    /// encosta no arquivo (vale como uso recente no LRU).
+    /// vazio e ausente dão `None` (parcial nunca é servido), e desligado
+    /// também dá `None`. O acerto encosta no arquivo (vale como uso
+    /// recente no LRU).
     pub fn find(&self, track: u64, quality: &str) -> Option<CacheHit> {
+        if !self.is_enabled() {
+            return None;
+        }
         let base = file_base(track, quality);
         KNOWN_EXTS
             .iter()
@@ -123,7 +168,11 @@ impl AudioCache {
     /// A melhor qualidade guardada da faixa quando a pedida não está: a
     /// exata primeiro, senão a maior até a pedida, senão a menor que há
     /// (o offline toca o que houver — como a cópia local `ANY_COPY`).
+    /// Desligado, não serve (`None`).
     pub fn find_best(&self, track: u64, wanted: &str) -> Option<CacheHit> {
+        if !self.is_enabled() {
+            return None;
+        }
         let wanted = sanitize(wanted);
         let mut have: Vec<(String, CacheHit)> = Vec::new();
         let entries = fs::read_dir(&self.dir).ok()?;
@@ -174,8 +223,12 @@ impl AudioCache {
     }
 
     /// Grava o lado dos metadados da faixa (a fase 1 os tem antes dos
-    /// bytes; idempotente — a última escrita vale).
+    /// bytes; idempotente — a última escrita vale). Desligado, recusa sem
+    /// tocar o disco.
     pub fn store_meta(&self, track: u64, meta: &CacheMeta) -> io::Result<()> {
+        if !self.is_enabled() {
+            return Err(disabled_error());
+        }
         fs::create_dir_all(&self.dir)?;
         let bytes = serde_json::to_vec(meta)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -184,7 +237,8 @@ impl AudioCache {
     }
 
     /// Guarda os bytes COMPLETOS do áudio (só o corpo inteiro chega aqui:
-    /// o fetch só chama com a busca concluída). Recusa vazio e exige o
+    /// o fetch só chama com a busca concluída). Desligado, recusa sem
+    /// tocar o disco. Recusa vazio e exige o
     /// lado dos metadados — sem ele o filtro não pode ser conferido e os
     /// bytes são descartados em vez de furá-lo. Grava atômico (`.part` +
     /// rename) e expulsa os mais velhos até o teto, sem expulsar o
@@ -196,6 +250,9 @@ impl AudioCache {
         container: Container,
         bytes: &[u8],
     ) -> io::Result<PathBuf> {
+        if !self.is_enabled() {
+            return Err(disabled_error());
+        }
         if bytes.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -280,7 +337,7 @@ impl AudioCache {
         // Os mais velhos primeiro (desempate determinístico).
         audios.sort();
         for (_, len, path) in &audios {
-            if total <= self.max_bytes {
+            if total <= self.max_bytes() {
                 break;
             }
             if Some(path.as_path()) == keep {
@@ -423,6 +480,12 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     let path = dir.join(name);
     fs::rename(&tmp, &path)?;
     Ok(path)
+}
+
+/// A recusa com o cache desligado: quem chama com `let _` a ignora e
+/// segue sem guardar.
+fn disabled_error() -> io::Error {
+    io::Error::other("cache de áudio desligado")
 }
 
 /// O teto da variável: número com sufixo opcional K/M/G/T.
@@ -581,6 +644,47 @@ mod tests {
             "sem fuga: {name}"
         );
         assert!(cache.find(7, "../../etc").is_some(), "acha pelo sujo");
+    }
+
+    /// (T46) O teto novo vale para todos os clones na hora e a poda
+    /// apaga o excedente: baixar o teto nunca deixa o disco acima dele.
+    #[test]
+    fn teto_novo_apaga_o_excedente_em_todos_os_clones() {
+        let (_dir, cache) = empty_cache(4096);
+        let clone = cache.clone();
+        for id in [1u64, 2, 3] {
+            cache.store_meta(id, &meta()).expect("lado");
+            cache
+                .store(id, "HIGH", Container::Mp4, &[7u8; 400])
+                .expect("guarda");
+        }
+        assert_eq!(cache.total_bytes(), 1200);
+        // O teto cai no clone e vale no original: o estado é partilhado.
+        clone.set_max_bytes(800);
+        assert_eq!(cache.max_bytes(), 800);
+        cache.prune();
+        assert!(cache.total_bytes() <= 800, "o excedente saiu");
+        assert!(clone.total_bytes() <= 800, "o clone vê o mesmo disco");
+    }
+
+    /// (T46) Desligado, o cache nem guarda nem serve: o disco fica
+    /// intacto e a fila volta a pagar rede. Religar reativa o guardado.
+    #[test]
+    fn desligado_nem_guarda_nem_serve() {
+        let (_dir, cache) = empty_cache(1024 * 1024);
+        cache.store_meta(7, &meta()).expect("lado");
+        cache
+            .store(7, "HIGH", Container::Mp4, &[1u8; 100])
+            .expect("guarda ligado");
+        cache.set_enabled(false);
+        assert!(cache.find(7, "HIGH").is_none(), "desligado não serve");
+        assert!(cache.find_best(7, "HIGH").is_none(), "nem o melhor serve");
+        assert!(
+            cache.store(8, "HIGH", Container::Mp4, &[1u8; 10]).is_err(),
+            "desligado não guarda"
+        );
+        cache.set_enabled(true);
+        assert!(cache.find(7, "HIGH").is_some(), "religou, serve de novo");
     }
 
     /// A variável de ambiente troca o teto (sufixos K/M/G/T valem).

@@ -154,7 +154,9 @@ fn main() {
             // (queue.md §71-73).
             let state_dir = dirs.as_ref().map(|dirs| dirs.state.clone());
             // (T45) O áudio guardado: a 2.ª reprodução não paga rede.
-            let cache_dir = dirs.as_ref().map(|dirs| dirs.cache.join("audio"));
+            let cache_dir = dirs
+                .as_ref()
+                .map(|dirs| settings::Settings::audio_cache_dir(dirs));
             // A biblioteca da conta: uma só para o app, antes do player (que
             // segue o banco dela) e da shell (que o favorito lê).
             shared_library::install(session.clone(), state_dir.clone(), cx);

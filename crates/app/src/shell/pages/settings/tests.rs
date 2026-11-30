@@ -1492,3 +1492,89 @@ async fn embedded_equalizer_drives_player(cx: &mut TestAppContext) {
         "a rota segue abrindo"
     );
 }
+
+/// (T46) Os controles do cache de áudio: o liga/desliga e os três tetos
+/// (4 GiB, 1 GiB, 512 MiB) gravam no `settings.json`; a busca acha a
+/// seção pelo nome e pela ajuda.
+#[gpui_kit::test]
+async fn audio_cache_controls_persist(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs.clone(),
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-downloads");
+
+    // Os controles novos estão na seção Storage.
+    for id in [
+        "settings-audio-cache",
+        "settings-audio-cache-4gb",
+        "settings-audio-cache-1gb",
+        "settings-audio-cache-512mb",
+    ] {
+        assert!(shown(cx, window, id), "falta o controle {id}");
+    }
+
+    // O cache nasce ligado em 4 GiB.
+    assert!(Settings::load(&dirs).audio_cache_enabled);
+    assert_eq!(
+        Settings::load(&dirs).audio_cache_max_bytes,
+        crate::settings::AUDIO_CACHE_DEFAULT_BYTES
+    );
+
+    // Desligar grava; religar grava de volta.
+    click(cx, window, "settings-audio-cache");
+    assert!(
+        !Settings::load(&dirs).audio_cache_enabled,
+        "desligar gravou"
+    );
+    click(cx, window, "settings-audio-cache");
+    assert!(Settings::load(&dirs).audio_cache_enabled, "religar gravou");
+
+    // Os tetos gravam o valor exato em bytes.
+    click(cx, window, "settings-audio-cache-512mb");
+    assert_eq!(
+        Settings::load(&dirs).audio_cache_max_bytes,
+        512 * 1024 * 1024
+    );
+    click(cx, window, "settings-audio-cache-1gb");
+    assert_eq!(
+        Settings::load(&dirs).audio_cache_max_bytes,
+        1024 * 1024 * 1024
+    );
+    click(cx, window, "settings-audio-cache-4gb");
+    assert_eq!(
+        Settings::load(&dirs).audio_cache_max_bytes,
+        4 * 1024 * 1024 * 1024
+    );
+
+    // Sem dir de cache (o player de teste), mover não derruba nada.
+    player.read_with(cx, |player, _| {
+        assert!(player.audio_cache_for_test().is_none());
+    });
+
+    // A busca acha a seção pelo nome e pela ajuda do cache de áudio.
+    search(cx, window, "audio cache");
+    assert!(
+        shown(cx, window, "settings-section-storage"),
+        "a busca acha o storage"
+    );
+    assert!(shown(cx, window, "settings-audio-cache"));
+}
