@@ -30,6 +30,8 @@ pub mod color {
         pub const DIVIDER_10: u32 = 0xffffff4d;
         pub const FROSTED_NAV: u32 = 0x0000008c;
         pub const FLOATING_SURFACE: u32 = 0x282828bf;
+        /// O fundo da barra do player: opaco (o `#1e1e1e` do TidalFast).
+        pub const PLAYER_BAR_BG: u32 = 0x1e1e1eff;
         /// O painel da fila é totalmente opaco: TIDAL desktop's #171717.
         pub const QUEUE_PANEL: u32 = 0x171717ff;
         pub const HEADER_CHIP: u32 = 0x282828bf;
@@ -105,6 +107,8 @@ pub mod color {
         pub const ROW_HOVER: u32 = 0x0000000f;
         pub const DIVIDER_20: u32 = 0x0000001a;
         pub const FLOATING_SURFACE: u32 = 0xfafafaf2;
+        /// O fundo da barra do player: opaco (par do escuro no tema claro).
+        pub const PLAYER_BAR_BG: u32 = 0xfafafaff;
         pub const QUEUE_PANEL: u32 = 0xf5f5f6ff;
         pub const HEADER_CHIP: u32 = 0x0000000f;
         pub const TEXT_10: u32 = 0x101012ff;

@@ -9,7 +9,6 @@ use tidalgpui_model as model;
 use crate::api::{Base, TidalApi};
 use crate::dto;
 use crate::error::ApiError;
-use crate::pages::LOCALE;
 
 const ACTIVITIES: &str = "feed/activities";
 /// Quantas atividades a consulta do badge pede (o `limit=9` do TIDAL
@@ -52,7 +51,7 @@ impl TidalApi {
         vec![
             ("userId", self.tokens().user_id().to_string()),
             ("deviceType", "BROWSER".to_string()),
-            ("locale", LOCALE.to_string()),
+            ("locale", self.locale()),
         ]
     }
 }
@@ -140,10 +139,36 @@ mod tests {
         assert!(
             path.contains("userId=12345678")
                 && path.contains("deviceType=BROWSER")
-                && path.contains("locale=en-US")
+                && path.contains("locale=en_US")
                 && !path.contains("limit="),
             "{path}"
         );
+    }
+
+    #[tokio::test]
+    async fn feed_locale_follows_set_locale() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v2/feed/activities",
+            ScriptedResponse::json(200, ACTIVITIES),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        // O padrão é o inglês no formato que o TIDAL espera.
+        api.feed().await.expect("feed");
+        let path = testing::gets_to(&server, "/v2/feed/activities")[0]
+            .path
+            .clone();
+        assert!(path.contains("locale=en_US"), "{path}");
+
+        // A troca de idioma chega ao pedido seguinte.
+        api.set_locale("pt_BR");
+        api.feed().await.expect("feed");
+        let path = testing::gets_to(&server, "/v2/feed/activities")[1]
+            .path
+            .clone();
+        assert!(path.contains("locale=pt_BR"), "{path}");
     }
 
     #[tokio::test]

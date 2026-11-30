@@ -1,10 +1,12 @@
 //! A sidebar (inventário egui §10–§12): as linhas de navegação (Music,
-//! Search, Collection, Liked Songs) abrem rotas no [`Router`]; embaixo,
-//! "All playlists" com as playlists e pastas DO USUÁRIO (de
-//! [`crate::playlists`], cache-first) na ordem escolhida, com as fixadas no
-//! topo ([`crate::library`]), o play sobre a capa e o menu de cada linha. O
-//! botão recolher (Ctrl+B, persistido em [`Settings::sidebar_collapsed`])
-//! vira a barra em um rail de 72px com as capas.
+//! Feed, Explore, Upload e Collection, nesta ordem) abrem rotas no
+//! [`Router`]; embaixo, "All playlists" com as playlists e pastas DO
+//! USUÁRIO (de [`crate::playlists`], cache-first) na ordem escolhida, com
+//! as fixadas no topo ([`crate::library`]), o play sobre a capa e o menu de
+//! cada linha. O botão recolher (Ctrl+B, persistido em
+//! [`Settings::sidebar_collapsed`]) vira a barra em um rail de 72px com as
+//! capas. Com o "Hide Uploads tab" ([`Settings::hide_uploads_tab`], o
+//! padrão), a linha Upload sai da navegação.
 //!
 //! Passar o ponteiro em "Collection" abre o submenu das páginas da Coleção.
 
@@ -234,7 +236,8 @@ impl Sidebar {
             return;
         }
         let prefs = self.prefs(cx);
-        if !prefs.is_pinned(target) && dragged != LIKED_KEY {
+        // As curtidas não estão em pasta: soltar sobre elas não move nada.
+        if !prefs.is_pinned(target) && dragged != LIKED_KEY && target != LIKED_KEY {
             let folder = self.folder_of(target, cx);
             self.move_to_folder(dragged, folder.clone(), cx);
             // Dentro de uma pasta vale a ordem do TIDAL.
@@ -312,8 +315,9 @@ impl Sidebar {
     /// e a lista rolável.
     fn render_panel(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.router.read(cx).current().clone();
-        let liked = self.liked_menu(cx);
         let unseen = unseen(cx);
+        // O Upload só aparece sem o "Hide Uploads tab".
+        let upload_shown = !self.settings.read(cx).hide_uploads_tab;
         v_flex()
             .id("sidebar-panel")
             .test_support()
@@ -362,6 +366,9 @@ impl Sidebar {
             )
             // Grupo de navegação: x16, itens de 40 (passo 40). Cada linha
             // abre a rota no roteador; a selecionada segue a rota corrente.
+            // A ordem é a do TIDAL: Música, Feed, Explorar, Upload e
+            // Coleção (a busca mora na barra superior, e as curtidas
+            // lideram a lista, não a nav).
             .child(
                 v_flex()
                     .px(px(space::SCALE[4]))
@@ -371,15 +378,6 @@ impl Sidebar {
                         messages::NAV_MUSIC.text(),
                         Route::Home,
                         current == Route::Home,
-                        &self.router,
-                        tidal,
-                    ))
-                    .child(nav_row(
-                        "nav-explore",
-                        icon("globe", 18.0),
-                        messages::NAV_EXPLORE.text(),
-                        Route::Explore,
-                        explore::is_explore(&current),
                         &self.router,
                         tidal,
                     ))
@@ -398,25 +396,25 @@ impl Sidebar {
                         }),
                     )
                     .child(nav_row(
-                        "nav-upload",
-                        icon("arrow-up", 18.0),
-                        messages::NAV_UPLOAD.text(),
-                        Route::Uploads,
-                        current == Route::Uploads,
+                        "nav-explore",
+                        icon("globe", 18.0),
+                        messages::NAV_EXPLORE.text(),
+                        Route::Explore,
+                        explore::is_explore(&current),
                         &self.router,
                         tidal,
                     ))
-                    .child(nav_row(
-                        "nav-search",
-                        Icon::new(IconName::Search).with_size(px(18.0)),
-                        messages::SEARCH.text(),
-                        Route::Search {
-                            query: String::new(),
-                        },
-                        matches!(current, Route::Search { .. }),
-                        &self.router,
-                        tidal,
-                    ))
+                    .when(upload_shown, |group| {
+                        group.child(nav_row(
+                            "nav-upload",
+                            icon("arrow-up", 18.0),
+                            messages::NAV_UPLOAD.text(),
+                            Route::Uploads,
+                            current == Route::Uploads,
+                            &self.router,
+                            tidal,
+                        ))
+                    })
                     .child(self.with_flyout(
                         nav_row(
                             "nav-collection",
@@ -430,19 +428,7 @@ impl Sidebar {
                         layout::SIDEBAR_WIDTH - 2.0 * space::SCALE[4] - 12.0,
                         tidal,
                         cx,
-                    ))
-                    .child(
-                        nav_row(
-                            "nav-liked-songs",
-                            icon("heart", 18.0),
-                            messages::LIKED_SONGS.text(),
-                            Route::LikedSongs,
-                            current == Route::LikedSongs,
-                            &self.router,
-                            tidal,
-                        )
-                        .context_menu(move |menu, _, cx| liked(menu, cx)),
-                    ),
+                    )),
             )
             .child(self.list_header(tidal, cx))
             // A lista rola no espaço que sobra.
@@ -693,7 +679,16 @@ impl Sidebar {
         .into_any_element()
     }
 
-    /// A linha "Liked Songs" fixada na lista.
+    /// O subtítulo das curtidas: quantas faixas, quando a página delas já
+    /// carregou; senão, "Playlist".
+    fn liked_subtitle(&self, cx: &App) -> String {
+        match self.playlists.read(cx).liked_count(cx) {
+            Some(total) => messages::SONGS.fill(u64::from(total), &[]),
+            None => messages::PLAYLIST.text().into(),
+        }
+    }
+
+    /// A linha "Liked Songs" no topo da lista.
     fn liked_row(&self, pinned: bool, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let id = format!("playlist-row-{LIKED_KEY}");
         let play = ContextPlay::liked(&self.player, cx);
@@ -721,7 +716,7 @@ impl Sidebar {
                 playing: play.playing,
                 pinned,
                 title: messages::LIKED_SONGS.text().into(),
-                subtitle: messages::PLAYLIST.text().into(),
+                subtitle: self.liked_subtitle(cx),
                 art: cover_with_play(&id, art, play),
                 title_style: STRONG,
             },
@@ -924,22 +919,14 @@ impl Sidebar {
                 },
             ))
         });
-        // As páginas próprias da conta, depois das seções.
-        let pages = [
-            (
-                "save-for-later",
-                "bookmark",
-                messages::SAVE_FOR_LATER.text(),
-                Route::SaveForLater,
-            ),
-            ("history", "clock", messages::HISTORY.text(), Route::History),
-            (
-                "downloads",
-                "arrow-down-to-line",
-                messages::DOWNLOADS.text(),
-                Route::Downloads,
-            ),
-        ]
+        // O Salvar para mais tarde, depois das seções: as outras páginas
+        // próprias (histórico, downloads) não entram no menu.
+        let pages = [(
+            "save-for-later",
+            "bookmark",
+            messages::SAVE_FOR_LATER.text(),
+            Route::SaveForLater,
+        )]
         .map(|(slug, glyph, label, route)| {
             flyout_row(slug, icon(glyph, 16.0), label, tidal).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -979,7 +966,8 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let current = self.router.read(cx).current().clone();
-        let liked = self.liked_menu(cx);
+        // O Upload só aparece sem o "Hide Uploads tab".
+        let upload_shown = !self.settings.read(cx).hide_uploads_tab;
         v_flex()
             .id("sidebar-rail")
             .test_support()
@@ -1024,21 +1012,14 @@ impl Sidebar {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
                     ),
             )
+            // A mesma ordem do painel: Música, Feed, Explorar, Upload e
+            // Coleção.
             .child(rail_row(
                 "nav-music",
                 icon("music", 18.0),
                 messages::NAV_MUSIC.text(),
                 Route::Home,
                 current == Route::Home,
-                &self.router,
-                tidal,
-            ))
-            .child(rail_row(
-                "nav-explore",
-                icon("globe", 18.0),
-                messages::NAV_EXPLORE.text(),
-                Route::Explore,
-                explore::is_explore(&current),
                 &self.router,
                 tidal,
             ))
@@ -1068,25 +1049,25 @@ impl Sidebar {
                 }),
             )
             .child(rail_row(
-                "nav-upload",
-                icon("arrow-up", 18.0),
-                messages::NAV_UPLOAD.text(),
-                Route::Uploads,
-                current == Route::Uploads,
+                "nav-explore",
+                icon("globe", 18.0),
+                messages::NAV_EXPLORE.text(),
+                Route::Explore,
+                explore::is_explore(&current),
                 &self.router,
                 tidal,
             ))
-            .child(rail_row(
-                "nav-search",
-                Icon::new(IconName::Search).with_size(px(18.0)),
-                messages::SEARCH.text(),
-                Route::Search {
-                    query: String::new(),
-                },
-                matches!(current, Route::Search { .. }),
-                &self.router,
-                tidal,
-            ))
+            .when(upload_shown, |rail| {
+                rail.child(rail_row(
+                    "nav-upload",
+                    icon("arrow-up", 18.0),
+                    messages::NAV_UPLOAD.text(),
+                    Route::Uploads,
+                    current == Route::Uploads,
+                    &self.router,
+                    tidal,
+                ))
+            })
             .child(self.with_flyout(
                 rail_row(
                     "nav-collection",
@@ -1102,18 +1083,6 @@ impl Sidebar {
                 tidal,
                 cx,
             ))
-            .child(
-                rail_row(
-                    "nav-liked-songs",
-                    icon("heart", 18.0),
-                    messages::LIKED_SONGS.text(),
-                    Route::LikedSongs,
-                    current == Route::LikedSongs,
-                    &self.router,
-                    tidal,
-                )
-                .context_menu(move |menu, _, cx| liked(menu, cx)),
-            )
             .child(
                 h_flex()
                     .h(px(LIST_HEADER_HEIGHT))

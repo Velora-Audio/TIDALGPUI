@@ -1215,10 +1215,6 @@ msgctxt "home.recently-played"
 msgid "Recently played"
 msgstr "Écoutés récemment"
 
-msgctxt "home.top-artists"
-msgid "Top artists"
-msgstr ""
-
 msgctxt "home.tab.for-you"
 msgid "For you"
 msgstr "Pour vous"

@@ -1,16 +1,17 @@
 //! A tela de Ajustes: as abas General/Playback/Downloads/Account/About
 //! (d-conta §10) com a busca à direita; cada aba é uma coluna de seções,
 //! cada uma num cartão. Com texto na busca, as abas cedem lugar às seções
-//! de qualquer aba cujo título contém o texto.
+//! de qualquer aba que casam: o título da seção ou o nome ou a ajuda de
+//! uma linha (nenhuma aba fica marcada); sem nada, o vazio cita o termo.
 //!
 //! Os controles que já existiam são os mesmos aqui: a lista de saída é a do
 //! popover da player bar ([`audio_output::device_list`]) e o modo offline
 //! passa pelo [`OfflineSwitch`] do aviso e da página de Downloads. Os
 //! textos vêm de [`crate::messages`].
 //!
-//! **Desvios do inventário** (d-conta §10–§23): a busca casa só o título
-//! da seção; vídeo, proxy e client ids são leitura (não há setter no motor
-//! nem nas configurações); o equalizador é rota própria.
+//! **Desvios do inventário** (d-conta §10–§23): vídeo, proxy e client ids
+//! são leitura (não há setter no motor nem nas configurações);
+//! o equalizador é rota própria.
 
 use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt;
@@ -763,13 +764,36 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// A aparência: o tema e o fundo do now playing.
+    /// O "Hide Uploads tab": escondido, a linha Upload sai da sidebar.
+    fn set_hide_uploads(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_hide_uploads_tab(hidden, dirs.as_ref()) {
+                log::warn!("não foi possível gravar o hide uploads: {error}");
+            }
+            cx.notify();
+        });
+    }
+
+    /// A aparência: o tema, o fundo do now playing e o Upload da sidebar.
     fn appearance_full(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let hidden = self.offline.settings.read(cx).hide_uploads_tab;
         v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))
             .child(self.appearance(tidal, cx))
             .child(self.background(tidal, cx))
+            .child(setting(
+                messages::HIDE_UPLOADS.text(),
+                Some(messages::HIDE_UPLOADS_HELP),
+                Switch::new("settings-hide-uploads")
+                    .accessibility_label(messages::HIDE_UPLOADS.text())
+                    .checked(hidden)
+                    .on_click(
+                        cx.listener(move |this, on: &bool, _, cx| this.set_hide_uploads(*on, cx)),
+                    ),
+                tidal,
+            ))
             .into_any_element()
     }
 
@@ -1162,6 +1186,110 @@ fn preview(colors: &Palette) -> impl IntoElement {
         )
 }
 
+/// O texto dobrado para a busca: minúsculo e sem acento, para "explicito"
+/// casar "explícito".
+fn fold_search(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ý' | 'ÿ' => 'y',
+            'ç' => 'c',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
+}
+
+/// Os nomes e as ajudas das linhas de uma seção; espelha o que cada
+/// construtor passa a `label`, `setting` e `value_row` (nomes de botão
+/// contam como o nome da linha).
+fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
+    match (tab, slug) {
+        (SettingsTab::General, "appearance") => &[
+            messages::THEME,
+            messages::THEME_HELP,
+            messages::BACKGROUND,
+            messages::BACKGROUND_HELP,
+            messages::HIDE_UPLOADS,
+            messages::HIDE_UPLOADS_HELP,
+        ],
+        (SettingsTab::General, "language") => &[messages::LANGUAGE, messages::LANGUAGE_HELP],
+        (SettingsTab::General, "advanced") => &[
+            messages::ADVANCED_HELP,
+            messages::PROXY,
+            messages::CLIENT_ID,
+            messages::CLIENT_SECRET,
+            messages::PKCE_ID,
+        ],
+        (SettingsTab::Playback, "playback") => &[
+            messages::OFFLINE_MODE,
+            messages::OFFLINE_MODE_HELP,
+            messages::ALLOW_EXPLICIT,
+            messages::ALLOW_EXPLICIT_HELP,
+            messages::ALLOW_AI,
+            messages::ALLOW_AI_HELP,
+            messages::QUALITY,
+            messages::QUALITY_HELP,
+            messages::REPORT_PLAYS,
+            messages::REPORT_PLAYS_HELP,
+            messages::CROSSFADE,
+            messages::CROSSFADE_HELP,
+            messages::AUTOSTART,
+            messages::AUTOSTART_HELP,
+            messages::BLOCKED,
+            messages::BLOCKED_HELP,
+        ],
+        (SettingsTab::Playback, "audio") => &[
+            messages::OUTPUT_DEVICE,
+            messages::OUTPUT_DEVICE_HELP,
+            messages::BUFFER,
+            messages::BUFFER_HELP,
+            messages::RELEASE,
+            messages::RELEASE_HELP,
+            messages::EQUALIZER,
+            messages::EQUALIZER_HELP,
+        ],
+        (SettingsTab::Playback, "video") => {
+            &[messages::VIDEO_QUALITY, messages::VIDEO_QUALITY_HELP]
+        }
+        (SettingsTab::Downloads, "storage") => &[
+            messages::STORAGE_SETTINGS,
+            messages::STORAGE_STATE,
+            messages::STORAGE_CACHE,
+            messages::CACHE_SIZE,
+            messages::FREE_SPACE,
+            messages::CLEAR_CACHE,
+            messages::CLEAR_CACHE_HELP,
+            messages::OPEN_DOWNLOADS,
+        ],
+        (SettingsTab::Account, "account") => &[messages::ACCOUNT_SIGNED_OUT, messages::LOG_OUT],
+        (SettingsTab::About, "updates") => &[
+            messages::UPDATE_SOURCE,
+            messages::UPDATES_HELP,
+            messages::CHECK_FOR_UPDATES,
+        ],
+        (SettingsTab::About, "about") => &[
+            messages::NOT_AFFILIATED,
+            messages::WHATS_NEW,
+            messages::KEYBOARD_SHORTCUTS,
+        ],
+        _ => &[],
+    }
+}
+
+/// Se a seção casa a busca: o título ou o nome ou a ajuda de uma linha.
+fn section_matches(tab: SettingsTab, slug: &str, title: Message, needle: &str) -> bool {
+    fold_search(title.text()).contains(needle)
+        || section_rows(tab, slug)
+            .iter()
+            .any(|row| fold_search(row.text()).contains(needle))
+}
+
 /// Uma seção: o título e o cartão com o conteúdo.
 pub(super) fn section(
     slug: &'static str,
@@ -1194,11 +1322,12 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
         let tab_bar = self.tab_bar(&tidal, window, cx);
-        let needle = self
+        let query = self
             .filter
             .as_ref()
-            .map(|(input, ..)| input.read(cx).value().trim().to_lowercase())
+            .map(|(input, ..)| input.read(cx).value().trim().to_string())
             .unwrap_or_default();
+        let needle = fold_search(&query);
         let sections: Vec<_> = if needle.is_empty() {
             self.sections_of(self.tab, &tidal, cx)
         } else {
@@ -1207,7 +1336,7 @@ impl Render for SettingsView {
                 found.extend(
                     self.sections_of(tab, &tidal, cx)
                         .into_iter()
-                        .filter(|(_, title, _)| title.text().to_lowercase().contains(&needle)),
+                        .filter(|(slug, title, _)| section_matches(tab, slug, *title, &needle)),
                 );
             }
             found
@@ -1232,7 +1361,16 @@ impl Render for SettingsView {
                         .into_iter()
                         .map(|(slug, title, body)| section(slug, title, body, &tidal)),
                 )
-                .children(empty.then(|| note(messages::SETTINGS_NO_MATCH.text(), &tidal))),
+                .children(empty.then(|| {
+                    div()
+                        .id("settings-no-match")
+                        .test_support()
+                        .child(note(
+                            messages::SETTINGS_NO_MATCH.fill(&[("term", &query)]),
+                            &tidal,
+                        ))
+                        .into_any_element()
+                })),
         )
     }
 }

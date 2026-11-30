@@ -1366,6 +1366,7 @@ fn model_track(id: u64, explicit: bool, ai: bool) -> Track {
         artists: vec![ArtistRef {
             id: ArtistId(8847),
             name: "Artista".into(),
+            picture: None,
         }],
         album: None,
         quality: None,
@@ -3166,6 +3167,7 @@ async fn blocked_artist_skips_downloaded_track_and_listen_keeps_ids(cx: &mut Tes
             vec![ArtistRef {
                 id: ArtistId(555),
                 name: "Local Artist".into(),
+                picture: None,
             }],
             "o artista da cópia guardada"
         );
@@ -3734,6 +3736,7 @@ fn model_video(id: u64) -> Video {
         artists: vec![ArtistRef {
             id: ArtistId(8847),
             name: "Artista".into(),
+            picture: None,
         }],
         cover: None,
         duration_secs: 244,

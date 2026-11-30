@@ -715,6 +715,7 @@ mod tests {
             artists: vec![ArtistRef {
                 id: ArtistId(8847),
                 name: "Daft Punk".into(),
+                picture: None,
             }],
             album: None,
             quality: None,

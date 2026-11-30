@@ -93,6 +93,11 @@ pub struct Settings {
     /// A sidebar começa recolhida (o Ctrl+B da shell alterna e persiste
     /// aqui). Arquivos antigos, sem o campo, carregam com `false`.
     pub sidebar_collapsed: bool,
+    /// O "Hide Uploads tab" do TIDAL: escondida, a linha Upload sai da
+    /// sidebar (T6). Padrão LIGADO; arquivos antigos, sem o campo,
+    /// carregam com `true`.
+    #[serde(default = "default_true")]
+    pub hide_uploads_tab: bool,
     /// Reportar o que tocou ao TIDAL (play report para o `ec.tidal.com`).
     /// Padrão LIGADO (paridade com o TidalFast — ruling da fase); arquivos
     /// antigos, sem o campo, carregam com `true`.
@@ -229,6 +234,7 @@ impl Default for Settings {
             proxy_port: None,
             proxy_username: None,
             sidebar_collapsed: false,
+            hide_uploads_tab: true,
             report_plays: true,
             allow_explicit: true,
             allow_ai: true,
@@ -280,6 +286,7 @@ impl fmt::Debug for Settings {
             .field("proxy_port", &self.proxy_port)
             .field("proxy_username", &self.proxy_username)
             .field("sidebar_collapsed", &self.sidebar_collapsed)
+            .field("hide_uploads_tab", &self.hide_uploads_tab)
             .field("report_plays", &self.report_plays)
             .field("allow_explicit", &self.allow_explicit)
             .field("allow_ai", &self.allow_ai)
@@ -369,6 +376,16 @@ impl Settings {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
         json.push('\n');
         write_private(&Self::path(dirs), json.as_bytes())
+    }
+
+    /// Mostra/esconde o Upload e grava o arquivo (o interruptor dos
+    /// Ajustes chama). Sem diretórios, só a memória muda.
+    pub fn set_hide_uploads_tab(&mut self, hidden: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.hide_uploads_tab = hidden;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
     }
 
     /// Inverte `sidebar_collapsed` e grava o arquivo (o toggle da sidebar
@@ -958,6 +975,32 @@ mod tests {
         let mut sem_dirs = Settings::default();
         sem_dirs.toggle_sidebar_collapsed(None).unwrap();
         assert!(sem_dirs.sidebar_collapsed);
+    }
+
+    /// O Upload nasce escondido (T6, paridade com o TIDAL com a aba
+    /// oculta): arquivo antigo sem o campo usa o padrão, e mostrar grava.
+    #[test]
+    fn hide_uploads_tab_defaults_on_and_persists() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert!(
+            Settings::default().hide_uploads_tab,
+            "o padrão esconde o Upload"
+        );
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert!(
+            Settings::load(&dirs).hide_uploads_tab,
+            "arquivo antigo (sem o campo) usa o padrão"
+        );
+        let mut settings = Settings::load(&dirs);
+        settings.set_hide_uploads_tab(false, Some(&dirs)).unwrap();
+        assert!(
+            !Settings::load(&dirs).hide_uploads_tab,
+            "mostrar grava e volta"
+        );
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"hide_uploads_tab\": false"), "{json}");
     }
 
     /// O modo compacto nasce desligado, arquivo antigo carrega com `false` e

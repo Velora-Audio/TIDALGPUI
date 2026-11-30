@@ -794,27 +794,60 @@ async fn recently_played_history_orders_the_sidebar(cx: &mut TestAppContext) {
     sidebar_order(cx, app.window, &[BRAVO, CHARLIE, ALPHA]).await;
 }
 
-/// "Liked Songs" tem "Play now" e pode ser fixada na lista.
+/// "Liked Songs" abre a lista sem precisar de pin: fixar só mostra o pin
+/// e desafixar não tira a linha do topo.
 #[gpui_kit::test]
-async fn liked_songs_menu_pins_and_plays(cx: &mut TestAppContext) {
+async fn liked_songs_lead_the_list_without_a_pin(cx: &mut TestAppContext) {
     let server = local_server();
     accounts(&server);
     let liked = format!("/v1/users/{ADA}/favorites/tracks");
     server.on("GET", &liked, ScriptedResponse::json(200, &page_json(&[])));
     let app = start(cx, server).await;
-    sidebar_order(cx, app.window, &[CHARLIE, ALPHA]).await;
-
-    right_click(cx, app.window, "nav-liked-songs");
-    pick(cx, app.window, "Pin to top").await;
     until_order(cx, app.window, &["playlist-row-liked".into(), row(CHARLIE)]).await;
 
     right_click(cx, app.window, "playlist-row-liked");
     pick(cx, app.window, "Play now").await;
     until_sent(cx, &app, "GET", &liked).await;
 
-    right_click(cx, app.window, "nav-liked-songs");
+    right_click(cx, app.window, "playlist-row-liked");
+    pick(cx, app.window, "Pin to top").await;
+    until_visible(cx, app.window, "playlist-row-liked-pin").await;
+    right_click(cx, app.window, "playlist-row-liked");
     pick(cx, app.window, "Unpin").await;
-    until_gone(cx, app.window, "playlist-row-liked").await;
+    until_gone(cx, app.window, "playlist-row-liked-pin").await;
+    assert!(
+        visible(cx, app.window, "playlist-row-liked"),
+        "as curtidas continuam no topo sem pin"
+    );
+}
+
+/// Clicar nas curtidas abre `Route::LikedSongs`, e o subtítulo conta as
+/// faixas quando a página delas carrega.
+#[gpui_kit::test]
+async fn liked_row_opens_liked_songs_with_track_count(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let liked = format!("/v1/users/{ADA}/favorites/tracks");
+    let track = |id: u64, title: &str| {
+        format!(
+            r#"{{"item":{{"id":{id},"title":"{title}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}}}"#
+        )
+    };
+    server.on(
+        "GET",
+        &liked,
+        ScriptedResponse::json(200, &page_json(&[track(1, "One"), track(2, "Two")])),
+    );
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "playlist-row-liked").await;
+    assert_eq!(
+        label(cx, app.window, "playlist-row-liked-subtitle").as_deref(),
+        Some("Playlist"),
+        "sem a página, o subtítulo é o fallback"
+    );
+    click(cx, app.window, "playlist-row-liked");
+    assert_eq!(route(cx, &app), Route::LikedSongs);
+    until_label(cx, app.window, "playlist-row-liked-subtitle", "2 songs").await;
 }
 
 /// Sem uma ordem própria da sidebar (ainda não há), o menu da playlist não
@@ -1113,16 +1146,97 @@ async fn collection_flyout_opens_sections(cx: &mut TestAppContext) {
 
     hover(cx, app.window, "nav-collection");
     until_visible(cx, app.window, "collection-flyout-mixes").await;
-    for item in ["playlists", "albums", "tracks", "artists"] {
+    for item in [
+        "playlists",
+        "albums",
+        "tracks",
+        "videos",
+        "artists",
+        "save-for-later",
+    ] {
         assert!(visible(
             cx,
             app.window,
             &format!("collection-flyout-{item}")
         ));
     }
+    for item in ["history", "downloads"] {
+        assert!(
+            !visible(cx, app.window, &format!("collection-flyout-{item}")),
+            "fora do menu: {item}"
+        );
+    }
     click(cx, app.window, "collection-flyout-mixes");
     assert_eq!(route(cx, &app), Route::Collection);
     until_label(cx, app.window, "collection-title", "Mixes & Radio").await;
+}
+
+/// A navegação segue o TIDAL: Música, Feed, Explorar, Coleção; o Upload
+/// sai com `hide_uploads_tab` (o padrão); sem busca nem curtidas na nav
+/// (a busca mora na barra superior, as curtidas lideram a lista).
+#[gpui_kit::test]
+async fn sidebar_nav_follows_tidal_order(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "nav-collection").await;
+    until_order(
+        cx,
+        app.window,
+        &[
+            "nav-music".into(),
+            "nav-feed".into(),
+            "nav-explore".into(),
+            "nav-collection".into(),
+        ],
+    )
+    .await;
+    for missing in ["nav-search", "nav-liked-songs", "nav-upload"] {
+        assert!(!visible(cx, app.window, missing), "fora da nav: {missing}");
+    }
+    // O flyout tem as 7 linhas, e Salvar para mais tarde abre a página.
+    hover(cx, app.window, "nav-collection");
+    until_visible(cx, app.window, "collection-flyout-save-for-later").await;
+    click(cx, app.window, "collection-flyout-save-for-later");
+    assert_eq!(route(cx, &app), Route::SaveForLater);
+}
+
+/// Sem `hide_uploads_tab`, a linha Upload volta e abre a página; o
+/// padrão a esconde.
+#[gpui_kit::test]
+async fn upload_row_shows_when_hide_uploads_is_off(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "nav-collection").await;
+    assert!(
+        !visible(cx, app.window, "nav-upload"),
+        "o padrão esconde o Upload"
+    );
+    let mut saved = Settings::load(&app.dirs);
+    saved.hide_uploads_tab = false;
+    saved.save(&app.dirs).expect("grava a preferência");
+    let (again, shell) = open_window(cx, &app.session, &app.dirs);
+    until_order(
+        cx,
+        again,
+        &[
+            "nav-music".into(),
+            "nav-feed".into(),
+            "nav-explore".into(),
+            "nav-upload".into(),
+            "nav-collection".into(),
+        ],
+    )
+    .await;
+    cx.update_window(again, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-upload", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let current = shell.read_with(cx, |shell, cx| shell.router().read(cx).current().clone());
+    assert_eq!(current, Route::Uploads);
 }
 
 /// O play do card é o botão redondo de 40 no canto da capa: toca sem abrir

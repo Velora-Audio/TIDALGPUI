@@ -809,10 +809,12 @@ mod tests {
                     model::ArtistRef {
                         id: model::ArtistId(8847),
                         name: "Daft Punk".into(),
+                        picture: Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into(),)),
                     },
                     model::ArtistRef {
                         id: model::ArtistId(3_532_225),
                         name: "Pharrell Williams".into(),
+                        picture: None,
                     },
                 ],
                 album: Some(model::AlbumRef {
@@ -862,6 +864,7 @@ mod tests {
                 artists: vec![model::ArtistRef {
                     id: model::ArtistId(8847),
                     name: "Daft Punk".into(),
+                    picture: Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into(),)),
                 }],
                 cover: Some(model::Image("7e58f111-5b1a-492a-aaf1-88fb55ce8a44".into())),
                 release_date: Some("2013-05-17".into()),
@@ -870,6 +873,12 @@ mod tests {
                 explicit: false,
                 quality: Some(model::AudioQuality::Lossless),
                 copyright: Some("(P) 2013 Daft Life Limited".into()),
+                copyrights: vec![model::Copyright {
+                    kind: model::CopyrightKind::P,
+                    text: "(P) 2013 Daft Life Limited".into(),
+                }],
+                quality_tags: vec!["LOSSLESS".into(), "HIRES_LOSSLESS".into()],
+                video_cover: None,
             }
         );
 

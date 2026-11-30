@@ -91,6 +91,17 @@ impl Locale {
         Self::ALL.iter().copied().find(|locale| locale.tag() == tag)
     }
 
+    /// A etiqueta de idioma que o TIDAL espera no parâmetro `locale`
+    /// (`ll_CC`): o inglês e o português do Brasil, os dois idiomas com
+    /// tradução; qualquer outro cai no inglês, que é o que a interface
+    /// mostra sem tradução.
+    pub fn tidal_tag(self) -> &'static str {
+        match self {
+            Self::PortugueseBrazil => "pt_BR",
+            _ => "en_US",
+        }
+    }
+
     /// A forma de plural de `count`: 0 = singular, 1 = plural.
     pub fn plural_index(self, count: u64) -> usize {
         usize::from(match self {

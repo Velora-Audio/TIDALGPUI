@@ -20,6 +20,9 @@ use crate::tokens::Tokens;
 
 /// A versão que os endpoints novos do TIDAL esperam (a do player web).
 const CLIENT_VERSION: &str = "2025.7.16";
+/// O idioma dos pedidos até o app escolher outro: o inglês, no formato
+/// `ll_CC` que o TIDAL espera (como o player web manda).
+pub(crate) const DEFAULT_LOCALE: &str = "en_US";
 /// Requisições simultâneas no máximo (o cliente oficial usa 6).
 const MAX_IN_FLIGHT: usize = 6;
 /// Tentativas de um GET: a primeira mais duas retentativas.
@@ -55,6 +58,10 @@ pub struct TidalApi {
     /// [`ApiError::Offline`] sem abrir socket. Liga/desliga em runtime (o
     /// ajuste do app + a detecção da sessão mandam).
     offline: AtomicBool,
+    /// O idioma dos pedidos (`locale` no formato do TIDAL): começa no
+    /// inglês e a troca de idioma do app o atualiza — vale na hora,
+    /// pedido a pedido (ver [`Self::set_locale`]).
+    locale: RwLock<String>,
     /// Os ids de favoritos lidos (ver `collection::FavoriteCache`).
     pub(crate) favorites: Mutex<crate::collection::FavoriteCache>,
 }
@@ -69,6 +76,7 @@ impl TidalApi {
             limiter: tokio::sync::Semaphore::new(MAX_IN_FLIGHT),
             cooldown: Mutex::new(None),
             offline: AtomicBool::new(false),
+            locale: RwLock::new(DEFAULT_LOCALE.to_string()),
             favorites: Mutex::new(crate::collection::FavoriteCache::default()),
         }
     }
@@ -82,6 +90,19 @@ impl TidalApi {
     /// A guarda de modo offline está ligada?
     pub fn is_offline(&self) -> bool {
         self.offline.load(Ordering::SeqCst)
+    }
+
+    /// Troca o idioma dos pedidos (`locale` no `ll_CC` do TIDAL, como
+    /// `en_US` ou `pt_BR`): vale na hora para os próximos pedidos — a
+    /// troca de idioma do app o chama e refaz as páginas em cache já no
+    /// idioma novo.
+    pub fn set_locale(&self, tag: &str) {
+        *self.locale.write().expect("locale") = tag.to_string();
+    }
+
+    /// O idioma dos pedidos, no formato do TIDAL.
+    pub(crate) fn locale(&self) -> String {
+        self.locale.read().expect("locale").clone()
     }
 
     /// A recusa rápida da guarda: `Some(Offline)` quando ligada.

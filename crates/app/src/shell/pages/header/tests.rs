@@ -36,6 +36,7 @@ fn track(id: u64, title: &str, artist: &str, album: &str, secs: u32, volume: u32
         artists: vec![ArtistRef {
             id: ArtistId(1),
             name: artist.into(),
+            picture: None,
         }],
         album: Some(AlbumRef {
             id: AlbumId(1),

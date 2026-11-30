@@ -401,6 +401,16 @@ impl Pages {
         cx.notify();
     }
 
+    /// Refaz todas as páginas guardadas (a troca de idioma muda o que o
+    /// TIDAL responde): a pronta fica na tela até a nova chegar, e a que
+    /// falhou tenta de novo — como [`Pages::refresh`], por rota.
+    pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        let routes: Vec<Route> = self.pages.keys().cloned().collect();
+        for route in &routes {
+            self.refresh(route, None, cx);
+        }
+    }
+
     /// Derruba a página da rota (e a resposta dela em voo).
     pub fn forget(&mut self, route: &Route, cx: &mut Context<Self>) {
         self.pages.remove(route);

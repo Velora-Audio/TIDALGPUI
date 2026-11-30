@@ -41,6 +41,24 @@ fn shape(entries: &[Entry]) -> Vec<String> {
         .collect()
 }
 
+/// "Liked Songs" abre a lista da sidebar, sempre, sem precisar de pin.
+#[test]
+fn liked_songs_lead_the_sidebar_without_a_pin() {
+    let playlists = ["a", "b"].map(|id| playlist(id, id, None));
+    let entries = sidebar_entries(&playlists, &[], &[], &LibraryPrefs::default());
+    assert!(matches!(
+        entries.first(),
+        Some(Entry::Liked { pinned: false })
+    ));
+    let prefs = LibraryPrefs {
+        pinned: vec!["a".into()],
+        ..LibraryPrefs::default()
+    };
+    let entries = sidebar_entries(&playlists, &[], &[], &prefs);
+    assert!(matches!(entries.first(), Some(Entry::Liked { .. })));
+    assert_eq!(shape(&entries)[1], "a");
+}
+
 /// O menu da prateleira de playlists do TidalFast: "Library order" fica
 /// fora dela e "Recently added" não a suporta (o modelo também não traz a
 /// data em que a playlist entrou na biblioteca).
@@ -87,7 +105,7 @@ fn local_plays_come_before_tidals_history() {
     let history = [model::PlaylistId("d".into()), model::PlaylistId("c".into())];
     assert_eq!(
         shape(&sidebar_entries(&playlists, &[], &history, &prefs)),
-        ["c", "d", "a", "b"]
+        ["liked", "c", "d", "a", "b"]
     );
 }
 
@@ -98,12 +116,12 @@ fn nested_folders_hide_with_their_parent() {
     let mut prefs = LibraryPrefs::default();
     assert_eq!(
         shape(&sidebar_entries(&playlists, &folders, &[], &prefs)),
-        ["[f]", ">a", ">[g]", ">>b", "c"]
+        ["liked", "[f]", ">a", ">[g]", ">>b", "c"]
     );
     prefs.toggle_folder("f");
     assert_eq!(
         shape(&sidebar_entries(&playlists, &folders, &[], &prefs)),
-        ["[f]", "c"]
+        ["liked", "[f]", "c"]
     );
 }
 

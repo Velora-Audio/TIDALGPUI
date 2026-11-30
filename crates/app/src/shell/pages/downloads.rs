@@ -701,6 +701,7 @@ fn track_of(entry: &DownloadEntry) -> Option<model::Track> {
             .map(|name| model::ArtistRef {
                 id: model::ArtistId(0),
                 name: name.clone(),
+                picture: None,
             })
             .collect(),
         album: entry.meta.album_id.parse().ok().map(|id| model::AlbumRef {

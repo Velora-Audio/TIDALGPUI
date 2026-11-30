@@ -184,6 +184,14 @@ fn system_language_picks_the_first_offered_one() {
 }
 
 #[test]
+fn tidal_tags_use_the_tidal_format() {
+    assert_eq!(Locale::English.tidal_tag(), "en_US");
+    assert_eq!(Locale::PortugueseBrazil.tidal_tag(), "pt_BR");
+    // Sem tradução, a interface mostra inglês — e os pedidos seguem nela.
+    assert_eq!(Locale::German.tidal_tag(), "en_US");
+}
+
+#[test]
 fn locale_tags_round_trip() {
     for locale in Locale::ALL {
         assert_eq!(Locale::from_tag(locale.tag()), Some(*locale));

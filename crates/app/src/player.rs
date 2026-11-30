@@ -3815,6 +3815,7 @@ fn paired_artists(names: &[String], ids: &[String]) -> Vec<model::ArtistRef> {
             raw.parse::<u64>().ok().map(|id| model::ArtistRef {
                 id: ArtistId(id),
                 name: name.clone(),
+                picture: None,
             })
         })
         .collect::<Option<Vec<_>>>()
@@ -4216,6 +4217,7 @@ fn light_track(
             .map(|(id, name)| model::ArtistRef {
                 id: ArtistId(*id),
                 name: name.clone(),
+                picture: None,
             })
             .collect()
     } else {

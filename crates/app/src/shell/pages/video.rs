@@ -730,6 +730,7 @@ mod tests {
             artists: vec![model::ArtistRef {
                 id: model::ArtistId(8847),
                 name: "Daft Punk".to_string(),
+                picture: None,
             }],
             cover: None,
             duration_secs: 244,

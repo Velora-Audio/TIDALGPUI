@@ -15,6 +15,7 @@ use tidalgpui_model as model;
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
 use crate::account_cache::{AccountCache, Cache, HomeSnapshot};
+use crate::i18n::Locale;
 use crate::router::{Route, Router};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
@@ -25,6 +26,10 @@ use super::{HomeData, Loadable, PageData, Pages, evict_over_cap};
 /// A página de dados de uma shelf: itens crus que o app adivinha
 /// (playlist pelo `uuid`), como no fixture `shelf_data` do crate `tidal`.
 const SHELF_PAGE: &str = r#"{"limit":20,"offset":0,"totalNumberOfItems":2,"title":"Editor's picks","items":[{"uuid":"bbbbbbbb-0000-4000-8000-000000000001","title":"Sample One","squareImage":"cccc1111-2222-3333-4444-555566667777","numberOfTracks":30},{"uuid":"bbbbbbbb-0000-4000-8000-000000000002","title":"Sample Two","numberOfTracks":12}]}"#;
+
+/// O feed v2 com uma shelf só: basta para a Home ficar pronta (o
+/// formato é o do teste de cursor do crate `tidal`).
+const FEED_ONE_SHELF: &str = r#"{"page":{"cursor":null},"items":[{"type":"HORIZONTAL_LIST","title":"One","items":[{"type":"PLAYLIST","data":{"uuid":"u-one","title":"P One"}}]}]}"#;
 
 /// A página do cabeçalho do mix (`pages/mix`): módulo MIX_HEADER, como
 /// no fixture `mix_header` do crate `tidal`.
@@ -294,6 +299,54 @@ async fn back_forward_reuses_page_without_refetch(cx: &mut TestAppContext) {
         b_requests,
         "avançar não buscou B de novo"
     );
+}
+
+/// A troca de idioma refaz as páginas em cache já no idioma novo: a
+/// pronta fica até a nova chegar, e o pedido leva o `locale` novo.
+#[gpui_kit::test]
+async fn refresh_all_refetches_pages_in_the_new_locale(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v2/home/feed/static",
+        ScriptedResponse::json(200, FEED_ONE_SHELF),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session.clone(), test_dirs().1, cx));
+
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&Route::Home, cx));
+    wait_ready(cx, &pages, &Route::Home).await;
+    assert_eq!(gets_to(&server, "/v2/home/feed/static").len(), 1);
+    let first = gets_to(&server, "/v2/home/feed/static")[0].clone();
+    assert!(first.contains("locale=en_US"), "{first}");
+
+    // A troca de idioma chega à API e o cache é refeito: o pedido
+    // seguinte já leva o `locale` novo.
+    session.update(cx, |session, _| {
+        session.apply_locale(Locale::PortugueseBrazil)
+    });
+    pages.update(cx, |pages, cx| pages.refresh_all(cx));
+    until(cx, Duration::from_secs(3), || {
+        gets_to(&server, "/v2/home/feed/static").len() >= 2
+    })
+    .await;
+    let last = gets_to(&server, "/v2/home/feed/static")
+        .last()
+        .cloned()
+        .expect("refetch da Home");
+    assert!(last.contains("locale=pt_BR"), "{last}");
+    pages.read_with(cx, |pages, _| {
+        assert!(
+            matches!(pages.page(&Route::Home), Some(Loadable::Ready { .. })),
+            "a Home segue pronta, agora no idioma novo"
+        );
+    });
 }
 
 /// O scroll fundo pede a janela que falta UMA vez: o pedido em voo cobre

@@ -20,6 +20,8 @@ pub struct Palette {
     pub divider_20: Hsla,
     pub header_chip: Hsla,
     pub floating_surface: Hsla,
+    /// O fundo da barra do player: opaco (nunca deixa a página aparecer).
+    pub player_bar_bg: Hsla,
     /// O fundo do painel da fila: opaco (nunca deixa a página aparecer).
     pub queue_panel: Hsla,
     pub accent: Hsla,
@@ -83,6 +85,7 @@ macro_rules! palette {
             divider_20: hsla(color::$theme::DIVIDER_20),
             header_chip: hsla(color::$theme::HEADER_CHIP),
             floating_surface: hsla(color::$theme::FLOATING_SURFACE),
+            player_bar_bg: hsla(color::$theme::PLAYER_BAR_BG),
             queue_panel: hsla(color::$theme::QUEUE_PANEL),
             accent: hsla(color::$theme::ACCENT),
             image_placeholder: hsla(color::$theme::IMAGE_PLACEHOLDER),

@@ -201,6 +201,7 @@ fn track(id: u64, title: &str, album: Option<model::AlbumRef>) -> model::Track {
         artists: vec![ArtistRef {
             id: ArtistId(8847),
             name: "Daft Punk".into(),
+            picture: None,
         }],
         album,
         quality: None,

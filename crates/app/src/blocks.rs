@@ -382,6 +382,7 @@ mod tests {
                 .map(|id| model::ArtistRef {
                     id: ArtistId(*id),
                     name: format!("Artist {id}"),
+                    picture: None,
                 })
                 .collect(),
             album: None,

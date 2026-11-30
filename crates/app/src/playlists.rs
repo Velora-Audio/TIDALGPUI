@@ -32,7 +32,7 @@ use crate::account_cache::AccountCache;
 use crate::error_text::api_error_text;
 use crate::favorites;
 use crate::messages;
-use crate::pages::store::{Loadable, Pages};
+use crate::pages::store::{Loadable, PageData, Pages};
 use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shell::toast;
@@ -240,6 +240,9 @@ pub struct Playlists {
     /// As verificações de duplicata no ar.
     checking: HashSet<(PlaylistId, Vec<TrackId>)>,
     _session: Subscription,
+    /// Repinta quem observa quando uma página carrega (o subtítulo das
+    /// curtidas na sidebar conta a página delas).
+    _pages: Subscription,
 }
 
 impl EventEmitter<Event> for Playlists {}
@@ -319,6 +322,7 @@ impl Playlists {
         cx: &mut Context<Self>,
     ) -> Self {
         let _session = cx.observe(&session, |this, _, cx| this.session_changed(cx));
+        let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let mut this = Self {
             session,
             pages,
@@ -345,9 +349,22 @@ impl Playlists {
             latest: HashMap::new(),
             checking: HashSet::new(),
             _session,
+            _pages,
         };
         this.session_changed(cx);
         this
+    }
+
+    /// Quantas faixas curtidas a conta tem, quando a página delas já
+    /// carregou (o subtítulo da linha "Liked Songs" na sidebar).
+    pub fn liked_count(&self, cx: &App) -> Option<u32> {
+        let Loadable::Ready { data, .. } = self.pages.read(cx).page(&Route::LikedSongs)? else {
+            return None;
+        };
+        let PageData::LikedSongs(liked) = data else {
+            return None;
+        };
+        Some(liked.tracks.total())
     }
 
     /// A lista da conta, por estado.

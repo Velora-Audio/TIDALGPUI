@@ -115,6 +115,7 @@ fn track(id: u64) -> model::Track {
         artists: vec![ArtistRef {
             id: ArtistId(1),
             name: "Artista".into(),
+            picture: None,
         }],
         album: None,
         quality: None,

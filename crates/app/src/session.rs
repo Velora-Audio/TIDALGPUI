@@ -30,6 +30,7 @@ use tidalgpui_tidal::http::{build_client, build_download_client};
 use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
 
 use crate::error_text::{api_error_text, auth_error_text};
+use crate::i18n::Locale;
 use crate::messages;
 use crate::settings::Settings;
 
@@ -212,6 +213,9 @@ struct FlowCtx {
     era: u64,
     /// O manual pedia offline ao restaurar: entra guardado sem rede.
     manual_offline: bool,
+    /// O idioma dos pedidos ao TIDAL (`locale`), do idioma da interface
+    /// quando o fluxo começou.
+    locale_tag: String,
 }
 
 impl Session {
@@ -350,6 +354,16 @@ impl Session {
     fn apply_offline_guard(&self) {
         if let Some(api) = &self.api {
             api.set_offline_mode(self.offline_effective());
+        }
+    }
+
+    /// Aplica o idioma da interface aos pedidos ao TIDAL: vale na hora
+    /// para os próximos pedidos. A shell o chama na troca de idioma (e
+    /// quando uma sessão nova entra) e refaz as páginas em cache já no
+    /// idioma novo.
+    pub fn apply_locale(&self, locale: Locale) {
+        if let Some(api) = &self.api {
+            api.set_locale(locale.tidal_tag());
         }
     }
 
@@ -495,6 +509,7 @@ impl Session {
             live: self.live_generation.clone(),
             era,
             manual_offline: self.manual_offline,
+            locale_tag: self.deps.settings.locale().tidal_tag().to_string(),
         }
     }
 
@@ -545,6 +560,7 @@ impl Session {
                 live,
                 era,
                 manual_offline,
+                locale_tag,
             } = ctx;
             // Fase 1: pedir o código de dispositivo.
             let start = crate::runtime::spawn({
@@ -624,6 +640,7 @@ impl Session {
                         live,
                         era,
                         manual_offline,
+                        locale_tag,
                     },
                     GrantOrigin::New,
                     grant,
@@ -693,6 +710,7 @@ impl Session {
                 live,
                 era,
                 manual_offline,
+                locale_tag,
             } = ctx;
             // O código vira grant no endpoint de token.
             let finish = crate::runtime::spawn({
@@ -725,6 +743,7 @@ impl Session {
                         live,
                         era,
                         manual_offline,
+                        locale_tag,
                     },
                     GrantOrigin::New,
                     grant,
@@ -891,6 +910,7 @@ fn sign_in_offline(ctx: FlowCtx, grant: TidalGrant) -> Outcome {
         api.set_download_client(download.clone());
     }
     api.set_offline_mode(true);
+    api.set_locale(&ctx.locale_tag);
     Outcome::SignedInOffline { api, user }
 }
 
@@ -937,6 +957,7 @@ async fn establish(ctx: FlowCtx, origin: GrantOrigin, grant: TidalGrant) -> Outc
         api.set_download_client(download.clone());
     }
     api.set_offline_mode(ctx.manual_offline);
+    api.set_locale(&ctx.locale_tag);
     if needs_country && let Err(error) = api.session().await {
         return establish_error(error, &ctx, &tokens, api).await;
     }

@@ -180,6 +180,14 @@ msgctxt "settings.appearance.background.help"
 msgid "Blurred cover or a flat color behind now playing."
 msgstr "Blurred cover or a flat color behind now playing."
 
+msgctxt "settings.appearance.hide-uploads"
+msgid "Hide Uploads tab"
+msgstr "Hide Uploads tab"
+
+msgctxt "settings.appearance.hide-uploads.help"
+msgid "Hide the Upload row from the sidebar."
+msgstr "Hide the Upload row from the sidebar."
+
 msgctxt "settings.language"
 msgid "Language"
 msgstr "Language"
@@ -1348,10 +1356,6 @@ msgctxt "home.recently-played"
 msgid "Recently played"
 msgstr "Recently played"
 
-msgctxt "home.top-artists"
-msgid "Top artists"
-msgstr "Top artists"
-
 msgctxt "home.tab.for-you"
 msgid "For you"
 msgstr "For you"
@@ -1755,6 +1759,10 @@ msgstr "Mute"
 msgctxt "player.unmute"
 msgid "Unmute"
 msgstr "Unmute"
+
+msgctxt "player.volume"
+msgid "Volume"
+msgstr "Volume"
 
 msgctxt "player.pip-back"
 msgid "Back to app"
@@ -2483,8 +2491,8 @@ msgid "Search settings"
 msgstr "Search settings"
 
 msgctxt "settings.search.none"
-msgid "No settings match your search."
-msgstr "No settings match your search."
+msgid "No settings match “{term}”."
+msgstr "No settings match “{term}”."
 
 msgctxt "settings.video.quality"
 msgid "Video quality"

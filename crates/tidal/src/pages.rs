@@ -19,8 +19,6 @@ use crate::error::ApiError;
 const MAX_FEED_PAGES: u32 = 3;
 /// Itens por página do feed.
 const FEED_LIMIT: u32 = 20;
-/// O locale pedido aos endpoints de página e do feed.
-pub(crate) const LOCALE: &str = "en-US";
 
 impl TidalApi {
     /// A Home: o feed v2 `home/feed/static`, seguindo o cursor até 3
@@ -46,7 +44,7 @@ impl TidalApi {
             let mut query = vec![
                 ("deviceType", "BROWSER".to_string()),
                 ("platform", "WEB".to_string()),
-                ("locale", LOCALE.to_string()),
+                ("locale", self.locale()),
                 ("limit", FEED_LIMIT.to_string()),
             ];
             if let Some(cursor) = &cursor {
@@ -70,7 +68,7 @@ impl TidalApi {
                 "pages/home",
                 &[
                     ("deviceType", "BROWSER".to_string()),
-                    ("locale", LOCALE.to_string()),
+                    ("locale", self.locale()),
                 ],
             )
             .await?;
@@ -98,7 +96,7 @@ impl TidalApi {
         };
         let mut pairs: Vec<(String, String)> = vec![
             ("deviceType".to_string(), "BROWSER".to_string()),
-            ("locale".to_string(), LOCALE.to_string()),
+            ("locale".to_string(), self.locale()),
         ];
         if base == Base::V2 {
             pairs.push(("platform".to_string(), "WEB".to_string()));
@@ -238,7 +236,7 @@ mod tests {
         assert!(
             path.contains("deviceType=BROWSER")
                 && path.contains("platform=WEB")
-                && path.contains("locale=en-US")
+                && path.contains("locale=en_US")
                 && path.contains("limit=20"),
             "{path}"
         );
@@ -444,7 +442,7 @@ mod tests {
         assert!(
             path.contains("limit=20")
                 && path.contains("deviceType=BROWSER")
-                && path.contains("locale=en-US"),
+                && path.contains("locale=en_US"),
             "{path}"
         );
     }
@@ -487,7 +485,7 @@ mod tests {
                 && path.contains("offset=0")
                 && path.contains("platform=WEB")
                 && path.contains("deviceType=BROWSER")
-                && path.contains("locale=en-US"),
+                && path.contains("locale=en_US"),
             "{path}"
         );
     }

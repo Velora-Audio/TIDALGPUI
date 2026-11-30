@@ -146,6 +146,8 @@ messages! {
     THEME_LIGHT = "settings.appearance.theme.light" => "Light";
     BACKGROUND = "settings.appearance.background" => "Now playing background";
     BACKGROUND_HELP = "settings.appearance.background.help" => "Blurred cover or a flat color behind now playing.";
+    HIDE_UPLOADS = "settings.appearance.hide-uploads" => "Hide Uploads tab";
+    HIDE_UPLOADS_HELP = "settings.appearance.hide-uploads.help" => "Hide the Upload row from the sidebar.";
     LANGUAGE = "settings.language" => "Language";
     LANGUAGE_SYSTEM = "settings.language.system" => "System language";
     LANGUAGE_HELP = "settings.language.help" => "Changes apply right away. A system language without a translation shows English.";
@@ -169,7 +171,7 @@ messages! {
     UPDATE_OPEN = "update.open" => "Release notes";
     SETTINGS_GENERAL = "settings.tab.general" => "General";
     SETTINGS_SEARCH = "settings.search" => "Search settings";
-    SETTINGS_NO_MATCH = "settings.search.none" => "No settings match your search.";
+    SETTINGS_NO_MATCH = "settings.search.none" => "No settings match “{term}”.";
     VIDEO_QUALITY = "settings.video.quality" => "Video quality";
     VIDEO_QUALITY_HELP = "settings.video.quality.help" => "Videos play at the best quality that fits the window.";
     CACHE_SIZE = "settings.storage.cache-size" => "Cache size";
@@ -498,7 +500,6 @@ messages! {
     NO_PLAYABLE_SONGS = "header.shuffle.disabled" => "No playable songs in this view";
     SHARE = "header.share" => "Share";
     RECENTLY_PLAYED = "home.recently-played" => "Recently played";
-    TOP_ARTISTS = "home.top-artists" => "Top artists";
     FOR_YOU = "home.tab.for-you" => "For you";
     STAFF_PICKS = "home.tab.staff-picks" => "Staff Picks";
     FILTER_PLAYLIST = "playlist.filter" => "Filter playlist on title, artist or album";
@@ -610,6 +611,7 @@ messages! {
     PICTURE_IN_PICTURE = "player.pip" => "Picture in picture";
     MUTE = "player.mute" => "Mute";
     UNMUTE = "player.unmute" => "Unmute";
+    VOLUME = "player.volume" => "Volume";
     BACK_TO_APP = "player.pip-back" => "Back to app";
     SHOW_APP = "tray.show" => "Show TidalGPUI";
 

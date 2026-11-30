@@ -40,6 +40,7 @@ mod top_bar;
 mod track_menu;
 #[cfg(test)]
 mod upload_tests;
+mod volume_popup;
 mod whats_new;
 #[cfg(test)]
 mod whats_new_tests;
@@ -870,6 +871,11 @@ impl Shell {
         if locale != self.locale {
             self.locale = locale;
             i18n::set_current(locale);
+            // O TIDAL responde no idioma da interface: a API troca o
+            // `locale` e as páginas em cache são refeitas já no novo.
+            self.session
+                .update(cx, |session, _| session.apply_locale(locale));
+            self.pages.update(cx, |pages, cx| pages.refresh_all(cx));
             #[cfg(target_os = "linux")]
             if let Some(tray) = &self.tray {
                 tray.relabel();
@@ -889,8 +895,12 @@ impl Shell {
     }
 
     /// A sessão mudou (o login chegou depois de a janela abrir): a rota
-    /// corrente carrega agora que há API.
+    /// corrente carrega agora que há API — com o idioma que a interface
+    /// usa (o login pode ter vindo depois da troca).
     fn session_changed(&mut self, cx: &mut Context<Self>) {
+        let locale = self.settings.read(cx).locale();
+        self.session
+            .update(cx, |session, _| session.apply_locale(locale));
         self.route_changed(cx);
     }
 

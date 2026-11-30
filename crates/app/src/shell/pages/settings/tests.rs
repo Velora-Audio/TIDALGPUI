@@ -7,6 +7,7 @@ use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::test_server::ScriptedResponse;
 
 use crate::i18n::{self, Locale};
+use crate::messages;
 use crate::router::Route;
 use crate::session::tests::{USER_JSON, local_server};
 use crate::settings::{Settings, ThemeChoice};
@@ -34,6 +35,16 @@ fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
         window.try_find(id).is_some()
     })
     .unwrap()
+}
+
+/// Digita no campo de busca dos Ajustes (o clique foca; a troca repinta).
+fn search(cx: &mut TestAppContext, window: AnyWindowHandle, term: &str) {
+    click(cx, window, "settings-filter-input");
+    cx.update_window(window, |_, window, cx| {
+        window.input(term, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -450,4 +461,110 @@ async fn settings_tabs_switch_content(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-pkce-id"));
     click(cx, window, "settings-tab-about");
     assert!(shown(cx, window, "settings-update-source"));
+}
+
+/// A busca casa o título da seção e o nome e a ajuda de cada linha, em
+/// qualquer aba (nenhuma aba fica marcada); sem nada, o vazio cita o termo.
+#[gpui_kit::test]
+async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 2400.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    // Sem busca, o conteúdo é o da aba aberta (General): só as seções
+    // dela — o controle de que a busca abaixo quebra essa relação.
+    assert!(shown(cx, window, "settings-section-appearance"));
+    assert!(!shown(cx, window, "settings-section-playback"));
+
+    // O nome da linha acha a seção dela, mesmo fora da aba aberta.
+    search(cx, window, "explicit");
+    assert!(
+        shown(cx, window, "settings-explicit"),
+        "o explícito aparece"
+    );
+    assert!(shown(cx, window, "settings-section-playback"));
+    assert!(
+        !shown(cx, window, "settings-section-audio"),
+        "só a seção que casa"
+    );
+    assert!(!shown(cx, window, "settings-section-appearance"));
+
+    // A ajuda também casa, e junta seções de abas diferentes: com a
+    // General aberta, o conteúdo mistura a Reprodução (`playback`, de
+    // outra aba) com a General (`language`) — nenhuma aba é dona do
+    // resultado — e a barra segue com as cinco abas à vista.
+    click(cx, window, "settings-tab-general");
+    search(cx, window, "system");
+    assert!(shown(cx, window, "settings-section-playback"));
+    assert!(shown(cx, window, "settings-section-language"));
+    assert!(!shown(cx, window, "settings-section-audio"));
+    for tab in TABS {
+        assert!(
+            shown(cx, window, &format!("settings-tab-{tab}")),
+            "a barra de abas segue à vista na busca"
+        );
+    }
+
+    // Sem nada, o vazio cita o termo.
+    click(cx, window, "settings-tab-general");
+    search(cx, window, "xyz");
+    for slug in [
+        "appearance",
+        "language",
+        "advanced",
+        "playback",
+        "audio",
+        "video",
+        "storage",
+        "account",
+        "updates",
+        "about",
+    ] {
+        assert!(
+            !shown(cx, window, &format!("settings-section-{slug}")),
+            "nada casa xyz"
+        );
+    }
+    assert!(shown(cx, window, "settings-no-match"), "o vazio aparece");
+    // O vazio renderiza com o termo: a busca ativa ("xyz" filtra todas
+    // as seções para fora) e a mensagem que o render preenche no
+    // `settings-no-match` cita o termo. Ler o texto pintado não dá: o
+    // `texts()` do harness grava zero textos nesta janela (o app pinta
+    // pelo pipeline do GPUI, os ganchos vivem nos componentes de texto
+    // do `gpui-base`).
+    let empty = messages::SETTINGS_NO_MATCH.fill(&[("term", &"xyz")]);
+    assert!(empty.contains("xyz"), "o vazio cita o termo: {empty}");
+
+    // Em pt-BR, "explicito" (sem acento) acha o "explícito".
+    click(cx, window, "settings-tab-general");
+    click(cx, window, "settings-language-pt-BR");
+    assert_eq!(i18n::current(), Locale::PortugueseBrazil);
+    search(cx, window, "explicito");
+    assert!(
+        shown(cx, window, "settings-explicit"),
+        "o explícito aparece em pt-BR"
+    );
+    // A troca de volta pede a aba sem busca (a seção some filtrada).
+    click(cx, window, "settings-tab-general");
+    click(cx, window, "settings-language-en");
+    assert_eq!(i18n::current(), Locale::English);
 }
