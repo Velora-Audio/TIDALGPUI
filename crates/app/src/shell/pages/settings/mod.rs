@@ -9,9 +9,10 @@
 //! passa pelo [`OfflineSwitch`] do aviso e da página de Downloads. Os
 //! textos vêm de [`crate::messages`].
 //!
-//! **Desvios do inventário** (d-conta §10–§23): vídeo, proxy e client ids
-//! são leitura (não há setter no motor nem nas configurações);
-//! o equalizador é rota própria.
+//! **Desvios do inventário** (d-conta §10–§23): proxy e client ids são
+//! leitura (valem no próximo início, sem setter no motor); a qualidade de
+//! vídeo é gravada nas configurações e no player. O equalizador é rota
+//! própria.
 //!
 //! Cada seção mora num módulo próprio, na ordem em que o TidalFast desenha
 //! cada aba (`ui/settings.rs`): a moldura comum (coluna, cartão, linha,
@@ -237,7 +238,7 @@ impl SettingsView {
             ],
             SettingsTab::Playback => vec![
                 ("audio", messages::AUDIO, self.audio(tidal, cx)),
-                ("video", messages::VIDEO_QUALITY, self.video(tidal)),
+                ("video", messages::VIDEO_QUALITY, self.video(tidal, cx)),
                 (
                     "playback",
                     messages::PLAYBACK_COMPUTER,
@@ -337,6 +338,18 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::ALLOW_AI_HELP,
             messages::QUALITY,
             messages::QUALITY_HELP,
+            messages::QUALITY_LOW_DETAIL,
+            messages::QUALITY_HIGH_DETAIL,
+            messages::QUALITY_LOSSLESS_DETAIL,
+            messages::QUALITY_MAX_DETAIL,
+            messages::ADAPTIVE_STREAMING,
+            messages::ADAPTIVE_STREAMING_HELP,
+            messages::NORMALIZE_VOLUME,
+            messages::NORMALIZE_VOLUME_HELP,
+            messages::AUTOPLAY,
+            messages::AUTOPLAY_HELP,
+            messages::GAPLESS,
+            messages::GAPLESS_HELP,
             messages::REPORT_PLAYS,
             messages::REPORT_PLAYS_HELP,
             messages::CROSSFADE,
@@ -349,6 +362,8 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
         (SettingsTab::Playback, "audio") => &[
             messages::OUTPUT_DEVICE,
             messages::OUTPUT_DEVICE_HELP,
+            messages::BIT_PERFECT,
+            messages::BIT_PERFECT_HELP,
             messages::BUFFER,
             messages::BUFFER_HELP,
             messages::RELEASE,
@@ -369,7 +384,13 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::CLEAR_CACHE_HELP,
             messages::OPEN_DOWNLOADS,
         ],
-        (SettingsTab::Account, "account") => &[messages::ACCOUNT_SIGNED_OUT, messages::LOG_OUT],
+        (SettingsTab::Account, "account") => &[
+            messages::STATUS_ONLINE,
+            messages::STATUS_OFFLINE,
+            messages::RECONNECT,
+            messages::ACCOUNT_SIGNED_OUT,
+            messages::LOG_OUT,
+        ],
         (SettingsTab::About, "updates") => &[
             messages::UPDATE_SOURCE,
             messages::UPDATES_HELP,

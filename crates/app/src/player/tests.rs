@@ -876,16 +876,16 @@ async fn settings_rows_apply_live_to_player(cx: &mut TestAppContext) {
         assert_eq!(player.quality_for_test(), AudioQuality::Low)
     });
     // O crossfade: segurado no teto e mandado ao motor.
-    player.update(cx, |player, cx| player.set_crossfade_secs(99, cx));
+    player.update(cx, |player, cx| player.set_crossfade_secs(99.0, cx));
     player.read_with(cx, |player, _| {
         assert_eq!(
             player.output_state().crossfade_secs,
             crate::settings::MAX_CROSSFADE_SECS
         )
     });
-    player.update(cx, |player, cx| player.set_crossfade_secs(0, cx));
+    player.update(cx, |player, cx| player.set_crossfade_secs(0.0, cx));
     player.read_with(cx, |player, _| {
-        assert_eq!(player.output_state().crossfade_secs, 0)
+        assert_eq!(player.output_state().crossfade_secs, 0.0)
     });
 
     // A saída: as opções novas reiniciam o motor com a fila preservada;
@@ -2112,6 +2112,50 @@ async fn need_autoplay_answers_station_context(cx: &mut TestAppContext) {
         cx.executor().timer(Duration::from_millis(10)).await;
     }
     panic!("o autoplay não continuou a estação: {last:?}");
+}
+
+/// (T35) Autoplay desligado: a exaustão do contexto não pede rádio — a
+/// fila para no fim em vez de continuar numa estação.
+#[gpui_kit::test]
+async fn autoplay_off_leaves_queue_ended(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+    player.update(cx, |player, cx| player.set_autoplay(false, cx));
+    assert!(
+        !player.read_with(cx, |player, _| player.autoplay()),
+        "o player recebeu o desligar"
+    );
+
+    // O motor exauriu na faixa 99, mas sem autoplay nada se pede.
+    let seed = tidalgpui_engine::Track {
+        id: 99,
+        title: "Seed".into(),
+        artist: "Artista".into(),
+        duration_secs: 200,
+        isrc: None,
+        artist_ids: vec![8847],
+    };
+    player.update(cx, |player, cx| {
+        player.apply(tidalgpui_engine::Event::NeedAutoplay { seed }, cx)
+    });
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_ne!(
+            player.queue_view().context_uri,
+            "tidal:station:track:99",
+            "sem autoplay, nenhuma estação entra"
+        );
+        assert!(
+            !matches!(player.state(), PlayerState::Playing { .. }),
+            "sem autoplay, nada começa a tocar"
+        );
+    });
 }
 
 /// O catálogo e o `playbackinfo` de UMA faixa de contexto; `delay` atrasa

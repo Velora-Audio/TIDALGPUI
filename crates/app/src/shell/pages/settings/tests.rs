@@ -3,6 +3,7 @@
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext, Keystroke, TestAppContext};
+use tidalgpui_engine::video::VideoQuality;
 use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::test_server::ScriptedResponse;
 
@@ -405,6 +406,10 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
         "settings-quality-high",
         "settings-quality-lossless",
         "settings-quality-max",
+        "settings-adaptive",
+        "settings-normalize",
+        "settings-autoplay",
+        "settings-gapless",
         "settings-report",
         "settings-crossfade-down",
         "settings-crossfade-value",
@@ -414,6 +419,12 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
         "settings-buffer-value",
         "settings-buffer-up",
         "settings-release",
+        "settings-bit-perfect",
+        "settings-video-auto",
+        "settings-video-1080p",
+        "settings-video-720p",
+        "settings-video-480p",
+        "settings-video-360p",
     ] {
         assert!(shown(cx, window, id), "falta a fileira {id}");
     }
@@ -439,16 +450,16 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
     click(cx, window, "settings-report");
     assert!(Settings::load(&dirs).report_plays, "religar grava");
 
-    // O crossfade: + sobe de 1 em 1 s, − desce (0 desliga).
+    // O crossfade: + sobe de 0,5 em 0,5 s, − desce (0 desliga).
     click(cx, window, "settings-crossfade-up");
     click(cx, window, "settings-crossfade-up");
     assert_eq!(
         Settings::load(&dirs).crossfade_secs,
-        2,
+        1.0,
         "o crossfade gravou"
     );
     click(cx, window, "settings-crossfade-down");
-    assert_eq!(Settings::load(&dirs).crossfade_secs, 1);
+    assert_eq!(Settings::load(&dirs).crossfade_secs, 0.5);
 
     // O autostart: ligar grava (a entrada XDG é pulada nos testes).
     click(cx, window, "settings-autostart");
@@ -710,4 +721,106 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
     click(cx, window, "settings-tab-general");
     click(cx, window, "settings-language-en");
     assert_eq!(i18n::current(), Locale::English);
+}
+
+/// (T34/T35) Os controles de qualidade e reprodução: cada um grava no
+/// `settings.json` e chega ao player (o motor recebe o comando).
+#[gpui_kit::test]
+async fn playback_controls_persist_and_reach_player(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session.clone(),
+        player.clone(),
+        Settings::default(),
+        dirs.clone(),
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-playback");
+
+    // A qualidade com detalhe: Max grava `hireslossless` e chega ao player.
+    click(cx, window, "settings-quality-max");
+    assert_eq!(
+        Settings::load(&dirs).tidal_quality,
+        AudioQuality::HiResLossless,
+        "a qualidade gravou"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.quality(), AudioQuality::HiResLossless);
+    });
+
+    // O adaptável nasce ligado; desligar grava e chega ao player.
+    assert!(player.read_with(cx, |player, _| player.adaptive_streaming()));
+    click(cx, window, "settings-adaptive");
+    assert!(
+        !Settings::load(&dirs).adaptive_streaming,
+        "o adaptável gravou"
+    );
+    assert!(!player.read_with(cx, |player, _| player.adaptive_streaming()));
+
+    // O normalizar nasce desligado; ligar grava e chega ao player.
+    click(cx, window, "settings-normalize");
+    assert!(
+        Settings::load(&dirs).normalize_volume,
+        "o normalizar gravou"
+    );
+    assert!(player.read_with(cx, |player, _| player.normalize_volume()));
+
+    // O autoplay nasce ligado; desligar grava e chega ao player.
+    click(cx, window, "settings-autoplay");
+    assert!(!Settings::load(&dirs).autoplay, "o autoplay gravou");
+    assert!(!player.read_with(cx, |player, _| player.autoplay()));
+
+    // O gapless nasce ligado; desligar grava e chega ao player.
+    click(cx, window, "settings-gapless");
+    assert!(!Settings::load(&dirs).gapless, "o gapless gravou");
+    assert!(!player.read_with(cx, |player, _| player.gapless()));
+
+    // O crossfade em passos de 0,5 s: duas subidas dão 1,0 s no arquivo
+    // e no player.
+    click(cx, window, "settings-crossfade-up");
+    click(cx, window, "settings-crossfade-up");
+    assert_eq!(Settings::load(&dirs).crossfade_secs, 1.0);
+    assert_eq!(
+        player.read_with(cx, |player, _| player.crossfade_secs()),
+        1.0
+    );
+
+    // O vídeo: 1080p grava e chega ao player.
+    click(cx, window, "settings-video-1080p");
+    assert_eq!(
+        Settings::load(&dirs).video_quality,
+        VideoQuality::P1080,
+        "o vídeo gravou"
+    );
+    assert_eq!(
+        player.read_with(cx, |player, _| player.video_quality()),
+        VideoQuality::P1080
+    );
+
+    // O bit-perfect tem linha própria (ligar pede um `hw:` da máquina).
+    assert!(shown(cx, window, "settings-bit-perfect"));
+
+    // A conta: o estado da conexão e o Reconectar; com a rede de pé, o
+    // clique não derruba a sessão.
+    click(cx, window, "settings-tab-account");
+    assert!(
+        shown(cx, window, "settings-reconnect"),
+        "falta o reconectar"
+    );
+    click(cx, window, "settings-reconnect");
+    session.read_with(cx, |session, _| assert!(!session.is_offline()));
 }

@@ -89,7 +89,7 @@ impl Window {
 /// O medidor: compara a taxa medida com o que a faixa corrente precisa e
 /// devolve a direção para a próxima. Mora na thread do motor; o app
 /// resolve o manifesto seguinte com a direção aplicada.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Meter {
     /// A taxa que a faixa medida precisa, em bits/s (bytes codificados da
     /// faixa ÷ duração) — o "baseline" da faixa inteira, para rajadas de
@@ -97,6 +97,20 @@ pub struct Meter {
     required_bps: u64,
     /// Janelas seguidas com folga para o degrau acima.
     room: u32,
+    /// O streaming adaptável dos Ajustes: desligado, o medidor só observa
+    /// (a qualidade pedida vale para toda faixa).
+    enabled: bool,
+}
+
+impl Default for Meter {
+    /// Ligado: o comportamento de sempre (sugerir degraus).
+    fn default() -> Self {
+        Self {
+            required_bps: 0,
+            room: 0,
+            enabled: true,
+        }
+    }
 }
 
 impl Meter {
@@ -112,9 +126,26 @@ impl Meter {
         self.required_bps = required_bps;
     }
 
-    /// Zera tudo (fila nova, parada): nenhuma medida antiga vale.
+    /// Liga/desliga o streaming adaptável (os Ajustes mandam pelo motor):
+    /// desligar zera a folga acumulada, para religar recomeçar do zero.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.room = 0;
+        }
+    }
+
+    /// Se o medidor sugere degraus (o interruptor dos Ajustes).
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Zera as medidas (fila nova, parada): nenhuma medida antiga vale. A
+    /// escolha do ouvinte (ligado/desligado) atravessa o reset.
     pub fn reset(&mut self) {
+        let enabled = self.enabled;
         *self = Self::default();
+        self.enabled = enabled;
     }
 
     /// A taxa que a faixa atual precisa, como o motor a mediu.
@@ -123,7 +154,11 @@ impl Meter {
     }
 
     /// Toma uma janela. Devolve a direção quando ela MUDA (`None` = mantém).
+    /// Desligado, só observa: nunca sugere (nem no stall).
     pub fn observe(&mut self, window: Window) -> Option<SuggestedQuality> {
+        if !self.enabled {
+            return None;
+        }
         if window.stalled {
             self.room = 0;
             return Some(SuggestedQuality::Down);
@@ -230,6 +265,35 @@ mod tests {
         assert_eq!(meter.observe(Window::stall()), Some(SuggestedQuality::Down));
         assert_eq!(meter.observe(fast), None, "a sequência recomeçou");
         assert_eq!(meter.observe(fast), Some(SuggestedQuality::Up));
+    }
+
+    /// (T34) Desligado, o medidor nunca sugere — nem no stall, nem com
+    /// folga para subir; religar recomeça a contagem do zero.
+    #[test]
+    fn adaptive_disabled_suggests_nothing() {
+        let mut meter = Meter::new();
+        assert!(meter.enabled(), "nasce ligado");
+        meter.begin(NEED);
+        let fast = window(2_000, 8);
+        meter.set_enabled(false);
+        assert!(!meter.enabled());
+        assert_eq!(meter.observe(Window::stall()), None);
+        assert_eq!(meter.observe(fast), None);
+        assert_eq!(meter.observe(fast), None, "sem folga acumulada");
+        meter.set_enabled(true);
+        assert_eq!(meter.observe(fast), None, "recomeça do zero");
+        assert_eq!(meter.observe(fast), Some(SuggestedQuality::Up));
+    }
+
+    /// (T34) O reset zera as medidas, mas a escolha do ouvinte atravessa.
+    #[test]
+    fn adaptive_reset_keeps_enabled_choice() {
+        let mut meter = Meter::new();
+        meter.set_enabled(false);
+        meter.reset();
+        assert!(!meter.enabled(), "o reset não religa");
+        meter.begin(NEED);
+        assert_eq!(meter.observe(Window::stall()), None);
     }
 
     #[test]

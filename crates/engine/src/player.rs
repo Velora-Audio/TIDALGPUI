@@ -179,9 +179,18 @@ pub enum Command {
     /// Volume de 0.0 a 1.0 (do dispositivo, ou em software no caminho
     /// anel→saída).
     SetVolume(f32),
-    /// Duração do crossfade em segundos (0 = desligado); o motor segura o
-    /// valor em `[0, MAX_CROSSFADE_MS/1000]`.
-    SetCrossfade(u32),
+    /// Duração do crossfade em segundos (0 = desligado; passo de 0,5 s nos
+    /// Ajustes); o motor segura o valor em `[0, MAX_CROSSFADE_MS/1000]` e
+    /// guarda em milissegundos.
+    SetCrossfade(f32),
+    /// O gapless dos Ajustes: desligado, sem pré-carga da próxima faixa.
+    SetGapless(bool),
+    /// O normalizar volume dos Ajustes: ligado, o limitador segura o teto
+    /// de pico em toda faixa.
+    SetNormalize(bool),
+    /// O streaming adaptável dos Ajustes: desligado, o medidor só observa
+    /// (a qualidade pedida vale para toda faixa).
+    SetAdaptive(bool),
     /// O ajuste do equalizador (F7/T2): preamp + 5 bandas antes do limiter.
     /// Flat/desligado é passthrough bit-exato (o motor nem decodifica).
     SetEq(EqSettings),
@@ -726,6 +735,13 @@ struct Engine {
     /// Duração do crossfade em milissegundos (0 = desligado; teto
     /// [`MAX_CROSSFADE_MS`]).
     crossfade_ms: u32,
+    /// O gapless dos Ajustes (padrão ligado): desligado, a próxima faixa
+    /// não é pré-carregada — só resolve quando a atual termina.
+    gapless: bool,
+    /// O normalizar volume dos Ajustes (padrão desligado): ligado, o
+    /// limitador `catch_overs` segura o teto de pico em toda faixa (sem
+    /// metadados de loudness no pipeline, faixa baixa segue como está).
+    normalize: bool,
     /// A faixa que sai, ainda esvaziando o anel por baixo da que entra
     /// (crossfade de potência igual).
     outgoing: Option<crate::crossfade::Crossfade>,
@@ -792,6 +808,8 @@ impl Engine {
             loading: None,
             restoring: None,
             crossfade_ms: 0,
+            gapless: true,
+            normalize: false,
             outgoing: None,
             limiter: None,
             limiter_params: None,
@@ -1001,11 +1019,25 @@ impl Engine {
                 self.offer_volume();
             }
             Command::SetCrossfade(secs) => {
-                self.crossfade_ms = secs.saturating_mul(1000).min(MAX_CROSSFADE_MS);
+                self.crossfade_ms = (secs.max(0.0) * 1000.0).round() as u32;
+                self.crossfade_ms = self.crossfade_ms.min(MAX_CROSSFADE_MS);
                 // desligado no meio de uma sobreposição: a antiga cai
                 if self.crossfade_ms == 0 {
                     self.outgoing = None;
                 }
+            }
+            Command::SetGapless(gapless) => {
+                self.gapless = gapless;
+                // sem pré-carga daqui em diante: uma já engatada cai fora
+                if !gapless {
+                    self.next = None;
+                }
+            }
+            Command::SetNormalize(normalize) => {
+                self.normalize = normalize;
+            }
+            Command::SetAdaptive(enabled) => {
+                self.meter.set_enabled(enabled);
             }
             Command::SetEq(eq) => {
                 // ajuste novo: o estado dos filtros zera (sem estalo) e os
@@ -1800,6 +1832,11 @@ impl Engine {
     /// num segundo anel (gapless) — o manifesto resolve na hora, como
     /// o da faixa corrente.
     fn maybe_preload(&mut self) {
+        // gapless desligado: nada de segundo anel (a próxima faixa só
+        // resolve quando a atual termina, com uma pausa entre elas).
+        if !self.gapless {
+            return;
+        }
         if self.next.is_some() {
             return;
         }
@@ -2429,14 +2466,19 @@ impl Engine {
         // EQ → limiter → saída. O EQ só entra ATIVO (flat ou desligado nem
         // decodifica: passthrough bit-exato, sem math nem cópia); ativo, o
         // limiter sempre roda junto — qualquer boost que passe do fundo de
-        // escala é segurado, o teto continua valendo. O estado do look-ahead
-        // (e o dos filtros) atravessa os blocos: um por bloco cortaria 8 ms
-        // em cada um.
+        // escala é segurado, o teto continua valendo. O normalizar volume
+        // dos Ajustes prende o limiter em toda faixa (sem metadados de
+        // loudness no pipeline, só o teto de pico é segurado). O estado do
+        // look-ahead (e o dos filtros) atravessa os blocos: um por bloco
+        // cortaria 8 ms em cada um.
         let eq_on = self.eq.is_active();
         if eq_on {
             self.eq_proc.set_sample_rate(f64::from(params.sample_rate));
         }
-        if eq_on || limiter_needed(self.crossfade_ms, volume, self.outgoing.is_some()) {
+        if self.normalize
+            || eq_on
+            || limiter_needed(self.crossfade_ms, volume, self.outgoing.is_some())
+        {
             let limiter = match self.limiter.as_mut() {
                 Some(limiter) if self.limiter_params == Some(params) => limiter,
                 _ => {

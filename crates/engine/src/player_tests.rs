@@ -682,7 +682,7 @@ impl Harness {
                 tx.clone(),
                 Arc::clone(&position),
             );
-            engine.command(Command::SetCrossfade(crossfade_secs));
+            engine.command(Command::SetCrossfade(crossfade_secs as f32));
             let join = thread::Builder::new()
                 .name("tidalgpui-engine-teste".to_string())
                 .spawn(move || engine.run(rx))
@@ -2649,6 +2649,58 @@ fn play_pair(
     pcm16(&record.lock().expect("mutex").bytes)
 }
 
+/// (T35) Gapless ligado (o padrão): a próxima faixa é pré-carregada num
+/// segundo anel enquanto a atual toca — a busca dela chega antes do fim.
+#[test]
+fn gapless_on_preloads_next_while_first_plays() {
+    let fetch = Arc::new(fade_pair());
+    let calls = Arc::clone(&fetch);
+    let (harness, _stats) = Harness::on_slow_fake(fetch, fade_resolver());
+    harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
+    wait_for(&harness.events, started(1));
+    // a pré-carga roda a cada pump: a busca da 2 chega com a 1 tocando
+    wait_until(|| calls.calls().iter().any(|url| url == URL_FADE_B));
+    assert!(
+        !harness
+            .seen()
+            .iter()
+            .any(|event| matches!(event, Event::Finished { id: 1 })),
+        "a 2 foi buscada antes do fim da 1"
+    );
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
+/// (T35) Gapless desligado: sem pré-carga — a próxima faixa só é buscada
+/// quando a atual termina, e a fila anda mesmo assim.
+#[test]
+fn gapless_off_skips_preload() {
+    let fetch = Arc::new(fade_pair());
+    let calls = Arc::clone(&fetch);
+    let (harness, _stats) = Harness::on_slow_fake(fetch, fade_resolver());
+    harness.send(Command::SetGapless(false));
+    harness.send(load_tracks(vec![fade_track(1), fade_track(2)]));
+    wait_for(&harness.events, started(1));
+    // uma janela em que a pré-carga teria corrido dezenas de vezes
+    // (passinho generoso: a faixa 1 dura ~15 s de áudio)
+    let watch = Instant::now();
+    while watch.elapsed() < Duration::from_millis(500) {
+        assert!(
+            !calls.calls().iter().any(|url| url == URL_FADE_B),
+            "gapless desligado não pré-carrega"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    // a fila anda quando a 1 termina — e só aí a 2 é buscada
+    wait_for(&harness.events, started(2));
+    assert!(
+        calls.calls().iter().any(|url| url == URL_FADE_B),
+        "sem pré-carga, a 2 resolve na vez"
+    );
+    harness.send(Command::Stop);
+    wait_for(&harness.events, |event| matches!(event, Event::Stopped));
+}
+
 /// O fetch das duas faixas do `fade.mp4` (15 s), cada uma no seu URL.
 fn fade_pair() -> FakeFetch {
     FakeFetch::new()
@@ -2800,7 +2852,7 @@ fn crossfade_only_natural_and_equal_rate() {
         .file(2, URL_FLAC, Container::Flac);
     let (harness, stats) = Harness::on_fake(Arc::new(fetch), resolver);
     harness.send(Command::SetVolume(0.5));
-    harness.send(Command::SetCrossfade(2));
+    harness.send(Command::SetCrossfade(2.0));
     harness.send(load(&[1, 2]));
     wait_for(&harness.events, queue_ended);
     assert_eq!(
@@ -2823,7 +2875,7 @@ fn crossfade_engages_only_preloaded_ready() {
     let resolver = FakeResolver::new().mp4s(&[1], URL_A);
     let (harness, stats) = Harness::on_fake(Arc::new(fetch), resolver);
     harness.send(Command::SetVolume(0.5));
-    harness.send(Command::SetCrossfade(2));
+    harness.send(Command::SetCrossfade(2.0));
     harness.send(load(&[1]));
     wait_for(&harness.events, started(1));
     wait_for(&harness.events, queue_ended);

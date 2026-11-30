@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
 use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::player::EngineSnapshot;
+use tidalgpui_engine::video::VideoQuality;
 use tidalgpui_engine::{
     BlockedSet, Command, EngineHandle, EqSettings, Event, Fetch, FetchError, ManifestSpec, Origin,
     QueueView, RangeDone, RepeatMode, Resolver, Start, SuggestedQuality, Track as EngineTrack,
@@ -586,7 +587,19 @@ pub struct Player {
     output_options: OutputOptions,
     /// O crossfade das configurações (o status o conta como motivo de não
     /// ser bit-perfect, e o restart do motor o reenvia).
-    crossfade_secs: u32,
+    crossfade_secs: f32,
+    /// O streaming adaptável dos Ajustes (ligado, o motor sugere degraus
+    /// de qualidade; desligado, a pedida vale sempre).
+    adaptive_streaming: bool,
+    /// O normalizar volume dos Ajustes (o limiter do motor segura o teto
+    /// de pico em toda faixa).
+    normalize_volume: bool,
+    /// O autoplay dos Ajustes: a fila exausta pede rádio e continua.
+    autoplay: bool,
+    /// O gapless dos Ajustes (o motor pré-carrega a próxima faixa).
+    gapless: bool,
+    /// A qualidade de vídeo dos Ajustes (gravada; o teto do vídeo).
+    video_quality: VideoQuality,
     /// O EQ da conta em vigor (a página do equalizador e a troca de conta
     /// o atualizam; o restart do motor o reenvia).
     eq: EqSettings,
@@ -616,8 +629,8 @@ pub struct OutputState {
     /// O volume do jogador (0.0–1.0), no dispositivo ou em software (v.
     /// `report.hardware_volume`).
     pub volume: f32,
-    /// O crossfade em segundos (0 = desligado).
-    pub crossfade_secs: u32,
+    /// O crossfade em segundos (0 = desligado; passo de 0,5 s).
+    pub crossfade_secs: f32,
     /// A qualidade pedida é com perda (AAC): não há bits a preservar.
     pub lossy: bool,
 }
@@ -724,6 +737,23 @@ impl Player {
             player.volume = 0.0;
             player.volume_before_mute = Some(before);
         }
+        // Os interruptores de reprodução que o motor não liga sozinho vão
+        // AGORA (o motor nasce com o padrão: adaptável e gapless ligados,
+        // normalizar desligado).
+        player.adaptive_streaming = settings.adaptive_streaming;
+        player.normalize_volume = settings.normalize_volume;
+        player.autoplay = settings.autoplay;
+        player.gapless = settings.gapless;
+        player.video_quality = settings.video_quality;
+        if !settings.adaptive_streaming {
+            player.handle.send(Command::SetAdaptive(false));
+        }
+        if settings.normalize_volume {
+            player.handle.send(Command::SetNormalize(true));
+        }
+        if !settings.gapless {
+            player.handle.send(Command::SetGapless(false));
+        }
         player
     }
 
@@ -761,7 +791,7 @@ impl Player {
             quality,
             ContentFilter::default(),
             true,
-            0,
+            0.0,
             EqSettings::default(),
             state_dir,
             OutputSetup {
@@ -1331,7 +1361,7 @@ impl Player {
         quality: AudioQuality,
         content: ContentFilter,
         report_plays: bool,
-        crossfade_secs: u32,
+        crossfade_secs: f32,
         eq: EqSettings,
         state_dir: Option<PathBuf>,
         output: OutputSetup,
@@ -1380,7 +1410,7 @@ impl Player {
         );
         // O crossfade das configurações vai para o motor AGORA (antes de
         // qualquer faixa: o motor nasce com ele desligado).
-        if crossfade_secs > 0 {
+        if crossfade_secs > 0.0 {
             handle.send(Command::SetCrossfade(crossfade_secs));
         }
         // O EQ da conta vai junto (flat/desligado é o padrão do motor, e
@@ -1477,6 +1507,14 @@ impl Player {
             audio_device: output.device,
             output_options: output.options,
             crossfade_secs,
+            // O motor nasce no padrão (adaptável e gapless ligados,
+            // normalizar desligado); o `from_settings` ajusta o que fugir
+            // dele logo acima.
+            adaptive_streaming: true,
+            normalize_volume: false,
+            autoplay: true,
+            gapless: true,
+            video_quality: VideoQuality::default(),
             eq,
         };
         // (regra 13) Sessão já de pé ao abrir: as listas de bloqueio são
@@ -1779,6 +1817,11 @@ impl Player {
     /// durante a busca descarta a resposta (nunca desfaz o play mais novo
     /// — a política otimista da ponte).
     fn answer_autoplay(&mut self, seed: EngineTrack, cx: &mut Context<Self>) {
+        // (T35) Autoplay desligado: a fila exausta para no fim (o motor
+        // emite `QueueEnded` sozinho, sem estação).
+        if !self.autoplay {
+            return;
+        }
         let Some(api) = self.api() else {
             return;
         };
@@ -2688,16 +2731,105 @@ impl Player {
         cx.notify();
     }
 
-    /// O crossfade novo em segundos (0 = desligado), segurado no teto do
-    /// motor: vai ao motor na hora e o status o conta.
-    pub fn set_crossfade_secs(&mut self, secs: u32, cx: &mut Context<Self>) {
-        let secs = secs.min(crate::settings::MAX_CROSSFADE_SECS);
+    /// O crossfade novo em segundos (0 = desligado, passo de 0,5 s),
+    /// segurado no teto do motor: vai ao motor na hora e o status o conta.
+    pub fn set_crossfade_secs(&mut self, secs: f32, cx: &mut Context<Self>) {
+        let secs = secs.clamp(0.0, crate::settings::MAX_CROSSFADE_SECS);
         if self.crossfade_secs == secs {
             return;
         }
         self.crossfade_secs = secs;
         self.handle.send(Command::SetCrossfade(secs));
         cx.notify();
+    }
+
+    /// O streaming adaptável novo (os Ajustes): vai ao motor na hora.
+    pub fn set_adaptive_streaming(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.adaptive_streaming == enabled {
+            return;
+        }
+        self.adaptive_streaming = enabled;
+        self.handle.send(Command::SetAdaptive(enabled));
+        cx.notify();
+    }
+
+    /// O normalizar volume novo (os Ajustes): o limiter do motor segura o
+    /// teto de pico a partir da próxima passada.
+    pub fn set_normalize_volume(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.normalize_volume == enabled {
+            return;
+        }
+        self.normalize_volume = enabled;
+        self.handle.send(Command::SetNormalize(enabled));
+        cx.notify();
+    }
+
+    /// O autoplay novo (os Ajustes): desligado, a fila exausta para no fim
+    /// em vez de pedir rádio.
+    pub fn set_autoplay(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.autoplay == enabled {
+            return;
+        }
+        self.autoplay = enabled;
+        cx.notify();
+    }
+
+    /// O gapless novo (os Ajustes): desligado, o motor para de pré-carregar
+    /// (uma pré-carga engatada cai fora).
+    pub fn set_gapless(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.gapless == enabled {
+            return;
+        }
+        self.gapless = enabled;
+        self.handle.send(Command::SetGapless(enabled));
+        cx.notify();
+    }
+
+    /// A qualidade de vídeo nova (os Ajustes): só guardada (o teto que a
+    /// escolha de variante do vídeo lê).
+    pub fn set_video_quality(&mut self, quality: VideoQuality, cx: &mut Context<Self>) {
+        if self.video_quality == quality {
+            return;
+        }
+        self.video_quality = quality;
+        cx.notify();
+    }
+
+    /// Os interruptores de reprodução, para os testes dos Ajustes lerem o
+    /// que cada controle levou ao player.
+    #[cfg(test)]
+    pub(crate) fn adaptive_streaming(&self) -> bool {
+        self.adaptive_streaming
+    }
+
+    /// Se o normalizar volume vale (só testes: o limiter segura o teto).
+    #[cfg(test)]
+    pub(crate) fn normalize_volume(&self) -> bool {
+        self.normalize_volume
+    }
+
+    /// Se a fila exausta pede rádio (só testes).
+    #[cfg(test)]
+    pub(crate) fn autoplay(&self) -> bool {
+        self.autoplay
+    }
+
+    /// Se o motor pré-carrega a próxima faixa (só testes).
+    #[cfg(test)]
+    pub(crate) fn gapless(&self) -> bool {
+        self.gapless
+    }
+
+    /// A qualidade de vídeo dos Ajustes (só testes).
+    #[cfg(test)]
+    pub(crate) fn video_quality(&self) -> VideoQuality {
+        self.video_quality
+    }
+
+    /// O crossfade em segundos, para os Ajustes mostrarem (só testes).
+    #[cfg(test)]
+    pub(crate) fn crossfade_secs(&self) -> f32 {
+        self.crossfade_secs
     }
 
     /// Buffer e política de pausa novos (os Ajustes): reinicia o motor com
@@ -2748,8 +2880,19 @@ impl Player {
             self.state_dir.clone(),
         );
         self.drain = Self::spawn_drain(events, cx);
-        if self.crossfade_secs > 0 {
+        if self.crossfade_secs > 0.0 {
             self.handle.send(Command::SetCrossfade(self.crossfade_secs));
+        }
+        // O motor novo nasce no padrão: os interruptores que fugirem dele
+        // vão de novo (a fila é preservada pelo retrato, como o resto).
+        if !self.adaptive_streaming {
+            self.handle.send(Command::SetAdaptive(false));
+        }
+        if self.normalize_volume {
+            self.handle.send(Command::SetNormalize(true));
+        }
+        if !self.gapless {
+            self.handle.send(Command::SetGapless(false));
         }
         if self.eq.is_active() {
             self.handle.send(Command::SetEq(self.eq.clone()));

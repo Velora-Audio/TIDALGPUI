@@ -86,6 +86,55 @@ msgctxt "settings.playback.quality.max"
 msgid "Max"
 msgstr "Máxima"
 
+
+msgctxt "settings.playback.quality.low.detail"
+msgid "HE-AAC at ≈96 kbps — light on data"
+msgstr "HE-AAC a ≈96 kbps — econômico nos dados"
+
+msgctxt "settings.playback.quality.high.detail"
+msgid "AAC at 320 kbps"
+msgstr "AAC a 320 kbps"
+
+msgctxt "settings.playback.quality.lossless.detail"
+msgid "FLAC 16-bit · 44.1 kHz, lossless"
+msgstr "FLAC 16-bit · 44,1 kHz, sem perdas"
+
+msgctxt "settings.playback.quality.max.detail"
+msgid "FLAC up to 24-bit · 192 kHz"
+msgstr "FLAC até 24-bit · 192 kHz"
+
+msgctxt "settings.playback.adaptive"
+msgid "Adaptive streaming"
+msgstr "Streaming adaptável"
+
+msgctxt "settings.playback.adaptive.help"
+msgid "Steps quality down on a slow connection and back up when it recovers, never above the quality above."
+msgstr "Baixa a qualidade numa conexão lenta e volta a subir quando ela recupera, nunca acima da qualidade acima."
+
+msgctxt "settings.playback.normalize"
+msgid "Normalize volume"
+msgstr "Normalizar volume"
+
+msgctxt "settings.playback.normalize.help"
+msgid "Keeps loud tracks from clipping by holding the peak limiter on. Without loudness data, quiet tracks stay as they are."
+msgstr "Segura os picos das faixas altas com o limitador sempre ligado. Sem dados de loudness, as faixas baixas seguem como estão."
+
+msgctxt "settings.playback.autoplay"
+msgid "Autoplay"
+msgstr "Autoplay"
+
+msgctxt "settings.playback.autoplay.help"
+msgid "When the queue runs out, keeps playing with a radio seeded from the last track. Off stops at the end."
+msgstr "Quando a fila acaba, continua com uma rádio da última faixa. Desligado, a fila para no fim."
+
+msgctxt "settings.playback.gapless"
+msgid "Gapless playback"
+msgstr "Sem pausas (gapless)"
+
+msgctxt "settings.playback.gapless.help"
+msgid "Preloads the next track so albums flow without pauses. Off loads it only when the current one ends."
+msgstr "Pré-carrega a próxima faixa para o álbum emendar sem pausas. Desligado, ela só carrega quando a atual termina."
+
 msgctxt "settings.playback.report"
 msgid "Report plays to TIDAL"
 msgstr "Reportar reproduções ao TIDAL"
@@ -157,6 +206,19 @@ msgstr "Liberar o dispositivo ao pausar"
 msgctxt "settings.audio.release.help"
 msgid "When on, the exclusive device is freed while paused so other apps can use it."
 msgstr "Ativado, o dispositivo exclusivo é liberado na pausa para outros apps usarem."
+
+
+msgctxt "settings.audio.bit-perfect"
+msgid "Bit-perfect"
+msgstr "Bit-perfect"
+
+msgctxt "settings.audio.bit-perfect.help"
+msgid "Plays the selected device exclusively, at full volume and without mixing, so bits reach it untouched. Needs an exclusive device."
+msgstr "Toca no dispositivo escolhido com exclusividade, no volume máximo e sem mistura, para os bits chegarem intactos. Precisa de um dispositivo exclusivo."
+
+msgctxt "settings.audio.bit-perfect.unavailable"
+msgid "No exclusive device found"
+msgstr "Nenhum dispositivo exclusivo encontrado"
 
 msgctxt "settings.appearance"
 msgid "Appearance"
@@ -2563,6 +2625,19 @@ msgstr[1] "Faltam {count} dias"
 msgctxt "settings.tab.general"
 msgid "General"
 msgstr "Geral"
+
+
+msgctxt "account.status.online"
+msgid "Connected to TIDAL"
+msgstr "Conectado ao TIDAL"
+
+msgctxt "account.status.offline"
+msgid "Offline — only downloads play"
+msgstr "Offline — só tocam os downloads"
+
+msgctxt "account.reconnect"
+msgid "Reconnect"
+msgstr "Reconectar"
 
 msgctxt "settings.search"
 msgid "Search settings"

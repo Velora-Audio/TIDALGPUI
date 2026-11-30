@@ -18,6 +18,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::dash::DashManifest;
 use crate::source::Fetch;
 
@@ -26,8 +28,11 @@ pub const TS_PACKET: usize = 188;
 /// Byte de sincronia de todo pacote TS.
 pub const TS_SYNC: u8 = 0x47;
 
-/// Qualidade de vídeo, como o ajuste do TIDAL a oferece.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// Qualidade de vídeo, como o ajuste do TIDAL a oferece. Gravada no
+/// `settings.json` em minúscula (`"auto"`, `"p1080"`…); arquivos antigos,
+/// sem o campo, caem no `Auto`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum VideoQuality {
     /// A melhor que cabe na janela.
     #[default]

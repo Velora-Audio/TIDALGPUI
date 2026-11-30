@@ -17,6 +17,7 @@ use desktop_platform::fs::write_private;
 use desktop_platform::paths::AppDirs;
 use serde::{Deserialize, Serialize};
 use tidalgpui_engine::EqSettings;
+use tidalgpui_engine::video::VideoQuality;
 use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::config::ClientIds;
 use tidalgpui_tidal::http::{HttpConfig, ProxyConfig};
@@ -115,9 +116,33 @@ pub struct Settings {
     /// Crossfade entre faixas, em segundos (porta do TidalFast; o motor
     /// segura em [`MAX_CROSSFADE_SECS`]). Padrão DESLIGADO (`0`, o padrão
     /// do TidalFast — escolha documentada nesta fase), e o modo bit-perfect
-    /// (volume `1.0`) o desliga de qualquer jeito.
+    /// (volume `1.0`) o desliga de qualquer jeito. Passo de 0,5 s nos
+    /// Ajustes (T34/T35).
     #[serde(default)]
-    pub crossfade_secs: u32,
+    pub crossfade_secs: f32,
+    /// Streaming adaptável: ligado, o motor sugere degraus de qualidade
+    /// pela saúde da rede (até o teto da qualidade pedida); desligado, a
+    /// qualidade pedida vale para toda faixa. Padrão LIGADO.
+    #[serde(default = "default_true")]
+    pub adaptive_streaming: bool,
+    /// Normalizar volume: ligado, o limitador do motor segura o teto de
+    /// pico em toda faixa. Sem metadados de loudness no pipeline, faixa
+    /// baixa segue como está. Padrão DESLIGADO.
+    #[serde(default)]
+    pub normalize_volume: bool,
+    /// Autoplay: ligado, a fila exausta pede uma rádio da última faixa e
+    /// continua sozinha; desligado, a fila para no fim. Padrão LIGADO.
+    #[serde(default = "default_true")]
+    pub autoplay: bool,
+    /// Gapless: ligado, a próxima faixa é pré-carregada e o álbum emenda
+    /// sem pausas; desligado, ela só resolve quando a atual termina.
+    /// Padrão LIGADO.
+    #[serde(default = "default_true")]
+    pub gapless: bool,
+    /// A qualidade de vídeo dos Ajustes (o teto do que o vídeo escolhe);
+    /// `Auto` = a melhor que cabe. Gravada em minúscula.
+    #[serde(default)]
+    pub video_quality: VideoQuality,
     /// O fundo do now playing (`Blur`, o padrão do TIDAL, ou `Color`).
     #[serde(default)]
     pub player_background: PlayerBackground,
@@ -214,7 +239,10 @@ fn default_buffer_ms() -> u32 {
 /// Teto do crossfade em segundos (`MAX_CROSSFADE_MS`/1000 do motor): o
 /// valor gravado acima dele é segurado no motor (os Ajustes usam este
 /// teto no passo do controle).
-pub const MAX_CROSSFADE_SECS: u32 = tidalgpui_engine::MAX_CROSSFADE_MS / 1000;
+pub const MAX_CROSSFADE_SECS: f32 = tidalgpui_engine::MAX_CROSSFADE_MS as f32 / 1000.0;
+
+/// O passo do crossfade nos Ajustes: meio segundo (T34/T35).
+pub const CROSSFADE_STEP_SECS: f32 = 0.5;
 
 /// Padrão de `true` para os campos `bool` que nascem ligados.
 fn default_true() -> bool {
@@ -238,7 +266,12 @@ impl Default for Settings {
             report_plays: true,
             allow_explicit: true,
             allow_ai: true,
-            crossfade_secs: 0,
+            crossfade_secs: 0.0,
+            adaptive_streaming: true,
+            normalize_volume: false,
+            autoplay: true,
+            gapless: true,
+            video_quality: VideoQuality::default(),
             player_background: PlayerBackground::Blur,
             autostart: false,
             audio_device: None,
@@ -291,6 +324,11 @@ impl fmt::Debug for Settings {
             .field("allow_explicit", &self.allow_explicit)
             .field("allow_ai", &self.allow_ai)
             .field("crossfade_secs", &self.crossfade_secs)
+            .field("adaptive_streaming", &self.adaptive_streaming)
+            .field("normalize_volume", &self.normalize_volume)
+            .field("autoplay", &self.autoplay)
+            .field("gapless", &self.gapless)
+            .field("video_quality", &self.video_quality)
             .field("player_background", &self.player_background)
             .field("autostart", &self.autostart)
             .field("audio_device", &self.audio_device)
@@ -475,10 +513,68 @@ impl Settings {
         }
     }
 
-    /// O crossfade em segundos (0 = desligado), segurado no teto do motor,
-    /// e grava o arquivo.
-    pub fn set_crossfade_secs(&mut self, secs: u32, dirs: Option<&AppDirs>) -> io::Result<()> {
-        self.crossfade_secs = secs.min(MAX_CROSSFADE_SECS);
+    /// O crossfade em segundos (0 = desligado), segurado no teto do motor
+    /// e no passo de 0,5 s, e grava o arquivo.
+    pub fn set_crossfade_secs(&mut self, secs: f32, dirs: Option<&AppDirs>) -> io::Result<()> {
+        let clamped = secs.clamp(0.0, MAX_CROSSFADE_SECS);
+        self.crossfade_secs = (clamped / CROSSFADE_STEP_SECS).round() * CROSSFADE_STEP_SECS;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o streaming adaptável e grava o arquivo.
+    pub fn set_adaptive_streaming(
+        &mut self,
+        enabled: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.adaptive_streaming = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o normalizar volume e grava o arquivo.
+    pub fn set_normalize_volume(
+        &mut self,
+        enabled: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.normalize_volume = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o autoplay e grava o arquivo.
+    pub fn set_autoplay(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.autoplay = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o gapless e grava o arquivo.
+    pub fn set_gapless(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.gapless = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A qualidade de vídeo e grava o arquivo.
+    pub fn set_video_quality(
+        &mut self,
+        quality: VideoQuality,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.video_quality = quality;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -1022,27 +1118,72 @@ mod tests {
         assert_eq!(loaded.compact_size, Some([340.0, 330.0]));
     }
 
-    /// O crossfade nasce DESLIGADO (0, o padrão do TidalFast), sobrevive a    /// um arquivo antigo (sem o campo) e grava o valor pedido — o motor
-    /// segura no teto de 12 s ([`MAX_CROSSFADE_SECS`]).
+    /// O crossfade nasce DESLIGADO (0, o padrão do TidalFast), sobrevive a
+    /// um arquivo antigo (sem o campo) e grava o valor pedido — o motor
+    /// segura no teto de 12 s ([`MAX_CROSSFADE_SECS`]), no passo de 0,5 s.
     #[test]
     fn crossfade_defaults_off_and_persists() {
         let root = tempfile::tempdir().unwrap();
         let dirs = dirs(root.path());
-        assert_eq!(Settings::default().crossfade_secs, 0, "padrão desligado");
-        assert_eq!(MAX_CROSSFADE_SECS, 12);
+        assert_eq!(Settings::default().crossfade_secs, 0.0, "padrão desligado");
+        assert_eq!(MAX_CROSSFADE_SECS, 12.0);
         fs::create_dir_all(&dirs.config).unwrap();
         fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
         assert_eq!(
             Settings::load(&dirs).crossfade_secs,
-            0,
+            0.0,
             "arquivo antigo (sem o campo) usa o padrão desligado"
         );
+        // Arquivo antigo com inteiro ainda lê (o passo de 0,5 s veio
+        // depois dos segundos inteiros).
+        fs::write(Settings::path(&dirs), r#"{"crossfade_secs": 2}"#).unwrap();
+        assert_eq!(Settings::load(&dirs).crossfade_secs, 2.0);
         let mut settings = Settings::load(&dirs);
-        settings.crossfade_secs = MAX_CROSSFADE_SECS;
-        settings.save(&dirs).unwrap();
-        assert_eq!(Settings::load(&dirs).crossfade_secs, 12, "gravar mantém");
+        settings.set_crossfade_secs(2.7, Some(&dirs)).unwrap();
+        assert_eq!(
+            Settings::load(&dirs).crossfade_secs,
+            2.5,
+            "o passo de 0,5 s segura"
+        );
+        settings.set_crossfade_secs(99.0, Some(&dirs)).unwrap();
+        assert_eq!(Settings::load(&dirs).crossfade_secs, 12.0, "teto");
+    }
+
+    /// (T34/T35) Os novos campos de reprodução nascem com os padrões do
+    /// TidalFast, sobrevivem a arquivo antigo e gravam a escolha.
+    #[test]
+    fn playback_fields_default_and_persist() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        let defaults = Settings::default();
+        assert!(defaults.adaptive_streaming, "adaptável nasce ligado");
+        assert!(!defaults.normalize_volume, "normalizar nasce desligado");
+        assert!(defaults.autoplay, "autoplay nasce ligado");
+        assert!(defaults.gapless, "gapless nasce ligado");
+        assert_eq!(defaults.video_quality, VideoQuality::default());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        let mut settings = Settings::load(&dirs);
+        assert!(settings.adaptive_streaming, "arquivo antigo: ligado");
+        assert!(settings.autoplay, "arquivo antigo: ligado");
+        assert!(settings.gapless, "arquivo antigo: ligado");
+        assert!(!settings.normalize_volume, "arquivo antigo: desligado");
+        assert_eq!(settings.video_quality, VideoQuality::Auto);
+        settings.set_adaptive_streaming(false, Some(&dirs)).unwrap();
+        settings.set_normalize_volume(true, Some(&dirs)).unwrap();
+        settings.set_autoplay(false, Some(&dirs)).unwrap();
+        settings.set_gapless(false, Some(&dirs)).unwrap();
+        settings
+            .set_video_quality(VideoQuality::P1080, Some(&dirs))
+            .unwrap();
+        let loaded = Settings::load(&dirs);
+        assert!(!loaded.adaptive_streaming, "adaptável grava");
+        assert!(loaded.normalize_volume, "normalizar grava");
+        assert!(!loaded.autoplay, "autoplay grava");
+        assert!(!loaded.gapless, "gapless grava");
+        assert_eq!(loaded.video_quality, VideoQuality::P1080, "vídeo grava");
         let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
-        assert!(json.contains("\"crossfade_secs\": 12"), "{json}");
+        assert!(json.contains("\"video_quality\": \"p1080\""), "{json}");
     }
 
     /// O modo offline nasce DESLIGADO, arquivo antigo sem o campo carrega
@@ -1130,7 +1271,7 @@ mod tests {
             .set_tidal_quality(AudioQuality::HiResLossless, Some(&dirs))
             .unwrap();
         settings.set_report_plays(false, Some(&dirs)).unwrap();
-        settings.set_crossfade_secs(99, Some(&dirs)).unwrap();
+        settings.set_crossfade_secs(99.0, Some(&dirs)).unwrap();
         settings
             .set_player_background(PlayerBackground::Color, Some(&dirs))
             .unwrap();

@@ -22,6 +22,48 @@ use super::common::{
 };
 
 impl SettingsView {
+    /// O bit-perfect: ligado, escolhe o primeiro dispositivo exclusivo (o
+    /// seletor grava e reinicia o motor); desligado, volta ao
+    /// compartilhado. Sem dispositivo exclusivo, nada a ligar.
+    pub(super) fn set_bit_perfect(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let id = self.output.read(cx).first_exclusive_id();
+        let id = if enabled {
+            id
+        } else {
+            Some(crate::shell::audio_output::DEFAULT_ID.to_string())
+        };
+        if let Some(id) = id {
+            self.output.update(cx, |menu, cx| menu.choose(&id, cx));
+        }
+    }
+
+    /// A linha do bit-perfect: o estado atual e o interruptor (só liga
+    /// com um dispositivo exclusivo na lista).
+    pub(super) fn bit_perfect(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let bit_perfect = self.offline.settings.read(cx).bit_perfect;
+        let available = self.output.read(cx).first_exclusive_id().is_some();
+        let help = if available {
+            Some(messages::BIT_PERFECT_HELP)
+        } else {
+            Some(messages::BIT_PERFECT_UNAVAILABLE)
+        };
+        setting(
+            messages::BIT_PERFECT.text(),
+            help,
+            setting_frame(
+                "settings-bit-perfect",
+                setting_switch("settings-bit-perfect-track")
+                    .accessibility_label(messages::BIT_PERFECT.text())
+                    .checked(bit_perfect)
+                    .disabled(!available && !bit_perfect)
+                    .on_click(
+                        cx.listener(move |this, on: &bool, _, cx| this.set_bit_perfect(*on, cx)),
+                    ),
+            ),
+            tidal,
+        )
+    }
+
     /// O buffer da saída: grava e reinicia o motor com a fila preservada.
     pub(super) fn set_buffer(&mut self, ms: u32, cx: &mut Context<Self>) {
         let dirs = self.dirs.clone();
@@ -114,6 +156,7 @@ impl SettingsView {
                     .w(px(OUTPUT_LIST_WIDTH))
                     .max_w_full(),
             )
+            .child(self.bit_perfect(tidal, cx))
             .child(self.buffer(tidal, cx))
             .child(setting(
                 messages::RELEASE.text(),

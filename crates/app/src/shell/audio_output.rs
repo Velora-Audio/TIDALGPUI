@@ -33,7 +33,7 @@ use crate::theme::tokens::{space, typography};
 use super::with_text_style;
 
 /// O id do compartilhado do sistema.
-const DEFAULT_ID: &str = "default";
+pub(crate) const DEFAULT_ID: &str = "default";
 
 /// O texto do status: 12/18 no tom secundário.
 const STATUS_TEXT: typography::TextStyle = typography::TextStyle {
@@ -191,7 +191,7 @@ pub fn status_line(device: &str, state: &OutputState) -> String {
     if !state.report.hardware_volume && (state.volume - 1.0).abs() > f32::EPSILON {
         blockers.push(messages::BLOCKER_VOLUME.text());
     }
-    if state.crossfade_secs > 0 {
+    if state.crossfade_secs > 0.0 {
         blockers.push(if state.report.hardware_volume {
             messages::BLOCKER_CROSSFADE_HW.text()
         } else {
@@ -258,6 +258,15 @@ impl AudioOutputMenu {
     fn picker(&self, cx: &gpui_kit::App) -> Picker {
         let settings = self.settings.read(cx);
         Picker::new(self.rows.clone(), settings.audio_device.as_deref())
+    }
+
+    /// O primeiro dispositivo exclusivo da lista (`None` = só há o
+    /// compartilhado): o interruptor bit-perfect dos Ajustes usa.
+    pub fn first_exclusive_id(&self) -> Option<String> {
+        self.rows
+            .iter()
+            .find(|row| row.exclusive)
+            .map(|row| row.id.clone())
     }
 
     /// A linha de status de agora.
@@ -406,7 +415,7 @@ mod tests {
                 hardware_volume: false,
             },
             volume: 1.0,
-            crossfade_secs: 0,
+            crossfade_secs: 0.0,
             lossy: false,
         }
     }
@@ -504,7 +513,7 @@ mod tests {
             requested_exclusive: false,
             report: OutputReport::default(),
             volume: 1.0,
-            crossfade_secs: 0,
+            crossfade_secs: 0.0,
             lossy: false,
         };
         let status = status_line("System default (shared)", &shared);
@@ -523,7 +532,7 @@ mod tests {
         );
         // Com o mixer do dispositivo o fade não mistura (o motor pula):
         // o status conta a indisponibilidade, não uma mistura.
-        state.crossfade_secs = 4;
+        state.crossfade_secs = 4.0;
         let status = status_line("USB DAC", &state);
         assert!(
             status.contains("crossfade unavailable with hardware volume"),
@@ -545,7 +554,7 @@ mod tests {
         state.volume = 1.0;
         assert!(status_line("USB DAC", &state).starts_with("Bit-perfect"));
 
-        state.crossfade_secs = 4;
+        state.crossfade_secs = 4.0;
         let status = status_line("USB DAC", &state);
         assert!(status.contains("crossfade on"), "{status}");
         assert!(!status.starts_with("Bit-perfect"), "{status}");

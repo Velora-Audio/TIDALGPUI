@@ -122,6 +122,18 @@ messages! {
     QUALITY_HIGH = "settings.playback.quality.high" => "High";
     QUALITY_LOSSLESS = "settings.playback.quality.lossless" => "Lossless";
     QUALITY_MAX = "settings.playback.quality.max" => "Max";
+    QUALITY_LOW_DETAIL = "settings.playback.quality.low.detail" => "HE-AAC at ≈96 kbps — light on data";
+    QUALITY_HIGH_DETAIL = "settings.playback.quality.high.detail" => "AAC at 320 kbps";
+    QUALITY_LOSSLESS_DETAIL = "settings.playback.quality.lossless.detail" => "FLAC 16-bit · 44.1 kHz, lossless";
+    QUALITY_MAX_DETAIL = "settings.playback.quality.max.detail" => "FLAC up to 24-bit · 192 kHz";
+    ADAPTIVE_STREAMING = "settings.playback.adaptive" => "Adaptive streaming";
+    ADAPTIVE_STREAMING_HELP = "settings.playback.adaptive.help" => "Steps quality down on a slow connection and back up when it recovers, never above the quality above.";
+    NORMALIZE_VOLUME = "settings.playback.normalize" => "Normalize volume";
+    NORMALIZE_VOLUME_HELP = "settings.playback.normalize.help" => "Keeps loud tracks from clipping by holding the peak limiter on. Without loudness data, quiet tracks stay as they are.";
+    AUTOPLAY = "settings.playback.autoplay" => "Autoplay";
+    AUTOPLAY_HELP = "settings.playback.autoplay.help" => "When the queue runs out, keeps playing with a radio seeded from the last track. Off stops at the end.";
+    GAPLESS = "settings.playback.gapless" => "Gapless playback";
+    GAPLESS_HELP = "settings.playback.gapless.help" => "Preloads the next track so albums flow without pauses. Off loads it only when the current one ends.";
     REPORT_PLAYS = "settings.playback.report" => "Report plays to TIDAL";
     REPORT_PLAYS_HELP = "settings.playback.report.help" => "When on, your plays are reported to TIDAL for history and recommendations. Turn it off to keep listening private.";
     CROSSFADE = "settings.playback.crossfade" => "Crossfade";
@@ -140,6 +152,9 @@ messages! {
     BUFFER_VALUE = "settings.audio.buffer.value" => "{ms} ms";
     RELEASE = "settings.audio.release" => "Release device on pause";
     RELEASE_HELP = "settings.audio.release.help" => "When on, the exclusive device is freed while paused so other apps can use it.";
+    BIT_PERFECT = "settings.audio.bit-perfect" => "Bit-perfect";
+    BIT_PERFECT_HELP = "settings.audio.bit-perfect.help" => "Plays the selected device exclusively, at full volume and without mixing, so bits reach it untouched. Needs an exclusive device.";
+    BIT_PERFECT_UNAVAILABLE = "settings.audio.bit-perfect.unavailable" => "No exclusive device found";
     APPEARANCE = "settings.appearance" => "Appearance";
     THEME = "settings.appearance.theme" => "Theme";
     THEME_HELP = "settings.appearance.theme.help" => "Changes apply right away.";
@@ -170,6 +185,9 @@ messages! {
     UPDATE_CHECK_FAILED = "update.failed" => "Couldn't check for updates.";
     UPDATE_RETRY = "update.retry" => "Retry";
     UPDATE_OPEN = "update.open" => "Release notes";
+    STATUS_ONLINE = "account.status.online" => "Connected to TIDAL";
+    STATUS_OFFLINE = "account.status.offline" => "Offline — only downloads play";
+    RECONNECT = "account.reconnect" => "Reconnect";
     SETTINGS_GENERAL = "settings.tab.general" => "General";
     SETTINGS_SEARCH = "settings.search" => "Search settings";
     SETTINGS_NO_MATCH = "settings.search.none" => "No settings match “{term}”.";
