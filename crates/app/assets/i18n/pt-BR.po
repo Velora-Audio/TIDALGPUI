@@ -2292,6 +2292,10 @@ msgctxt "player.video-not-supported"
 msgid "Video playback isn't supported yet"
 msgstr "A reprodução de vídeo ainda não é suportada"
 
+msgctxt "player.video.decoder-missing"
+msgid "Video decoder unavailable, showing the still cover"
+msgstr "Decodificador de vídeo indisponível, mostrando a capa estática"
+
 msgctxt "player.queue.loading"
 msgid "Loading {name} to queue…"
 msgstr "Adicionando {name} à fila…"

@@ -2290,6 +2290,10 @@ msgctxt "player.video-not-supported"
 msgid "Video playback isn't supported yet"
 msgstr "Video playback isn't supported yet"
 
+msgctxt "player.video.decoder-missing"
+msgid "Video decoder unavailable, showing the still cover"
+msgstr "Video decoder unavailable, showing the still cover"
+
 msgctxt "player.queue.loading"
 msgid "Loading {name} to queue…"
 msgstr "Loading {name} to queue…"

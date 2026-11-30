@@ -859,6 +859,7 @@ messages! {
     STATION_EMPTY = "player.station-empty" => "nothing playable on this station";
     COULDNT_PLAY = "player.play-failed" => "Couldn't play {name}";
     VIDEO_NOT_SUPPORTED = "player.video-not-supported" => "Video playback isn't supported yet";
+    VIDEO_DECODER_MISSING = "player.video.decoder-missing" => "Video decoder unavailable, showing the still cover";
     LOADING_TO_QUEUE = "player.queue.loading" => "Loading {name} to queue…";
     QUEUE_FAILED = "player.queue.failed" => "Couldn't add {name} to queue";
     NOTHING_TO_QUEUE = "player.queue.nothing" => "{name} has no playable tracks to queue";

@@ -40,6 +40,8 @@
           alsa-lib
 
           dbus # libdbus: backend Secret Service do keyring no Linux
+
+          openh264 # H.264 das capas animadas e vídeos (aberta por dlopen via libloading)
         ];
       in
       {
