@@ -1,5 +1,6 @@
 //! A seção Reprodução dos Ajustes: o modo offline, o conteúdo, a
-//! qualidade, o play report, o crossfade, o autostart e o bloqueado.
+//! qualidade, o play report, o crossfade e o bloqueado (o início com o
+//! sistema mora na seção Janela).
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
@@ -73,24 +74,6 @@ impl SettingsView {
         });
         self.player
             .update(cx, |player, cx| player.set_crossfade_secs(secs, cx));
-    }
-
-    /// O início com o sistema: grava e aplica na entrada XDG.
-    pub(super) fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let dirs = self.dirs.clone();
-        self.offline.settings.update(cx, |settings, cx| {
-            if let Err(error) = settings.set_autostart(enabled, dirs.as_ref()) {
-                log::warn!("não foi possível gravar o autostart: {error}");
-            }
-            cx.notify();
-        });
-        // Nos testes a sincronização é pulada: ela escreveria a entrada
-        // real de autostart da máquina (a persistência é o que se testa).
-        #[cfg(not(test))]
-        #[cfg(target_os = "linux")]
-        if let Err(error) = desktop_platform::autostart::sync(enabled, true, "") {
-            log::warn!("não foi possível aplicar o autostart: {error}");
-        }
     }
 
     /// Liga/desliga o streaming adaptável: grava e manda ao motor na hora.
@@ -266,7 +249,6 @@ impl SettingsView {
         let switch = self.offline.clone();
         let content = ContentFilter::from_settings(self.offline.settings.read(cx));
         let report = self.offline.settings.read(cx).report_plays;
-        let autostart = self.offline.settings.read(cx).autostart;
         let adaptive = self.offline.settings.read(cx).adaptive_streaming;
         let normalize = self.offline.settings.read(cx).normalize_volume;
         let autoplay = self.offline.settings.read(cx).autoplay;
@@ -393,20 +375,6 @@ impl SettingsView {
                 tidal,
             ))
             .child(self.crossfade(tidal, cx))
-            .child(setting(
-                messages::AUTOSTART.text(),
-                Some(messages::AUTOSTART_HELP),
-                setting_frame(
-                    "settings-autostart",
-                    setting_switch("settings-autostart-track")
-                        .accessibility_label(messages::AUTOSTART.text())
-                        .checked(autostart)
-                        .on_click(
-                            cx.listener(move |this, on: &bool, _, cx| this.set_autostart(*on, cx)),
-                        ),
-                ),
-                tidal,
-            ))
             .child(setting(
                 messages::BLOCKED.text(),
                 Some(messages::BLOCKED_HELP),

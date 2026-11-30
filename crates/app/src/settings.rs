@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use audio_out::OutputOptions;
 use desktop_platform::fs::write_private;
 use desktop_platform::paths::AppDirs;
+use desktop_platform::secrets::{SecretError, SecretStore};
 use serde::{Deserialize, Serialize};
 use tidalgpui_engine::EqSettings;
 use tidalgpui_engine::video::VideoQuality;
@@ -76,7 +77,11 @@ pub struct Settings {
     pub version: u32,
     /// Client id do fluxo device code (os embutidos quando vazio).
     pub tidal_client_id: Option<String>,
-    /// Secret do fluxo device code. Nunca em log nem `Debug`.
+    /// Secret do fluxo device code, SÓ em memória: ele mora no cofre do
+    /// sistema ([`CLIENT_SECRET_VAULT_KEY`]) e nunca é escrito no
+    /// `settings.json`. Arquivos antigos ainda o leem (migração: vale até
+    /// o próximo `save`, que o omite). Nunca em log nem `Debug`.
+    #[serde(default, skip_serializing)]
     pub tidal_client_secret: Option<String>,
     /// Client id do fluxo PKCE (os embutidos quando vazio).
     pub tidal_pkce_client_id: Option<String>,
@@ -219,6 +224,35 @@ pub struct Settings {
     /// `RELEASES_URL` da checagem.
     #[serde(default)]
     pub update_url: Option<String>,
+    /// O zoom da interface (1.0 = 100%): multiplica o `rem` das janelas.
+    /// Arquivos antigos, sem o campo, carregam com `1.0`.
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    /// A barra de título própria (a do TidalGPUI) em vez da do sistema.
+    /// Padrão LIGADO; arquivos antigos, sem o campo, carregam com `true`.
+    /// Vale na abertura da janela.
+    #[serde(default = "default_true")]
+    pub custom_titlebar: bool,
+    /// As capas giram no fundo do now playing. Padrão LIGADO; arquivos
+    /// antigos, sem o campo, carregam com `true`.
+    #[serde(default = "default_true")]
+    pub animated_covers: bool,
+    /// Os metadados (o artista sob o título) na barra do player. Padrão
+    /// LIGADO; arquivos antigos, sem o campo, carregam com `true`.
+    #[serde(default = "default_true")]
+    pub show_metadata: bool,
+    /// A Coleção aparece na sidebar. Padrão LIGADO; arquivos antigos, sem
+    /// o campo, carregam com `true`.
+    #[serde(default = "default_true")]
+    pub show_collection: bool,
+    /// Fechar esconde a janela em vez de sair, e a música continua.
+    /// Padrão LIGADO; arquivos antigos, sem o campo, carregam com `true`.
+    #[serde(default = "default_true")]
+    pub close_keeps_playing: bool,
+    /// Abrir com a janela minimizada. Padrão DESLIGADO; arquivos antigos,
+    /// sem o campo, carregam com `false`.
+    #[serde(default)]
+    pub start_minimized: bool,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -226,6 +260,20 @@ pub const AUDIO_BUFFER_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=500;
 
 /// A faixa válida de downloads simultâneos.
 pub const DOWNLOAD_CONCURRENCY_RANGE: std::ops::RangeInclusive<u32> = 1..=6;
+
+/// A faixa válida do zoom da interface (75% a 150%).
+pub const UI_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.75..=1.5;
+
+/// O passo do zoom nos Ajustes: dez pontos por clique.
+pub const UI_SCALE_STEP: f32 = 0.1;
+
+/// A chave do segredo do cliente TIDAL no cofre do sistema.
+pub const CLIENT_SECRET_VAULT_KEY: &str = "tidal-client-secret";
+
+/// O zoom padrão da interface (100%).
+fn default_ui_scale() -> f32 {
+    1.0
+}
 
 fn default_download_concurrency() -> u32 {
     2
@@ -290,6 +338,13 @@ impl Default for Settings {
             language: None,
             whats_new_seen: None,
             update_url: None,
+            ui_scale: default_ui_scale(),
+            custom_titlebar: true,
+            animated_covers: true,
+            show_metadata: true,
+            show_collection: true,
+            close_keeps_playing: true,
+            start_minimized: false,
         }
     }
 }
@@ -345,6 +400,13 @@ impl fmt::Debug for Settings {
             .field("offline_mode", &self.offline_mode)
             .field("theme", &self.theme)
             .field("language", &self.language)
+            .field("ui_scale", &self.ui_scale)
+            .field("custom_titlebar", &self.custom_titlebar)
+            .field("animated_covers", &self.animated_covers)
+            .field("show_metadata", &self.show_metadata)
+            .field("show_collection", &self.show_collection)
+            .field("close_keeps_playing", &self.close_keeps_playing)
+            .field("start_minimized", &self.start_minimized)
             .finish()
     }
 }
@@ -483,6 +545,29 @@ impl Settings {
         }
     }
 
+    /// Os ids de cliente: grava o arquivo (o segredo vai SÓ para a
+    /// memória — o cofre o guarda via [`Self::save_client_secret`]).
+    pub fn set_client_ids(
+        &mut self,
+        device_id: Option<String>,
+        pkce_id: Option<String>,
+        secret: Option<String>,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        fn clean(value: Option<String>) -> Option<String> {
+            value
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        }
+        self.tidal_client_id = clean(device_id);
+        self.tidal_pkce_client_id = clean(pkce_id);
+        self.tidal_client_secret = clean(secret);
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
     /// O proxy manual ou a política, e grava o arquivo. A senha não é
     /// guardada.
     pub fn set_proxy(
@@ -588,6 +673,81 @@ impl Settings {
         dirs: Option<&AppDirs>,
     ) -> io::Result<()> {
         self.player_background = background;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// O zoom da interface, já dentro da faixa válida, e grava o arquivo.
+    pub fn set_ui_scale(&mut self, scale: f32, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.ui_scale = scale.clamp(*UI_SCALE_RANGE.start(), *UI_SCALE_RANGE.end());
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A barra de título própria e grava o arquivo (vale na próxima janela).
+    pub fn set_custom_titlebar(&mut self, custom: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.custom_titlebar = custom;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// As capas animadas e grava o arquivo.
+    pub fn set_animated_covers(
+        &mut self,
+        animated: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.animated_covers = animated;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Os metadados na barra do player e grava o arquivo.
+    pub fn set_show_metadata(&mut self, show: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.show_metadata = show;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A Coleção na sidebar e grava o arquivo.
+    pub fn set_show_collection(&mut self, show: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.show_collection = show;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Fechar-esconde e grava o arquivo.
+    pub fn set_close_keeps_playing(
+        &mut self,
+        keep: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.close_keeps_playing = keep;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Iniciar minimizado e grava o arquivo.
+    pub fn set_start_minimized(
+        &mut self,
+        minimized: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.start_minimized = minimized;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -768,8 +928,15 @@ impl Settings {
     }
 
     /// Os ids de cliente TIDAL das configurações; vazio vira `None`, e aí
-    /// o `tidal` usa os ids públicos embutidos.
+    /// o `tidal` usa os ids públicos embutidos. O segredo é o da memória
+    /// (do cofre, via [`Self::load_client_secret`]).
     pub fn client_ids(&self) -> ClientIds {
+        self.client_ids_with_secret(self.tidal_client_secret.clone())
+    }
+
+    /// Os ids de cliente com o segredo dado; vazio vira `None`, e aí o
+    /// `tidal` usa os ids públicos embutidos.
+    pub fn client_ids_with_secret(&self, secret: Option<String>) -> ClientIds {
         fn provided(value: &Option<String>) -> Option<String> {
             value
                 .as_deref()
@@ -779,8 +946,33 @@ impl Settings {
         }
         ClientIds {
             device_id: provided(&self.tidal_client_id),
-            device_secret: provided(&self.tidal_client_secret),
+            device_secret: provided(&secret),
             pkce_id: provided(&self.tidal_pkce_client_id),
+        }
+    }
+
+    /// Lê o segredo do cliente no cofre do sistema (`None` = sem segredo
+    /// guardado). Erro do cofre só vira aviso: nunca o valor (o
+    /// [`SecretError`] não o carrega).
+    pub fn load_client_secret(store: &dyn SecretStore) -> Option<String> {
+        match store.load(CLIENT_SECRET_VAULT_KEY) {
+            Ok(secret) => secret.filter(|secret| !secret.trim().is_empty()),
+            Err(error) => {
+                log::warn!("não foi possível ler o segredo do cofre: {error}");
+                None
+            }
+        }
+    }
+
+    /// Guarda o segredo do cliente no cofre do sistema (`None` ou vazio
+    /// apaga). Nunca vai para o `settings.json`, o log ou o `Debug`.
+    pub fn save_client_secret(
+        store: &dyn SecretStore,
+        secret: Option<&str>,
+    ) -> Result<(), SecretError> {
+        match secret.map(str::trim).filter(|secret| !secret.is_empty()) {
+            Some(secret) => store.save(CLIENT_SECRET_VAULT_KEY, secret),
+            None => store.delete(CLIENT_SECRET_VAULT_KEY),
         }
     }
 
@@ -949,7 +1141,18 @@ mod tests {
             json.contains("\"tidal_quality\": \"hireslossless\""),
             "{json}"
         );
-        assert_eq!(Settings::load(&dirs), settings);
+        // O segredo nunca vai para o arquivo: só a memória o tem.
+        assert!(
+            !json.contains("segredo-do-cliente"),
+            "o segredo vazou para o JSON: {json}"
+        );
+        assert!(
+            !json.contains("tidal_client_secret"),
+            "a chave do segredo está no JSON: {json}"
+        );
+        let mut expected = settings.clone();
+        expected.tidal_client_secret = None;
+        assert_eq!(Settings::load(&dirs), expected);
 
         // Só o dono lê: o arquivo pode carregar o secret do cliente TIDAL.
         #[cfg(unix)]
@@ -1289,6 +1492,110 @@ mod tests {
         // Sem diretórios, só a memória muda.
         settings.set_autostart(false, None).unwrap();
         assert!(!settings.autostart);
+    }
+
+    /// (T36) As preferências novas de Aparência/Janela: os padrões, o
+    /// arquivo antigo sem os campos e a gravação com o zoom na faixa.
+    #[test]
+    fn window_prefs_default_and_persist() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.ui_scale, 1.0);
+        assert!(defaults.custom_titlebar);
+        assert!(defaults.animated_covers);
+        assert!(defaults.show_metadata);
+        assert!(defaults.show_collection);
+        assert!(defaults.close_keeps_playing);
+        assert!(!defaults.start_minimized);
+
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert_eq!(Settings::load(&dirs), defaults, "arquivo antigo");
+
+        let mut settings = Settings::load(&dirs);
+        settings.set_ui_scale(9.0, Some(&dirs)).unwrap();
+        settings.set_custom_titlebar(false, Some(&dirs)).unwrap();
+        settings.set_animated_covers(false, Some(&dirs)).unwrap();
+        settings.set_show_metadata(false, Some(&dirs)).unwrap();
+        settings.set_show_collection(false, Some(&dirs)).unwrap();
+        settings
+            .set_close_keeps_playing(false, Some(&dirs))
+            .unwrap();
+        settings.set_start_minimized(true, Some(&dirs)).unwrap();
+        let loaded = Settings::load(&dirs);
+        assert_eq!(loaded.ui_scale, 1.5, "fora da faixa: ajustado");
+        assert!(!loaded.custom_titlebar);
+        assert!(!loaded.animated_covers);
+        assert!(!loaded.show_metadata);
+        assert!(!loaded.show_collection);
+        assert!(!loaded.close_keeps_playing);
+        assert!(loaded.start_minimized);
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"ui_scale\": 1.5"), "{json}");
+        // Sem diretórios, só a memória muda.
+        settings.set_start_minimized(false, None).unwrap();
+        assert!(!settings.start_minimized);
+    }
+
+    /// (T37) O segredo do cliente fica fora do JSON: um arquivo antigo
+    /// ainda migra para a memória, e o `save` seguinte o omite.
+    #[test]
+    fn client_secret_migrates_out_of_json() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(
+            Settings::path(&dirs),
+            r#"{"version":1,"tidal_client_secret":"segredo-antigo"}"#,
+        )
+        .unwrap();
+        let mut settings = Settings::load(&dirs);
+        assert_eq!(
+            settings.tidal_client_secret.as_deref(),
+            Some("segredo-antigo"),
+            "o arquivo antigo migra para a memória"
+        );
+        // O id com o segredo migrado vale (login novo usa); gravou, saiu.
+        let ids = settings.client_ids();
+        assert_eq!(ids.device_secret.as_deref(), Some("segredo-antigo"));
+        settings.save(&dirs).unwrap();
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(!json.contains("segredo-antigo"), "{json}");
+        assert_eq!(Settings::load(&dirs).tidal_client_secret, None);
+        // O `Debug` nunca traz o valor, nem com o segredo na memória.
+        settings.tidal_client_secret = Some("segredo-antigo".into());
+        let debug = format!("{settings:?}");
+        assert!(!debug.contains("segredo-antigo"), "{debug}");
+        assert!(debug.contains("<set>"), "{debug}");
+    }
+
+    /// (T37) O segredo vai para o cofre: grava, lê e vazio apaga; erro do
+    /// cofre não derruba a leitura.
+    #[test]
+    fn client_secret_vault_roundtrip() {
+        use desktop_platform::secrets::MemoryStore;
+
+        let store = MemoryStore::default();
+        assert_eq!(Settings::load_client_secret(&store), None);
+        Settings::save_client_secret(&store, Some("  segredo-novo  ")).unwrap();
+        assert_eq!(
+            Settings::load_client_secret(&store).as_deref(),
+            Some("segredo-novo"),
+            "grava aparado"
+        );
+        // Vazio apaga em vez de guardar em branco.
+        Settings::save_client_secret(&store, Some("   ")).unwrap();
+        assert_eq!(Settings::load_client_secret(&store), None);
+        Settings::save_client_secret(&store, None).unwrap();
+        assert_eq!(Settings::load_client_secret(&store), None);
+        // O id com o segredo do cofre vale; sem ele, o embutido.
+        let settings = Settings::default();
+        let ids = settings.client_ids_with_secret(Settings::load_client_secret(&store));
+        assert_eq!(ids.device_secret, None);
+        Settings::save_client_secret(&store, Some("segredo-do-cofre")).unwrap();
+        let ids = settings.client_ids_with_secret(Settings::load_client_secret(&store));
+        assert_eq!(ids.device_secret.as_deref(), Some("segredo-do-cofre"));
     }
 
     #[test]

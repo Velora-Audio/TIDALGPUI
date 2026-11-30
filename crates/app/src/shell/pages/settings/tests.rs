@@ -137,7 +137,7 @@ async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
 
     // A ordem, aba por aba, como a página desenha.
     let expected: [(&str, &[&str]); 5] = [
-        ("general", &["appearance", "language", "advanced"]),
+        ("general", &["appearance", "language", "window", "advanced"]),
         ("playback", &["audio", "video", "playback"]),
         ("downloads", &["storage"]),
         ("account", &["account"]),
@@ -398,8 +398,12 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
     cx.run_until_parked();
 
-    // Todas as fileiras novas estão na tela (o fundo é da aba General).
+    // Todas as fileiras novas estão na tela (o fundo e a Janela são da
+    // aba General; o autostart saiu da Reprodução para a Janela).
     assert!(shown(cx, window, "settings-background-blur"));
+    assert!(shown(cx, window, "settings-keep-playing"));
+    assert!(shown(cx, window, "settings-autostart"));
+    assert!(shown(cx, window, "settings-start-minimized"));
     click(cx, window, "settings-tab-playback");
     for id in [
         "settings-quality-low",
@@ -414,7 +418,6 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
         "settings-crossfade-down",
         "settings-crossfade-value",
         "settings-crossfade-up",
-        "settings-autostart",
         "settings-buffer-down",
         "settings-buffer-value",
         "settings-buffer-up",
@@ -428,6 +431,7 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
     ] {
         assert!(shown(cx, window, id), "falta a fileira {id}");
     }
+    assert!(!shown(cx, window, "settings-autostart"));
 
     // A qualidade: Max grava `hireslossless`.
     click(cx, window, "settings-quality-max");
@@ -461,11 +465,14 @@ async fn persisted_rows_render_and_persist(cx: &mut TestAppContext) {
     click(cx, window, "settings-crossfade-down");
     assert_eq!(Settings::load(&dirs).crossfade_secs, 0.5);
 
-    // O autostart: ligar grava (a entrada XDG é pulada nos testes).
+    // O autostart (na Janela): ligar grava (a entrada XDG é pulada nos
+    // testes).
+    click(cx, window, "settings-tab-general");
     click(cx, window, "settings-autostart");
     assert!(Settings::load(&dirs).autostart, "o autostart gravou");
     click(cx, window, "settings-autostart");
     assert!(!Settings::load(&dirs).autostart);
+    click(cx, window, "settings-tab-playback");
 
     // O buffer: + soma 10 ms; a liberação desliga.
     click(cx, window, "settings-buffer-up");
@@ -584,7 +591,7 @@ async fn settings_tabs_switch_content(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-filter"), "falta a busca");
 
     let expected: [(&str, &[&str]); 5] = [
-        ("general", &["appearance", "language", "advanced"]),
+        ("general", &["appearance", "language", "window", "advanced"]),
         ("playback", &["audio", "video", "playback"]),
         ("downloads", &["storage"]),
         ("account", &["account"]),
@@ -609,10 +616,17 @@ async fn settings_tabs_switch_content(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-cache-size"));
     assert!(shown(cx, window, "settings-clear-cache"));
     click(cx, window, "settings-tab-general");
+    assert!(shown(cx, window, "settings-keep-playing"));
+    assert!(shown(cx, window, "settings-autostart"));
+    assert!(shown(cx, window, "settings-start-minimized"));
+    // O Avançado nasce recolhido; aberto, os campos editáveis aparecem.
+    assert!(!shown(cx, window, "settings-advanced-form"));
+    click(cx, window, "settings-advanced-toggle");
     assert!(shown(cx, window, "settings-proxy-mode"));
     assert!(shown(cx, window, "settings-client-id"));
     assert!(shown(cx, window, "settings-client-secret"));
     assert!(shown(cx, window, "settings-pkce-id"));
+    assert!(shown(cx, window, "settings-advanced-apply"));
     click(cx, window, "settings-tab-about");
     assert!(shown(cx, window, "settings-update-source"));
 }
@@ -663,14 +677,16 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
     assert!(!shown(cx, window, "settings-section-appearance"));
 
     // A ajuda também casa, e junta seções de abas diferentes: com a
-    // General aberta, o conteúdo mistura a Reprodução (`playback`, de
-    // outra aba) com a General (`language`) — nenhuma aba é dona do
-    // resultado — e a barra segue com as cinco abas à vista.
+    // General aberta, o conteúdo mistura a Janela (`window`: o autostart)
+    // e a Aparência (a barra de título) com o Idioma (`language`) — nenhuma
+    // aba é dona do resultado — e a barra segue com as cinco abas à vista.
     click(cx, window, "settings-tab-general");
     search(cx, window, "system");
-    assert!(shown(cx, window, "settings-section-playback"));
+    assert!(shown(cx, window, "settings-section-window"));
+    assert!(shown(cx, window, "settings-section-appearance"));
     assert!(shown(cx, window, "settings-section-language"));
     assert!(!shown(cx, window, "settings-section-audio"));
+    assert!(!shown(cx, window, "settings-section-playback"));
     for tab in TABS {
         assert!(
             shown(cx, window, &format!("settings-tab-{tab}")),
@@ -684,6 +700,7 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
     for slug in [
         "appearance",
         "language",
+        "window",
         "advanced",
         "playback",
         "audio",
@@ -823,4 +840,223 @@ async fn playback_controls_persist_and_reach_player(cx: &mut TestAppContext) {
     );
     click(cx, window, "settings-reconnect");
     session.read_with(cx, |session, _| assert!(!session.is_offline()));
+}
+
+/// Digita no campo com o id (o clique foca; a troca repinta).
+fn typed(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, text: &str) {
+    click(cx, window, id);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Apaga o conteúdo do campo com o id (seleciona tudo e apaga).
+fn cleared(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let id = id.to_string();
+    click(cx, window, &id);
+    for key in ["ctrl-a", "backspace"] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press(key, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+/// (T36) Aparência/Janela: as fileiras novas renderizam, gravam e valem —
+/// o zoom muda o `rem` da janela na hora, os metadados somem da barra e a
+/// Coleção sai da sidebar.
+#[gpui_kit::test]
+async fn appearance_and_window_prefs_persist_and_apply(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs.clone(),
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    // Todas as fileiras novas estão na General.
+    for id in [
+        "settings-zoom-down",
+        "settings-zoom-value",
+        "settings-zoom-up",
+        "settings-titlebar",
+        "settings-animated-covers",
+        "settings-metadata",
+        "settings-collection",
+        "settings-keep-playing",
+        "settings-autostart",
+        "settings-start-minimized",
+    ] {
+        assert!(shown(cx, window, id), "falta a fileira {id}");
+    }
+
+    // O zoom: +10 pontos grava e muda o `rem` na hora (16 × 1,1).
+    click(cx, window, "settings-zoom-up");
+    assert_eq!(Settings::load(&dirs).ui_scale, 1.1);
+    let rem = cx
+        .update_window(window, |_, window, _| window.rem_size())
+        .unwrap();
+    assert!(
+        (f32::from(rem) - 17.6).abs() < 0.01,
+        "o rem é 17.6: {rem:?}"
+    );
+    click(cx, window, "settings-zoom-down");
+    assert_eq!(Settings::load(&dirs).ui_scale, 1.0);
+
+    // Os interruptores gravam.
+    click(cx, window, "settings-titlebar");
+    assert!(!Settings::load(&dirs).custom_titlebar);
+    click(cx, window, "settings-animated-covers");
+    assert!(!Settings::load(&dirs).animated_covers);
+    click(cx, window, "settings-start-minimized");
+    assert!(Settings::load(&dirs).start_minimized);
+    click(cx, window, "settings-keep-playing");
+    assert!(!Settings::load(&dirs).close_keeps_playing);
+
+    // Os metadados somem da barra do player e voltam.
+    assert!(
+        shown(cx, window, "player-artist"),
+        "o artista está na barra"
+    );
+    click(cx, window, "settings-metadata");
+    assert!(!Settings::load(&dirs).show_metadata);
+    assert!(
+        !shown(cx, window, "player-artist"),
+        "o artista sai da barra"
+    );
+    click(cx, window, "settings-metadata");
+    assert!(shown(cx, window, "player-artist"));
+
+    // A Coleção sai da sidebar e volta.
+    assert!(shown(cx, window, "nav-collection"));
+    click(cx, window, "settings-collection");
+    assert!(!Settings::load(&dirs).show_collection);
+    assert!(!shown(cx, window, "nav-collection"), "a coleção sai");
+    click(cx, window, "settings-collection");
+    assert!(shown(cx, window, "nav-collection"));
+}
+
+/// (T37) Avançado: o bloco nasce recolhido; aberto, ids e proxy editáveis
+/// com Aplicar — o segredo vai ao cofre (nunca ao JSON/Debug) e a sessão
+/// aplica ids e proxy.
+#[gpui_kit::test]
+async fn advanced_proxy_and_client_ids_apply(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session.clone(),
+        player,
+        Settings::default(),
+        dirs.clone(),
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    // Nasce recolhido; aberto, o formulário e os campos aparecem.
+    assert!(!shown(cx, window, "settings-advanced-form"));
+    click(cx, window, "settings-advanced-toggle");
+    cx.run_until_parked();
+    for id in [
+        "settings-advanced-form",
+        "settings-client-id",
+        "settings-client-secret",
+        "settings-pkce-id",
+        "settings-proxy-mode",
+        "settings-advanced-apply",
+    ] {
+        assert!(shown(cx, window, id), "falta {id}");
+    }
+
+    // Preenche ids e proxy manual e aplica.
+    typed(cx, window, "settings-client-id", "id-teste");
+    typed(cx, window, "settings-client-secret", "segredo-teste");
+    typed(cx, window, "settings-pkce-id", "pkce-teste");
+    click(cx, window, "settings-proxy-http");
+    typed(cx, window, "settings-proxy-host", "proxy.local");
+    typed(cx, window, "settings-proxy-port", "3128");
+    typed(cx, window, "settings-proxy-username", "fulana");
+    click(cx, window, "settings-advanced-apply");
+
+    // Gravou ids e proxy no arquivo; o segredo, só na memória.
+    let saved = Settings::load(&dirs);
+    assert_eq!(saved.tidal_client_id.as_deref(), Some("id-teste"));
+    assert_eq!(saved.tidal_pkce_client_id.as_deref(), Some("pkce-teste"));
+    assert_eq!(saved.tidal_client_secret, None, "fora do arquivo");
+    assert_eq!(saved.proxy_mode, crate::settings::ProxyMode::Http);
+    assert_eq!(saved.proxy_host.as_deref(), Some("proxy.local"));
+    assert_eq!(saved.proxy_port, Some(3128));
+    assert_eq!(saved.proxy_username.as_deref(), Some("fulana"));
+    let json = std::fs::read_to_string(dirs.config.join("settings.json")).unwrap();
+    assert!(!json.contains("segredo-teste"), "o segredo vazou: {json}");
+    assert!(!json.contains("tidal_client_secret"), "{json}");
+
+    // O segredo foi ao cofre e à memória (a sessão usa nos logins novos).
+    let vault = session.read_with(cx, |session, _| session.secret_store());
+    assert_eq!(
+        vault
+            .load(crate::settings::CLIENT_SECRET_VAULT_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("segredo-teste")
+    );
+    let ids = session.read_with(cx, |session, _| session.client_ids_for_test());
+    assert_eq!(ids.device_id.as_deref(), Some("id-teste"));
+    assert_eq!(ids.device_secret.as_deref(), Some("segredo-teste"));
+    assert_eq!(ids.pkce_id.as_deref(), Some("pkce-teste"));
+    assert_eq!(
+        session.read_with(cx, |session, _| session.proxy_mode()),
+        crate::settings::ProxyMode::Http
+    );
+    let debug = format!("{saved:?}");
+    assert!(!debug.contains("segredo-teste"), "{debug}");
+
+    // Campo limpo volta ao embutido: apaga do cofre e da sessão.
+    cleared(cx, window, "settings-client-secret");
+    click(cx, window, "settings-advanced-apply");
+    assert_eq!(
+        vault
+            .load(crate::settings::CLIENT_SECRET_VAULT_KEY)
+            .unwrap(),
+        None,
+        "o cofre limpou"
+    );
+    let ids = session.read_with(cx, |session, _| session.client_ids_for_test());
+    assert_eq!(ids.device_secret, None);
+
+    // Recolhe de novo.
+    click(cx, window, "settings-advanced-toggle");
+    assert!(!shown(cx, window, "settings-advanced-form"));
 }

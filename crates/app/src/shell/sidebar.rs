@@ -317,6 +317,7 @@ impl Sidebar {
         let unseen = unseen(cx);
         // O Upload só aparece sem o "Hide Uploads tab".
         let upload_shown = !self.settings.read(cx).hide_uploads_tab;
+        let collection_shown = self.settings.read(cx).show_collection;
         v_flex()
             .id("sidebar-panel")
             .test_support()
@@ -414,20 +415,23 @@ impl Sidebar {
                             tidal,
                         ))
                     })
-                    .child(self.with_flyout(
-                        nav_row(
-                            "nav-collection",
-                            icon("library", 18.0),
-                            messages::NAV_COLLECTION.text(),
-                            Route::Collection,
-                            current == Route::Collection,
-                            &self.router,
+                    // A Coleção sai com a preferência dos Ajustes.
+                    .when(collection_shown, |group| {
+                        group.child(self.with_flyout(
+                            nav_row(
+                                "nav-collection",
+                                icon("library", 18.0),
+                                messages::NAV_COLLECTION.text(),
+                                Route::Collection,
+                                current == Route::Collection,
+                                &self.router,
+                                tidal,
+                            ),
+                            layout::SIDEBAR_WIDTH - 2.0 * space::SCALE[4] - 12.0,
                             tidal,
-                        ),
-                        layout::SIDEBAR_WIDTH - 2.0 * space::SCALE[4] - 12.0,
-                        tidal,
-                        cx,
-                    )),
+                            cx,
+                        ))
+                    }),
             )
             .child(self.list_header(tidal, cx))
             // A lista rola no espaço que sobra.
@@ -966,6 +970,7 @@ impl Sidebar {
         let current = self.router.read(cx).current().clone();
         // O Upload só aparece sem o "Hide Uploads tab".
         let upload_shown = !self.settings.read(cx).hide_uploads_tab;
+        let collection_shown = self.settings.read(cx).show_collection;
         v_flex()
             .id("sidebar-rail")
             .test_support()
@@ -1066,21 +1071,23 @@ impl Sidebar {
                     tidal,
                 ))
             })
-            .child(self.with_flyout(
-                rail_row(
-                    "nav-collection",
-                    icon("library", 18.0),
-                    messages::NAV_COLLECTION.text(),
-                    Route::Collection,
-                    current == Route::Collection,
-                    &self.router,
+            .when(collection_shown, |rail| {
+                rail.child(self.with_flyout(
+                    rail_row(
+                        "nav-collection",
+                        icon("library", 18.0),
+                        messages::NAV_COLLECTION.text(),
+                        Route::Collection,
+                        current == Route::Collection,
+                        &self.router,
+                        tidal,
+                    ),
+                    // Sobre a beirada da linha, como no painel.
+                    36.0,
                     tidal,
-                ),
-                // Sobre a beirada da linha, como no painel.
-                36.0,
-                tidal,
-                cx,
-            ))
+                    cx,
+                ))
+            })
             .child(
                 h_flex()
                     .h(px(LIST_HEADER_HEIGHT))

@@ -256,6 +256,70 @@ msgctxt "settings.appearance.hide-uploads.help"
 msgid "Hide the Upload row from the sidebar."
 msgstr "Esconde a linha de Upload da barra lateral."
 
+msgctxt "settings.appearance.zoom"
+msgid "Zoom"
+msgstr "Zoom"
+
+msgctxt "settings.appearance.zoom.help"
+msgid "Interface size. Applies right away."
+msgstr "Tamanho da interface. Vale na hora."
+
+msgctxt "settings.appearance.zoom.value"
+msgid "{percent}%"
+msgstr "{percent}%"
+
+msgctxt "settings.appearance.titlebar"
+msgid "Custom title bar"
+msgstr "Barra de título própria"
+
+msgctxt "settings.appearance.titlebar.help"
+msgid "TidalGPUI draws its own bar instead of the system's. Applies on the next start."
+msgstr "O TidalGPUI desenha a própria barra em vez da do sistema. Vale no próximo início."
+
+msgctxt "settings.appearance.animated-covers"
+msgid "Animated covers"
+msgstr "Capas animadas"
+
+msgctxt "settings.appearance.animated-covers.help"
+msgid "Spin the cover behind now playing. Off keeps it still."
+msgstr "Gira a capa no fundo do now playing. Desligado, ela fica parada."
+
+msgctxt "settings.appearance.metadata"
+msgid "Track metadata"
+msgstr "Metadados da faixa"
+
+msgctxt "settings.appearance.metadata.help"
+msgid "Show the artist under the title in the player bar."
+msgstr "Mostra o artista sob o título na barra do player."
+
+msgctxt "settings.appearance.collection"
+msgid "Collection in sidebar"
+msgstr "Coleção na sidebar"
+
+msgctxt "settings.appearance.collection.help"
+msgid "Show your Collection in the sidebar."
+msgstr "Mostra a sua Coleção na barra lateral."
+
+msgctxt "settings.window"
+msgid "Window"
+msgstr "Janela"
+
+msgctxt "settings.window.keep-playing"
+msgid "Closing keeps playing"
+msgstr "Fechar continua tocando"
+
+msgctxt "settings.window.keep-playing.help"
+msgid "Closing hides the window instead of quitting, so the music carries on."
+msgstr "Fechar esconde a janela em vez de sair, e a música continua."
+
+msgctxt "settings.window.start-minimized"
+msgid "Start minimized"
+msgstr "Iniciar minimizado"
+
+msgctxt "settings.window.start-minimized.help"
+msgid "Open with the window minimized."
+msgstr "Abre com a janela minimizada."
+
 msgctxt "settings.language"
 msgid "Language"
 msgstr "Idioma"
@@ -2738,6 +2802,26 @@ msgstr "Padrão do app"
 msgctxt "settings.advanced.custom"
 msgid "Custom"
 msgstr "Personalizado"
+
+msgctxt "settings.advanced.edit"
+msgid "Edit"
+msgstr "Editar"
+
+msgctxt "settings.advanced.done"
+msgid "Done"
+msgstr "Concluir"
+
+msgctxt "settings.advanced.edit.help"
+msgid "Apply to save: the secret goes to the system keyring, never to settings.json."
+msgstr "Aplicar grava: o segredo vai para o cofre do sistema, nunca para o settings.json."
+
+msgctxt "settings.advanced.secret.changed"
+msgid "Custom secret"
+msgstr "Segredo personalizado"
+
+msgctxt "settings.advanced.secret.empty"
+msgid "Leave empty to keep the saved secret."
+msgstr "Vazio mantém o segredo guardado."
 
 msgctxt "account.profile"
 msgid "Profile"

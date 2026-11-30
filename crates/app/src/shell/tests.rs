@@ -404,11 +404,11 @@ async fn compact_replaces_window_single_taskbar_entry(cx: &mut TestAppContext) {
     // opções com que a compacta abre.
     cx.update(|cx| {
         assert_eq!(
-            compact_window_options(None, cx).window_min_size,
+            compact_window_options(None, true, cx).window_min_size,
             Some(size(px(200.), px(200.)))
         );
         assert_eq!(
-            main_window_options(None, cx).window_min_size,
+            main_window_options(None, true, cx).window_min_size,
             Some(size(px(800.), px(600.)))
         );
     });
@@ -464,8 +464,9 @@ async fn compact_replaces_window_single_taskbar_entry(cx: &mut TestAppContext) {
 }
 
 /// O X da barra de título desenhada pelo app segue a mesma regra do fechar
-/// do gerenciador de janelas — esconde com a bandeja à vista, senão sai —, na
-/// principal e depois de ida e volta ao compacto (cujo X é dele).
+/// do gerenciador de janelas — esconde com a bandeja à vista ou com o
+/// "fechar continua" dos Ajustes, senão sai —, na principal e depois de ida
+/// e volta ao compacto (cujo X é dele).
 #[cfg(target_os = "linux")]
 #[gpui_kit::test]
 async fn titlebar_close_follows_tray_rule(cx: &mut TestAppContext) {
@@ -491,13 +492,28 @@ async fn titlebar_close_follows_tray_rule(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // #when: o X da principal com a bandeja à vista, e sem ela
+    // #when: o X da principal com a bandeja à vista, e sem ela (o
+    // "fechar continua" nasce ligado)
     click_titlebar_close(cx, main);
     shown.store(false, Ordering::Relaxed);
     click_titlebar_close(cx, main);
 
     // #then: a regra da bandeja decidiu, e quem fecha é ela (não o kit)
-    assert_eq!(*decisions.borrow(), vec![Close::Hide, Close::Quit]);
+    assert_eq!(*decisions.borrow(), vec![Close::Hide, Close::Hide]);
+    assert_eq!(cx.update(|cx| cx.windows()), vec![main]);
+
+    // #when: sem o "fechar continua" e sem bandeja, o X sai
+    decisions.borrow_mut().clear();
+    shell.update(cx, |shell, cx| {
+        shell.settings().update(cx, |settings, cx| {
+            let _ = settings.set_close_keeps_playing(false, None);
+            cx.notify();
+        });
+    });
+    click_titlebar_close(cx, main);
+
+    // #then: sai de verdade
+    assert_eq!(*decisions.borrow(), vec![Close::Quit]);
     assert_eq!(cx.update(|cx| cx.windows()), vec![main]);
 
     // #when: o X do mini-player e o fechar do gerenciador nele
@@ -1317,7 +1333,7 @@ async fn narrow_layout_keeps_queue_reachable(cx: &mut TestAppContext) {
     let (window, shell) =
         open_shell_with(cx, session, player, Settings::default(), dirs, (899., 600.));
     cx.update(|cx| {
-        let min = main_window_options(None, cx)
+        let min = main_window_options(None, true, cx)
             .window_min_size
             .expect("a principal tem mínimo");
         assert!(
@@ -1327,7 +1343,7 @@ async fn narrow_layout_keeps_queue_reachable(cx: &mut TestAppContext) {
     });
     let min_width = cx.update(|cx| {
         f32::from(
-            main_window_options(None, cx)
+            main_window_options(None, true, cx)
                 .window_min_size
                 .expect("mínimo")
                 .width,

@@ -35,7 +35,7 @@ mod uploads;
 
 use std::sync::Arc;
 
-use gpui_kit::{App, AppContext, Window};
+use gpui_kit::{App, AppContext, Window, px};
 
 use desktop_platform::paths::AppDirs;
 use desktop_platform::secrets::KeyringStore;
@@ -61,10 +61,10 @@ fn main() {
     // detalha. Tokens nunca aparecem: o `tidal` garante nos próprios logs.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     // `--minimized`: um início pelo login (a entrada de autostart carrega a
-    // flag) abre com a janela MINIMIZADA — o mais perto de "escondida" que o
-    // GPUI oferece; a bandeja (`tray`) a mostra de volta e, sem bandeja, o
-    // usuário a alcança pelo painel de tarefas.
-    let minimized = std::env::args().skip(1).any(|arg| arg == MINIMIZED_FLAG);
+    // flag) ou o "iniciar minimizado" abre com a janela MINIMIZADA — o mais
+    // perto de "escondida" que o GPUI oferece; a bandeja (`tray`) a mostra
+    // de volta e, sem bandeja, o usuário a alcança pelo painel de tarefas.
+    let arg_minimized = std::env::args().skip(1).any(|arg| arg == MINIMIZED_FLAG);
 
     // Instância única: uma segunda execução entrega o pedido (foco, `--play`,
     // um link `tidal:`) à primeira e sai antes de abrir qualquer janela.
@@ -126,11 +126,13 @@ fn main() {
             let settings_entity = cx.new(|_| settings.clone());
             // Autostart XDG: a preferência gravada vale no início — ligada,
             // a entrada é atualizada (segue o executável); desligada, uma
-            // entrada órfã é removida. A entrada carrega `--minimized` (a
-            // F7 dá o interruptor; um login que inicia o app escondido é o
-            // esperado).
+            // entrada órfã é removida. Com o "iniciar minimizado", a entrada
+            // carrega `--minimized` (um login que inicia o app escondido é
+            // o esperado).
             #[cfg(target_os = "linux")]
-            if let Err(error) = desktop_platform::autostart::sync(settings.autostart, true, "") {
+            if let Err(error) =
+                desktop_platform::autostart::sync(settings.autostart, settings.start_minimized, "")
+            {
                 log::warn!("não foi possível aplicar o autostart: {error}");
             }
             let deps = SessionDeps {
@@ -165,12 +167,20 @@ fn main() {
             // `Root` envolvendo a view, para diálogos, sheets, notificações e
             // menus funcionarem nela. A sessão vai para o `Shell`, que a
             // observa e mostra a tela de login fora de `SignedIn`.
-            let (compact, compact_size) = (settings.compact, settings.compact_size);
+            let (compact, compact_size, custom_titlebar, ui_scale) = (
+                settings.compact,
+                settings.compact_size,
+                settings.custom_titlebar,
+                settings.ui_scale,
+            );
+            let minimized = arg_minimized || settings.start_minimized;
             let build = move |window: &mut Window, cx: &mut App| {
-                // `--minimized`: o GPUI não esconde janelas, só minimiza —
-                // com a bandeja à vista é o "iniciar escondido" (o ícone a
-                // traz de volta); sem ela, o painel de tarefas ainda a
-                // alcança. Nos dois casos o gesto é o mesmo.
+                // O zoom gravado vale na janela nova (o `rem` padrão é 16).
+                window.set_rem_size(px(16.0 * ui_scale));
+                // `--minimized` ou o "iniciar minimizado": o GPUI não esconde
+                // janelas, só minimiza — com a bandeja à vista é o "iniciar
+                // escondido" (o ícone a traz de volta); sem ela, o painel de
+                // tarefas ainda a alcança. Nos dois casos o gesto é o mesmo.
                 if minimized {
                     window.minimize_window();
                 }
@@ -188,9 +198,9 @@ fn main() {
                 shell
             };
             let opened = if compact {
-                shell::open_compact_window(cx, compact_size, build)
+                shell::open_compact_window(cx, compact_size, custom_titlebar, build)
             } else {
-                shell::open_main_window(cx, None, build)
+                shell::open_main_window(cx, None, custom_titlebar, build)
             };
             opened.expect("falha ao abrir a janela do TidalGPUI");
         });

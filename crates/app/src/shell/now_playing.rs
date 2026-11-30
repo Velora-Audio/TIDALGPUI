@@ -829,21 +829,30 @@ impl NowPlaying {
             self.coast = None;
             return;
         }
+        // Sem as capas animadas, a capa fica parada (o ângulo congela).
+        let animated = self.settings.read(cx).animated_covers;
         let dt = (now - self.last_frame).as_secs_f32();
-        if self.playing {
+        if self.playing && animated {
             if dt >= 1.0 / 30.0 {
                 self.angle = (self.angle + SPIN_DEGREES_PER_SECOND * dt) % 360.0;
                 self.last_frame = now;
             }
             window.request_animation_frame();
+        } else if self.playing {
+            self.last_frame = now;
         } else if let Some(coast) = self.coast {
-            let elapsed = (now - coast.started).as_secs_f32() / COAST_SECONDS;
-            self.angle = coast.from + COAST_DEGREES * ease_out_cubic(elapsed.min(1.0));
-            if elapsed < 1.0 {
-                window.request_animation_frame();
-            } else {
+            if !animated {
                 self.coast = None;
                 self.last_frame = now;
+            } else {
+                let elapsed = (now - coast.started).as_secs_f32() / COAST_SECONDS;
+                self.angle = coast.from + COAST_DEGREES * ease_out_cubic(elapsed.min(1.0));
+                if elapsed < 1.0 {
+                    window.request_animation_frame();
+                } else {
+                    self.coast = None;
+                    self.last_frame = now;
+                }
             }
         } else {
             self.last_frame = now;

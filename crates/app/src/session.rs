@@ -24,6 +24,8 @@ use tidalgpui_tidal::auth::{
     AuthError, PkceLogin, TidalGrant, device_poll, device_start, logout, parse_redirect,
     pkce_begin, pkce_finish,
 };
+#[cfg(test)]
+use tidalgpui_tidal::config::ClientIds;
 use tidalgpui_tidal::config::{ClientConfig, Endpoints};
 use tidalgpui_tidal::error::ApiError;
 use tidalgpui_tidal::http::{build_client, build_download_client};
@@ -288,6 +290,25 @@ impl Session {
         }
     }
 
+    /// O cofre de segredos (os Ajustes guardam o segredo do cliente nele).
+    pub(crate) fn secret_store(&self) -> Arc<dyn SecretStore> {
+        self.deps.store.clone()
+    }
+
+    /// Troca os ids de cliente vindos dos Ajustes (o segredo mora no cofre;
+    /// vem na memória): vale nos próximos logins novos.
+    pub fn apply_client_ids(
+        &mut self,
+        settings: &Settings,
+        secret: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.deps.settings.tidal_client_id = settings.tidal_client_id.clone();
+        self.deps.settings.tidal_pkce_client_id = settings.tidal_pkce_client_id.clone();
+        self.deps.settings.tidal_client_secret = secret;
+        cx.notify();
+    }
+
     /// Troca o proxy na tela de login: os clientes HTTP renascem. Um proxy
     /// inválido deixa a sessão sem cliente, nunca em conexão direta.
     pub fn apply_proxy(&mut self, settings: &Settings, cx: &mut Context<Self>) {
@@ -317,6 +338,13 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn proxy_mode(&self) -> crate::settings::ProxyMode {
         self.deps.settings.proxy_mode
+    }
+
+    /// Os ids de cliente que os próximos logins novos usam (o segredo vem
+    /// da memória, do cofre).
+    #[cfg(test)]
+    pub(crate) fn client_ids_for_test(&self) -> ClientIds {
+        self.deps.settings.client_ids()
     }
 
     /// O estado atual do fluxo de sessão.
@@ -526,7 +554,24 @@ impl Session {
         self.state = AuthState::Restoring;
         cx.notify();
         let ctx = self.flow_ctx(era);
+        let store = self.deps.store.clone();
         self._task = Some(cx.spawn(async move |this, cx| {
+            // O segredo do cliente mora no cofre, não no `settings.json`:
+            // ele é lido para a memória antes de qualquer login novo.
+            let secret = crate::runtime::spawn(async move {
+                tokio::task::spawn_blocking(move || {
+                    crate::settings::Settings::load_client_secret(&*store)
+                })
+                .await
+                .ok()
+                .flatten()
+            })
+            .await
+            .ok()
+            .flatten();
+            _ = this.update(cx, |session, _| {
+                session.deps.settings.tidal_client_secret = secret;
+            });
             let outcome = crate::runtime::spawn(async move { restore_flow(ctx).await })
                 .await
                 .unwrap_or_else(|_| crashed());

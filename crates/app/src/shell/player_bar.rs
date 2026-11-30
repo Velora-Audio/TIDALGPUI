@@ -147,6 +147,15 @@ struct BarView {
     shown_secs: f64,
 }
 
+/// O que o bloco da faixa mostra: o título, o artista, se a faixa
+/// está valendo e se os metadados (o artista) aparecem.
+struct TrackText<'a> {
+    title: &'a str,
+    artist: &'a str,
+    enabled: bool,
+    show_metadata: bool,
+}
+
 impl PlayerBar {
     pub fn new(
         player: Entity<Player>,
@@ -324,9 +333,12 @@ impl Render for PlayerBar {
             .border_color(tidal.divider_20)
             .child(self.track_info(
                 &tidal,
-                &title,
-                &artist,
-                playing.is_some(),
+                TrackText {
+                    title: &title,
+                    artist: &artist,
+                    enabled: playing.is_some(),
+                    show_metadata: self.settings.read(cx).show_metadata,
+                },
                 CurrentTrack { id: current, liked },
                 self.player.read(cx).current_catalog_track(),
             ))
@@ -347,9 +359,7 @@ impl PlayerBar {
     fn track_info(
         &self,
         tidal: &Palette,
-        title: &str,
-        artist: &str,
-        enabled: bool,
+        text: TrackText<'_>,
         track: CurrentTrack,
         menu_track: Option<model::Track>,
     ) -> AnyElement {
@@ -389,7 +399,7 @@ impl PlayerBar {
                                 .test_support(),
                         )
                     })
-                    .when(enabled, |cover| {
+                    .when(text.enabled, |cover| {
                         cover
                             .cursor_pointer()
                             .hover(|style| style.opacity(0.8))
@@ -403,16 +413,24 @@ impl PlayerBar {
                 v_flex()
                     .min_w_0()
                     .child(with_text_style(
-                        div().child(title.to_owned()).truncate(),
+                        div().child(text.title.to_owned()).truncate(),
                         TRACK_TITLE,
                     ))
-                    .child(
-                        with_text_style(
-                            div().child(artist.to_owned()).truncate(),
-                            typography::PARAGRAPH_10,
+                    // Os metadados (o artista) saem com a preferência dos
+                    // Ajustes; sem faixa, o título já diz que nada toca.
+                    .when(text.show_metadata, |column| {
+                        column.child(
+                            with_text_style(
+                                div()
+                                    .id("player-artist")
+                                    .test_support()
+                                    .child(text.artist.to_owned())
+                                    .truncate(),
+                                typography::PARAGRAPH_10,
+                            )
+                            .text_color(tidal.text_20),
                         )
-                        .text_color(tidal.text_20),
-                    ),
+                    }),
             )
             .child(
                 h_flex()
@@ -438,7 +456,7 @@ impl PlayerBar {
                             }
                         }),
                     ))
-                    .child(self.more_menu(tidal, enabled, menu_track)),
+                    .child(self.more_menu(tidal, text.enabled, menu_track)),
             )
             .into_any_element()
     }

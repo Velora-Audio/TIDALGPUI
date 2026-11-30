@@ -29,6 +29,7 @@ pub(crate) mod playback;
 pub(crate) mod storage;
 pub(crate) mod updates;
 pub(crate) mod video;
+pub(crate) mod window;
 
 pub(crate) use common::{COLUMN_WIDTH, label_owned, note, section, setting};
 
@@ -39,7 +40,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, IconName, Sizable, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Window, div, px,
+    Render, Styled, Subscription, Task, Window, div, px,
 };
 
 use crate::messages::{self, Message};
@@ -114,6 +115,17 @@ pub struct SettingsView {
     filter: Option<(Entity<InputState>, &'static str, Subscription)>,
     /// Os bytes das pastas limpáveis do cache, medidos ao abrir a aba.
     cache_bytes: Option<u64>,
+    /// O Avançado aberto (o bloco recolhível) e o modo de proxy dele.
+    advanced_open: bool,
+    advanced_proxy: Option<crate::settings::ProxyMode>,
+    /// Os campos do Avançado, criados ao abrir o bloco (preservam o
+    /// digitado).
+    advanced_inputs: Option<advanced::AdvancedInputs>,
+    /// O segredo do cofre já lido (`None` = ainda não lido), se ele já foi
+    /// para o campo e a tarefa que o lê.
+    advanced_secret: Option<Option<String>>,
+    advanced_secret_seeded: bool,
+    advanced_secret_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -158,6 +170,12 @@ impl SettingsView {
             tab: SettingsTab::default(),
             filter: None,
             cache_bytes: None,
+            advanced_open: false,
+            advanced_proxy: None,
+            advanced_inputs: None,
+            advanced_secret: None,
+            advanced_secret_seeded: false,
+            advanced_secret_task: None,
             _subscriptions,
         }
     }
@@ -221,9 +239,10 @@ impl SettingsView {
 
     /// As seções de uma aba: o slug, o título e o conteúdo.
     fn sections_of(
-        &self,
+        &mut self,
         tab: SettingsTab,
         tidal: &Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<(&'static str, Message, AnyElement)> {
         match tab {
@@ -234,7 +253,12 @@ impl SettingsView {
                     self.appearance_full(tidal, cx),
                 ),
                 ("language", messages::LANGUAGE, self.language(tidal, cx)),
-                ("advanced", messages::ADVANCED, self.advanced(tidal, cx)),
+                ("window", messages::WINDOW, self.window(tidal, cx)),
+                (
+                    "advanced",
+                    messages::ADVANCED,
+                    self.advanced(tidal, window, cx),
+                ),
             ],
             SettingsTab::Playback => vec![
                 ("audio", messages::AUDIO, self.audio(tidal, cx)),
@@ -318,16 +342,49 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::THEME_HELP,
             messages::BACKGROUND,
             messages::BACKGROUND_HELP,
+            messages::ZOOM,
+            messages::ZOOM_HELP,
+            messages::CUSTOM_TITLEBAR,
+            messages::CUSTOM_TITLEBAR_HELP,
+            messages::ANIMATED_COVERS,
+            messages::ANIMATED_COVERS_HELP,
+            messages::SHOW_METADATA,
+            messages::SHOW_METADATA_HELP,
             messages::HIDE_UPLOADS,
             messages::HIDE_UPLOADS_HELP,
+            messages::SHOW_COLLECTION,
+            messages::SHOW_COLLECTION_HELP,
         ],
         (SettingsTab::General, "language") => &[messages::LANGUAGE, messages::LANGUAGE_HELP],
+        (SettingsTab::General, "window") => &[
+            messages::KEEP_PLAYING,
+            messages::KEEP_PLAYING_HELP,
+            messages::AUTOSTART,
+            messages::AUTOSTART_HELP,
+            messages::START_MINIMIZED,
+            messages::START_MINIMIZED_HELP,
+        ],
         (SettingsTab::General, "advanced") => &[
             messages::ADVANCED_HELP,
+            messages::ADVANCED_EDIT_HELP,
+            messages::ADVANCED_EDIT,
+            messages::ADVANCED_DONE,
             messages::PROXY,
+            messages::PROXY_OFF,
+            messages::PROXY_SYSTEM,
+            messages::PROXY_MODE_HTTP,
+            messages::PROXY_MODE_SOCKS,
+            messages::PROXY_HOST,
+            messages::PROXY_PORT,
+            messages::PROXY_USERNAME,
+            messages::PROXY_APPLY,
             messages::CLIENT_ID,
             messages::CLIENT_SECRET,
+            messages::ADVANCED_SECRET_CHANGED,
+            messages::ADVANCED_SECRET_EMPTY,
             messages::PKCE_ID,
+            messages::VALUE_CUSTOM,
+            messages::VALUE_BUILT_IN,
         ],
         (SettingsTab::Playback, "playback") => &[
             messages::OFFLINE_MODE,
@@ -354,8 +411,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::REPORT_PLAYS_HELP,
             messages::CROSSFADE,
             messages::CROSSFADE_HELP,
-            messages::AUTOSTART,
-            messages::AUTOSTART_HELP,
             messages::BLOCKED,
             messages::BLOCKED_HELP,
         ],
@@ -424,12 +479,12 @@ impl Render for SettingsView {
             .unwrap_or_default();
         let needle = fold_search(&query);
         let sections: Vec<_> = if needle.is_empty() {
-            self.sections_of(self.tab, &tidal, cx)
+            self.sections_of(self.tab, &tidal, window, cx)
         } else {
             let mut found = Vec::new();
             for tab in SettingsTab::ALL {
                 found.extend(
-                    self.sections_of(tab, &tidal, cx)
+                    self.sections_of(tab, &tidal, window, cx)
                         .into_iter()
                         .filter(|(slug, title, _)| section_matches(tab, slug, *title, &needle)),
                 );

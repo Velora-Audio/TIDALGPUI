@@ -381,7 +381,7 @@ impl Shell {
     #[cfg(target_os = "linux")]
     pub fn attach_tray(&mut self, window: &Window, cx: &mut Context<Self>) {
         let tray = crate::tray::attach(cx, &self.player, self.window.clone());
-        tray.guard_close(window, cx);
+        tray.guard_close(window, &self.settings, cx);
         self.tray = Some(tray);
     }
 
@@ -393,7 +393,7 @@ impl Shell {
         window: &Window,
         cx: &App,
     ) {
-        tray.guard_close(window, cx);
+        tray.guard_close(window, &self.settings, cx);
         self.tray = Some(tray);
     }
 
@@ -421,7 +421,7 @@ impl Shell {
         });
         #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
-            tray.guard_close(window, cx);
+            tray.guard_close(window, &self.settings, cx);
         }
         self.bind_window(window, cx);
     }
@@ -1165,6 +1165,17 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // O zoom gravado vale na janela: aplicado aqui, vale em toda
+        // janela nova e em troca de modo, sem depender de quem mudou a
+        // preferência. Com o zoom em 100%, nada muda (o `rem` da janela
+        // segue o padrão dela).
+        let scale = self.settings.read(cx).ui_scale;
+        if (scale - 1.0).abs() > f32::EPSILON {
+            let rem = px(16.0 * scale);
+            if window.rem_size() != rem {
+                window.set_rem_size(rem);
+            }
+        }
         if self.window_compact {
             return self.compact_view(window, cx).into_any_element();
         }

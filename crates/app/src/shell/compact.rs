@@ -141,15 +141,20 @@ impl Shell {
 
     /// O fechar desenhado pelo app (o X da barra de título e o do
     /// mini-player): a mesma regra da bandeja que o fechar do gerenciador de
-    /// janelas — esconde com ela à vista, senão sai.
+    /// janelas — esconde com ela à vista ou com o "fechar continua", senão
+    /// sai.
     pub(super) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keep = self.settings.read(cx).close_keeps_playing;
         #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
-            tray.close(window, cx);
+            tray.close(window, keep, cx);
             return;
         }
-        let _ = window;
-        cx.quit();
+        if keep {
+            window.minimize_window();
+        } else {
+            cx.quit();
+        }
     }
 
     /// A vista compacta: a capa de fundo (o `image_placeholder` do tema, como
