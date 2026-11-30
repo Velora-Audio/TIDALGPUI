@@ -29,6 +29,8 @@ pub struct Palette {
     /// O fundo, o contorno e a sombra dos avisos.
     pub overlay: Hsla,
     pub outline: Hsla,
+    /// A borda do cartão dos Ajustes (#18181b no escuro).
+    pub card_line: Hsla,
     pub shadow: Hsla,
     /// A contagem de um aviso repetido.
     pub text_dim: Hsla,
@@ -91,6 +93,7 @@ macro_rules! palette {
             image_placeholder: hsla(color::$theme::IMAGE_PLACEHOLDER),
             overlay: hsla(color::$theme::OVERLAY),
             outline: hsla(color::$theme::OUTLINE),
+            card_line: hsla(color::$theme::CARD_LINE),
             shadow: hsla(color::$theme::SHADOW),
             text_dim: hsla(color::$theme::TEXT_DIM),
             danger: hsla(color::$theme::DANGER),

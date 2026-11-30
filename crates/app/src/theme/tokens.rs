@@ -54,6 +54,8 @@ pub mod color {
         pub const HEADLINERS: u32 = 0xc0ff00ff;
         pub const OVERLAY: u32 = 0x18181bff;
         pub const OUTLINE: u32 = 0x26262bff;
+        /// A borda do cartão dos Ajustes: a #18181b do TIDAL.
+        pub const CARD_LINE: u32 = 0x18181bff;
         pub const SHADOW: u32 = 0x000000a0;
         pub const TEXT_DIM: u32 = 0x79777fff;
         pub const DANGER: u32 = 0xff6b7aff;
@@ -120,6 +122,8 @@ pub mod color {
         pub const RED: u32 = 0xc41030ff;
         pub const OVERLAY: u32 = 0xffffffff;
         pub const OUTLINE: u32 = 0xdcdce0ff;
+        /// A borda do cartão dos Ajustes (o contorno no claro).
+        pub const CARD_LINE: u32 = 0xdcdce0ff;
         pub const SHADOW: u32 = 0x00000040;
         pub const TEXT_DIM: u32 = 0x6b6a70ff;
         pub const DANGER: u32 = 0xc41030ff;

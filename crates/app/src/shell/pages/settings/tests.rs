@@ -18,6 +18,149 @@ use crate::theme::palette::Palette;
 /// As abas, na ordem da barra.
 const TABS: [&str; 5] = ["general", "playback", "downloads", "account", "about"];
 
+/// A largura e a altura de um elemento com o id, em pontos.
+fn size_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<(f32, f32)> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).map(|found| {
+            (
+                f32::from(found.bounds().size.width),
+                f32::from(found.bounds().size.height),
+            )
+        })
+    })
+    .unwrap()
+}
+
+/// (T33) A moldura dos Ajustes segue o TidalFast (`ui/settings.rs` e
+/// `ui/widgets.rs`): coluna 816, cartão raio 16, linha 14/20 + 12/18,
+/// faixa de controle 260 (desce abaixo de 140 de texto), interruptor
+/// 42x26 e 48 entre as seções.
+#[gpui_kit::test]
+async fn settings_frame_matches_tidalfast(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    // O interruptor ocupa a faixa 42x26 do TIDAL.
+    click(cx, window, "settings-tab-playback");
+    let (w, h) = size_of(cx, window, "settings-offline").expect("falta o offline");
+    assert!((w - 42.0).abs() < 0.6, "o switch tem 42 de largura: {w}");
+    assert!((h - 26.0).abs() < 0.6, "o switch tem 26 de altura: {h}");
+
+    // As travas da moldura, as mesmas que a tela usa para desenhar.
+    assert_eq!(super::common::COLUMN_WIDTH, 816.0, "a coluna tem 816");
+    assert_eq!(super::common::CARD_RADIUS, 16.0, "o cartão tem raio 16");
+    assert_eq!(
+        super::common::CONTROL_WIDTH,
+        260.0,
+        "o controle tem faixa 260"
+    );
+    assert_eq!(super::common::TEXT_MIN_WIDTH, 140.0, "desce abaixo de 140");
+    assert_eq!(super::common::SECTION_GAP, 48.0, "48 entre as seções");
+    assert_eq!(super::common::SWITCH_SIZE, (42.0, 26.0));
+    let heading = super::common::SECTION_HEADING;
+    assert_eq!(
+        (heading.size, heading.line_height, heading.weight),
+        (16.0, 24.0, 600)
+    );
+    let name = super::common::ROW_NAME;
+    assert_eq!(
+        (name.size, name.line_height, name.weight),
+        (14.0, 20.0, 600)
+    );
+    let help = super::common::ROW_HELP;
+    assert_eq!((help.size, help.line_height), (12.0, 18.0));
+}
+
+/// (T33) As seções seguem a ordem e os nomes do TidalFast
+/// (`ui/settings.rs`, na ordem em que a página desenha cada aba).
+#[gpui_kit::test]
+async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    // Os nomes, como o TidalFast os desenha.
+    assert_eq!(messages::APPEARANCE.text(), "Appearance");
+    assert_eq!(messages::LANGUAGE.text(), "Language");
+    assert_eq!(messages::ADVANCED.text(), "Advanced");
+    assert_eq!(messages::AUDIO.text(), "Audio");
+    assert_eq!(messages::VIDEO_QUALITY.text(), "Video quality");
+    assert_eq!(
+        messages::PLAYBACK_COMPUTER.text(),
+        "Playback on this computer"
+    );
+    assert_eq!(messages::STORAGE.text(), "Storage");
+    assert_eq!(messages::ACCOUNT.text(), "Account");
+    assert_eq!(messages::ABOUT.text(), "About");
+    assert_eq!(messages::UPDATES.text(), "Updates");
+
+    // A ordem, aba por aba, como a página desenha.
+    let expected: [(&str, &[&str]); 5] = [
+        ("general", &["appearance", "language", "advanced"]),
+        ("playback", &["audio", "video", "playback"]),
+        ("downloads", &["storage"]),
+        ("account", &["account"]),
+        ("about", &["about", "updates"]),
+    ];
+    for (tab, slugs) in expected {
+        click(cx, window, &format!("settings-tab-{tab}"));
+        let mut above = 0.0;
+        for slug in slugs {
+            let top = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window
+                        .try_find(format!("settings-section-{slug}"))
+                        .map(|found| f32::from(found.bounds().top()))
+                })
+                .unwrap()
+                .unwrap_or_else(|| panic!("falta a seção {slug} na aba {tab}"));
+            assert!(top > above, "{slug} fora de ordem na aba {tab}");
+            above = top;
+        }
+    }
+}
+
 fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     let id = id.to_string();
     cx.update_window(window, |_, window, cx| {
@@ -76,7 +219,7 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-section-appearance"));
     click(cx, window, "settings-tab-playback");
     let mut above = 0.0;
-    for section in ["playback", "audio", "video"] {
+    for section in ["audio", "video", "playback"] {
         let id = format!("settings-section-{section}");
         let top = cx
             .update_window(window, |_, window, cx| {
@@ -431,10 +574,10 @@ async fn settings_tabs_switch_content(cx: &mut TestAppContext) {
 
     let expected: [(&str, &[&str]); 5] = [
         ("general", &["appearance", "language", "advanced"]),
-        ("playback", &["playback", "audio", "video"]),
+        ("playback", &["audio", "video", "playback"]),
         ("downloads", &["storage"]),
         ("account", &["account"]),
-        ("about", &["updates", "about"]),
+        ("about", &["about", "updates"]),
     ];
     let every: Vec<&str> = expected
         .iter()

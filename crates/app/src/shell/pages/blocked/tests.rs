@@ -111,7 +111,9 @@ async fn open(cx: &mut TestAppContext, server: &TestServer) -> (AnyWindowHandle,
         player,
         Settings::default(),
         dirs,
-        (1200., 1600.),
+        // Alta para a entrada dos bloqueados aparecer: ela mora na seção
+        // Reprodução, a última da aba (ordem do TidalFast).
+        (1200., 3600.),
     );
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| router.open(Route::Settings, cx));

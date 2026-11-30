@@ -28,6 +28,10 @@ msgctxt "settings.playback"
 msgid "Playback"
 msgstr "Playback"
 
+msgctxt "settings.playback.computer"
+msgid "Playback on this computer"
+msgstr "Playback on this computer"
+
 msgctxt "settings.playback.offline"
 msgid "Offline mode"
 msgstr "Offline mode"

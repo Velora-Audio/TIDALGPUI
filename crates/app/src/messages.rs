@@ -108,6 +108,7 @@ messages! {
     ACCOUNT_SIGNED_OUT = "settings.account.signed-out" => "You're not signed in.";
     LOG_OUT = "settings.account.log-out" => "Log out";
     PLAYBACK = "settings.playback" => "Playback";
+    PLAYBACK_COMPUTER = "settings.playback.computer" => "Playback on this computer";
     OFFLINE_MODE = "settings.playback.offline" => "Offline mode";
     OFFLINE_MODE_HELP = "settings.playback.offline.help" => "Play only your downloads and make no requests to TIDAL until you turn it off.";
     ALLOW_EXPLICIT = "settings.playback.explicit" => "Allow explicit content";

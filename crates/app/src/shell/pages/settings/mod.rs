@@ -1,0 +1,452 @@
+//! A tela de Ajustes: as abas General/Playback/Downloads/Account/About
+//! (d-conta §10) com a busca à direita; cada aba é uma coluna de seções,
+//! cada uma num cartão. Com texto na busca, as abas cedem lugar às seções
+//! de qualquer aba que casam: o título da seção ou o nome ou a ajuda de
+//! uma linha (nenhuma aba fica marcada); sem nada, o vazio cita o termo.
+//!
+//! Os controles que já existiam são os mesmos aqui: a lista de saída é a do
+//! popover da player bar ([`audio_output::device_list`]) e o modo offline
+//! passa pelo [`OfflineSwitch`] do aviso e da página de Downloads. Os
+//! textos vêm de [`crate::messages`].
+//!
+//! **Desvios do inventário** (d-conta §10–§23): vídeo, proxy e client ids
+//! são leitura (não há setter no motor nem nas configurações);
+//! o equalizador é rota própria.
+//!
+//! Cada seção mora num módulo próprio, na ordem em que o TidalFast desenha
+//! cada aba (`ui/settings.rs`): a moldura comum (coluna, cartão, linha,
+//! faixa de controle) está em [`common`].
+
+pub(crate) mod about;
+pub(crate) mod account;
+pub(crate) mod advanced;
+pub(crate) mod appearance;
+pub(crate) mod audio;
+pub(crate) mod common;
+pub(crate) mod language;
+pub(crate) mod playback;
+pub(crate) mod storage;
+pub(crate) mod updates;
+pub(crate) mod video;
+
+pub(crate) use common::{COLUMN_WIDTH, label_owned, note, section, setting};
+
+use desktop_platform::paths::AppDirs;
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{Icon, IconName, Sizable, v_flex};
+use gpui_kit::{
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Window, div, px,
+};
+
+use crate::messages::{self, Message};
+use crate::player::Player;
+use crate::router::{Route, Router};
+use crate::shell::audio_output::AudioOutputMenu;
+use crate::shell::offline::OfflineSwitch;
+use crate::shell::with_text_style;
+use crate::theme::ActiveTidalTheme;
+use crate::theme::palette::Palette;
+use crate::theme::tokens::{space, typography};
+
+use common::{FILTER_WIDTH, SECTION_GAP, fold_search, folder_bytes};
+use storage::CLEARABLE_CACHE;
+
+#[cfg(test)]
+mod tests;
+
+/// As abas da tela, na ordem da barra.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    #[default]
+    General,
+    Playback,
+    Downloads,
+    Account,
+    About,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Playback,
+        Self::Downloads,
+        Self::Account,
+        Self::About,
+    ];
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Playback => "playback",
+            Self::Downloads => "downloads",
+            Self::Account => "account",
+            Self::About => "about",
+        }
+    }
+
+    fn title(self) -> Message {
+        match self {
+            Self::General => messages::SETTINGS_GENERAL,
+            Self::Playback => messages::PLAYBACK,
+            Self::Downloads => messages::DOWNLOADS,
+            Self::Account => messages::ACCOUNT,
+            Self::About => messages::ABOUT,
+        }
+    }
+}
+
+/// A tela de Ajustes.
+pub struct SettingsView {
+    router: Entity<Router>,
+    player: Entity<Player>,
+    offline: OfflineSwitch,
+    dirs: Option<AppDirs>,
+    output: Entity<AudioOutputMenu>,
+    /// Os Ajustes são a página aberta (abrir relista as saídas).
+    open: bool,
+    /// A aba aberta.
+    tab: SettingsTab,
+    /// A busca, criada no primeiro desenho (o campo pede a janela).
+    filter: Option<(Entity<InputState>, &'static str, Subscription)>,
+    /// Os bytes das pastas limpáveis do cache, medidos ao abrir a aba.
+    cache_bytes: Option<u64>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SettingsView {
+    pub(crate) fn new(
+        router: Entity<Router>,
+        player: Entity<Player>,
+        offline: OfflineSwitch,
+        dirs: Option<AppDirs>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let output = cx
+            .new(|_| AudioOutputMenu::new(player.clone(), offline.settings.clone(), dirs.clone()));
+        let mut _subscriptions = vec![
+            cx.observe(&router, |this, router, cx| {
+                let open = *router.read(cx).current() == Route::Settings;
+                if open && !this.open {
+                    this.output.update(cx, |output, cx| output.refresh(cx));
+                }
+                this.open = open;
+            }),
+            cx.observe(&offline.settings, |_, _, cx| cx.notify()),
+            cx.observe(&offline.session, |_, _, cx| cx.notify()),
+            // O status da saída segue o que o motor relata.
+            cx.observe(&player, |this, _, cx| {
+                if this.open {
+                    cx.notify();
+                }
+            }),
+        ];
+        // O resultado da checagem de update aparece no Sobre.
+        if let Some(updates) = crate::updates::shared(cx) {
+            _subscriptions.push(cx.observe(&updates, |_, _, cx| cx.notify()));
+        }
+        Self {
+            router,
+            player,
+            offline,
+            dirs,
+            output,
+            open: false,
+            tab: SettingsTab::default(),
+            filter: None,
+            cache_bytes: None,
+            _subscriptions,
+        }
+    }
+
+    fn set_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == SettingsTab::Downloads {
+            self.measure_cache();
+        }
+        if let Some((input, ..)) = &self.filter {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// O campo de busca (o texto de ajuda segue o idioma).
+    fn filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let hint = messages::SETTINGS_SEARCH.text();
+        let filter = self.filter.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+            let changed = cx.subscribe(&input, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            (input, hint, changed)
+        });
+        if filter.1 != hint {
+            filter.1 = hint;
+            filter
+                .0
+                .update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        }
+        filter.0.clone()
+    }
+
+    fn measure_cache(&mut self) {
+        self.cache_bytes = self.dirs.as_ref().map(|dirs| {
+            CLEARABLE_CACHE
+                .iter()
+                .map(|name| folder_bytes(&dirs.cache.join(name)))
+                .sum()
+        });
+    }
+
+    /// Apaga as pastas limpáveis do cache e mede de novo.
+    fn clear_cache(&mut self, cx: &mut Context<Self>) {
+        if let Some(dirs) = &self.dirs {
+            for name in CLEARABLE_CACHE {
+                let folder = dirs.cache.join(name);
+                if let Err(error) = std::fs::remove_dir_all(&folder)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("não foi possível limpar o cache {name}: {error}");
+                }
+            }
+        }
+        self.measure_cache();
+        cx.notify();
+    }
+
+    /// As seções de uma aba: o slug, o título e o conteúdo.
+    fn sections_of(
+        &self,
+        tab: SettingsTab,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<(&'static str, Message, AnyElement)> {
+        match tab {
+            SettingsTab::General => vec![
+                (
+                    "appearance",
+                    messages::APPEARANCE,
+                    self.appearance_full(tidal, cx),
+                ),
+                ("language", messages::LANGUAGE, self.language(tidal, cx)),
+                ("advanced", messages::ADVANCED, self.advanced(tidal, cx)),
+            ],
+            SettingsTab::Playback => vec![
+                ("audio", messages::AUDIO, self.audio(tidal, cx)),
+                ("video", messages::VIDEO_QUALITY, self.video(tidal)),
+                (
+                    "playback",
+                    messages::PLAYBACK_COMPUTER,
+                    self.playback(tidal, cx),
+                ),
+            ],
+            SettingsTab::Downloads => {
+                vec![("storage", messages::STORAGE, self.storage(tidal, cx))]
+            }
+            SettingsTab::Account => vec![("account", messages::ACCOUNT, self.account(tidal, cx))],
+            SettingsTab::About => vec![
+                ("about", messages::ABOUT, self.about(tidal)),
+                ("updates", messages::UPDATES, self.updates(tidal, cx)),
+            ],
+        }
+    }
+
+    /// A barra de abas com a busca à direita.
+    fn tab_bar(
+        &mut self,
+        tidal: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let filter = self.filter_input(window, cx);
+        let searching = !filter.read(cx).value().trim().is_empty();
+        let selected = SettingsTab::ALL
+            .iter()
+            .position(|tab| *tab == self.tab)
+            .filter(|_| !searching)
+            .unwrap_or(usize::MAX);
+        let tabs = SettingsTab::ALL.map(|tab| {
+            Tab::new().child(
+                div()
+                    .id(format!("settings-tab-{}", tab.slug()))
+                    .test_support()
+                    .child(tab.title().text()),
+            )
+        });
+        let view = cx.entity().downgrade();
+        TabBar::new("settings-tabs")
+            .underline()
+            .selected_index(selected)
+            .children(tabs)
+            .on_click(move |index, window, cx| {
+                if let Some(tab) = SettingsTab::ALL.get(*index).copied() {
+                    let _ = view.update(cx, |view, cx| view.set_tab(tab, window, cx));
+                }
+            })
+            .suffix(
+                div()
+                    .id("settings-filter")
+                    .test_support()
+                    .w(px(FILTER_WIDTH))
+                    .child(
+                        Input::new(&filter)
+                            .id("settings-filter-input")
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .with_size(px(16.0))
+                                    .text_color(tidal.text_30),
+                            )
+                            .cleanable(true),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// Os nomes e as ajudas das linhas de uma seção; espelha o que cada
+/// construtor passa a `label`, `setting` e `value_row` (nomes de botão
+/// contam como o nome da linha).
+fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
+    match (tab, slug) {
+        (SettingsTab::General, "appearance") => &[
+            messages::THEME,
+            messages::THEME_HELP,
+            messages::BACKGROUND,
+            messages::BACKGROUND_HELP,
+            messages::HIDE_UPLOADS,
+            messages::HIDE_UPLOADS_HELP,
+        ],
+        (SettingsTab::General, "language") => &[messages::LANGUAGE, messages::LANGUAGE_HELP],
+        (SettingsTab::General, "advanced") => &[
+            messages::ADVANCED_HELP,
+            messages::PROXY,
+            messages::CLIENT_ID,
+            messages::CLIENT_SECRET,
+            messages::PKCE_ID,
+        ],
+        (SettingsTab::Playback, "playback") => &[
+            messages::OFFLINE_MODE,
+            messages::OFFLINE_MODE_HELP,
+            messages::ALLOW_EXPLICIT,
+            messages::ALLOW_EXPLICIT_HELP,
+            messages::ALLOW_AI,
+            messages::ALLOW_AI_HELP,
+            messages::QUALITY,
+            messages::QUALITY_HELP,
+            messages::REPORT_PLAYS,
+            messages::REPORT_PLAYS_HELP,
+            messages::CROSSFADE,
+            messages::CROSSFADE_HELP,
+            messages::AUTOSTART,
+            messages::AUTOSTART_HELP,
+            messages::BLOCKED,
+            messages::BLOCKED_HELP,
+        ],
+        (SettingsTab::Playback, "audio") => &[
+            messages::OUTPUT_DEVICE,
+            messages::OUTPUT_DEVICE_HELP,
+            messages::BUFFER,
+            messages::BUFFER_HELP,
+            messages::RELEASE,
+            messages::RELEASE_HELP,
+            messages::EQUALIZER,
+            messages::EQUALIZER_HELP,
+        ],
+        (SettingsTab::Playback, "video") => {
+            &[messages::VIDEO_QUALITY, messages::VIDEO_QUALITY_HELP]
+        }
+        (SettingsTab::Downloads, "storage") => &[
+            messages::STORAGE_SETTINGS,
+            messages::STORAGE_STATE,
+            messages::STORAGE_CACHE,
+            messages::CACHE_SIZE,
+            messages::FREE_SPACE,
+            messages::CLEAR_CACHE,
+            messages::CLEAR_CACHE_HELP,
+            messages::OPEN_DOWNLOADS,
+        ],
+        (SettingsTab::Account, "account") => &[messages::ACCOUNT_SIGNED_OUT, messages::LOG_OUT],
+        (SettingsTab::About, "updates") => &[
+            messages::UPDATE_SOURCE,
+            messages::UPDATES_HELP,
+            messages::CHECK_FOR_UPDATES,
+        ],
+        (SettingsTab::About, "about") => &[
+            messages::NOT_AFFILIATED,
+            messages::WHATS_NEW,
+            messages::KEYBOARD_SHORTCUTS,
+        ],
+        _ => &[],
+    }
+}
+
+/// Se a seção casa a busca: o título ou o nome ou a ajuda de uma linha.
+fn section_matches(tab: SettingsTab, slug: &str, title: Message, needle: &str) -> bool {
+    fold_search(title.text()).contains(needle)
+        || section_rows(tab, slug)
+            .iter()
+            .any(|row| fold_search(row.text()).contains(needle))
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tidal = cx.tidal().clone();
+        let tab_bar = self.tab_bar(&tidal, window, cx);
+        let query = self
+            .filter
+            .as_ref()
+            .map(|(input, ..)| input.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let needle = fold_search(&query);
+        let sections: Vec<_> = if needle.is_empty() {
+            self.sections_of(self.tab, &tidal, cx)
+        } else {
+            let mut found = Vec::new();
+            for tab in SettingsTab::ALL {
+                found.extend(
+                    self.sections_of(tab, &tidal, cx)
+                        .into_iter()
+                        .filter(|(slug, title, _)| section_matches(tab, slug, *title, &needle)),
+                );
+            }
+            found
+        };
+        let empty = sections.is_empty();
+        v_flex().w_full().items_center().child(
+            v_flex()
+                .w_full()
+                .max_w(px(COLUMN_WIDTH))
+                .gap(px(space::SCALE[7]))
+                .pt(px(space::SCALE[5]))
+                .child(
+                    with_text_style(
+                        div().child(messages::SETTINGS.text()),
+                        typography::PAGE_TITLE,
+                    )
+                    .text_color(tidal.text_10),
+                )
+                .child(tab_bar)
+                .child(
+                    v_flex().w_full().gap(px(SECTION_GAP)).children(
+                        sections
+                            .into_iter()
+                            .map(|(slug, title, body)| section(slug, title, body, &tidal)),
+                    ),
+                )
+                .children(empty.then(|| {
+                    div()
+                        .id("settings-no-match")
+                        .test_support()
+                        .child(note(
+                            messages::SETTINGS_NO_MATCH.fill(&[("term", &query)]),
+                            &tidal,
+                        ))
+                        .into_any_element()
+                })),
+        )
+    }
+}
