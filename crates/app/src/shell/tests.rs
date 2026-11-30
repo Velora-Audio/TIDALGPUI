@@ -26,7 +26,7 @@ use audio_out::{Output, OutputError, OutputFactory};
 use crate::account_cache::AccountCache;
 use crate::pages::store::{Loadable, Pages};
 use crate::player::Player;
-use crate::router::{Route, Router};
+use crate::router::{ArtistSection, Route, Router};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
@@ -857,11 +857,20 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
         ),
     );
     // O artista 5: o núcleo (herói + top tracks); as seções que falharem
-    // somem (404 padrão do servidor) e a página segue.
+    // somem (404 padrão do servidor) e a página segue. A grade cheia de
+    // uma seção (T24) usa os mesmos stubs.
     server.on(
         "GET",
         "/v1/artists/5",
         ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/albums",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":1,"items":[{"id":10,"title":"Homework","artists":[{"id":5,"name":"Daft Punk"}]}]}"#,
+        ),
     );
     server.on(
         "GET",
@@ -953,6 +962,10 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
             Route::ArtistTopTracks(model::ArtistId(5)),
             "artist-toptracks-page",
         ),
+        (
+            Route::ArtistSection(model::ArtistId(5), ArtistSection::Albums),
+            "artist-section-page",
+        ),
         (Route::Playlist(playlist_id.clone()), "playlist-page"),
         (Route::Mix(model::MixId("mix-0001".into())), "mix-page"),
         (
@@ -997,6 +1010,69 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
+}
+
+/// `artist_top_tracks_page_numbers_each_row_with_cover`: a página cheia das
+/// top tracks (T22) mostra a numeração junto da capa em cada linha (o
+/// número à esquerda da capa), com Reproduzir e Aleatório no topo.
+#[gpui_kit::test]
+async fn artist_top_tracks_page_numbers_each_row_with_cover(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5",
+        ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/toptracks",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":41,"title":"Faixa Um","duration":200,"artists":[{"id":5,"name":"Daft Punk"}],"album":{"id":1,"title":"Album","cover":"cccc1111-2222-3333-4444-555566667780"}},{"id":42,"title":"Faixa Dois","duration":220,"artists":[{"id":5,"name":"Daft Punk"}],"album":{"id":1,"title":"Album","cover":"cccc1111-2222-3333-4444-555566667780"}}]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| {
+        router.open(Route::ArtistTopTracks(model::ArtistId(5)), cx);
+    });
+    for (row, number) in [("artist-all-row-0", "1"), ("artist-all-row-1", "2")] {
+        until_visible(cx, window, row).await;
+        until_visible(cx, window, &format!("{row}-number")).await;
+        until_visible(cx, window, &format!("{row}-cover")).await;
+        let shown = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .find(format!("{row}-number"))
+                    .label()
+                    .map(str::to_string)
+            })
+            .unwrap();
+        assert_eq!(shown.as_deref(), Some(number), "o número da linha {row}");
+        let (number_left, cover_left) = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let number = window.find(format!("{row}-number")).bounds().left();
+                let cover = window.find(format!("{row}-cover")).bounds().left();
+                (f32::from(number), f32::from(cover))
+            })
+            .unwrap();
+        assert!(
+            number_left < cover_left,
+            "o número vem antes da capa na linha {row}"
+        );
+    }
+    until_visible(cx, window, "toptracks-play").await;
+    until_visible(cx, window, "toptracks-shuffle").await;
 }
 
 /// O álbum do catálogo (`v1/albums/{id}`).

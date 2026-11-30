@@ -174,6 +174,9 @@ pub struct TableConfig {
     /// A 1ª coluna mostra a capa (itens de playlist, seções da Home) em
     /// vez do número.
     pub covers: bool,
+    /// Mostra o número junto da capa (a página cheia das top tracks, T22);
+    /// nas outras telas com capa, só a capa.
+    pub number_with_cover: bool,
     /// Quantas linhas a tabela mostra no máximo (as 10 primeiras das top
     /// tracks do artista); `None` = a lista inteira.
     pub row_cap: Option<u32>,
@@ -768,7 +771,8 @@ impl TrackTable {
             | PageData::Shelf(_)
             | PageData::Search(_)
             | PageData::Video(_)
-            | PageData::AlbumCredits(_) => {
+            | PageData::AlbumCredits(_)
+            | PageData::ArtistSection(_) => {
                 return None;
             }
         };
@@ -1325,13 +1329,15 @@ impl TrackTable {
             );
         }
         // 1ª coluna: capa (playlist/Home), o número — que vira o play no
-        // hover — ou o ícone de tocando.
-        if self.config.covers {
-            let cover = track
-                .album
-                .as_ref()
-                .and_then(|album| album.cover.as_ref())
-                .map(|image| image.url(80, 80));
+        // hover — ou o ícone de tocando. Com número E capa (a top cheia,
+        // T22), o número vai à esquerda da capa, os dois com id de teste.
+        let numbered = self.config.covers && self.config.number_with_cover;
+        let cover = track
+            .album
+            .as_ref()
+            .and_then(|album| album.cover.as_ref())
+            .map(|image| image.url(80, 80));
+        if self.config.covers && !numbered {
             row = row.child(cover_image(&cover, ROW_COVER, false, tidal));
         } else if playing {
             row = row.child(
@@ -1344,32 +1350,50 @@ impl TrackTable {
                 ),
             );
         } else {
+            // O `id` troca o tipo para `Stateful`, então o ramo com número
+            // move a célula para dentro do filho com id de teste.
+            let cell = div()
+                .w(px(32.0))
+                .flex_shrink_0()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    with_text_style(div().child(format!("{number}")), typography::PARAGRAPH_10)
+                        .text_color(tidal.text_30)
+                        .group_hover(group.clone(), |style| style.opacity(0.0)),
+                )
+                .child(
+                    div()
+                        .id(format!("{id}-row-play"))
+                        .test_support()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("play-filled", 14.0).text_color(tidal.text_10))
+                        .opacity(0.0)
+                        .group_hover(group.clone(), |style| style.opacity(1.0)),
+                );
+            if numbered {
+                row = row.child(
+                    cell.id(format!("{id}-number"))
+                        .aria_label(format!("{number}"))
+                        .test_support(),
+                );
+            } else {
+                row = row.child(cell);
+            }
+        }
+        if numbered {
             row = row.child(
                 div()
-                    .w(px(32.0))
+                    .id(format!("{id}-cover"))
+                    .test_support()
                     .flex_shrink_0()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        with_text_style(div().child(format!("{number}")), typography::PARAGRAPH_10)
-                            .text_color(tidal.text_30)
-                            .group_hover(group.clone(), |style| style.opacity(0.0)),
-                    )
-                    .child(
-                        div()
-                            .id(format!("{id}-row-play"))
-                            .test_support()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon("play-filled", 14.0).text_color(tidal.text_10))
-                            .opacity(0.0)
-                            .group_hover(group.clone(), |style| style.opacity(1.0)),
-                    ),
+                    .child(cover_image(&cover, ROW_COVER, false, tidal)),
             );
         }
         // Título (com a versão) + a tag explícita.
@@ -2194,6 +2218,7 @@ mod tests {
                     prefix: "album",
                     layout: TableLayout::Virtual,
                     covers: false,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,
@@ -2350,6 +2375,7 @@ mod tests {
                     prefix: "album",
                     layout: TableLayout::Virtual,
                     covers: false,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,

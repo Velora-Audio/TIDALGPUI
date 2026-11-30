@@ -100,6 +100,7 @@ impl AlbumView {
                     prefix: "album",
                     layout: TableLayout::Virtual,
                     covers: false,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,
@@ -313,8 +314,8 @@ impl AlbumView {
     }
 
     /// O rodapé: a data por extenso, a contagem de faixas, as linhas
-    /// `℗`/`©` e as shelves (`album_page`), com a fileira de cards atual
-    /// (a Onda 3 a troca pelo `shelf()` novo — ver `cards::shelf_section`).
+    /// `℗`/`©` e as shelves (`album_page`), com o `shelf()` novo (T20)
+    /// via [`cards::shelf_section`].
     fn footer(&self, data: &AlbumData, tidal: &Palette, cx: &App) -> AnyElement {
         let album = &data.album;
         let mut column = v_flex()

@@ -544,3 +544,61 @@ async fn feed_seen_offline_is_told_when_back_online(cx: &mut TestAppContext) {
     })
     .await;
 }
+
+/// `card_columns`: quantas colunas cabem e a largura de cada card (T20).
+#[test]
+fn card_columns_sizes_five_widths() {
+    use super::pages::cards::card_columns;
+    for (width, columns, card) in [
+        (1500.0, 8, 173.5),
+        (1085.0, 5, 204.2),
+        (1000.0, 5, 187.2),
+        (330.0, 1, 330.0),
+        (200.0, 1, 200.0),
+    ] {
+        let (got_columns, got_card) = card_columns(width);
+        assert_eq!(got_columns, columns, "colunas a {width}");
+        assert!((got_card - card).abs() < 0.05, "card a {width}: {got_card}");
+    }
+}
+
+/// Três cards numa janela larga não mostram setas nem "Ver tudo" (só
+/// quando a fileira passa da coluna — T20).
+#[gpui_kit::test]
+async fn shelf_fits_hides_arrows_and_view_all(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = account_server();
+    let albums: Vec<String> = (0..3)
+        .map(|at| format!(r#"{{"id":{},"title":"Album {at}"}}"#, 700 + at))
+        .collect();
+    server.on(
+        "GET",
+        "/v1/pages/explore",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"rows":[{{"modules":[{{"type":"ALBUM_LIST","title":"Trio",
+                    "showMore":{{"apiPath":"pages/data/trio"}},
+                    "pagedList":{{"items":[{}]}}}}]}}]}}"#,
+                albums.join(",")
+            ),
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open(cx, &session, &dirs);
+    go(cx, &shell, Route::Explore);
+
+    until_shows(cx, window, "card-trio-0").await;
+    // A fileira cabe: nem setas nem "Ver tudo", mesmo com `more`.
+    cx.run_until_parked();
+    for id in [
+        "explore-shelf-cards-0-trio-next",
+        "explore-shelf-cards-0-trio-previous",
+        "view-all-0-trio",
+    ] {
+        assert!(!shows(cx, window, id), "{id} sem passar da coluna");
+    }
+    assert!(shows(cx, window, "explore-shelf-0-trio"));
+    assert!(shows(cx, window, "card-trio-2"));
+}

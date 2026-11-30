@@ -1099,10 +1099,6 @@ msgctxt "offline.indicator"
 msgid "Offline"
 msgstr ""
 
-msgctxt "artist.radio"
-msgid "Artist radio"
-msgstr "艺人电台"
-
 msgctxt "artist.top-tracks"
 msgid "Top tracks"
 msgstr "热门歌曲"

@@ -16,8 +16,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ObjectFit, ParentElement, RenderImage,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, linear_color_stop, linear_gradient,
-    px,
+    Styled, StyledImage, div, img, linear_color_stop, linear_gradient, px,
 };
 use tidalgpui_model as model;
 
@@ -26,9 +25,14 @@ use crate::theme::media;
 
 /// A altura da caixa do fundo de capa.
 pub const BACKDROP_HEIGHT: f32 = 450.0;
-/// O lado da capa que o Blurred desfoca (tamanho válido do TIDAL).
+// O Blurred ainda não tem tela (chega na Onda 4, T29/T31: o herói da
+// playlist e o mix/rádio usam `cover_backdrop` com `Blurred`): até lá o
+// borrado e as constantes dele ficam guardados, sem apagar.
+// O lado da capa que o Blurred desfoca (tamanho válido do TIDAL).
+#[allow(dead_code)]
 const BLUR_SOURCE: u32 = 320;
 /// O `blur(50px)` da referência, aplicado na capa de 320 px.
+#[allow(dead_code)]
 const BLUR_RADIUS: f32 = 50.0;
 /// O véu do Sharp (a capa direta escurece mais).
 const SHARP_VEIL: f32 = 0.6;
@@ -40,6 +44,9 @@ const BLURRED_VEIL: f32 = 0.4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackdropStyle {
     Sharp,
+    // Guardado para a Onda 4 (T29/T31): o herói da playlist e o mix/rádio
+    // pedem o fundo desfocado.
+    #[allow(dead_code)]
     Blurred,
 }
 
@@ -70,7 +77,9 @@ impl BlurredCover {
 
 /// Desfoca a capa (raio 50) fora da thread da UI: o chamador baixa os bytes
 /// e roda isto num `spawn_blocking` (como o now playing faz), guardando o
-/// [`BlurredCover`] na página; bytes inválidos devolvem `None`.
+/// [`BlurredCover`] na página; bytes inválidos devolvem `None`. Guardado
+/// para a Onda 4 (T29/T31: herói da playlist, mix/rádio).
+#[allow(dead_code)]
 pub fn prepare_blurred(url: String, bytes: &[u8]) -> Option<BlurredCover> {
     let decoded = image::load_from_memory(bytes).ok()?.to_rgba8();
     let cover = image::imageops::resize(

@@ -1242,10 +1242,6 @@ msgctxt "offline.indicator"
 msgid "Offline"
 msgstr "Offline"
 
-msgctxt "artist.radio"
-msgid "Artist radio"
-msgstr "Rádio do artista"
-
 msgctxt "artist.top-tracks"
 msgid "Top tracks"
 msgstr "Músicas mais tocadas"
@@ -1261,6 +1257,14 @@ msgstr "Singles e EPs"
 msgctxt "artist.compilations"
 msgid "Compilations"
 msgstr "Coletâneas"
+
+msgctxt "artist.live-albums"
+msgid "Live albums"
+msgstr "Ao vivo"
+
+msgctxt "artist.appears-on"
+msgid "Appears on"
+msgstr "Aparece em"
 
 msgctxt "artist.fans-also-like"
 msgid "Fans also like"

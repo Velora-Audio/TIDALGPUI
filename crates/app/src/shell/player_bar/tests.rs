@@ -596,7 +596,9 @@ async fn volume_popup_drag_sets_half(cx: &mut TestAppContext) {
 }
 
 /// `volume_popup_wheel_steps`: um tique da roda muda o volume em 0,05
-/// (T8): para cima sobe, para baixo desce.
+/// (T8): para cima sobe, para baixo desce. Para cima é `delta` positivo
+/// nos dois backends (o botão 4 do X11 vira `+SCROLL_LINES`; no Wayland
+/// o tique passa pelo modificador vertical de `-1.0`).
 #[gpui_kit::test]
 async fn volume_popup_wheel_steps(cx: &mut TestAppContext) {
     let (window, player, _server) = playing_bar(cx).await;
@@ -606,7 +608,7 @@ async fn volume_popup_wheel_steps(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.scroll(
             "volume-popup",
-            ScrollDelta::Pixels(point(px(0.), px(-120.))),
+            ScrollDelta::Pixels(point(px(0.), px(120.))),
             cx,
         );
     })
@@ -618,11 +620,86 @@ async fn volume_popup_wheel_steps(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.scroll(
             "volume-popup",
-            ScrollDelta::Pixels(point(px(0.), px(120.))),
+            ScrollDelta::Pixels(point(px(0.), px(-120.))),
             cx,
         );
     })
     .unwrap();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.5).abs() < 0.015, "volume {level}");
+    });
+}
+
+/// `volume_popup_arrow_keys`: com o popup aberto e focado, as setas
+/// andam ±5% (cima/direita sobe, baixo/esquerda desce); outra tecla não
+/// mexe no volume.
+#[gpui_kit::test]
+async fn volume_popup_arrow_keys(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    player.update(cx, |player, cx| player.volume(0.5, cx));
+    cx.update_window(window, |_, window, cx| {
+        window.hover("volume-mute", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("volume-popup").is_some(),
+            "o hover abre o popup"
+        );
+        let bar = shell.read_with(cx, |shell, _| shell.player_bar_for_test().clone());
+        // O foco cai no popup pelo `track_focus` dele.
+        bar.update(cx, |bar, cx| bar.focus_volume(window, cx));
+        window.render_frame(cx);
+        window.press("up", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.55).abs() < 0.015, "volume {level}");
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.5).abs() < 0.015, "volume {level}");
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("a", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     player.read_with(cx, |player, _| {
         let level = player.volume_level();
         assert!((level - 0.5).abs() < 0.015, "volume {level}");

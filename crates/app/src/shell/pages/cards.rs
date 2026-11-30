@@ -1,8 +1,8 @@
 //! Os cards compartilhados (T10/T12): o card de uma shelf da Home é o
-//! mesmo da discografia do artista, das seções de resultados da busca e
-//! da página da shelf. A fileira de cards (com "View all") serve a Home e a
-//! shelf; a grade (que quebra linha) serve a discografia e os "Top artists"
-//! da Home. Os grids da Coleção têm o card de 232 deles
+//! mesmo dos carrosséis do artista, das seções de resultados da busca e
+//! da página da shelf. A fileira de cards (com "View all") serve a Home,
+//! a shelf e o artista; a grade cheia e virtualizada de cada seção do
+//! artista mora na página dela. Os grids da Coleção têm o card de 232 deles
 //! ([`collection_card`]), com o play no hover ([`ContextPlay`], o mesmo das
 //! linhas da sidebar).
 //!
@@ -26,7 +26,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     ScrollHandle, StatefulInteractiveElement, Styled, StyledImage, div, img, linear_color_stop,
-    linear_gradient, px, relative, size,
+    linear_gradient, point, px, relative, size,
 };
 use tidalgpui_library::CollectionRef;
 use tidalgpui_model as model;
@@ -50,6 +50,21 @@ use crate::theme::tokens::{radius, space, typography};
 pub(crate) const CARD_WIDTH: f32 = 204.0;
 /// Gap entre os cards.
 pub(crate) const CARD_GAP: f32 = 16.0;
+/// A largura mínima de um card (TidalFast `CARD_MIN_WIDTH`).
+pub(crate) const CARD_MIN_WIDTH: f32 = 170.0;
+
+/// Quantas colunas cabem em `width` e a largura de cada card: tantas
+/// quantas couberem com 170 de mínimo e 16 de vão (8 de 173.5 em 1500, 5
+/// de 204.2 em 1085, 5 de 187.2 em 1000, 1 de 330 em 330 e 1 de 200 em
+/// 200). A fileira fixa de hoje ainda não mede a largura (só os testes a
+/// usam); o layout com a medida a consome.
+#[allow(dead_code)]
+pub(crate) fn card_columns(width: f32) -> (usize, f32) {
+    let columns = (((width + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP)).floor() as usize).max(1);
+    let card =
+        ((width - CARD_GAP * (columns - 1) as f32) / columns as f32).max(CARD_MIN_WIDTH.min(width));
+    (columns, card)
+}
 
 /// Título do card: 14/22 w500.
 const CARD_TITLE: typography::TextStyle = typography::TextStyle {
@@ -876,7 +891,8 @@ fn card_menu(
 /// Uma shelf como seção de cards: cabeçalho (título + "View all") e a
 /// linha rolável de cards. Shelf vazia com `more` (preguiçosa) vira
 /// esqueleto; vazia sem `more` não aparece. O `prefix` identifica a
-/// página nos ids (a Home usa `"home"`, a shelf `"shelf-page"`).
+/// página nos ids (a Home usa `"home"`, a shelf `"shelf-page"`). O "View
+/// all" abre a página de dados do `more` da shelf.
 pub(crate) fn shelf_section(
     prefix: &str,
     index: usize,
@@ -885,13 +901,6 @@ pub(crate) fn shelf_section(
     player: &Entity<Player>,
     tidal: &Palette,
 ) -> Option<AnyElement> {
-    // Pílulas e grades de links são das páginas de módulos (`explore`).
-    if matches!(
-        shelf.layout,
-        model::ShelfLayout::Pills | model::ShelfLayout::Links
-    ) {
-        return None;
-    }
     let slug = slugify(shelf.title.as_deref().unwrap_or("untitled"));
     if shelf.items.is_empty() {
         return shelf
@@ -899,41 +908,39 @@ pub(crate) fn shelf_section(
             .is_some()
             .then(|| skeleton_row(prefix, &format!("lazy-{index}-{slug}"), tidal));
     }
-    let mut header = h_flex()
-        .id(format!("{prefix}-shelf-{index}-{slug}"))
-        .test_support()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .child(
-            with_text_style(
-                div().child(shelf.title.clone().unwrap_or_default()),
-                typography::HEADING_20,
-            )
-            .text_color(tidal.text_10),
-        );
-    if let Some(more) = &shelf.more {
-        let router = router.clone();
+    let view_all = shelf.more.clone().map(|path| {
         let title = shelf.title.clone().unwrap_or_default();
-        let path = more.clone();
-        header = header.child(
-            Button::new(format!("view-all-{index}-{slug}"))
-                .ghost()
-                .label(messages::VIEW_ALL.text())
-                .on_click(move |_, _, cx| {
-                    router.update(cx, |router, cx| {
-                        router.open(
-                            Route::Shelf {
-                                title: title.clone(),
-                                path: path.clone(),
-                            },
-                            cx,
-                        )
-                    })
-                }),
-        );
+        Route::Shelf { title, path }
+    });
+    shelf_section_with_route(prefix, index, shelf, view_all, router, player, tidal)
+}
+
+/// Uma shelf como seção de cards com o "View all" dado (T23): o mesmo
+/// corpo da [`shelf_section`], mas o destino do "View all" é a rota da
+/// seção (a página do artista abre as suas `Route::ArtistSection`).
+/// `None` esconde o "View all"; seção vazia não aparece (sem `more`
+/// preguiçoso aqui: as seções do artista já vêm preenchidas).
+pub(crate) fn shelf_section_with_route(
+    prefix: &str,
+    index: usize,
+    data: &model::Shelf,
+    view_all: Option<Route>,
+    router: &Entity<Router>,
+    player: &Entity<Player>,
+    tidal: &Palette,
+) -> Option<AnyElement> {
+    // Pílulas e grades de links são das páginas de módulos (`explore`).
+    if matches!(
+        data.layout,
+        model::ShelfLayout::Pills | model::ShelfLayout::Links
+    ) {
+        return None;
     }
-    let cards: Vec<AnyElement> = shelf
+    let slug = slugify(data.title.as_deref().unwrap_or("untitled"));
+    if data.items.is_empty() {
+        return None;
+    }
+    let cards: Vec<AnyElement> = data
         .items
         .iter()
         .enumerate()
@@ -949,20 +956,151 @@ pub(crate) fn shelf_section(
             })
         })
         .collect();
-    let row = paged_row(
-        &format!("{prefix}-shelf-cards-{index}-{slug}"),
+    Some(self::shelf(
+        prefix,
+        index,
+        &slug,
+        data.title.clone().unwrap_or_default(),
+        None,
         cards,
+        view_all,
+        router,
         tidal,
-        true,
-    );
-    Some(
-        v_flex()
-            .w_full()
-            .gap(px(space::SCALE[3]))
-            .child(header)
-            .child(row)
-            .into_any_element(),
-    )
+    ))
+}
+
+/// Uma shelf (T20): o cabeçalho com o título, a capa de 32 (a T26 a
+/// preenche — `None` por ora), as setas `‹`/`›` e o "Ver tudo"; abaixo, a
+/// fileira rolada de lado (a roda vertical passa direto para a página).
+/// As setas e o "Ver tudo" só aparecem quando a fileira passa da coluna
+/// (`max_offset > 1.0`, medido depois do layout): sem o véu antigo sobre
+/// os cards. Os ids saem de `prefix`, `index` e `slug` como na
+/// [`shelf_section`] (o cabeçalho `{prefix}-shelf-{index}-{slug}`, a
+/// fileira `{prefix}-shelf-cards-{index}-{slug}` e o "Ver tudo"
+/// `view-all-{index}-{slug}`); os cards chegam prontos, com os ids
+/// `card-{slug}-{i}` de quem chama.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shelf(
+    prefix: &str,
+    index: usize,
+    slug: &str,
+    title: String,
+    header_cover: Option<String>,
+    cards: Vec<AnyElement>,
+    view_all: Option<Route>,
+    router: &Entity<Router>,
+    tidal: &Palette,
+) -> AnyElement {
+    let header_id = format!("{prefix}-shelf-{index}-{slug}");
+    let row_id = format!("{prefix}-shelf-cards-{index}-{slug}");
+    let view_all_id = format!("view-all-{index}-{slug}");
+    let handle = ROWS.with(|rows| rows.borrow_mut().entry(row_id.clone()).or_default().clone());
+    let shown = explore::arrows(&handle);
+    let overflow = f32::from(handle.max_offset().x) > 1.0;
+    let watched = handle.clone();
+    // À direita do título: as setas e o "Ver tudo" — só quando a fileira
+    // passa da coluna.
+    let mut trailing = h_flex().items_center().gap(px(space::SCALE[2]));
+    for (back, visible) in [(true, shown.0), (false, shown.1)] {
+        if overflow && visible {
+            trailing = trailing.child(header_arrow(&row_id, back, &handle, tidal));
+        }
+    }
+    if let Some(route) = overflow.then_some(view_all).flatten() {
+        let router = router.clone();
+        trailing = trailing.child(
+            Button::new(view_all_id)
+                .ghost()
+                .label(messages::VIEW_ALL.text())
+                .on_click(move |_, _, cx| {
+                    router.update(cx, |router, cx| router.open(route.clone(), cx))
+                }),
+        );
+    }
+    let header = h_flex()
+        .id(header_id)
+        .test_support()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(space::SCALE[2]))
+                .when_some(header_cover, |row, cover| {
+                    row.child(cover_image(&Some(cover), 32.0, false, tidal))
+                })
+                .child(
+                    with_text_style(div().child(title), typography::HEADING_20)
+                        .text_color(tidal.text_10),
+                ),
+        )
+        .child(trailing);
+    let row = h_flex()
+        .id(row_id)
+        .w_full()
+        .gap(px(CARD_GAP))
+        .overflow_x_scroll()
+        .lock_scroll_axis()
+        .track_scroll(&handle)
+        .children(cards)
+        .test_support();
+    div()
+        // As medidas da rolagem só existem depois do layout: se mudam o
+        // que o cabeçalho mostra, a tela se redesenha.
+        .on_children_prepainted(move |_, window, cx| {
+            let now = explore::arrows(&watched);
+            let now_overflow = f32::from(watched.max_offset().x) > 1.0;
+            if now != shown || now_overflow != overflow {
+                window.defer(cx, |window, _| window.refresh());
+            }
+        })
+        .relative()
+        .w_full()
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(space::SCALE[3]))
+                .child(header)
+                .child(row),
+        )
+        .into_any_element()
+}
+
+/// A seta do cabeçalho de uma shelf: o círculo de 24 que pagina a fileira
+/// `id` (o mesmo passo da seta antiga sobre os cards); o id é
+/// `{id}-previous` ou `{id}-next`.
+fn header_arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette) -> AnyElement {
+    let (name, label, glyph) = if back {
+        ("previous", messages::PREVIOUS.text(), IconName::ChevronLeft)
+    } else {
+        ("next", messages::NEXT.text(), IconName::ChevronRight)
+    };
+    let handle = handle.clone();
+    div()
+        .id(format!("{id}-{name}"))
+        .aria_label(label)
+        // O clique na seta não chega ao card debaixo dela.
+        .occlude()
+        .flex()
+        .size(px(24.0))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .text_color(tidal.text_10)
+        .hover(|style| style.bg(tidal.surface_10))
+        .child(Icon::new(glyph).with_size(px(16.0)))
+        .on_click(move |_, window, _| {
+            let page = (f32::from(handle.bounds().size.width) * 0.8).max(200.0);
+            let at = -f32::from(handle.offset().x);
+            let end = f32::from(handle.max_offset().x);
+            let target = (at + if back { -page } else { page }).clamp(0.0, end);
+            handle.set_offset(point(px(-target), handle.offset().y));
+            window.refresh();
+        })
+        .test_support()
+        .into_any_element()
 }
 
 /// Uma linha rolável de cards (a fileira de similares do artista, as
@@ -1027,26 +1165,7 @@ fn paged_row(id: &str, cards: Vec<AnyElement>, tidal: &Palette, marked: bool) ->
     row.into_any_element()
 }
 
-/// Uma grade de cards que quebra linha (a discografia do artista, os
-/// grids da Coleção, os "Top artists" da Home).
-pub(crate) fn card_grid(
-    id: &str,
-    cards: &[CardView],
-    router: &Entity<Router>,
-    player: &Entity<Player>,
-    tidal: &Palette,
-) -> AnyElement {
-    h_flex()
-        .id(id.to_string())
-        .test_support()
-        .w_full()
-        .flex_wrap()
-        .gap(px(CARD_GAP))
-        .children(cards_row_elements(id, cards, router, player, tidal))
-        .into_any_element()
-}
-
-/// Os cards de `id` dado, numerados — o corpo da fileira e da grade.
+/// Os cards de `id` dado, numerados — o corpo da fileira.
 fn cards_row_elements(
     id: &str,
     cards: &[CardView],

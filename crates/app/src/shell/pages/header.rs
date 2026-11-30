@@ -61,6 +61,8 @@ pub const ACTION_BUTTON_HEIGHT: f32 = 48.0;
 /// Abaixo desta largura de conteúdo, a linha de ações mostra só o
 /// Reproduzir e o Mais.
 pub const NARROW_ACTIONS_WIDTH: f32 = 600.0;
+/// O lado do botão redondo sem rótulo do cabeçalho do artista (T21).
+pub const ROUND_BUTTON: f32 = 48.0;
 
 /// A linha de ações cabe no estreito: só o Reproduzir e o Mais.
 pub fn is_narrow(content_width: f32) -> bool {
@@ -90,6 +92,20 @@ pub fn captioned_button(id: &'static str, icon: Icon, label: impl Into<SharedStr
                         .font_weight(FontWeight::SEMIBOLD),
                 ),
         )
+}
+/// O botão redondo sem rótulo do cabeçalho do artista (T21): 48×48,
+/// só o ícone — o nome vai no tooltip e no rótulo acessível, nunca no
+/// botão.
+pub fn round_button(id: &'static str, icon: Icon, label: impl Into<SharedString>) -> Button {
+    let label: SharedString = label.into();
+    Button::new(id)
+        .ghost()
+        .w(px(ROUND_BUTTON))
+        .h(px(ROUND_BUTTON))
+        .rounded_full()
+        .icon(icon)
+        .accessibility_label(label.clone())
+        .tooltip(label)
 }
 /// O que o título da barra fixa pede antes de as ações descerem.
 const STICKY_TITLE_MIN: f32 = 160.0;

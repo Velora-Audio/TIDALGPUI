@@ -19,13 +19,14 @@ impl AudioQuality {
         }
     }
 
-    /// `"HI_RES"` (nome antigo da API) também vira `HiResLossless`.
+    /// `"HI_RES"` (nome antigo da API) e `"HIRES_LOSSLESS"` (a tag que o
+    /// `quality_badge_of` lê) também viram `HiResLossless`.
     pub fn from_api(s: &str) -> Option<Self> {
         match s {
             "LOW" => Some(AudioQuality::Low),
             "HIGH" => Some(AudioQuality::High),
             "LOSSLESS" => Some(AudioQuality::Lossless),
-            "HI_RES" | "HI_RES_LOSSLESS" => Some(AudioQuality::HiResLossless),
+            "HI_RES" | "HI_RES_LOSSLESS" | "HIRES_LOSSLESS" => Some(AudioQuality::HiResLossless),
             _ => None,
         }
     }
@@ -48,6 +49,12 @@ mod tests {
         assert!(AudioQuality::Low < AudioQuality::HiResLossless);
         assert_eq!(
             AudioQuality::from_api("HI_RES"),
+            Some(AudioQuality::HiResLossless)
+        );
+        // A tag do `quality_badge_of` (`HIRES_LOSSLESS`, sem `_` depois
+        // do HI) também vale na API.
+        assert_eq!(
+            AudioQuality::from_api("HIRES_LOSSLESS"),
             Some(AudioQuality::HiResLossless)
         );
         assert_eq!(AudioQuality::from_api("x"), None);

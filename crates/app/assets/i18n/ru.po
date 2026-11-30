@@ -1099,10 +1099,6 @@ msgctxt "offline.indicator"
 msgid "Offline"
 msgstr ""
 
-msgctxt "artist.radio"
-msgid "Artist radio"
-msgstr "Радио исполнителя"
-
 msgctxt "artist.top-tracks"
 msgid "Top tracks"
 msgstr "Популярные треки"

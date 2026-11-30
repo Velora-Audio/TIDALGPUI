@@ -1017,14 +1017,58 @@ async fn sticky_bar_on_artist_page(cx: &mut TestAppContext) {
     assert!(!visible(cx, app.window, "sticky-bar"));
     scroll_page(cx, app.window, &app.shell, &route, 600.0);
     wait_visible(cx, app.window, "sticky-bar").await;
+    // A T21: os mesmos 4 redondos do cabeçalho (o Aleatório e o Rádio
+    // moram no Mais).
     for id in [
         "artist-sticky-play",
-        "artist-sticky-shuffle",
-        "artist-sticky-radio",
+        "artist-sticky-follow",
+        "artist-sticky-share",
         "artist-sticky-more",
     ] {
         assert!(visible(cx, app.window, id), "falta {id}");
     }
+}
+
+/// A seção de top tracks tem exato 5 linhas com capa (T22): a 6ª faixa
+/// da fixture não vira linha, e a linha não tem o número (a capa toca).
+#[gpui_kit::test]
+async fn artist_top_tracks_section_shows_five_with_covers(cx: &mut TestAppContext) {
+    let route = Route::Artist(ArtistId(8847));
+    let app = on_artist_route(cx, route, "artist-actions").await;
+    wait_visible(cx, app.window, "artist-top-row-4").await;
+    assert!(
+        !visible(cx, app.window, "artist-top-row-5"),
+        "a 6ª faixa não vira linha"
+    );
+    assert!(
+        !visible(cx, app.window, "artist-top-row-0-play"),
+        "com capa, sem número"
+    );
+}
+
+/// O Aleatório do artista mora no Mais (T21): abrindo o menu, o Shuffle
+/// está lá (o Rádio já morava nele).
+#[gpui_kit::test]
+async fn artist_more_menu_holds_shuffle(cx: &mut TestAppContext) {
+    let route = Route::Artist(ArtistId(8847));
+    let app = on_artist_route(cx, route, "artist-actions").await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("artist-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let found = (0..40).any(|index| {
+            window
+                .within("popup-menu")
+                .try_find(index)
+                .is_some_and(|item| item.label() == Some("Shuffle"))
+        });
+        assert!(found, "o Mais tem o Aleatório");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

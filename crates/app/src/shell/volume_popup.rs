@@ -44,18 +44,32 @@ pub fn fraction_at_vertical(bounds: Bounds<Pixels>, position: Point<Pixels>) -> 
 }
 
 /// O passo de um evento de roda: para cima soma, para baixo subtrai,
-/// parado não mexe (só o sinal do `delta` conta, não a magnitude).
+/// parado não mexe (só o sinal do `delta` conta, não a magnitude). Para
+/// cima é `delta` positivo nos dois backends: no X11 o botão 4 (subir)
+/// vira `+SCROLL_LINES`, e no Wayland o tique discreto passa pelo
+/// modificador vertical de `-1.0` (o subir vira positivo).
 pub fn wheel_step(delta: &ScrollDelta) -> f32 {
     let y = match delta {
         ScrollDelta::Pixels(point) => f32::from(point.y),
         ScrollDelta::Lines(point) => point.y,
     };
-    if y < 0.0 {
+    if y > 0.0 {
         WHEEL_STEP
-    } else if y > 0.0 {
+    } else if y < 0.0 {
         -WHEEL_STEP
     } else {
         0.0
+    }
+}
+
+/// O passo das setas com o popup focado: para cima/direita soma,
+/// para baixo/esquerda subtrai (o mesmo ±5% da roda); outra tecla não
+/// mexe. Recebe o `keystroke.key` do `on_key_down` do popup.
+pub fn arrow_step(key: &str) -> f32 {
+    match key {
+        "up" | "right" => WHEEL_STEP,
+        "down" | "left" => -WHEEL_STEP,
+        _ => 0.0,
     }
 }
 
@@ -86,17 +100,35 @@ mod tests {
         assert_eq!(fraction_at_vertical(bounds, point(px(8.), px(0.))), 0.0);
     }
 
-    /// A roda sobe com o tique para cima e desce com o para baixo.
+    /// Subir soma e descer subtrai, nos dois formatos de `delta` (só o
+    /// sinal conta, não a magnitude): positivo é para cima — o botão 4
+    /// do X11 vira `+SCROLL_LINES` e o tique do Wayland passa pelo
+    /// modificador vertical de `-1.0`.
     #[test]
     fn wheel_step_follows_sign_only() {
         assert_eq!(
-            wheel_step(&ScrollDelta::Pixels(point(px(0.), px(-120.)))),
+            wheel_step(&ScrollDelta::Pixels(point(px(0.), px(120.)))),
             WHEEL_STEP
         );
         assert_eq!(
-            wheel_step(&ScrollDelta::Pixels(point(px(0.), px(120.)))),
+            wheel_step(&ScrollDelta::Pixels(point(px(0.), px(-120.)))),
+            -WHEEL_STEP
+        );
+        assert_eq!(wheel_step(&ScrollDelta::Lines(point(0.0, 3.0))), WHEEL_STEP);
+        assert_eq!(
+            wheel_step(&ScrollDelta::Lines(point(0.0, -3.0))),
             -WHEEL_STEP
         );
         assert_eq!(wheel_step(&ScrollDelta::Pixels(point(px(0.), px(0.)))), 0.0);
+    }
+
+    /// As setas andam ±5% (o passo da roda); outra tecla não mexe.
+    #[test]
+    fn arrows_step_by_sign() {
+        assert_eq!(arrow_step("up"), WHEEL_STEP);
+        assert_eq!(arrow_step("right"), WHEEL_STEP);
+        assert_eq!(arrow_step("down"), -WHEEL_STEP);
+        assert_eq!(arrow_step("left"), -WHEEL_STEP);
+        assert_eq!(arrow_step("a"), 0.0);
     }
 }

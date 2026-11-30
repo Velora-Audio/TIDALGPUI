@@ -135,6 +135,7 @@ impl ShelfView {
                             prefix: TABLES[at],
                             layout: TableLayout::Compact,
                             covers: true,
+                            number_with_cover: false,
                             row_cap: Some(explore::TABLE_ROWS),
                         },
                         cx,

@@ -233,6 +233,7 @@ impl RadioView {
                     prefix: "radio",
                     layout: TableLayout::Virtual,
                     covers: true,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,

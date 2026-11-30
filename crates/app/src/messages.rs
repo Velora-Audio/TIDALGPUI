@@ -482,11 +482,12 @@ messages! {
     ALBUM_NO_CREDITS = "album.credits.empty" => "No credits for this album.";
 
     // Páginas
-    ARTIST_RADIO_BUTTON = "artist.radio" => "Artist radio";
     TOP_TRACKS = "artist.top-tracks" => "Top tracks";
     SHOW_ALL = "artist.show-all" => "Show all";
     SINGLES_AND_EPS = "artist.singles" => "Singles & EPs";
     COMPILATIONS = "artist.compilations" => "Compilations";
+    LIVE_ALBUMS = "artist.live-albums" => "Live albums";
+    APPEARS_ON = "artist.appears-on" => "Appears on";
     FANS_ALSO_LIKE = "artist.fans-also-like" => "Fans also like";
     ARTIST_ABOUT = "artist.about" => "About";
     SHOW_LESS = "artist.show-less" => "Show less";

@@ -89,6 +89,7 @@ impl MixView {
                     prefix: "mix",
                     layout: TableLayout::Virtual,
                     covers: true,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,

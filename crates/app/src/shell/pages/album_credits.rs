@@ -107,6 +107,7 @@ impl AlbumCreditsView {
                     prefix: "album-credits",
                     layout: TableLayout::Compact,
                     covers: false,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,

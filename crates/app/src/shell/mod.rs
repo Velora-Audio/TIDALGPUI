@@ -52,6 +52,7 @@ pub use pages::activity::ActivityView;
 use pages::album::AlbumView;
 use pages::album_credits::AlbumCreditsView;
 pub use pages::artist::ArtistView;
+pub use pages::artist_section::ArtistSectionView;
 pub use pages::blocked::BlockedView;
 pub use pages::collection::{CollectionView, LikedSongsView};
 pub use pages::downloads::DownloadsView;
@@ -244,6 +245,9 @@ pub struct Shell {
     /// A página de artista (T12), despachada em `Route::Artist` e
     /// `Route::ArtistTopTracks`.
     artist: Entity<ArtistView>,
+    /// A grade cheia de uma seção do artista (T24), despachada em
+    /// `Route::ArtistSection`.
+    artist_section: Entity<ArtistSectionView>,
     /// A página de mix (T12), despachada em `Route::Mix`.
     mix: Entity<MixView>,
     /// A coleção (T12), despachada em `Route::Collection`.
@@ -589,6 +593,8 @@ impl Shell {
         });
         let artist =
             cx.new(|cx| ArtistView::new(router.clone(), pages.clone(), player.clone(), cx));
+        let artist_section =
+            cx.new(|cx| ArtistSectionView::new(router.clone(), pages.clone(), player.clone(), cx));
         let mix = cx.new(|cx| MixView::new(router.clone(), pages.clone(), player.clone(), cx));
         let collection = cx.new(|cx| {
             CollectionView::new(
@@ -755,6 +761,7 @@ impl Shell {
             locale,
             offline,
             artist,
+            artist_section,
             mix,
             collection,
             liked_songs,
@@ -808,6 +815,12 @@ impl Shell {
     #[cfg(test)]
     pub fn player_for_test(&self) -> &Entity<Player> {
         &self.player
+    }
+
+    /// A barra do player (o teste das setas foca o volume por ela).
+    #[cfg(test)]
+    pub fn player_bar_for_test(&self) -> &Entity<PlayerBar> {
+        &self.player_bar
     }
 
     /// O armazenamento de páginas da shell (os testes conferem por ele).
@@ -1019,6 +1032,7 @@ impl Shell {
             Route::AlbumCredits(_) => self.album_credits.clone().into_any_element(),
             Route::Playlist(_) => self.playlist.clone().into_any_element(),
             Route::Artist(_) | Route::ArtistTopTracks(_) => self.artist.clone().into_any_element(),
+            Route::ArtistSection(_, _) => self.artist_section.clone().into_any_element(),
             Route::Mix(_) => self.mix.clone().into_any_element(),
             Route::Collection => self.collection.clone().into_any_element(),
             Route::LikedSongs => self.liked_songs.clone().into_any_element(),

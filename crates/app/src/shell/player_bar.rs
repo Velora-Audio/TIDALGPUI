@@ -29,9 +29,9 @@ use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, FocusHandle,
-    FontFeatures, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ObjectFit,
-    ParentElement, Pixels, Point, Render, ScrollEvent, StatefulInteractiveElement, Styled,
-    StyledImage, Subscription, Window, div, img, px, relative, rgb,
+    FontFeatures, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ObjectFit, ParentElement, Pixels, Point, Render, ScrollEvent, StatefulInteractiveElement,
+    Styled, StyledImage, Subscription, Window, div, img, px, relative, rgb,
 };
 
 use tidalgpui_engine::RepeatMode;
@@ -940,7 +940,7 @@ impl PlayerBar {
                     }),
                 );
         }
-        div()
+        let mut popup = div()
             .id("volume-popup")
             .test_support()
             .absolute()
@@ -954,8 +954,35 @@ impl PlayerBar {
             .flex()
             .items_center()
             .justify_center()
-            .aria_label(messages::VOLUME.text())
-            .child(track)
+            // O foco mora no popup aberto: as setas caem no `on_key_down`
+            // dele (o `contains_focused` da âncora o mantém aberto).
+            .track_focus(&self.volume_focus)
+            .aria_label(messages::VOLUME.text());
+        if enabled {
+            popup = popup.on_key_down(window.listener_for(
+                &this,
+                |bar, event: &KeyDownEvent, _, cx| {
+                    // Com modificador a tecla é dos atalhos globais
+                    // (`ctrl-up`/`ctrl-down`); aqui só a seta pura.
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let step = volume_popup::arrow_step(&event.keystroke.key);
+                    if step != 0.0 {
+                        let next = bar.player.read(cx).volume_level() + step;
+                        bar.set_volume_fraction(next, cx);
+                    }
+                },
+            ));
+        }
+        popup.child(track)
+    }
+
+    /// Foca o controle de volume (o teste das setas): com o popup aberto
+    /// pelo hover, o foco cai nele e o `on_key_down` recebe as setas.
+    #[cfg(test)]
+    pub(crate) fn focus_volume(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        window.focus(&self.volume_focus, cx);
     }
 }
 

@@ -1,67 +1,77 @@
-//! A página de artista (T12): o herói (foto redonda, nome, seguidores),
-//! a ação Play (toca as top tracks carregadas — "Play top tracks" é o
-//! mesmo Play), a bio (inline: recolhida mostra o começo com "Read
-//! more", expandida o texto inteiro), as **top tracks** (as primeiras
-//! 10 na tabela compacta + "Show all" → [`Route::ArtistTopTracks`], a
-//! lista inteira janelada), a **discografia** pelos TRÊS filtros do v1
-//! (ruling da revisão do T3: Albums, Singles & EPs, Compilations — o v1
-//! não tem `APPEARS_ON`; o `COMPILATIONS` é a lista "Appears On") em
-//! grade de cards, os **similares** em fileira e os **vídeos** em
-//! fileira sem botão de tocar (vídeo é F8).
+//! A página de artista (T12, herói e top tracks na T21/T22): o herói (o
+//! retrato centralizado com as laterais e o degradê, o nome e os
+//! seguidores no pé, sem abas — R9), as 4 ações redondas sem rótulo
+//! (Reproduzir, Seguir, Compartilhar, Mais — o Aleatório e o Rádio moram
+//! no Mais), a bio (inline: recolhida mostra o começo com "Read more",
+//! expandida o texto inteiro), as **top tracks** (as primeiras 5 na
+//! tabela compacta com capa + "Show all" → [`Route::ArtistTopTracks`],
+//! a lista até 300 janelada) e as **seções por tipo** (T23): Álbuns,
+//! Singles & EPs, Coletâneas, Ao vivo, Aparece em, Playlists, Vídeos e
+//! Fãs também curtem — cada uma um carrossel do [`cards::shelf_section`]
+//! (a migração da T20) com "Ver tudo" para a grade cheia
+//! (`Route::ArtistSection`, T24); a vazia some. Os lançamentos do v1 dão
+//! álbuns, singles e o aparece-em (o ruling do T3: o COMPILATIONS do v1 é
+//! o "Appears On"); os módulos (`pages/artist`) dão as playlists, o ao
+//! vivo, as coletâneas e o aparece-em fino.
+//!
+//! A seção de top tracks desta página fica fora dos carrosséis de
+//! propósito — o cabeçalho dela é o par título + "Show all" para a rota,
+//! não um carrossel.
 //!
 //! Os dados todos vêm do armazenamento de páginas (T8): `ArtistData`
-//! carrega herói e seções de uma vez, com a geração de sempre — trocar
-//! de chip é client-side (os três grupos já vieram). Estados como na
-//! Home (T10): `Loading` → esqueleto; `Failed` → aviso legível + "Try
-//! again" (falha de rede → estado vazio offline).
+//! carrega herói e seções de uma vez, com a geração de sempre. Estados
+//! como na Home (T10): `Loading` → esqueleto; `Failed` → aviso legível +
+//! "Try again" (falha de rede → estado vazio offline).
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, Global, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, Render, Styled, StyledImage, Subscription, Window, div,
+    img, linear_color_stop, linear_gradient, px,
 };
 use tidalgpui_model as model;
 
-use super::cards::{self, CardView};
+use super::cards;
 use super::header;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
 use crate::messages;
 use crate::pages::store::{ArtistData, ArtistTopTracksData, Loadable, PageData, Pages};
 use crate::player::Player;
-use crate::router::{Route, Router};
+use crate::router::{ArtistSection, Route, Router};
 use crate::shell::item_menu::{ItemMenu, Subject};
 use crate::shell::offline;
 use crate::shell::skeleton;
-use crate::shell::{icon, like, with_text_style};
+use crate::shell::{icon, like, toast, with_text_style};
 use crate::theme::ActiveTidalTheme;
+use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
 /// Teto da coluna da página (como a Home, recon §2).
 const PAGE_CAP: f32 = 1500.0;
-/// A foto do herói (tamanho válido do TIDAL, recon §6).
+/// A foto do herói e da barra fixa (tamanho válido do TIDAL, recon §6):
+/// uma URL só para o retrato, as laterais e a capa fixa.
 const HERO_PHOTO: f32 = 320.0;
 /// A foto do herói compacto da página de top tracks.
 const TOP_TRACKS_PHOTO: f32 = 160.0;
-/// Quantas top tracks a página do artista mostra (o resto é a rota do
-/// "Show all").
-const TOP_TRACKS_SHOWN: u32 = 10;
+/// A altura do retrato do herói (o retrato 575 do TidalFast, contido na
+/// coluna da página).
+const BACKDROP_HEIGHT: f32 = 420.0;
+/// As laterais do retrato a 40%: o GPUI não tem filtro de imagem — o
+/// desfoque real chega com o `Blurred` pré-renderizado (ver
+/// `cover_backdrop`); até lá, escurecidas + degradê.
+const BACKDROP_SIDE_DIM: f32 = 0.4;
+/// Quantas top tracks a página do artista mostra (exato 5, T22 — o resto
+/// é a rota do "Show all").
+const TOP_TRACKS_SHOWN: u32 = 5;
 /// Quantos caracteres da bio aparecem recolhidos (o clamp é de texto —
 /// linha a linha fica para o polish F7).
 const BIO_CLAMP: usize = 300;
-
-/// Rótulo de chip: 14/22 w500.
-const CHIP_LABEL: typography::TextStyle = typography::TextStyle {
-    size: 14.0,
-    line_height: 22.0,
-    weight: 500,
-    uppercase: false,
-    letter_spacing: 0.0,
-};
 
 /// O último *Bio* pedido: de qual artista.
 struct AboutRequest(model::ArtistId);
@@ -74,32 +84,29 @@ pub(crate) fn show_about(id: model::ArtistId, cx: &mut App) {
     cx.set_global(AboutRequest(id));
 }
 
-/// Os ids dos botões do cabeçalho e os da barra fixa.
+/// Os ids dos 4 botões do cabeçalho e os da barra fixa (T21): sem o
+/// Aleatório e o Rádio, que moram no Mais.
 const HEADER_IDS: ArtistIds = ArtistIds {
-    actions: header::ActionIds {
-        play: "artist-play",
-        shuffle: "artist-shuffle",
-        like: "artist-follow",
-        share: "artist-share",
-        more: "artist-more",
-    },
-    radio: "artist-radio",
+    play: "artist-play",
+    follow: "artist-follow",
+    share: "artist-share",
+    more: "artist-more",
 };
 const STICKY_IDS: ArtistIds = ArtistIds {
-    actions: header::ActionIds {
-        play: "artist-sticky-play",
-        shuffle: "artist-sticky-shuffle",
-        like: "artist-sticky-follow",
-        share: "artist-sticky-share",
-        more: "artist-sticky-more",
-    },
-    radio: "artist-sticky-radio",
+    play: "artist-sticky-play",
+    follow: "artist-sticky-follow",
+    share: "artist-sticky-share",
+    more: "artist-sticky-more",
 };
 
+/// Os 4 botões do cabeçalho do artista, em ordem: Reproduzir, Seguir,
+/// Compartilhar, Mais.
 #[derive(Clone, Copy)]
 struct ArtistIds {
-    actions: header::ActionIds,
-    radio: &'static str,
+    play: &'static str,
+    follow: &'static str,
+    share: &'static str,
+    more: &'static str,
 }
 
 /// A página de artista, despachada em `Route::Artist` e
@@ -110,15 +117,12 @@ pub struct ArtistView {
     router: Entity<Router>,
     pages: Entity<Pages>,
     player: Entity<Player>,
-    /// As primeiras 10 top tracks (a tabela compacta da página do
+    /// As primeiras 5 top tracks (a tabela compacta da página do
     /// artista; segue a rota corrente).
     top10: Entity<TrackTable>,
     /// A lista inteira (a rota do "Show all", virtualizada com scroll
     /// fundo).
     all_tracks: Entity<TrackTable>,
-    /// O chip da discografia ativo (client-side: os três grupos vieram
-    /// com a página).
-    chip: model::ReleaseFilter,
     /// A bio está expandida?
     bio_expanded: bool,
     /// O artista cujo "About" um *Bio* pediu e ainda não veio à vista.
@@ -143,7 +147,7 @@ impl ArtistView {
         cx: &mut Context<Self>,
     ) -> Self {
         let top10 = cx.new(|cx| {
-            TrackTable::new(
+            let mut table = TrackTable::new(
                 pages.clone(),
                 player.clone(),
                 router.clone(),
@@ -151,11 +155,15 @@ impl ArtistView {
                 TableConfig {
                     prefix: "artist-top",
                     layout: TableLayout::Compact,
-                    covers: false,
+                    covers: true,
+                    number_with_cover: false,
                     row_cap: Some(TOP_TRACKS_SHOWN),
                 },
                 cx,
-            )
+            );
+            // O cabeçalho TÍTULO ARTISTA ÁLBUM DUR. da seção (T22).
+            table.enable_sorting();
+            table
         });
         let all_tracks = cx.new(|cx| {
             TrackTable::new(
@@ -166,7 +174,11 @@ impl ArtistView {
                 TableConfig {
                     prefix: "artist-all",
                     layout: TableLayout::Virtual,
-                    covers: false,
+                    covers: true,
+                    // A página cheia mostra número + capa por linha (T22).
+                    number_with_cover: true,
+                    // Sem teto aqui: o store corta a lista em 300
+                    // (`ARTIST_TOP_TRACKS_CAP`), e a tabela para com ela.
                     row_cap: None,
                 },
                 cx,
@@ -187,7 +199,6 @@ impl ArtistView {
             player,
             top10,
             all_tracks,
-            chip: model::ReleaseFilter::Albums,
             bio_expanded: false,
             _router,
             _pages,
@@ -215,40 +226,95 @@ impl ArtistView {
         ready && self.about.take_if(|about| *about == id).is_some()
     }
 
-    /// Os botões do cabeçalho (b-paginas §12: Play e Shuffle tocam as top
-    /// tracks carregadas; Radio abre o rádio do artista; Follow; Share;
-    /// More) — e da barra fixa, com outros ids.
+    /// Os 4 botões do cabeçalho (T21): Reproduzir, Seguir, Compartilhar
+    /// e Mais — redondos, sem rótulo, com tooltip; o Aleatório e o Rádio
+    /// moram no Mais. O Reproduzir toca as top tracks carregadas; sem
+    /// faixa tocável, fica desligado. Os mesmos botões vão na barra fixa,
+    /// com outros ids.
     fn actions(&self, artist: &model::Artist, ids: ArtistIds, cx: &App) -> gpui_kit::Div {
         let id = artist.id;
+        let play_table = self.top10.clone();
+        let enabled = self.top10.read(cx).can_play(cx);
+        let mut play =
+            header::round_button(ids.play, icon("play-filled", 20.0), messages::PLAY.text())
+                .disabled(!enabled)
+                .on_click(move |_, _, cx| play_table.update(cx, |table, cx| table.play_all(cx)));
+        if !enabled {
+            play = play.tooltip(messages::NO_PLAYABLE_TRACKS.text());
+        }
+        let favorite = model::FavoriteItem::Artist(id);
+        let following = like::is_liked(&favorite, cx);
+        let mut follow_icon = Icon::new(if following {
+            IconName::Check
+        } else {
+            IconName::Plus
+        })
+        .with_size(px(20.0));
+        if following {
+            follow_icon = follow_icon.text_color(cx.tidal().accent);
+        }
+        let follow_hint = if following {
+            messages::FOLLOWING.text()
+        } else {
+            messages::FOLLOW.text()
+        };
         let route = Route::Artist(id);
-        let radio_router = self.router.clone();
+        let link = header::share_link(&route);
         h_flex()
             .items_center()
-            .gap(px(space::SCALE[3]))
-            .child(header::play_button(ids.actions.play, &self.top10, cx))
-            .child(header::shuffle_button(ids.actions.shuffle, &self.top10, cx))
-            .child(
-                Button::new(ids.radio)
-                    .ghost()
-                    .icon(icon("radio", 16.0))
-                    .label(messages::ARTIST_RADIO_BUTTON.text())
-                    .on_click(move |_, _, cx| {
-                        radio_router.update(cx, |router, cx| {
-                            router.open(Route::Radio(crate::router::RadioSeed::Artist(id)), cx)
-                        })
-                    }),
-            )
-            .child(like::follow_button(ids.actions.like, id, cx))
-            .children(header::share_button(ids.actions.share, &route))
-            .child(header::more_button(
-                ids.actions.more,
-                route,
-                self.pages.clone(),
-                ItemMenu::new(Subject::artist(artist), &self.player, &self.router),
+            .justify_center()
+            .gap(px(space::SCALE[4]))
+            .child(play)
+            .child(like::labelled(
+                ids.follow,
+                follow_hint,
+                header::round_button(ids.follow, follow_icon, follow_hint)
+                    .on_click(move |_, _, cx| like::toggle(favorite.clone(), cx)),
             ))
+            .children(link.map(|link| {
+                header::round_button(ids.share, icon("share", 20.0), messages::SHARE.text())
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                        toast::info(messages::LINK_COPIED.text(), cx);
+                    })
+            }))
+            .child(self.more_button(ids.more, artist))
     }
 
-    /// A barra fixa da página do artista (o nome e as ações).
+    /// O Mais do artista (T21): redondo com tooltip, com o Aleatório da
+    /// página à frente do menu do item (o Rádio já mora nele).
+    fn more_button(&self, id: &'static str, artist: &model::Artist) -> AnyElement {
+        use gpui_kit::component::menu::DropdownMenu;
+        let route = Route::Artist(artist.id);
+        let menu =
+            ItemMenu::new(Subject::artist(artist), &self.player, &self.router).with_refresh({
+                let pages = self.pages.clone();
+                move |cx: &mut App| header::refresh_page(&pages, &route, cx)
+            });
+        let shuffle_table = self.top10.clone();
+        header::round_button(
+            id,
+            Icon::new(IconName::Ellipsis).with_size(px(20.0)),
+            messages::MORE.text(),
+        )
+        .dropdown_menu(move |popup, window, cx| {
+            // O menu abre toda vez: o clique leva a sua cópia da tabela.
+            let shuffle = shuffle_table.clone();
+            let popup = popup
+                .item(
+                    PopupMenuItem::new(messages::SHUFFLE.text())
+                        .icon(icon("shuffle", 16.0))
+                        .on_click(move |_, _, cx| {
+                            shuffle.update(cx, |table, cx| table.shuffle_all(cx));
+                        }),
+                )
+                .separator();
+            menu.fill(popup, window, cx)
+        })
+        .into_any_element()
+    }
+
+    /// A barra fixa da página do artista (T21): a foto, o nome e as ações.
     pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
         let route = self.router.read(cx).current().clone();
         let Some(Loadable::Ready {
@@ -258,19 +324,23 @@ impl ArtistView {
         else {
             return None;
         };
+        let photo = data
+            .artist
+            .picture
+            .as_ref()
+            .map(|image| image.url(320, 320));
+        let mut byline = String::new();
+        if let Some(followers) = data.followers {
+            byline.push_str(&format_followers(followers));
+        }
         Some(header::Sticky {
             title: data.artist.name.clone(),
-            cover: None,
-            byline: String::new(),
+            cover: photo,
+            byline,
             actions: self
                 .actions(&data.artist, STICKY_IDS, cx)
                 .into_any_element(),
         })
-    }
-
-    /// O chip clicado.
-    fn select_chip(&mut self, chip: model::ReleaseFilter, _cx: &mut Context<Self>) {
-        self.chip = chip;
     }
 
     /// A bio expandiu/recolheu.
@@ -285,8 +355,8 @@ impl ArtistView {
             .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
     }
 
-    /// A página do artista pronta: herói, ações, bio, top tracks (10 +
-    /// "Show all"), discografia (chips + grade), similares e vídeos.
+    /// A página do artista pronta: herói, ações, bio, top tracks (5 +
+    /// "Show all") e as seções por tipo (T23).
     fn artist_page(
         &mut self,
         data: &ArtistData,
@@ -300,29 +370,23 @@ impl ArtistView {
         if let Some(followers) = data.followers {
             meta.push_str(&format_followers(followers));
         }
-        let hero = h_flex()
+        let hero = v_flex()
             .id("artist-hero")
             .test_support()
             .w_full()
-            .items_end()
-            .gap(px(space::SCALE[6]))
-            .child(cards::hero_image(&photo, HERO_PHOTO, true, tidal))
+            .items_center()
+            .gap(px(space::SCALE[4]))
+            .children(photo.as_ref().map(|url| artist_backdrop(url, tidal)))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(space::SCALE[2]))
-                    .child(
-                        with_text_style(div().child(artist.name.clone()), typography::PAGE_TITLE)
-                            .text_color(tidal.text_10),
-                    )
-                    .when(!meta.is_empty(), |column| {
-                        column.child(
-                            with_text_style(div().child(meta), typography::PARAGRAPH_20)
-                                .text_color(tidal.text_30),
-                        )
-                    }),
-            );
+                with_text_style(div().child(artist.name.clone()), typography::PAGE_TITLE)
+                    .text_color(tidal.text_10),
+            )
+            .when(!meta.is_empty(), |column| {
+                column.child(
+                    with_text_style(div().child(meta), typography::PARAGRAPH_20)
+                        .text_color(tidal.text_30),
+                )
+            });
         let actions = self
             .actions(artist, HEADER_IDS, cx)
             .id("artist-actions")
@@ -340,8 +404,8 @@ impl ArtistView {
         if let Some(bio) = &data.bio {
             column = column.child(self.bio(bio, tidal, cx));
         }
-        // Top tracks: as 10 primeiras + "Show all" (a lista inteira é a
-        // rota `ArtistTopTracks`).
+        // Top tracks: as 5 primeiras com capa + "Show all" (a lista até
+        // 300 é a rota `ArtistTopTracks`).
         let router = self.router.clone();
         let show_all = Route::ArtistTopTracks(id);
         let top_section = v_flex()
@@ -372,115 +436,24 @@ impl ArtistView {
             )
             .child(self.top10.clone());
         column = column.child(top_section);
-        // A discografia: os TRÊS chips do v1 (ruling da revisão do T3) e
-        // a grade do grupo ativo — trocar de chip é client-side.
-        let groups = [
-            (
-                model::ReleaseFilter::Albums,
-                messages::ALBUMS_TITLE.text(),
-                "albums",
-                &data.discography.albums,
-            ),
-            (
-                model::ReleaseFilter::EpSingles,
-                messages::SINGLES_AND_EPS.text(),
-                "ep-singles",
-                &data.discography.ep_singles,
-            ),
-            (
-                model::ReleaseFilter::Compilations,
-                messages::COMPILATIONS.text(),
-                "compilations",
-                &data.discography.compilations,
-            ),
-        ];
-        let active = self.chip;
-        let mut chips = h_flex()
-            .id("artist-chips")
-            .test_support()
-            .w_full()
-            .gap(px(space::SCALE[2]));
-        for (filter, label, slug, group) in groups {
-            chips = chips.child(chip_button(
-                &format!("artist-chip-{slug}"),
-                label,
-                active == filter,
-                group.len(),
-                filter,
+        // As seções por tipo (T23): um carrossel por tipo com "Ver tudo"
+        // para a grade cheia (`Route::ArtistSection`); a vazia some. Os
+        // lançamentos do v1 dão álbuns, singles e o aparece-em (o ruling
+        // do T3: o COMPILATIONS do v1 é o "Appears On"); os módulos dão as
+        // playlists, o ao vivo, as coletâneas e o aparece-em fino.
+        for (index, (section, shelf)) in artist_sections(data).iter().enumerate() {
+            let view_all = Route::ArtistSection(id, *section);
+            if let Some(row) = cards::shelf_section_with_route(
+                "artist",
+                index,
+                shelf,
+                Some(view_all),
+                &self.router,
+                &self.player,
                 tidal,
-                cx,
-            ));
-        }
-        let releases: Vec<CardView> = groups
-            .iter()
-            .find(|(filter, ..)| *filter == active)
-            .map(|(_, _, _, group)| group.iter().map(cards::album_card).collect())
-            .unwrap_or_default();
-        let discography = v_flex()
-            .id("artist-discography-section")
-            .test_support()
-            .w_full()
-            .gap(px(space::SCALE[3]))
-            .child(chips)
-            .when(!releases.is_empty(), |section| {
-                section.child(cards::card_grid(
-                    "artist-discography",
-                    &releases,
-                    &self.router,
-                    &self.player,
-                    tidal,
-                ))
-            });
-        column = column.child(discography);
-        // Os similares ("Fans also like").
-        if !data.similar.is_empty() {
-            let cards: Vec<CardView> = data.similar.iter().map(cards::artist_card).collect();
-            column = column.child(
-                v_flex()
-                    .id("artist-similar-section")
-                    .test_support()
-                    .w_full()
-                    .gap(px(space::SCALE[3]))
-                    .child(
-                        with_text_style(
-                            div().child(messages::FANS_ALSO_LIKE.text()),
-                            typography::HEADING_20,
-                        )
-                        .text_color(tidal.text_10),
-                    )
-                    .child(cards::card_row(
-                        "artist-similar",
-                        &cards,
-                        &self.router,
-                        &self.player,
-                        tidal,
-                    )),
-            );
-        }
-        // Os vídeos: cards com rota e play (F8) pelo card de vídeo.
-        if !data.videos.is_empty() {
-            let cards: Vec<CardView> = data.videos.iter().map(cards::video_card).collect();
-            column = column.child(
-                v_flex()
-                    .id("artist-videos-section")
-                    .test_support()
-                    .w_full()
-                    .gap(px(space::SCALE[3]))
-                    .child(
-                        with_text_style(
-                            div().child(messages::VIDEOS_TITLE.text()),
-                            typography::HEADING_20,
-                        )
-                        .text_color(tidal.text_10),
-                    )
-                    .child(cards::card_row(
-                        "artist-videos",
-                        &cards,
-                        &self.router,
-                        &self.player,
-                        tidal,
-                    )),
-            );
+            ) {
+                column = column.child(row);
+            }
         }
         column.into_any_element()
     }
@@ -564,19 +537,34 @@ impl ArtistView {
                     ),
             );
         let all_tracks = self.all_tracks.clone();
+        let shuffle_tracks = self.all_tracks.clone();
         v_flex()
             .id("toptracks-page-body")
             .w_full()
             .gap(px(space::SCALE[4]))
             .child(hero)
             .child(
-                Button::new("toptracks-play")
-                    .primary()
-                    .label(messages::PLAY.text())
-                    .icon(icon("play-filled", 14.0))
-                    .on_click(move |_, _, cx| {
-                        all_tracks.update(cx, |table, cx| table.play_all(cx))
-                    }),
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(space::SCALE[3]))
+                    .child(
+                        Button::new("toptracks-play")
+                            .primary()
+                            .label(messages::PLAY.text())
+                            .icon(icon("play-filled", 14.0))
+                            .on_click(move |_, _, cx| {
+                                all_tracks.update(cx, |table, cx| table.play_all(cx))
+                            }),
+                    )
+                    .child(
+                        Button::new("toptracks-shuffle")
+                            .label(messages::SHUFFLE.text())
+                            .icon(icon("shuffle", 14.0))
+                            .on_click(move |_, _, cx| {
+                                shuffle_tracks.update(cx, |table, cx| table.shuffle_all(cx))
+                            }),
+                    ),
             )
             .child(self.all_tracks.clone())
             .into_any_element()
@@ -642,6 +630,45 @@ impl Render for ArtistView {
     }
 }
 
+/// O retrato do herói (T21): o retrato centralizado em três cópias
+/// lado a lado, a do meio nítida e as laterais a 40% com o degradê até
+/// o fundo — sem foto, o herói mostra só o nome (não quebra).
+fn artist_backdrop(url: &str, tidal: &Palette) -> AnyElement {
+    let strip = |dimmed: bool| {
+        let mut art = div().flex_1().h_full().overflow_hidden().child(
+            img(url.to_string())
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        );
+        if dimmed {
+            art = art.opacity(BACKDROP_SIDE_DIM);
+        }
+        art.into_any_element()
+    };
+    div()
+        .id("artist-backdrop")
+        .test_support()
+        .w_full()
+        .h(px(BACKDROP_HEIGHT))
+        .relative()
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .absolute()
+                .inset_0()
+                .justify_center()
+                .child(strip(true))
+                .child(strip(false))
+                .child(strip(true)),
+        )
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            180.0,
+            linear_color_stop(media::scrim(0.0), 0.0),
+            linear_color_stop(tidal.window_bg, 1.0),
+        )))
+        .into_any_element()
+}
+
 /// Os seguidores como o desktop do TIDAL: `1,951,000 followers`.
 fn format_followers(followers: u64) -> String {
     let digits = followers.to_string();
@@ -655,41 +682,87 @@ fn format_followers(followers: u64) -> String {
     messages::FOLLOWERS.fill(followers, &[("count", &grouped)])
 }
 
-/// Um chip da discografia: os TRÊS do v1, com a contagem do grupo.
-fn chip_button(
-    id: &str,
-    label: &'static str,
-    active: bool,
-    count: usize,
-    chip: model::ReleaseFilter,
-    tidal: &Palette,
-    cx: &mut Context<ArtistView>,
-) -> AnyElement {
-    h_flex()
-        .id(id.to_string())
-        .test_support()
-        .h(px(36.0))
-        .px(px(space::SCALE[3]))
-        .items_center()
-        .gap(px(space::SCALE[1]))
-        .cursor_pointer()
-        .rounded_full()
-        .bg(if active {
-            tidal.fill_30
-        } else {
-            tidal.window_bg
+/// Uma seção do artista como shelf de cards (T23): o título e os itens —
+/// a vazia não vira shelf (ela some na página).
+fn artist_shelf(title: &'static str, items: Vec<model::ShelfItem>) -> Option<model::Shelf> {
+    if items.is_empty() {
+        return None;
+    }
+    Some(model::Shelf {
+        title: Some(title.to_string()),
+        layout: model::ShelfLayout::Cards,
+        items: items
+            .into_iter()
+            .map(|item| model::ShelfCard {
+                item,
+                marks: Vec::new(),
+            })
+            .collect(),
+        more: None,
+    })
+}
+
+/// As seções por tipo da página do artista (T23), na ordem da página
+/// ([`ArtistSection::ALL`]): os lançamentos do v1 (álbuns, singles e o
+/// aparece-em — o ruling do T3), os módulos (playlists, ao vivo,
+/// coletâneas e aparece-em fino), os vídeos e os similares. A vazia fica
+/// de fora (ela some).
+fn artist_sections(data: &ArtistData) -> Vec<(ArtistSection, model::Shelf)> {
+    let albums = |items: &[model::Album]| {
+        items
+            .iter()
+            .cloned()
+            .map(model::ShelfItem::Album)
+            .collect::<Vec<_>>()
+    };
+    ArtistSection::ALL
+        .into_iter()
+        .filter_map(|section| {
+            let (title, items) = match section {
+                ArtistSection::Albums => (
+                    messages::ALBUMS_TITLE.text(),
+                    albums(&data.discography.albums),
+                ),
+                ArtistSection::SinglesEps => (
+                    messages::SINGLES_AND_EPS.text(),
+                    albums(&data.discography.ep_singles),
+                ),
+                ArtistSection::Compilations => (
+                    messages::COMPILATIONS.text(),
+                    albums(&data.module_compilations),
+                ),
+                ArtistSection::LiveAlbums => {
+                    (messages::LIVE_ALBUMS.text(), albums(&data.live_albums))
+                }
+                ArtistSection::AppearsOn => (messages::APPEARS_ON.text(), albums(&data.appears_on)),
+                ArtistSection::Playlists => (
+                    messages::PLAYLISTS_TITLE.text(),
+                    data.playlists
+                        .iter()
+                        .cloned()
+                        .map(model::ShelfItem::Playlist)
+                        .collect(),
+                ),
+                ArtistSection::Videos => (
+                    messages::VIDEOS_TITLE.text(),
+                    data.videos
+                        .iter()
+                        .cloned()
+                        .map(model::ShelfItem::Video)
+                        .collect(),
+                ),
+                ArtistSection::Related => (
+                    messages::FANS_ALSO_LIKE.text(),
+                    data.similar
+                        .iter()
+                        .cloned()
+                        .map(model::ShelfItem::Artist)
+                        .collect(),
+                ),
+            };
+            artist_shelf(title, items).map(|shelf| (section, shelf))
         })
-        .text_color(if active { tidal.text_10 } else { tidal.text_20 })
-        .when(!active, |el| {
-            el.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| this.select_chip(chip, cx)))
-        .child(with_text_style(div().child(label), CHIP_LABEL))
-        .child(
-            with_text_style(div().child(count.to_string()), typography::PARAGRAPH_10)
-                .text_color(tidal.text_30),
-        )
-        .into_any_element()
+        .collect()
 }
 
 /// O esqueleto enquanto a página carrega: a foto redonda + as linhas.
@@ -778,5 +851,30 @@ mod tests {
     #[test]
     fn top_tracks_meta_uses_the_shared_duration() {
         assert_eq!(format_duration(75), "1:15");
+    }
+
+    /// A seção de top tracks tem exato 5 linhas com capa (T22): nem 10
+    /// (o v1), nem a lista inteira (essa é a rota do "Show all").
+    #[test]
+    fn top_tracks_shows_exactly_five() {
+        assert_eq!(TOP_TRACKS_SHOWN, 5);
+    }
+
+    /// Os 8 ids de botão do cabeçalho e da barra fixa são todos
+    /// distintos: repetidos na mesma janela quebram o clique.
+    #[test]
+    fn header_and_sticky_action_ids_are_distinct() {
+        use std::collections::HashSet;
+        let ids = [
+            HEADER_IDS.play,
+            HEADER_IDS.follow,
+            HEADER_IDS.share,
+            HEADER_IDS.more,
+            STICKY_IDS.play,
+            STICKY_IDS.follow,
+            STICKY_IDS.share,
+            STICKY_IDS.more,
+        ];
+        assert_eq!(HashSet::from(ids).len(), ids.len());
     }
 }

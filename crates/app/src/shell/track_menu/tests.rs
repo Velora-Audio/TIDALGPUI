@@ -288,6 +288,61 @@ fn menu_open(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
     .unwrap()
 }
 
+/// A shell logada na página do álbum 1, com a tabela numerada pronta.
+async fn on_album_page(cx: &mut TestAppContext) -> Harness {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        IDS,
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/1",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":1,"title":"Album Um","artists":[{"id":8847,"name":"Daft Punk"}],"numberOfTracks":2,"duration":500}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/1/tracks",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":41,"title":"Faixa Um","duration":200},{"id":42,"title":"Faixa Dois","duration":220}]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player.clone());
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Album(AlbumId(1)), cx));
+    for _ in 0..300 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("album-row-0").is_some()
+            })
+            .unwrap();
+        if found {
+            return Harness {
+                _server: server,
+                window,
+                shell,
+                player,
+            };
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("a tabela do álbum não apareceu");
+}
+
 /// O `…` da linha abre o menu com "Play next" e "Add to queue"; escolher
 /// "Add to queue" enfileira a faixa e avisa.
 #[gpui_kit::test]
@@ -358,17 +413,19 @@ async fn right_click_opens_menu(cx: &mut TestAppContext) {
 /// O hover na linha traz o play no lugar do número.
 #[gpui_kit::test]
 async fn row_hover_reveals_row_play(cx: &mut TestAppContext) {
-    let app = on_artist_page(cx).await;
+    // A T22: a fileira do artista tem capa (a capa toca), sem número —
+    // o hover que revela o play vive na tabela numerada do álbum.
+    let app = on_album_page(cx).await;
     cx.update_window(app.window, |_, window, cx| {
         window.render_frame(cx);
-        window.hover("artist-top-row-1", cx);
+        window.hover("album-row-1", cx);
     })
     .unwrap();
     cx.run_until_parked();
     let play = cx
         .update_window(app.window, |_, window, cx| {
             window.render_frame(cx);
-            window.try_find("artist-top-row-1-row-play").is_some()
+            window.try_find("album-row-1-row-play").is_some()
         })
         .unwrap();
     assert!(play, "o hover mostra o row-play");

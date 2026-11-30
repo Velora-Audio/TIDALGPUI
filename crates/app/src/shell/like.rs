@@ -1,15 +1,17 @@
 //! Os controles de curtir e seguir das páginas: o coração do cabeçalho
-//! (álbum, playlist, mix) e o Follow do artista. O da player bar e o das
-//! linhas moram com elas; todos leem e escrevem em [`crate::favorites`].
+//! (álbum, playlist, mix) e o estado do Seguir do artista (o botão
+//! redondo sem rótulo mora na página do artista). O da player bar e o
+//! das linhas moram com elas; todos leem e escrevem em
+//! [`crate::favorites`].
 
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
 };
-use tidalgpui_model::{ArtistId, FavoriteItem};
+use tidalgpui_model::FavoriteItem;
 use tidalgpui_tidal::save_later::SaveKind;
 
 use super::icon;
@@ -122,25 +124,4 @@ pub(super) fn header_heart(id: &'static str, item: FavoriteItem, cx: &App) -> An
         .tooltip(heart_hint(liked))
         .on_click(move |_, _, cx| toggle(item.clone(), cx));
     labelled(id, heart_hint(liked), button).into_any_element()
-}
-
-/// O Follow do artista: "Follow" / "Following" (o único controle em ciano).
-pub(super) fn follow_button(element: &'static str, id: ArtistId, cx: &App) -> AnyElement {
-    let item = FavoriteItem::Artist(id);
-    let following = is_liked(&item, cx);
-    let (name, caption) = if following {
-        (IconName::Check, messages::FOLLOWING.text())
-    } else {
-        (IconName::Plus, messages::FOLLOW.text())
-    };
-    let mut icon = Icon::new(name).with_size(gpui_kit::px(16.0));
-    if following {
-        icon = icon.text_color(cx.tidal().accent);
-    }
-    let button = Button::new(element)
-        .ghost()
-        .icon(icon)
-        .label(caption)
-        .on_click(move |_, _, cx| toggle(item.clone(), cx));
-    labelled(element, caption, button).into_any_element()
 }

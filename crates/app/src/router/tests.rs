@@ -5,7 +5,10 @@
 use gpui_kit::{AppContext, TestAppContext};
 use tidalgpui_model::{AlbumId, ArtistId, MixId, PlaylistId, TrackId};
 
-use super::{Back, Forward, RadioSeed, Route, Router, init, parse_tidal_uri, wire_global_actions};
+use super::{
+    ArtistSection, Back, Forward, RadioSeed, Route, Router, init, parse_tidal_uri,
+    wire_global_actions,
+};
 
 #[gpui_kit::test]
 async fn open_pushes_and_truncates_forward(cx: &mut TestAppContext) {
@@ -125,6 +128,8 @@ fn encode_is_a_stable_unique_key_per_route() {
         Route::AlbumCredits(AlbumId(123)),
         Route::Artist(ArtistId(5)),
         Route::ArtistTopTracks(ArtistId(5)),
+        Route::ArtistSection(ArtistId(5), ArtistSection::Albums),
+        Route::ArtistSection(ArtistId(5), ArtistSection::AppearsOn),
         Route::Playlist(PlaylistId("uuid-1".into())),
         Route::Mix(MixId("mix-1".into())),
         Route::Shelf {
@@ -143,6 +148,8 @@ fn encode_is_a_stable_unique_key_per_route() {
         "album-credits:123",
         "artist:5",
         "toptracks:5",
+        "artist-section:5:albums",
+        "artist-section:5:appears-on",
         "playlist:uuid-1",
         "mix:mix-1",
         "shelf:pages/data/x",

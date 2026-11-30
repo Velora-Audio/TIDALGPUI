@@ -8,6 +8,7 @@ pub mod activity;
 pub mod album;
 pub mod album_credits;
 pub mod artist;
+pub mod artist_section;
 pub mod blocked;
 pub mod cards;
 pub mod collection;

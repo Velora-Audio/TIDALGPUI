@@ -1171,6 +1171,85 @@ async fn collection_flyout_opens_sections(cx: &mut TestAppContext) {
     until_label(cx, app.window, "collection-title", "Mixes & Radio").await;
 }
 
+/// As playlists da seção (as da conta mais as seguidas).
+fn section_playlists(server: &TestServer) {
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/playlistsAndFavoritePlaylists"),
+        ScriptedResponse::json(
+            200,
+            &page_json(&[
+                format!(
+                    r#"{{"type":"USER_CREATED","playlist":{}}}"#,
+                    playlist_json(ALPHA, "alpha")
+                ),
+                r#"{"type":"USER_FAVORITE","playlist":{"uuid":"dddddddd-1111-4222-8333-444444444444","title":"Daily Delta","numberOfTracks":9,"creator":{"id":0}}}"#.into(),
+            ]),
+        ),
+    );
+}
+
+/// As faixas da seção (a página reaproveita as curtidas).
+fn section_tracks(server: &TestServer) {
+    let track = |id: u64, title: &str| {
+        format!(
+            r#"{{"item":{{"id":{id},"title":"{title}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}}}"#
+        )
+    };
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/tracks"),
+        ScriptedResponse::json(200, &page_json(&[track(1, "One"), track(2, "Two")])),
+    );
+}
+
+/// `collection_flyout_rows_navigate_to_their_sections`: cada linha do menu
+/// de Coleção abre a `Route::Collection` na seção dela, com o título e o
+/// conteúdo da seção na tela.
+#[gpui_kit::test]
+async fn collection_flyout_rows_navigate_to_their_sections(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    albums(&server);
+    section_playlists(&server);
+    section_tracks(&server);
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "nav-collection").await;
+    for (slug, title) in [
+        ("mixes", "Mixes & Radio"),
+        ("playlists", "Playlists"),
+        ("albums", "Albums"),
+        ("tracks", "Tracks"),
+        ("videos", "Videos"),
+        ("artists", "Profiles"),
+    ] {
+        hover(cx, app.window, "nav-collection");
+        until_visible(cx, app.window, &format!("collection-flyout-{slug}")).await;
+        click(cx, app.window, &format!("collection-flyout-{slug}"));
+        assert_eq!(route(cx, &app), Route::Collection);
+        until_label(cx, app.window, "collection-title", title).await;
+        match slug {
+            "mixes" => until_label(cx, app.window, &card_title(slug, 0), "My Mix 1").await,
+            "playlists" => {
+                until_label(cx, app.window, &card_title(slug, 0), "Charlie").await;
+            }
+            "albums" => until_label(cx, app.window, &card_title(slug, 0), "Zeta").await,
+            "tracks" => until_visible(cx, app.window, "collection-tracks-row-0").await,
+            "videos" => {
+                until_label(
+                    cx,
+                    app.window,
+                    "collection-videos-empty-title",
+                    "Videos aren't available here yet",
+                )
+                .await;
+            }
+            _ => until_label(cx, app.window, &card_title(slug, 0), "Yara").await,
+        }
+    }
+}
+
 /// A navegação segue o TIDAL: Música, Feed, Explorar, Coleção; o Upload
 /// sai com `hide_uploads_tab` (o padrão); sem busca nem curtidas na nav
 /// (a busca mora na barra superior, as curtidas lideram a lista).
