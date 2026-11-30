@@ -1,59 +1,135 @@
-//! A seção Armazenamento dos Ajustes: as pastas, o tamanho do cache, o
-//! espaço livre, a limpeza e a entrada dos Downloads.
+//! A seção Armazenamento dos Ajustes: as pastas com o tamanho de cada
+//! uma, o espaço livre, a limpeza e a entrada dos Downloads.
+//!
+//! Os tamanhos são medidos fora da thread da UI (um `spawn_blocking` no
+//! runtime, como as capas): a página abre com os lugares vazios e os
+//! números caem quando a conta termina.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{Disableable, v_flex};
+use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::messages;
 use crate::router::Route;
+use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::space;
+use crate::theme::tokens::{space, typography};
 use desktop_platform::diskspace::available_space;
 
 use super::SettingsView;
-use super::common::{label_owned, megabytes, setting};
+use super::common::{CONTROL_WIDTH, TEXT_MIN_WIDTH, label_owned, megabytes, setting};
+
+/// Os tamanhos medidos fora da UI; `None` = ainda medindo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Sizes {
+    pub config: Option<u64>,
+    pub state: Option<u64>,
+    pub cache: Option<u64>,
+    /// A soma das pastas que a limpeza apaga.
+    pub clearable: Option<u64>,
+}
 
 /// As pastas do cache que se refazem sozinhas (letras e as cópias de Home
 /// e da coleção); o resto do cache não é apagado por aqui.
 pub(crate) const CLEARABLE_CACHE: [&str; 3] = ["lyrics", "home", "library"];
 
 impl SettingsView {
+    /// Uma pasta: o nome com o caminho à esquerda e o tamanho à direita
+    /// (vazio enquanto mede, fora da thread da UI).
+    fn folder_row(
+        id: &'static str,
+        name: crate::messages::Message,
+        path: String,
+        bytes: Option<u64>,
+        tidal: &Palette,
+    ) -> AnyElement {
+        let size = div().id(id).test_support();
+        let size = match bytes {
+            Some(bytes) => size.aria_label(megabytes(bytes)),
+            None => size,
+        };
+        let size = size.child(
+            with_text_style(
+                div().child(bytes.map_or_else(String::new, megabytes)),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_10),
+        );
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .child(div().flex_1().min_w(px(TEXT_MIN_WIDTH)).child(label_owned(
+                name.text().to_string(),
+                Some(path),
+                tidal,
+            )))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .min_w(px(CONTROL_WIDTH))
+                    .max_w_full()
+                    .flex()
+                    .justify_end()
+                    .child(size),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn storage(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let dirs = self.dirs.as_ref();
+        let sizes = self.sizes.unwrap_or_default();
         let folders = [
-            (messages::STORAGE_SETTINGS, dirs.map(|dirs| &dirs.config)),
-            (messages::STORAGE_STATE, dirs.map(|dirs| &dirs.state)),
-            (messages::STORAGE_CACHE, dirs.map(|dirs| &dirs.cache)),
+            (
+                "settings-size-settings",
+                messages::STORAGE_SETTINGS,
+                self.dirs.as_ref().map(|dirs| dirs.config.clone()),
+                sizes.config,
+            ),
+            (
+                "settings-size-state",
+                messages::STORAGE_STATE,
+                self.dirs.as_ref().map(|dirs| dirs.state.clone()),
+                sizes.state,
+            ),
+            (
+                "settings-size-cache",
+                messages::STORAGE_CACHE,
+                self.dirs.as_ref().map(|dirs| dirs.cache.clone()),
+                sizes.cache,
+            ),
         ]
-        .map(|(name, folder)| {
+        .map(|(id, name, folder, bytes)| {
             let folder = folder.map_or_else(
                 || messages::STORAGE_UNKNOWN.text().to_string(),
                 |folder| folder.display().to_string(),
             );
-            label_owned(name.text().to_string(), Some(folder), tidal)
+            Self::folder_row(id, name, folder, bytes, tidal)
         });
         let router = self.router.clone();
-        let free = dirs.and_then(|dirs| available_space(&dirs.cache));
+        let free = self
+            .dirs
+            .as_ref()
+            .and_then(|dirs| available_space(&dirs.cache));
         let size = |id: &'static str, name: crate::messages::Message, bytes: Option<u64>| {
-            setting(
-                name.text(),
-                None,
-                div().id(id).test_support().child(
-                    crate::shell::with_text_style(
-                        div().child(bytes.map_or_else(
-                            || messages::STORAGE_UNKNOWN.text().to_string(),
-                            megabytes,
-                        )),
-                        crate::theme::tokens::typography::PARAGRAPH_20,
-                    )
-                    .text_color(tidal.text_10),
-                ),
-                tidal,
-            )
+            let value = div().id(id).test_support();
+            let value = match bytes {
+                Some(bytes) => value.aria_label(megabytes(bytes)),
+                None => value,
+            };
+            let value = value.child(
+                with_text_style(
+                    div().child(bytes.map_or_else(String::new, megabytes)),
+                    typography::PARAGRAPH_20,
+                )
+                .text_color(tidal.text_10),
+            );
+            setting(name.text(), None, value, tidal)
         };
         v_flex()
             .w_full()
@@ -63,7 +139,7 @@ impl SettingsView {
             .child(size(
                 "settings-cache-size",
                 messages::CACHE_SIZE,
-                self.cache_bytes,
+                sizes.clearable,
             ))
             .child(size("settings-free-space", messages::FREE_SPACE, free))
             .child(setting(
@@ -71,7 +147,7 @@ impl SettingsView {
                 Some(messages::CLEAR_CACHE_HELP),
                 Button::new("settings-clear-cache")
                     .label(messages::CLEAR_CACHE.text())
-                    .disabled(self.cache_bytes.unwrap_or(0) == 0)
+                    .disabled(sizes.clearable.unwrap_or(0) == 0)
                     .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx))),
                 tidal,
             ))

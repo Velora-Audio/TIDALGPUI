@@ -202,6 +202,12 @@ pub struct Settings {
     /// [`Settings::downloads_at_once`]).
     #[serde(default = "default_download_concurrency")]
     pub download_concurrency: u32,
+    /// Baixar em conexão limitada: ligado, os downloads seguem mesmo quando
+    /// o sistema indica conexão limitada ou tarifada; desligado, eles
+    /// esperam. Padrão DESLIGADO. Arquivos antigos, sem o campo, carregam
+    /// com `false`.
+    #[serde(default)]
+    pub download_metered: bool,
     /// Modo offline manual: ligado, a sessão não faz nenhuma requisição ao
     /// TIDAL e resolve do que está guardado (F6/T9). Arquivos antigos, sem
     /// o campo, carregam com `false`.
@@ -333,6 +339,7 @@ impl Default for Settings {
             equalizer: BTreeMap::new(),
             download_quality: None,
             download_concurrency: default_download_concurrency(),
+            download_metered: false,
             offline_mode: false,
             theme: ThemeChoice::Dark,
             language: None,
@@ -397,6 +404,7 @@ impl fmt::Debug for Settings {
             .field("equalizer_accounts", &self.equalizer.len())
             .field("download_quality", &self.download_quality)
             .field("download_concurrency", &self.download_concurrency)
+            .field("download_metered", &self.download_metered)
             .field("offline_mode", &self.offline_mode)
             .field("theme", &self.theme)
             .field("language", &self.language)
@@ -502,6 +510,52 @@ impl Settings {
     /// Downloads e o aviso offline chamam). Sem diretórios, só a memória muda.
     pub fn set_offline_mode(&mut self, offline: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.offline_mode = offline;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A qualidade dos downloads (`None` = a mesma do streaming) e grava o
+    /// arquivo. O motor resolve cada faixa nova já nela.
+    pub fn set_download_quality(
+        &mut self,
+        quality: Option<AudioQuality>,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.download_quality = quality;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Quantas faixas baixam ao mesmo tempo, já dentro de 1 a 6, e grava o
+    /// arquivo.
+    pub fn set_download_concurrency(
+        &mut self,
+        count: u32,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.download_concurrency = count.clamp(
+            *DOWNLOAD_CONCURRENCY_RANGE.start(),
+            *DOWNLOAD_CONCURRENCY_RANGE.end(),
+        );
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Baixar em conexão limitada e grava o arquivo. (O motor ainda não
+    /// enxerga a conexão como limitada: a preferência fica guardada para a
+    /// fase que o ligar.)
+    pub fn set_download_metered(
+        &mut self,
+        metered: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.download_metered = metered;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),

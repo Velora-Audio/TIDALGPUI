@@ -107,6 +107,11 @@ messages! {
     ACCOUNT = "settings.account" => "Account";
     ACCOUNT_SIGNED_OUT = "settings.account.signed-out" => "You're not signed in.";
     LOG_OUT = "settings.account.log-out" => "Log out";
+    ACCOUNT_PLAN_HIFI = "settings.account.plan.hifi" => "TIDAL HiFi";
+    ACCOUNT_PLAN_HIFI_PLUS = "settings.account.plan.hifi-plus" => "TIDAL HiFi Plus";
+    ACCOUNT_PLAN_PREMIUM = "settings.account.plan.premium" => "TIDAL Premium";
+    ACCOUNT_PLAN_FREE = "settings.account.plan.free" => "TIDAL Free, playback needs a subscription";
+    ACCOUNT_PLAN_OTHER = "settings.account.plan.other" => "TIDAL {plan}";
     PLAYBACK = "settings.playback" => "Playback";
     PLAYBACK_COMPUTER = "settings.playback.computer" => "Playback on this computer";
     OFFLINE_MODE = "settings.playback.offline" => "Offline mode";
@@ -191,6 +196,8 @@ messages! {
     OPEN_DOWNLOADS = "settings.storage.open-downloads" => "Open Downloads";
     ABOUT = "settings.about" => "About";
     NOT_AFFILIATED = "settings.about.not-affiliated" => "TidalGPUI is not affiliated with TIDAL.";
+    ABOUT_CREDIT = "settings.about.credit" => "Behavior based on TidalFast";
+    SOURCE_CODE = "settings.about.source" => "Source code";
     KEYBOARD_SHORTCUTS = "settings.about.shortcuts" => "Keyboard shortcuts";
     WHATS_NEW = "whats-new.title" => "What's new";
     WHATS_NEW_VERSION = "whats-new.version" => "Version {version}";
@@ -604,6 +611,13 @@ messages! {
 
     // Downloads
     DOWNLOADS = "downloads.title" => "Downloads";
+    DOWNLOAD_QUALITY = "settings.downloads.quality" => "Download quality";
+    DOWNLOAD_QUALITY_HELP = "settings.downloads.quality.help" => "Downloads are kept inside TidalGPUI for offline listening, never as files to copy.";
+    DOWNLOAD_QUALITY_SAME = "settings.downloads.quality.same" => "Same as streaming";
+    DOWNLOAD_METERED = "settings.downloads.metered" => "Download over metered connections";
+    DOWNLOAD_METERED_HELP = "settings.downloads.metered.help" => "Off: downloads wait while the system reports a metered or charged connection.";
+    DOWNLOADS_AT_ONCE = "settings.downloads.concurrency" => "Downloads at once";
+    DOWNLOADS_AT_ONCE_HELP = "settings.downloads.concurrency.help" => "How many tracks download at the same time.";
     REMOVE_ALL_DOWNLOADS = "downloads.remove-all" => "Remove all downloads";
     REMOVE_ALL = "downloads.remove-all.action" => "Remove all";
     REMOVE_ALL_TITLE = "downloads.remove-all.title" => "Remove all downloads?";

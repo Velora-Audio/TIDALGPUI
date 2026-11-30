@@ -139,7 +139,7 @@ async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
     let expected: [(&str, &[&str]); 5] = [
         ("general", &["appearance", "language", "window", "advanced"]),
         ("playback", &["audio", "video", "playback"]),
-        ("downloads", &["storage"]),
+        ("downloads", &["downloads", "storage"]),
         ("account", &["account"]),
         ("about", &["about", "updates"]),
     ];
@@ -593,7 +593,7 @@ async fn settings_tabs_switch_content(cx: &mut TestAppContext) {
     let expected: [(&str, &[&str]); 5] = [
         ("general", &["appearance", "language", "window", "advanced"]),
         ("playback", &["audio", "video", "playback"]),
-        ("downloads", &["storage"]),
+        ("downloads", &["downloads", "storage"]),
         ("account", &["account"]),
         ("about", &["about", "updates"]),
     ];
@@ -1059,4 +1059,356 @@ async fn advanced_proxy_and_client_ids_apply(cx: &mut TestAppContext) {
     // Recolhe de novo.
     click(cx, window, "settings-advanced-toggle");
     assert!(!shown(cx, window, "settings-advanced-form"));
+}
+
+/// Espera o rótulo acessível do elemento chegar ao texto, repintando entre
+/// as tentativas (o tamanho e o plano vêm de fora da thread da UI).
+async fn until_label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, expected: &str) {
+    let id = id.to_string();
+    for _ in 0..200 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find(id.clone())
+                    .and_then(|found| found.label().map(str::to_string))
+            })
+            .unwrap();
+        if found.as_deref() == Some(expected) {
+            return;
+        }
+        cx.run_until_parked();
+    }
+    panic!("{id} não mostrou {expected:?}");
+}
+
+/// Espera o rótulo acessível do elemento terminar com o sufixo.
+async fn until_label_suffix(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: &str,
+    suffix: &str,
+) {
+    let id = id.to_string();
+    let suffix = suffix.to_string();
+    for _ in 0..200 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find(id.clone())
+                    .and_then(|found| found.label().map(str::to_string))
+            })
+            .unwrap();
+        if found.as_deref().is_some_and(|text| text.ends_with(&suffix)) {
+            return;
+        }
+        cx.run_until_parked();
+    }
+    panic!("{id} não terminou com {suffix:?}");
+}
+
+/// (T38) As seções de Downloads e Sobre seguem a ordem do TidalFast: os
+/// Downloads antes do Armazenamento, o Sobre antes das Atualizações.
+#[gpui_kit::test]
+async fn downloads_and_about_sections_follow_tidalfast(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    let top = |cx: &mut TestAppContext, slug: &str| {
+        let slug = slug.to_string();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find(format!("settings-section-{slug}"))
+                .map(|found| f32::from(found.bounds().top()))
+        })
+        .unwrap()
+    };
+    click(cx, window, "settings-tab-downloads");
+    let downloads = top(cx, "downloads").expect("falta a seção downloads");
+    let storage = top(cx, "storage").expect("falta a seção storage");
+    assert!(downloads < storage, "downloads vem antes do storage");
+    click(cx, window, "settings-tab-about");
+    let about = top(cx, "about").expect("falta a seção about");
+    let updates = top(cx, "updates").expect("falta a seção updates");
+    assert!(about < updates, "o sobre vem antes das atualizações");
+}
+
+/// (T38) Os tamanhos do Armazenamento caem fora da thread da UI: cada pasta
+/// mostra o seu tamanho e o cache soma o que a limpeza apaga.
+#[gpui_kit::test]
+async fn storage_sizes_appear_after_background_measure(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs.clone(),
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    // Uma semente no cache limpável: a medição a conta.
+    std::fs::create_dir_all(dirs.cache.join("lyrics")).unwrap();
+    std::fs::write(
+        dirs.cache.join("lyrics").join("semente.txt"),
+        vec![0u8; 200_000],
+    )
+    .unwrap();
+
+    click(cx, window, "settings-tab-downloads");
+    // As pastas de teste nascem vazias, menos a semente: cada uma mostra o
+    // seu tamanho e o cache soma só o limpável (0,2 MB aqui).
+    until_label(cx, window, "settings-size-settings", "0.0 MB").await;
+    until_label(cx, window, "settings-size-state", "0.0 MB").await;
+    until_label_suffix(cx, window, "settings-size-cache", " MB").await;
+    until_label(cx, window, "settings-cache-size", "0.2 MB").await;
+    until_label_suffix(cx, window, "settings-free-space", " MB").await;
+
+    // Limpar apaga a semente e mede de novo, fora da thread da UI.
+    click(cx, window, "settings-clear-cache");
+    until_label(cx, window, "settings-cache-size", "0.0 MB").await;
+}
+
+/// (T38) As preferências de Downloads gravam no `settings.json`: qualidade,
+/// simultâneos (1 a 6, segurados na faixa) e rede limitada.
+#[gpui_kit::test]
+async fn download_prefs_persist_and_stay_in_range(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session.clone(),
+        player,
+        Settings::default(),
+        dirs.clone(),
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-downloads");
+
+    // A qualidade: Max grava; "a mesma do streaming" volta a `None`.
+    click(cx, window, "settings-download-quality-max");
+    assert_eq!(
+        Settings::load(&dirs).download_quality,
+        Some(AudioQuality::HiResLossless),
+        "a qualidade gravou"
+    );
+    click(cx, window, "settings-download-quality-same");
+    assert_eq!(
+        Settings::load(&dirs).download_quality,
+        None,
+        "a mesma do streaming limpou"
+    );
+
+    // Os simultâneos: + soma 1 (de 2 para 3); a faixa segura 1 a 6.
+    click(cx, window, "settings-downloads-concurrency-up");
+    assert_eq!(Settings::load(&dirs).download_concurrency, 3);
+    click(cx, window, "settings-downloads-concurrency-down");
+    assert_eq!(Settings::load(&dirs).download_concurrency, 2);
+
+    // A rede limitada: ligar grava.
+    click(cx, window, "settings-download-metered");
+    assert!(Settings::load(&dirs).download_metered, "a limitada gravou");
+    click(cx, window, "settings-download-metered");
+    assert!(!Settings::load(&dirs).download_metered);
+
+    // O modo offline daqui vale como o da página de Downloads.
+    click(cx, window, "settings-downloads-offline");
+    session.read_with(cx, |session, _| assert!(session.is_offline()));
+    click(cx, window, "settings-downloads-offline");
+    cx.condition(&session, |session, _| !session.is_offline())
+        .await;
+}
+
+/// (T38) Remover tudo pede confirmação: o aviso cita o título e o corpo, o
+/// Cancelar desiste e o confirmar fecha o aviso.
+#[gpui_kit::test]
+async fn remove_all_downloads_requires_confirm(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session.clone(),
+        player,
+        Settings::default(),
+        dirs.clone(),
+        (1200., 3600.),
+    );
+    // O motor dos downloads, como a produção instala no `main`.
+    let settings = shell.read_with(cx, |shell, _| shell.settings().clone());
+    let state = dirs.state.clone();
+    cx.update(|cx| {
+        crate::shared_library::install(session.clone(), Some(state), cx);
+        crate::downloads::install(session, settings, cx);
+    });
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-downloads");
+
+    click(cx, window, "settings-downloads-remove-all");
+    assert!(shown(cx, window, "dialog-card"), "o aviso abre");
+    assert_eq!(
+        label_of(cx, window, "dialog-heading").as_deref(),
+        Some("Remove all downloads?")
+    );
+    assert_eq!(
+        label_of(cx, window, "dialog-body").as_deref(),
+        Some(
+            "Every downloaded song will be removed from this computer and the download queue will be cleared."
+        )
+    );
+    click(cx, window, "dialog-cancel");
+    assert!(!shown(cx, window, "dialog-card"), "o cancelar desiste");
+
+    click(cx, window, "settings-downloads-remove-all");
+    assert!(shown(cx, window, "dialog-card"), "o aviso reabre");
+    click(cx, window, "dialog-confirm");
+    assert!(!shown(cx, window, "dialog-card"), "o confirmar fecha");
+}
+
+/// (T39) A Conta mostra o avatar 56, o nome e o plano da assinatura (lido
+/// fora da thread da UI), com a saída à direita.
+#[gpui_kit::test]
+async fn account_shows_avatar_name_and_plan(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678/subscription",
+        ScriptedResponse::json(
+            200,
+            r#"{"status":"ACTIVE","subscription":{"type":"HIFI_PLUS"},"highestSoundQuality":"HI_RES_LOSSLESS"}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session.clone(),
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-account");
+
+    assert!(
+        shown(cx, window, "settings-account-avatar"),
+        "falta o avatar"
+    );
+    until_label(cx, window, "settings-account-name", "Ada Lovelace").await;
+    until_label(cx, window, "settings-account-plan", "TIDAL HiFi Plus").await;
+    assert!(shown(cx, window, "settings-log-out"), "falta sair");
+    click(cx, window, "settings-log-out");
+    session.read_with(cx, |session, _| {
+        assert!(
+            matches!(session.state(), crate::session::AuthState::SignedOut { .. }),
+            "saiu da conta"
+        )
+    });
+}
+
+/// (T39) O Sobre mostra o logo, a versão com o crédito e os botões.
+#[gpui_kit::test]
+async fn about_shows_logo_version_credit_and_buttons(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-about");
+
+    assert!(shown(cx, window, "settings-about-logo"), "falta o logo");
+    assert!(shown(cx, window, "settings-whats-new"), "falta novidades");
+    assert!(shown(cx, window, "settings-shortcuts"), "falta atalhos");
+    assert!(
+        shown(cx, window, "settings-source-code"),
+        "falta código-fonte"
+    );
+    // Os botões abrem o que o app já tem.
+    click(cx, window, "settings-whats-new");
+    assert!(shown(cx, window, "whats-new-card"), "o novidades abre");
 }

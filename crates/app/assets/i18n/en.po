@@ -2852,3 +2852,59 @@ msgstr "You haven't made any playlists yet."
 msgctxt "profile.signed-out"
 msgid "Sign in to see your profile."
 msgstr "Sign in to see your profile."
+
+msgctxt "settings.downloads.quality"
+msgid "Download quality"
+msgstr "Download quality"
+
+msgctxt "settings.downloads.quality.help"
+msgid "Downloads are kept inside TidalGPUI for offline listening, never as files to copy."
+msgstr "Downloads are kept inside TidalGPUI for offline listening, never as files to copy."
+
+msgctxt "settings.downloads.quality.same"
+msgid "Same as streaming"
+msgstr "Same as streaming"
+
+msgctxt "settings.downloads.metered"
+msgid "Download over metered connections"
+msgstr "Download over metered connections"
+
+msgctxt "settings.downloads.metered.help"
+msgid "Off: downloads wait while the system reports a metered or charged connection."
+msgstr "Off: downloads wait while the system reports a metered or charged connection."
+
+msgctxt "settings.downloads.concurrency"
+msgid "Downloads at once"
+msgstr "Downloads at once"
+
+msgctxt "settings.downloads.concurrency.help"
+msgid "How many tracks download at the same time."
+msgstr "How many tracks download at the same time."
+
+msgctxt "settings.account.plan.hifi"
+msgid "TIDAL HiFi"
+msgstr "TIDAL HiFi"
+
+msgctxt "settings.account.plan.hifi-plus"
+msgid "TIDAL HiFi Plus"
+msgstr "TIDAL HiFi Plus"
+
+msgctxt "settings.account.plan.premium"
+msgid "TIDAL Premium"
+msgstr "TIDAL Premium"
+
+msgctxt "settings.account.plan.free"
+msgid "TIDAL Free, playback needs a subscription"
+msgstr "TIDAL Free, playback needs a subscription"
+
+msgctxt "settings.account.plan.other"
+msgid "TIDAL {plan}"
+msgstr "TIDAL {plan}"
+
+msgctxt "settings.about.credit"
+msgid "Behavior based on TidalFast"
+msgstr "Behavior based on TidalFast"
+
+msgctxt "settings.about.source"
+msgid "Source code"
+msgstr "Source code"

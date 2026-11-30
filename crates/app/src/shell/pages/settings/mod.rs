@@ -24,6 +24,7 @@ pub(crate) mod advanced;
 pub(crate) mod appearance;
 pub(crate) mod audio;
 pub(crate) mod common;
+pub(crate) mod downloads;
 pub(crate) mod language;
 pub(crate) mod playback;
 pub(crate) mod storage;
@@ -54,7 +55,7 @@ use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
 
 use common::{FILTER_WIDTH, SECTION_GAP, fold_search, folder_bytes};
-use storage::CLEARABLE_CACHE;
+use storage::{CLEARABLE_CACHE, Sizes};
 
 #[cfg(test)]
 mod tests;
@@ -113,8 +114,18 @@ pub struct SettingsView {
     tab: SettingsTab,
     /// A busca, criada no primeiro desenho (o campo pede a janela).
     filter: Option<(Entity<InputState>, &'static str, Subscription)>,
-    /// Os bytes das pastas limpáveis do cache, medidos ao abrir a aba.
-    cache_bytes: Option<u64>,
+    /// Os tamanhos do Armazenamento, medidos fora da thread da UI (`None`
+    /// = nunca medidos); cada campo `None` dentro ainda mede.
+    sizes: Option<Sizes>,
+    /// Cada medição é outra geração: a resposta atrasada é descartada.
+    sizes_era: u64,
+    /// A medição no ar.
+    sizes_task: Option<Task<()>>,
+    /// O plano da conta (o id do usuário e o tipo): `None` = ainda não
+    /// pedido; `None` dentro = pedido sem resposta (offline ou falha).
+    plan: Option<(u64, Option<String>)>,
+    /// A leitura do plano no ar.
+    plan_task: Option<Task<()>>,
     /// O Avançado aberto (o bloco recolhível) e o modo de proxy dele.
     advanced_open: bool,
     advanced_proxy: Option<crate::settings::ProxyMode>,
@@ -169,7 +180,11 @@ impl SettingsView {
             open: false,
             tab: SettingsTab::default(),
             filter: None,
-            cache_bytes: None,
+            sizes: None,
+            sizes_era: 0,
+            sizes_task: None,
+            plan: None,
+            plan_task: None,
             advanced_open: false,
             advanced_proxy: None,
             advanced_inputs: None,
@@ -182,8 +197,8 @@ impl SettingsView {
 
     fn set_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
-        if tab == SettingsTab::Downloads {
-            self.measure_cache();
+        if tab == SettingsTab::Downloads && self.sizes.is_none() {
+            self.measure_sizes(cx);
         }
         if let Some((input, ..)) = &self.filter {
             input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -212,16 +227,48 @@ impl SettingsView {
         filter.0.clone()
     }
 
-    fn measure_cache(&mut self) {
-        self.cache_bytes = self.dirs.as_ref().map(|dirs| {
-            CLEARABLE_CACHE
-                .iter()
-                .map(|name| folder_bytes(&dirs.cache.join(name)))
-                .sum()
+    /// Mede os tamanhos fora da thread da UI: a página abre com os lugares
+    /// vazios e os números caem quando a conta termina.
+    fn measure_sizes(&mut self, cx: &mut Context<Self>) {
+        let Some(dirs) = self.dirs.clone() else {
+            return;
+        };
+        self.sizes_era += 1;
+        let era = self.sizes_era;
+        self.sizes = Some(Sizes::default());
+        let read = crate::runtime::spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                let clearable = CLEARABLE_CACHE
+                    .iter()
+                    .map(|name| folder_bytes(&dirs.cache.join(name)))
+                    .sum();
+                Sizes {
+                    config: Some(folder_bytes(&dirs.config)),
+                    state: Some(folder_bytes(&dirs.state)),
+                    cache: Some(folder_bytes(&dirs.cache)),
+                    clearable: Some(clearable),
+                }
+            })
+            .await
+            .ok()
         });
+        self.sizes_task = Some(cx.spawn(async move |this, cx| {
+            let sizes = read.await.ok().flatten();
+            let _ = this.update(cx, |this, cx| {
+                this.sizes_task = None;
+                if this.sizes_era == era
+                    && let Some(sizes) = sizes
+                {
+                    this.sizes = Some(sizes);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
     }
 
-    /// Apaga as pastas limpáveis do cache e mede de novo.
+    /// Apaga as pastas limpáveis do cache e mede de novo (fora da UI: os
+    /// lugares esvaziam até a conta terminar).
     fn clear_cache(&mut self, cx: &mut Context<Self>) {
         if let Some(dirs) = &self.dirs {
             for name in CLEARABLE_CACHE {
@@ -233,8 +280,7 @@ impl SettingsView {
                 }
             }
         }
-        self.measure_cache();
-        cx.notify();
+        self.measure_sizes(cx);
     }
 
     /// As seções de uma aba: o slug, o título e o conteúdo.
@@ -269,9 +315,10 @@ impl SettingsView {
                     self.playback(tidal, cx),
                 ),
             ],
-            SettingsTab::Downloads => {
-                vec![("storage", messages::STORAGE, self.storage(tidal, cx))]
-            }
+            SettingsTab::Downloads => vec![
+                ("downloads", messages::DOWNLOADS, self.downloads(tidal, cx)),
+                ("storage", messages::STORAGE, self.storage(tidal, cx)),
+            ],
             SettingsTab::Account => vec![("account", messages::ACCOUNT, self.account(tidal, cx))],
             SettingsTab::About => vec![
                 ("about", messages::ABOUT, self.about(tidal)),
@@ -429,6 +476,19 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
         (SettingsTab::Playback, "video") => {
             &[messages::VIDEO_QUALITY, messages::VIDEO_QUALITY_HELP]
         }
+        (SettingsTab::Downloads, "downloads") => &[
+            messages::OFFLINE_MODE,
+            messages::OFFLINE_MODE_HELP,
+            messages::DOWNLOAD_QUALITY,
+            messages::DOWNLOAD_QUALITY_HELP,
+            messages::DOWNLOAD_QUALITY_SAME,
+            messages::DOWNLOAD_METERED,
+            messages::DOWNLOAD_METERED_HELP,
+            messages::DOWNLOADS_AT_ONCE,
+            messages::DOWNLOADS_AT_ONCE_HELP,
+            messages::REMOVE_ALL_DOWNLOADS,
+            messages::REMOVE_ALL,
+        ],
         (SettingsTab::Downloads, "storage") => &[
             messages::STORAGE_SETTINGS,
             messages::STORAGE_STATE,
@@ -444,6 +504,11 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::STATUS_OFFLINE,
             messages::RECONNECT,
             messages::ACCOUNT_SIGNED_OUT,
+            messages::ACCOUNT_PLAN_HIFI,
+            messages::ACCOUNT_PLAN_HIFI_PLUS,
+            messages::ACCOUNT_PLAN_PREMIUM,
+            messages::ACCOUNT_PLAN_FREE,
+            messages::ACCOUNT_PLAN_OTHER,
             messages::LOG_OUT,
         ],
         (SettingsTab::About, "updates") => &[
@@ -453,8 +518,10 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
         ],
         (SettingsTab::About, "about") => &[
             messages::NOT_AFFILIATED,
+            messages::ABOUT_CREDIT,
             messages::WHATS_NEW,
             messages::KEYBOARD_SHORTCUTS,
+            messages::SOURCE_CODE,
         ],
         _ => &[],
     }
