@@ -10,8 +10,6 @@
 //!
 //! Passar o ponteiro em "Collection" abre o submenu das páginas da Coleção.
 
-use std::rc::Rc;
-
 use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -44,13 +42,14 @@ use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
 use super::dialogs::{self, Request};
+use super::item_menu::{ItemMenu, Subject};
 use super::pages::cards::ContextPlay;
 use super::pages::collection::{self, CollectionSection};
 use super::pages::explore;
 use super::pages::track_table::TrackDrag;
 use super::skeleton;
 use super::window::MAC_SIDEBAR_INSET;
-use super::{icon, is_narrow, playlist_menu, with_text_style};
+use super::{icon, is_narrow, with_text_style};
 
 #[cfg(test)]
 mod tests;
@@ -618,7 +617,7 @@ impl Sidebar {
             playlist.title.clone(),
             cx,
         );
-        let menu = self.playlist_menu(&playlist.id, cx);
+        let menu = self.playlist_menu(playlist, cx);
         // A visibilidade se pede já no ponteiro, para o menu abrir completo.
         let hovered = self.playlists.clone();
         let hovered_id = playlist.id.clone();
@@ -821,24 +820,23 @@ impl Sidebar {
         .into_any_element()
     }
 
-    /// O menu da playlist: o dela, mais fixar.
+    /// O menu da playlist: o do item (Tocar, Aleatório, Tocar em seguida,
+    /// Adicionar à playlist, Compartilhar, a pasta…), mais fixar.
     fn playlist_menu(
         &self,
-        id: &PlaylistId,
+        playlist: &model::Playlist,
         cx: &mut Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut gpui_kit::Context<PopupMenu>) -> PopupMenu + use<>
     {
         let sidebar = cx.entity();
-        let id = id.clone();
-        move |menu, window, cx| {
-            let sidebar = sidebar.clone();
-            let key = id.0.clone();
-            let extra = Rc::new(move |menu: PopupMenu, cx: &mut gpui_kit::App| {
+        let key = playlist.id.0.clone();
+        let menu = ItemMenu::new(Subject::playlist(playlist), &self.player, &self.router)
+            .with_trailer(move |menu: PopupMenu, cx: &mut gpui_kit::App| {
                 let prefs = sidebar.read(cx).prefs(cx);
-                menu.item(pin_item(&sidebar, &key, prefs.is_pinned(&key)))
+                menu.separator()
+                    .item(pin_item(&sidebar, &key, prefs.is_pinned(&key)))
             });
-            playlist_menu::fill_with(menu, &id, extra, window, cx)
-        }
+        move |popup, window, cx| menu.fill(popup, window, cx)
     }
 
     /// O menu de "Liked Songs": *Play now* e fixar.
@@ -1152,7 +1150,7 @@ impl Sidebar {
             cx,
         )
         .playing;
-        let menu = self.playlist_menu(&playlist.id, cx);
+        let menu = self.playlist_menu(playlist, cx);
         let router = self.router.clone();
         let name = playlist.title.clone();
         div()

@@ -149,6 +149,8 @@ fn shelf(title: &str) -> model::Shelf {
         layout: model::ShelfLayout::Cards,
         items: Vec::new(),
         more: None,
+        header_title: None,
+        header_cover: None,
     }
 }
 

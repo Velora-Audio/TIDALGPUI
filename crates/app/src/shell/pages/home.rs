@@ -1,8 +1,8 @@
 //! A Home (T10): o feed da conta como no desktop do TIDAL — coluna de até
 //! 1500px centrada, abas For you / Staff Picks (só quando as shelves
-//! trazem sinal editorial; uploads é F8 e não entra), os atalhos do
-//! `SHORTCUT_LIST` (senão as 6 primeiras playlists do snapshot da
-//! biblioteca) e cada shelf como uma fileira de cards com "View all".
+//! trazem sinal editorial; uploads é F8 e não entra), os 5 atalhos do
+//! `SHORTCUT_LIST` (senão do snapshot da biblioteca) mais o tile "Minhas
+//! músicas", e cada shelf como uma fileira de cards com "View all".
 //! Ao fim do feed, as seções finais: **Recently played** e **Top
 //! tracks** (T6, adiadas do T10) na tabela compartilhada em forma
 //! compacta (sem seção de artistas — T4).
@@ -55,8 +55,9 @@ const TILE_HEIGHT: f32 = 60.0;
 const TILE_ART: f32 = 44.0;
 /// Colunas da grade de atalhos (TidalFast: 3).
 const TILE_COLUMNS: usize = 3;
-/// Atalhos de fallback: as 6 primeiras playlists da biblioteca.
-const FALLBACK_TILES: usize = 6;
+/// Os atalhos da fonte (feed ou biblioteca): os 5 primeiros — o sexto
+/// tile é sempre "Minhas músicas", que abre as curtidas (T27).
+const SHORTCUT_LIMIT: usize = 5;
 /// Fileiras esqueleto enquanto a Home carrega (recon §2: 3).
 const SKELETON_SHELVES: usize = 3;
 
@@ -355,7 +356,7 @@ impl HomeView {
             if self.tab == HomeTab::StaffPicks && !is_editorial(shelf) {
                 continue;
             }
-            if let Some(row) = self.shelf_row(index, shelf, tidal) {
+            if let Some(row) = self.shelf_row(index, shelf, tidal, cx) {
                 column = column.child(row);
             }
         }
@@ -445,16 +446,17 @@ impl HomeView {
             .into_any_element()
     }
 
-    /// Os atalhos: o módulo `SHORTCUT_LIST` do feed; sem ele, as 6
-    /// primeiras playlists do snapshot da biblioteca (o cache da
-    /// sidebar). Enquanto carrega, nada — os tiles nunca trocam no meio.
+    /// Os atalhos: os 5 primeiros do módulo `SHORTCUT_LIST` do feed (sem
+    /// ele, do snapshot da biblioteca, o cache da sidebar) e o tile
+    /// "Minhas músicas", que abre as curtidas. Enquanto carrega, nada —
+    /// os tiles nunca trocam no meio.
     fn shortcuts(
         &mut self,
         shelves: &[model::Shelf],
         tidal: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tiles: Vec<CardView> = match shelves
+        let mut tiles: Vec<CardView> = match shelves
             .iter()
             .find(|shelf| shelf.layout == model::ShelfLayout::Shortcuts && !shelf.items.is_empty())
         {
@@ -462,21 +464,21 @@ impl HomeView {
                 .items
                 .iter()
                 .filter_map(|card| cards::describe(&card.item))
+                .take(SHORTCUT_LIMIT)
                 .collect(),
             None => self.library_tiles(cx),
         };
-        if tiles.is_empty() {
-            return div().into_any_element();
-        }
+        tiles.truncate(SHORTCUT_LIMIT);
+        tiles.push(liked_tile());
         let mut grid = v_flex()
             .id("home-shortcuts")
             .test_support()
             .w_full()
             .gap(px(space::SCALE[2]));
-        for row in tiles.chunks(TILE_COLUMNS) {
+        for (row_no, row) in tiles.chunks(TILE_COLUMNS).enumerate() {
             let mut line = h_flex().w_full().gap(px(space::SCALE[2]));
-            for (index, tile) in row.iter().enumerate() {
-                line = line.child(self.tile(index, tile, tidal));
+            for (col, tile) in row.iter().enumerate() {
+                line = line.child(self.tile(row_no * TILE_COLUMNS + col, tile, tidal));
             }
             grid = grid.child(line);
         }
@@ -484,8 +486,15 @@ impl HomeView {
     }
 
     /// Um tile de atalho: capa 44, título e subtítulo; o clique abre a
-    /// rota do seu caminho.
+    /// rota do seu caminho. O das curtidas leva o degradê com o coração
+    /// no lugar da capa.
     fn tile(&mut self, index: usize, tile: &CardView, tidal: &Palette) -> AnyElement {
+        // As curtidas: o degradê com o coração; o resto, a capa do item.
+        let art = if tile.route == Some(Route::LikedSongs) {
+            cards::liked_cover(TILE_ART)
+        } else {
+            cards::cover_image(&tile.cover, TILE_ART, tile.round, tidal)
+        };
         let mut el = h_flex()
             .id(format!("shortcut-tile-{index}"))
             .test_support()
@@ -499,7 +508,7 @@ impl HomeView {
             .bg(tidal.surface_10)
             .cursor_pointer()
             .hover(|style| style.bg(tidal.fill_30))
-            .child(cards::cover_image(&tile.cover, TILE_ART, tile.round, tidal))
+            .child(art)
             .child(
                 v_flex()
                     .min_w_0()
@@ -524,10 +533,10 @@ impl HomeView {
         el.into_any_element()
     }
 
-    /// Os atalhos de fallback: as 6 primeiras playlists do snapshot da
-    /// biblioteca da conta. O snapshot vive NA MEMÓRIA — lido do disco
-    /// UMA vez por conta (e renovado quando a resposta viva da Home
-    /// chega), nunca a cada render.
+    /// Os atalhos de fallback: as 5 primeiras playlists do snapshot da
+    /// biblioteca da conta (o sexto tile é "Minhas músicas"). O snapshot
+    /// vive NA MEMÓRIA — lido do disco UMA vez por conta (e renovado
+    /// quando a resposta viva da Home chega), nunca a cada render.
     fn library_tiles(&mut self, cx: &mut Context<Self>) -> Vec<CardView> {
         let account = match self.session.read(cx).state() {
             AuthState::SignedIn { user, .. } => Some(user.id.to_string()),
@@ -549,7 +558,7 @@ impl HomeView {
             .clone()
             .unwrap_or_default()
             .into_iter()
-            .take(FALLBACK_TILES)
+            .take(SHORTCUT_LIMIT)
             .map(|playlist| CardView {
                 cover: playlist
                     .square_image
@@ -569,16 +578,29 @@ impl HomeView {
             .collect()
     }
 
-    /// Uma shelf como fileira de cards: o módulo compartilhado
+    /// Uma shelf como fileira de cards — ou como grade compacta 3x3 quando
+    /// o módulo é `COMPACT_GRID_CARD` (T25): o módulo compartilhado
     /// ([`super::cards`]) desenha — cabeçalho (título + "View all"), a
-    /// linha rolável e o esqueleto das preguiçosas; o prefixo `home`
-    /// mantém os ids dos testes da Home.
+    /// linha rolável ou a grade, e o esqueleto das preguiçosas; o prefixo
+    /// `home` mantém os ids dos testes da Home.
     fn shelf_row(
         &mut self,
         index: usize,
         shelf: &model::Shelf,
         tidal: &Palette,
+        cx: &gpui_kit::App,
     ) -> Option<AnyElement> {
+        if shelf.layout == model::ShelfLayout::Compact {
+            return cards::compact_section(
+                "home",
+                index,
+                shelf,
+                &self.router,
+                &self.player,
+                tidal,
+                cx,
+            );
+        }
         cards::shelf_section("home", index, shelf, &self.router, &self.player, tidal)
     }
 }
@@ -637,6 +659,21 @@ impl Render for HomeView {
 /// abas.
 fn has_editorial(shelves: &[model::Shelf]) -> bool {
     shelves.iter().any(is_editorial)
+}
+
+/// O tile "Minhas músicas": sem capa (o degradê com o coração sai no
+/// lugar, em [`HomeView::tile`]) e com a rota das curtidas.
+fn liked_tile() -> CardView {
+    CardView {
+        cover: None,
+        round: false,
+        subject: None,
+        title: messages::MY_MUSIC.text().into(),
+        subtitle: String::new(),
+        route: Some(Route::LikedSongs),
+        play: None,
+        video: None,
+    }
 }
 
 /// A shelf é editorial (tem card de promoção)?
@@ -917,10 +954,14 @@ mod tests {
                     number_of_tracks: 30,
                     duration_secs: 1800,
                     last_updated: None,
+                    public: None,
+                    followers: None,
                 }),
                 marks: Vec::new(),
             }],
             more: None,
+            header_title: None,
+            header_cover: None,
         }
     }
 

@@ -111,6 +111,8 @@ fn track(id: u64, cover: Option<&str>) -> Track {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 

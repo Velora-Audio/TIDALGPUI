@@ -45,6 +45,15 @@ pub struct Track {
     /// JSON guardado sem o campo (e fixture da F1) continua decodificando.
     #[serde(default)]
     pub isrc: Option<String>,
+    /// Quando a faixa entrou na playlist (`dateAdded` dos itens do v1);
+    /// `None` nas outras listas. O 1970 que o TIDAL carimba sem ter
+    /// registrado a tabela esconde (ver `display_added`).
+    #[serde(default)]
+    pub date_added: Option<String>,
+    /// Quem adicionou a faixa (a coluna da colaborativa); o v1 não traz
+    /// (só o web API) e a coluna some sem ele.
+    #[serde(default)]
+    pub added_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,6 +147,14 @@ pub struct Playlist {
     /// Quando ela mudou pela última vez, como o TIDAL escreve (ISO 8601).
     #[serde(default)]
     pub last_updated: Option<String>,
+    /// O `publicPlaylist` do `playlists/{uuid}`; `None` enquanto a página
+    /// não o contou (o nome do tipo do herói sai daqui).
+    #[serde(default)]
+    pub public: Option<bool>,
+    /// Quantos salvaram a playlist, como o desktop mostra (`1,951,000
+    /// saves`); só o web API conta — o v1 não traz e o herói a esconde.
+    #[serde(default)]
+    pub followers: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +166,10 @@ pub struct Mix {
     /// O tipo como o TIDAL o nomeia (`DISCOVERY_MIX`, `TRACK_MIX`, …).
     #[serde(default)]
     pub mix_type: Option<String>,
+    /// A cor em que o TIDAL imprime o título do mix (`#DE6859`); `None`
+    /// quando a página não a trouxe (forma v1, sem `titleTextInfo`).
+    #[serde(default)]
+    pub title_color: Option<String>,
 }
 
 /// Uma linha dos créditos de um lançamento: quem fez o quê; o papel vem

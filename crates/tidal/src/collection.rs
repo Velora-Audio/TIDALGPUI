@@ -825,6 +825,8 @@ mod tests {
                 quality: Some(model::AudioQuality::Lossless),
                 streamable: true,
                 isrc: Some("USQX91300108".into()),
+                date_added: None,
+                added_by: None,
             }
         );
         assert_eq!(page.items[1].id, model::TrackId(77_646_169));
@@ -1025,6 +1027,8 @@ mod tests {
                 number_of_tracks: 3,
                 duration_secs: 900,
                 last_updated: Some("2026-09-01T10:00:00.000+0000".into()),
+                public: Some(false),
+                followers: None,
             }
         );
         // Criador sem nome, capas nulas: tudo `None`, sem texto vazio.
@@ -1102,6 +1106,7 @@ mod tests {
                 subtitle: Some("Daft Punk, Justice and more".into()),
                 image_url: Some("https://images.tidal.com/mix/large.jpg".into()),
                 mix_type: Some("DISCOVERY_MIX".into()),
+                title_color: None,
             }
         );
         assert_eq!(page.items[1].title, "Get Lucky Radio");

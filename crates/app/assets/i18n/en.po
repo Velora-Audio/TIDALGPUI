@@ -536,6 +536,10 @@ msgctxt "kind.playlist"
 msgid "Playlist"
 msgstr "Playlist"
 
+msgctxt "kind.playlist.public"
+msgid "Public Playlist"
+msgstr "Public Playlist"
+
 msgctxt "kind.mix"
 msgid "Mix"
 msgstr "Mix"
@@ -1384,6 +1388,10 @@ msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
 msgstr "Staff Picks"
 
+msgctxt "home.my-music"
+msgid "My music"
+msgstr "My music"
+
 msgctxt "playlist.filter"
 msgid "Filter playlist on title, artist or album"
 msgstr "Filter playlist on title, artist or album"
@@ -1395,6 +1403,22 @@ msgstr "Recommended"
 msgctxt "radio.title"
 msgid "{name} Radio"
 msgstr "{name} Radio"
+
+msgctxt "mix.with-one"
+msgid "With {first}"
+msgstr "With {first}"
+
+msgctxt "mix.with-two"
+msgid "With {first} and {second}"
+msgstr "With {first} and {second}"
+
+msgctxt "mix.with-three"
+msgid "With {first}, {second} and {third}"
+msgstr "With {first}, {second} and {third}"
+
+msgctxt "mix.with-more"
+msgid "With {first}, {second}, {third} and more"
+msgstr "With {first}, {second}, {third} and more"
 
 msgctxt "radio.reload"
 msgid "Reload"
@@ -1443,6 +1467,14 @@ msgstr "Volume {number}"
 msgctxt "table.column.time"
 msgid "Time"
 msgstr "Time"
+
+msgctxt "table.column.added-on"
+msgid "Added on"
+msgstr "Added on"
+
+msgctxt "table.column.added-by"
+msgid "Added by"
+msgstr "Added by"
 
 msgctxt "table.no-match"
 msgid "No tracks match your filter"

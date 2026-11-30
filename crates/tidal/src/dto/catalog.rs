@@ -122,6 +122,10 @@ pub(crate) struct TrackDto {
     pub stream_ready: Option<bool>,
     /// O ISRC da gravação (`tracks/{id}` e os itens das listas o trazem).
     pub isrc: Option<String>,
+    /// Quando a faixa entrou na playlist (os itens do v1 o trazem).
+    pub date_added: Option<String>,
+    /// Quem adicionou a faixa (só o web API traz; o v1 deixa `None`).
+    pub added_by: Option<String>,
     pub artist: Option<ArtistDto>,
     #[serde(deserialize_with = "null_default")]
     pub artists: Vec<ArtistDto>,
@@ -144,6 +148,8 @@ impl TrackDto {
             artists: artist_refs(self.artist, self.artists),
             album: self.album.map(AlbumRefDto::into_album_ref),
             isrc: text(&self.isrc).map(str::to_string),
+            date_added: text(&self.date_added).map(str::to_string),
+            added_by: text(&self.added_by).map(str::to_string),
         }
     }
 }
@@ -287,6 +293,7 @@ pub(crate) struct PlaylistDto {
     /// Segundos.
     pub duration: Option<u32>,
     pub last_updated: Option<String>,
+    pub public_playlist: Option<bool>,
 }
 
 /// O criador da playlist (`{id, name}`); playlists de usuário nem sempre
@@ -311,6 +318,8 @@ impl PlaylistDto {
             number_of_tracks: self.number_of_tracks.unwrap_or(0),
             duration_secs: self.duration.unwrap_or(0),
             last_updated: text(&self.last_updated).map(str::to_string),
+            public: self.public_playlist,
+            followers: None,
         }
     }
 }

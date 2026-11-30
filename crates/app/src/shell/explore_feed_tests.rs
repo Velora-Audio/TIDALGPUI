@@ -4,7 +4,7 @@
 use desktop_platform::paths::AppDirs;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+    AnyWindowHandle, AppContext, Bounds, Entity, Role, TestAppContext, WindowBounds, WindowOptions,
     point, px, size,
 };
 use tidalgpui_model as model;
@@ -509,6 +509,7 @@ async fn feed_seen_offline_is_told_when_back_online(cx: &mut TestAppContext) {
                     subtitle: None,
                     image_url: None,
                     mix_type: None,
+                    title_color: None,
                 }),
                 date: "2001-01-01".into(),
                 seen: false,
@@ -601,4 +602,512 @@ async fn shelf_fits_hides_arrows_and_view_all(cx: &mut TestAppContext) {
     }
     assert!(shows(cx, window, "explore-shelf-0-trio"));
     assert!(shows(cx, window, "card-trio-2"));
+}
+
+/// A tecla para a janela (`tab` anda o foco, `enter` ativa).
+fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press(key, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// O papel de acessibilidade do elemento `id`.
+fn role_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<Role> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).and_then(|found| found.role())
+    })
+    .unwrap()
+}
+
+/// Se o elemento `id` está com o foco (`None` sem vínculo de foco).
+fn is_focused(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<bool> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).and_then(|found| found.focused())
+    })
+    .unwrap()
+}
+
+/// Tab até a seta `id` ter o foco (ela é um botão: Tab alcança).
+fn focus_until(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    for _ in 0..80 {
+        if is_focused(cx, window, id) == Some(true) {
+            return;
+        }
+        press(cx, window, "tab");
+    }
+    panic!("Tab não alcançou {id}");
+}
+
+/// A largura que o card `id` mede na tela.
+fn card_width(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> f32 {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        f32::from(window.find(id).bounds().size.width)
+    })
+    .unwrap()
+}
+
+/// A borda direita do elemento `id` na tela.
+fn right(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> f32 {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find(id).bounds();
+        f32::from(bounds.right())
+    })
+    .unwrap()
+}
+
+/// O topo do elemento `id` na tela.
+fn top(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> f32 {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        f32::from(window.find(id).bounds().top())
+    })
+    .unwrap()
+}
+
+/// Os cards da fileira medem o que `card_columns` manda para a largura
+/// medida da fileira — e enchem as colunas dela (T20 ligado no layout).
+#[gpui_kit::test]
+async fn shelf_cards_fit_measured_columns(cx: &mut TestAppContext) {
+    use super::pages::cards::card_columns;
+    cx.executor().allow_parking();
+    let server = account_server();
+    let albums: Vec<String> = (0..8)
+        .map(|at| format!(r#"{{"id":{},"title":"Album {at}"}}"#, 700 + at))
+        .collect();
+    server.on(
+        "GET",
+        "/v1/pages/explore",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"rows":[{{"modules":[{{"type":"ALBUM_LIST","title":"Wide",
+                    "pagedList":{{"items":[{}]}}}}]}}]}}"#,
+                albums.join(",")
+            ),
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open(cx, &session, &dirs);
+    go(cx, &shell, Route::Explore);
+
+    let row = "explore-shelf-cards-0-wide";
+    until_shows(cx, window, "card-wide-0").await;
+    // A largura ajustada converge depois do primeiro layout medido.
+    wait(cx, "a largura ajustada", |cx| {
+        let measured = right(cx, window, row) - left(cx, window, row);
+        (card_width(cx, window, "card-wide-0") - card_columns(measured).1).abs() < 1.0
+    })
+    .await;
+
+    let row_width = right(cx, window, row) - left(cx, window, row);
+    let (columns, card) = card_columns(row_width);
+    for at in 0..8 {
+        let got = card_width(cx, window, &format!("card-wide-{at}"));
+        assert!(
+            (got - card).abs() < 1.0,
+            "card {at} mede {got}, esperado {card} (fileira de {row_width})"
+        );
+    }
+    let edge = right(cx, window, row);
+    let fitting = (0..8)
+        .filter(|at| right(cx, window, &format!("card-wide-{at}")) <= edge + 1.0)
+        .count();
+    assert_eq!(
+        fitting, columns,
+        "{fitting} cards inteiros na fileira de {row_width}, esperado {columns}"
+    );
+}
+
+/// As setas da fileira são botões: têm papel e nome, Tab alcança e Enter
+/// pagina (a roda continua sem roubar).
+#[gpui_kit::test]
+async fn shelf_arrows_are_keyboard_buttons(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = account_server();
+    let albums: Vec<String> = (0..30)
+        .map(|at| format!(r#"{{"id":{},"title":"Album {at}"}}"#, 700 + at))
+        .collect();
+    server.on(
+        "GET",
+        "/v1/pages/explore",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"rows":[{{"modules":[{{"type":"ALBUM_LIST","title":"Wide",
+                    "pagedList":{{"items":[{}]}}}}]}}]}}"#,
+                albums.join(",")
+            ),
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open(cx, &session, &dirs);
+    go(cx, &shell, Route::Explore);
+
+    let row = "explore-shelf-cards-0-wide";
+    let (next, previous) = (format!("{row}-next"), format!("{row}-previous"));
+    until_shows(cx, window, &next).await;
+    assert_eq!(role_of(cx, window, &next), Some(Role::Button));
+    assert_eq!(label(cx, window, &next).as_deref(), Some("Next"));
+
+    focus_until(cx, window, &next);
+    let start = left(cx, window, "card-wide-0");
+    press(cx, window, "enter");
+    until_shows(cx, window, &previous).await;
+    assert!(
+        left(cx, window, "card-wide-0") < start,
+        "o Enter na seta pagina a fileira"
+    );
+    assert_eq!(role_of(cx, window, &previous), Some(Role::Button));
+    assert_eq!(label(cx, window, &previous).as_deref(), Some("Previous"));
+}
+
+/// As setas das pílulas são botões: têm papel e nome, Tab alcança e Enter
+/// pagina sem abrir a pílula debaixo.
+#[gpui_kit::test]
+async fn pill_arrows_are_keyboard_buttons(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = account_server();
+    let pills: Vec<String> = (0..30)
+        .map(|at| format!(r#"{{"title":"Genre {at}","apiPath":"pages/genre_{at}"}}"#))
+        .collect();
+    server.on(
+        "GET",
+        "/v1/pages/explore",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"rows":[{{"modules":[{{"type":"PAGE_LINKS_CLOUD","title":"Genres",
+                    "pagedList":{{"items":[{}]}}}}]}}]}}"#,
+                pills.join(",")
+            ),
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open(cx, &session, &dirs);
+    go(cx, &shell, Route::Explore);
+
+    let (next, previous) = (
+        "explore-pills-0-next".to_string(),
+        "explore-pills-0-previous".to_string(),
+    );
+    until_shows(cx, window, &next).await;
+    assert_eq!(role_of(cx, window, &next), Some(Role::Button));
+    assert_eq!(label(cx, window, &next).as_deref(), Some("Next"));
+
+    focus_until(cx, window, &next);
+    press(cx, window, "enter");
+    until_shows(cx, window, &previous).await;
+    assert_eq!(label(cx, window, &previous).as_deref(), Some("Previous"));
+    assert_eq!(
+        current(cx, &shell),
+        Route::Explore,
+        "o Enter na seta não abre a pílula"
+    );
+}
+
+/// `compact_columns`: 3→2→1 colunas — 1085 px dão 3 por coluna, 500 px
+/// dão 1 (T25).
+#[test]
+fn compact_columns_follow_the_width() {
+    use super::pages::cards::compact_columns;
+    assert_eq!(compact_columns(1085.0), 3, "3 colunas a 1085");
+    assert_eq!(compact_columns(700.0), 2, "2 colunas a 700");
+    assert_eq!(compact_columns(500.0), 1, "1 coluna a 500");
+}
+
+/// Uma faixa mínima do feed v2 para a grade compacta (álbum com capa e
+/// artista, como o TIDAL manda).
+fn compact_track(id: u64) -> String {
+    format!(
+        r#"{{"type":"TRACK","data":{{"id":{id},"title":"Song {id}","duration":200,
+            "artists":[{{"id":9,"name":"Singer"}}],
+            "album":{{"id":7,"title":"Album 7","cover":"bbbbbbbb-0000-4000-8000-000000000007"}}}}}}"#
+    )
+}
+
+/// O feed da Home com a grade compacta de 9 faixas e o "Ver todos".
+fn compact_feed_json() -> String {
+    let tracks: Vec<String> = (1..=9).map(compact_track).collect();
+    format!(
+        r#"{{"page":{{"cursor":null}},"items":[{{"type":"COMPACT_GRID_CARD",
+            "title":"Recently played","moduleId":"recent","viewAll":"home/pages/recent",
+            "items":[{}]}}]}}"#,
+        tracks.join(",")
+    )
+}
+
+/// A Home com o feed dado (a conta e o feed vazio, como `account_server`).
+fn home_server(feed: &str) -> TestServer {
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v2/home/feed/static",
+        ScriptedResponse::json(200, feed),
+    );
+    server
+}
+
+/// A grade compacta da Home: 9 faixas em 3 colunas preenchidas por coluna
+/// — a posição desce e a coluna anda (T25).
+#[gpui_kit::test]
+async fn home_compact_grid_fills_down_each_column(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = home_server(&compact_feed_json());
+    let session = signed_in_session(cx, &server).await;
+    let (_dir, dirs) = test_dirs();
+    let (window, _shell) = open(cx, &session, &dirs);
+
+    until_shows(cx, window, "home-compact-song-0-8").await;
+    // A largura medida converge para 3 colunas: a posição 3 abre a coluna
+    // do lado, na altura da 0.
+    wait(cx, "as 3 colunas", |cx| {
+        left(cx, window, "home-compact-song-0-3") - left(cx, window, "home-compact-song-0-0")
+            > 100.0
+            && (top(cx, window, "home-compact-song-0-3") - top(cx, window, "home-compact-song-0-0"))
+                .abs()
+                < 1.0
+    })
+    .await;
+    // Coluna 0: 0, 1 e 2 empilhadas na mesma esquerda; fileira 0: 0, 3 e 6
+    // lado a lado no mesmo topo.
+    for (below, above) in [
+        ("home-compact-song-0-1", "home-compact-song-0-0"),
+        ("home-compact-song-0-2", "home-compact-song-0-1"),
+    ] {
+        assert!(
+            (left(cx, window, below) - left(cx, window, above)).abs() < 1.0,
+            "{below} e {above} na mesma coluna"
+        );
+        assert!(
+            top(cx, window, below) - top(cx, window, above) > 70.0,
+            "{below} abaixo de {above}"
+        );
+    }
+    for id in [
+        "home-compact-song-0-0",
+        "home-compact-song-0-3",
+        "home-compact-song-0-6",
+    ] {
+        assert!(
+            (top(cx, window, id) - top(cx, window, "home-compact-song-0-0")).abs() < 1.0,
+            "{id} na fileira 0"
+        );
+    }
+    assert!(
+        left(cx, window, "home-compact-song-0-6") - left(cx, window, "home-compact-song-0-3")
+            > 100.0,
+        "3 colunas lado a lado"
+    );
+    // Cada faixa tem o `…` e a seção tem o cabeçalho e o "Ver todos".
+    assert!(shows(cx, window, "home-shelf-0-recently-played"));
+    assert!(shows(cx, window, "home-compact-song-0-0-menu-button"));
+    assert!(shows(cx, window, "view-all-0-recently-played"));
+}
+
+/// O feed da Home com dois "Porque…": um com a capa do disco ouvido, um
+/// sem (a fixture do outro teste não traz capa).
+fn because_feed_json() -> String {
+    format!(
+        r#"{{"page":{{"cursor":null}},"items":[
+            {{"type":"HORIZONTAL_LIST_WITH_CONTEXT","title":"Because you liked",
+              "moduleId":"because",
+              "header":{{"type":"ALBUM","data":{{"id":1000002,"title":"Sample Record",
+                "cover":"aaaa1111-2222-3333-4444-555566667770"}}}},
+              "items":[{}]}},
+            {{"type":"HORIZONTAL_LIST_WITH_CONTEXT","title":"Because you listened",
+              "moduleId":"because2",
+              "header":{{"type":"ALBUM","data":{{"id":1000004,"title":"Bare Record"}}}},
+              "items":[{}]}}]}}"#,
+        compact_track(1),
+        compact_track(2),
+    )
+}
+
+/// O "Porque você ouviu/gostou" com capa: kicker + título do disco + capa;
+/// sem capa, só o texto (T26).
+#[gpui_kit::test]
+async fn home_because_header_shows_kicker_title_and_cover(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = home_server(&because_feed_json());
+    let session = signed_in_session(cx, &server).await;
+    let (_dir, dirs) = test_dirs();
+    let (window, _shell) = open(cx, &session, &dirs);
+
+    until_shows(cx, window, "home-shelf-0-because-you-liked-title").await;
+    assert_eq!(
+        label(cx, window, "home-shelf-0-because-you-liked-kicker").as_deref(),
+        Some("Because you liked"),
+        "o título do módulo vira o kicker"
+    );
+    assert_eq!(
+        label(cx, window, "home-shelf-0-because-you-liked-title").as_deref(),
+        Some("Sample Record"),
+        "o disco ouvido vira o título"
+    );
+    assert!(
+        shows(cx, window, "home-shelf-0-because-you-liked-cover"),
+        "a capa do disco ouvido"
+    );
+    // Sem capa: o título sai, a capa não.
+    until_shows(cx, window, "home-shelf-1-because-you-listened-title").await;
+    assert_eq!(
+        label(cx, window, "home-shelf-1-because-you-listened-title").as_deref(),
+        Some("Bare Record")
+    );
+    assert!(
+        !shows(cx, window, "home-shelf-1-because-you-listened-cover"),
+        "sem capa, só o texto"
+    );
+}
+
+/// `promo_columns`: 1300 px dão 4 colunas de ~300, 700 px dão 2 e 500 px
+/// dá 1 (T28: colunas fluidas de ~300, como o TidalFast).
+#[test]
+fn promo_columns_follow_the_width() {
+    use super::pages::cards::{promo_columns, promo_image_height};
+    assert_eq!(promo_columns(1300.0), 4, "4 colunas a 1300");
+    assert_eq!(promo_columns(700.0), 2, "2 colunas a 700");
+    assert_eq!(promo_columns(500.0), 1, "1 coluna a 500");
+    assert_eq!(promo_columns(100.0), 1, "1 coluna no estreito");
+    // A imagem do destaque é sempre 550:400, em 3 larguras.
+    assert_eq!(promo_image_height(550.0), 400.0);
+    assert_eq!(promo_image_height(350.9), 255.0);
+    assert_eq!(promo_image_height(287.2), 209.0);
+}
+
+/// Os 5 atalhos do feed mais o tile "Minhas músicas", que abre as
+/// curtidas (T27).
+fn shortcuts_feed_json() -> String {
+    let tiles: Vec<String> = (1..=5)
+        .map(|n| {
+            format!(
+                r#"{{"type":"PLAYLIST","data":{{"uuid":"bbbbbbbb-0000-4000-8000-0000000000{n:02}","title":"Pick {n}","squareImage":"cccc1111-2222-3333-4444-5555666677{n:02}"}}}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"page":{{"cursor":null}},"items":[{{"type":"SHORTCUT_LIST","title":"Shortcuts","items":[{}]}}]}}"#,
+        tiles.join(",")
+    )
+}
+
+/// Os atalhos da Home: 6 tiles e o último abre `Route::LikedSongs` (T27).
+#[gpui_kit::test]
+async fn home_shortcuts_end_with_liked_tile(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = home_server(&shortcuts_feed_json());
+    let session = signed_in_session(cx, &server).await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open(cx, &session, &dirs);
+
+    for n in 0..6 {
+        until_shows(cx, window, &format!("shortcut-tile-{n}")).await;
+    }
+    assert!(
+        !shows(cx, window, "shortcut-tile-6"),
+        "6 tiles: os 5 atalhos + Minhas músicas"
+    );
+    click(cx, window, "shortcut-tile-5");
+    assert_eq!(
+        current(cx, &shell),
+        Route::LikedSongs,
+        "o último tile abre as curtidas"
+    );
+}
+
+/// Um módulo de destaques do feed v2 (kicker, título, texto, imagem
+/// 550:400 e o destino).
+fn magazine_feed_json() -> String {
+    r#"{"page":{"cursor":null},"items":[{"type":"HORIZONTAL_LIST","title":"Featured",
+        "items":[
+            {"type":"MAGAZINE","data":{"header":"Fresh picks","shortHeader":"Fresh",
+                "shortSubHeader":"New sounds this week",
+                "imageId":"11111111-2222-3333-4444-555555555555",
+                "artifactId":"pages/featured","type":"PAGE"}},
+            {"type":"MAGAZINE","data":{"header":"Read this",
+                "shortHeader":"Inside the new record","shortSubHeader":"",
+                "imageId":"11111111-2222-3333-4444-555555555556",
+                "artifactId":"https://tidal.com/magazine","type":"EXTURL"}}]}]}"#
+        .into()
+}
+
+/// Os destaques da Home: kicker, título (≤2) e texto (≤2) sob a imagem
+/// 550:400 (T28).
+#[gpui_kit::test]
+async fn home_promo_cards_keep_550_by_400(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = home_server(&magazine_feed_json());
+    let session = signed_in_session(cx, &server).await;
+    let (_dir, dirs) = test_dirs();
+    let (window, _shell) = open(cx, &session, &dirs);
+
+    until_shows(cx, window, "home-promo-0-0").await;
+    assert_eq!(
+        label(cx, window, "home-promo-0-0-kicker").as_deref(),
+        Some("FRESH PICKS"),
+        "o kicker em maiúsculas, como o TIDAL"
+    );
+    assert_eq!(
+        label(cx, window, "home-promo-0-0-title").as_deref(),
+        Some("Fresh"),
+        "o título curto"
+    );
+    assert_eq!(
+        label(cx, window, "home-promo-0-0-text").as_deref(),
+        Some("New sounds this week"),
+        "a linha de texto"
+    );
+    // A imagem mede 550:400 na largura do card.
+    let (card_w, _) = size_of(cx, window, "home-promo-0-0");
+    let (image_w, image_h) = size_of(cx, window, "home-promo-0-0-image");
+    assert!(
+        (image_w - card_w).abs() < 1.0,
+        "a imagem enche o card: {image_w} contra {card_w}"
+    );
+    let ratio = image_h / card_w;
+    assert!(
+        (ratio - 400.0 / 550.0).abs() < 0.02,
+        "proporção 550:400, deu {ratio}"
+    );
+    // Sem texto: título e kicker saem, a linha de texto não.
+    until_shows(cx, window, "home-promo-0-1").await;
+    assert_eq!(
+        label(cx, window, "home-promo-0-1-kicker").as_deref(),
+        Some("READ THIS")
+    );
+    assert!(
+        !shows(cx, window, "home-promo-0-1-text"),
+        "sem texto, sem a linha"
+    );
+}
+
+/// A largura e a altura do elemento `id` na tela.
+fn size_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> (f32, f32) {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find(id).bounds();
+        (f32::from(bounds.size.width), f32::from(bounds.size.height))
+    })
+    .unwrap()
 }

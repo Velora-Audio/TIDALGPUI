@@ -277,6 +277,7 @@ messages! {
     ALBUM = "kind.album" => "Album";
     ARTIST = "kind.artist" => "Artist";
     PLAYLIST = "kind.playlist" => "Playlist";
+    PUBLIC_PLAYLIST = "kind.playlist.public" => "Public Playlist";
     MIX = "kind.mix" => "Mix";
     RADIO = "kind.radio" => "Radio";
     VIDEO = "kind.video" => "Video";
@@ -514,9 +515,14 @@ messages! {
     RECENTLY_PLAYED = "home.recently-played" => "Recently played";
     FOR_YOU = "home.tab.for-you" => "For you";
     STAFF_PICKS = "home.tab.staff-picks" => "Staff Picks";
+    MY_MUSIC = "home.my-music" => "My music";
     FILTER_PLAYLIST = "playlist.filter" => "Filter playlist on title, artist or album";
     RECOMMENDED = "playlist.recommended" => "Recommended";
     STATION_TITLE = "radio.title" => "{name} Radio";
+    WITH_ONE = "mix.with-one" => "With {first}";
+    WITH_TWO = "mix.with-two" => "With {first} and {second}";
+    WITH_THREE = "mix.with-three" => "With {first}, {second} and {third}";
+    WITH_MORE = "mix.with-more" => "With {first}, {second}, {third} and more";
     RELOAD = "radio.reload" => "Reload";
     SAVE_AS_PLAYLIST = "radio.save-as-playlist" => "Save as playlist";
     BASED_ON_TRACK = "radio.based-on-track" => "Based on this track";
@@ -529,6 +535,8 @@ messages! {
     ONLY_LOADED_PLAYING = "table.only-loaded" => "Only the songs loaded so far are playing";
     DISC_VOLUME = "table.volume" => "Volume {number}";
     COLUMN_TIME = "table.column.time" => "Time";
+    ADDED_ON = "table.column.added-on" => "Added on";
+    ADDED_BY = "table.column.added-by" => "Added by";
     NO_FILTER_MATCH = "table.no-match" => "No tracks match your filter";
 
     // Salvar para depois

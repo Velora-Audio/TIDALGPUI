@@ -788,6 +788,8 @@ impl Playlists {
             number_of_tracks: draft.tracks.len() as u32,
             duration_secs: 0,
             last_updated: None,
+            public: None,
+            followers: None,
         };
         self.visibility.insert(id.clone(), draft.public);
         self.revision += 1;

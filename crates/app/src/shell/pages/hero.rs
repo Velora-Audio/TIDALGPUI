@@ -14,7 +14,7 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, BoxShadow, Entity, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, BoxShadow, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, img, point, px,
 };
 use tidalgpui_model as model;
@@ -46,7 +46,9 @@ pub const HERO_AVATAR: f32 = BYLINE_SIZE + 12.0;
 /// O herói de uma coleção (álbum, playlist, mix): capa, título, byline
 /// clicável, metas e selo. `kind` só rotula a capa para leitor de tela
 /// (o TIDAL não o imprime); `avatar` é o URL da foto (`None` mostra só o
-/// nome); `badge` fecha a última meta, 8 px após o texto.
+/// nome); `badge` fecha a última meta, 8 px após o texto; `title_color` é
+/// o `#rrggbb` em que o TIDAL imprime o título do mix (`None` é a cor do
+/// tema).
 #[derive(Debug, Clone)]
 pub struct Hero {
     pub cover: Option<String>,
@@ -57,6 +59,7 @@ pub struct Hero {
     pub avatar: Option<String>,
     pub meta: Vec<String>,
     pub badge: Option<model::AudioQuality>,
+    pub title_color: Option<String>,
 }
 
 /// O tamanho do título: 32 encolhendo de 2 em 2 até 18 enquanto a largura
@@ -77,6 +80,23 @@ pub fn hero_title_size(title: &str, available: f32) -> f32 {
 /// token, então o texto já sai alto).
 pub fn hero_meta_text(meta: &str) -> String {
     meta.to_uppercase()
+}
+
+/// A cor do título: a que o TIDAL manda (`#rrggbb`, o mix), senão a do
+/// tema. Dado sujo (sem `#`, tamanho errado, fora do hexadecimal) cai
+/// fora e volta a cor do tema.
+fn title_tint(color: Option<&str>, tidal: &Palette) -> Hsla {
+    color.and_then(hex_color).unwrap_or(tidal.text_10)
+}
+
+/// Um `#rrggbb` do TIDAL como cor da tela (o `hex_color` do TidalFast).
+fn hex_color(text: &str) -> Option<Hsla> {
+    let hex = text.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    Some(gpui_kit::rgba(value << 8 | 0xff).into())
 }
 
 /// A fonte dos nomes da byline (o semibold 14 do TidalFast).
@@ -213,11 +233,12 @@ fn text_column(
         with_text_style(
             div()
                 .id(format!("{id}-title"))
+                .aria_label(hero.title.clone())
                 .test_support()
                 .child(hero.title.clone()),
             title_style(title_size),
         )
-        .text_color(tidal.text_10),
+        .text_color(title_tint(hero.title_color.as_deref(), tidal)),
     );
     // A byline some sem artista; sem foto, só os nomes.
     if !hero.byline.is_empty() {
@@ -319,6 +340,7 @@ fn byline_element(
         let labeled = with_text_style(
             div()
                 .id(format!("{id}-artist-{position}"))
+                .aria_label(name.clone())
                 .test_support()
                 .child(name.clone()),
             BYLINE,
@@ -368,6 +390,7 @@ mod tests {
             avatar: Some("https://example.test/foto.jpg".to_string()),
             meta: vec!["9 músicas · 56:13".to_string(), "2013".to_string()],
             badge: Some(model::AudioQuality::HiResLossless),
+            title_color: None,
         }
     }
 

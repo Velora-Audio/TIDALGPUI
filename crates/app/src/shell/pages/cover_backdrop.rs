@@ -25,9 +25,9 @@ use crate::theme::media;
 
 /// A altura da caixa do fundo de capa.
 pub const BACKDROP_HEIGHT: f32 = 450.0;
-// O Blurred ainda não tem tela (chega na Onda 4, T29/T31: o herói da
-// playlist e o mix/rádio usam `cover_backdrop` com `Blurred`): até lá o
-// borrado e as constantes dele ficam guardados, sem apagar.
+// O borrado pré-renderizado ainda não tem tela que o prepare: a estreia
+// do `Blurred` (T29, o herói da playlist) usa a capa direta com o véu
+// dele, e o cache chega com o `prepare_blurred` quando uma tela o pedir.
 // O lado da capa que o Blurred desfoca (tamanho válido do TIDAL).
 #[allow(dead_code)]
 const BLUR_SOURCE: u32 = 320;
@@ -44,9 +44,8 @@ const BLURRED_VEIL: f32 = 0.4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackdropStyle {
     Sharp,
-    // Guardado para a Onda 4 (T29/T31): o herói da playlist e o mix/rádio
-    // pedem o fundo desfocado.
-    #[allow(dead_code)]
+    /// A estreia produtiva é a T29 (o herói da playlist); sem o borrado
+    /// em cache, vale a capa direta com o véu do Blurred.
     Blurred,
 }
 
@@ -105,12 +104,24 @@ pub fn cover_backdrop(
     cx: &App,
 ) -> Option<AnyElement> {
     let cover = cover?;
+    cover_backdrop_url(Some(&cover.url(320, 320)), style, blurred, cx)
+}
+
+/// O fundo de capa a partir de um URL pronto (mix e rádio: a capa do
+/// TIDAL já vem em URL, sem uuid de `model::Image`). Vale o mesmo que o
+/// [`cover_backdrop`]: `None` sem capa ou no tema claro.
+pub fn cover_backdrop_url(
+    url: Option<&str>,
+    style: BackdropStyle,
+    blurred: Option<&BlurredCover>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let url = url?;
     // O fundo de capa é um recurso do tema escuro.
     if !cx.theme().is_dark() {
         return None;
     }
     let tidal = cx.tidal().clone();
-    let url = cover.url(320, 320);
     let art: AnyElement = match style {
         BackdropStyle::Blurred if blurred.is_some_and(|cached| cached.url == url) => {
             let cached = blurred.expect("o cache bate com a capa");
@@ -119,7 +130,7 @@ pub fn cover_backdrop(
                 .object_fit(ObjectFit::Cover)
                 .into_any_element()
         }
-        _ => img(url)
+        _ => img(url.to_string())
             .size_full()
             .object_fit(ObjectFit::Cover)
             .into_any_element(),

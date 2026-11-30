@@ -657,7 +657,7 @@ async fn playlist_page_refreshes_after_edit(cx: &mut TestAppContext) {
     );
     let app = start(cx, server).await;
     go(cx, &app, Route::Playlist(model::PlaylistId(FRIDAY.into())));
-    until_label(cx, app.window, "playlist-title", "My Friday").await;
+    until_label(cx, app.window, "playlist-hero-title", "My Friday").await;
 
     click(cx, app.window, "playlist-more");
     pick(cx, app.window, "popup-menu", "Edit playlist").await;
@@ -671,7 +671,7 @@ async fn playlist_page_refreshes_after_edit(cx: &mut TestAppContext) {
     typed(cx, app.window, "Saturday");
     click(cx, app.window, "dialog-submit");
 
-    until_label(cx, app.window, "playlist-title", "Saturday").await;
+    until_label(cx, app.window, "playlist-hero-title", "Saturday").await;
     assert_eq!(
         label(cx, app.window, &format!("{ROW_FRIDAY}-title")).as_deref(),
         Some("Saturday")
@@ -943,6 +943,8 @@ async fn save_queue_saves_whole_queue(cx: &mut TestAppContext) {
             quality: None,
             streamable: true,
             isrc: None,
+            date_added: None,
+            added_by: None,
         })
         .collect();
     app.player.update(cx, |player, cx| {
@@ -1120,5 +1122,7 @@ fn plain_track(id: u64) -> model::Track {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }

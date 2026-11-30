@@ -713,6 +713,8 @@ fn track_of(entry: &DownloadEntry) -> Option<model::Track> {
         quality: Some(entry.quality),
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     })
 }
 

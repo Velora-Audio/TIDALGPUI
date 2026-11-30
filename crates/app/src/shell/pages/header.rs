@@ -19,6 +19,7 @@ use gpui_kit::{
     ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, div,
     img, linear_color_stop, linear_gradient, px,
 };
+use tidalgpui_library::CollectionRef;
 use tidalgpui_model as model;
 
 use super::cards;
@@ -41,6 +42,10 @@ pub struct ActionIds {
     pub like: &'static str,
     pub share: &'static str,
     pub more: &'static str,
+    /// O Editar da playlist própria (T30; as outras páginas não o usam).
+    pub edit: &'static str,
+    /// O Baixar da playlist (T30; as outras páginas o guardam no Mais).
+    pub download: &'static str,
 }
 
 /// A altura da barra fixa.
@@ -255,6 +260,54 @@ pub fn play_button(id: &'static str, table: &Entity<TrackTable>, cx: &App) -> Bu
         button = button.tooltip(messages::NO_PLAYABLE_TRACKS.text());
     }
     button
+}
+
+/// O Editar da playlist própria: abre o diálogo dela (T30). O ícone é o
+/// `pencil` do kit (o `assets/icons` do app não tem um de edição).
+pub fn edit_button(id: &'static str, playlist: model::PlaylistId) -> Button {
+    captioned_button(
+        id,
+        Icon::empty().path("icons/pencil.svg").with_size(px(20.0)),
+        messages::EDIT_PLAYLIST.text(),
+    )
+    .tooltip(messages::EDIT_PLAYLIST.text())
+    .on_click(move |_, window, cx| {
+        crate::shell::dialogs::show(
+            crate::shell::dialogs::Request::Edit(playlist.clone()),
+            window,
+            cx,
+        );
+    })
+}
+
+/// O Baixar da playlist: mantém a coleção baixada, ou a solta (T30). É o
+/// mesmo gesto do item "Download" do menu.
+pub fn download_button(
+    id: &'static str,
+    collection: CollectionRef,
+    title: String,
+    cx: &App,
+) -> Button {
+    let kept =
+        crate::downloads::shared(cx).is_some_and(|downloads| downloads.read(cx).keeps(&collection));
+    captioned_button(
+        id,
+        icon("arrow-down-to-line", 20.0),
+        crate::shell::like::download_label(kept),
+    )
+    .tooltip(crate::shell::like::download_label(kept))
+    .on_click(move |_, _, cx| {
+        let Some(downloads) = crate::downloads::shared(cx) else {
+            return;
+        };
+        downloads.update(cx, |downloads, cx| {
+            if kept {
+                downloads.remove_collection(collection.clone(), cx);
+            } else {
+                downloads.download_collection(collection.clone(), title.clone(), cx);
+            }
+        });
+    })
 }
 
 /// O botão Shuffle: liga o modo aleatório e toca o contexto.

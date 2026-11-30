@@ -312,6 +312,8 @@ fn track_of(listen: &Listen) -> Option<model::Track> {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     })
 }
 

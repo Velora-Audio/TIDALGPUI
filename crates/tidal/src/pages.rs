@@ -154,7 +154,7 @@ mod tests {
             [
                 "Shortcuts",
                 "Recommended for you",
-                "Because you liked Sample Record",
+                "Because you liked",
                 "Recently played",
                 "Your mixes",
             ]
@@ -195,7 +195,10 @@ mod tests {
             shelves[1].items[0]
         );
 
-        // "Because you liked": o cabeçalho entra no título; álbum e vídeo.
+        // "Because you liked": o disco ouvido vira o cabeçalho (duas
+        // linhas com a capa — T26), não um título mais longo; álbum e vídeo.
+        assert_eq!(shelves[2].header_title.as_deref(), Some("Sample Record"));
+        assert_eq!(shelves[2].header_cover, None, "a fixture não traz capa");
         assert_eq!(shelves[2].items.len(), 2);
         assert!(
             matches!(&shelves[2].items[0].item, model::ShelfItem::Album(album)
@@ -309,16 +312,19 @@ mod tests {
         // EXTURL.
         assert_eq!(shelves[0].items.len(), 2);
         assert!(
-            matches!(&shelves[0].items[0].item, model::ShelfItem::Promo { title, image, path }
+            matches!(&shelves[0].items[0].item, model::ShelfItem::Promo { title, kicker, text, image, path }
                 if title.as_deref() == Some("Fresh")
+                    && kicker.as_deref() == Some("FRESH PICKS")
+                    && text.is_none()
                     && image == &Some(model::Image("11111111-2222-3333-4444-555555555555".into()))
                     && path.as_deref() == Some("tidal:playlist:11111111-aaaa-4bbb-8ccc-000000000003")),
             "{:?}",
             shelves[0].items[0]
         );
         assert!(
-            matches!(&shelves[0].items[1].item, model::ShelfItem::Promo { path, .. }
-                if path.as_deref() == Some("https://tidal.com/magazine")),
+            matches!(&shelves[0].items[1].item, model::ShelfItem::Promo { kicker, path, .. }
+                if kicker.as_deref() == Some("READ THIS")
+                    && path.as_deref() == Some("https://tidal.com/magazine")),
             "{:?}",
             shelves[0].items[1]
         );

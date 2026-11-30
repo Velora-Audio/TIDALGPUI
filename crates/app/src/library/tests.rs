@@ -11,6 +11,8 @@ fn playlist(id: &str, title: &str, updated: Option<&str>) -> model::Playlist {
         number_of_tracks: 0,
         duration_secs: 0,
         last_updated: updated.map(str::to_string),
+        public: None,
+        followers: None,
     }
 }
 
@@ -149,6 +151,7 @@ fn pages_sort_as_tidals_menu_names_them() {
         subtitle: None,
         image_url: None,
         mix_type: kind.map(str::to_string),
+        title_color: None,
     };
     let mixes = [
         mix("c", Some("TRACK_MIX")),

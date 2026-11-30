@@ -571,6 +571,8 @@ mod tests {
                 quality: Some(model::AudioQuality::Lossless),
                 streamable: true,
                 isrc: Some("USQX91300108".into()),
+                date_added: None,
+                added_by: None,
             }
         );
         assert_eq!(testing::gets_to(&server, "/v1/tracks/77646168").len(), 1);
@@ -924,6 +926,8 @@ mod tests {
                 number_of_tracks: 3,
                 duration_secs: 900,
                 last_updated: Some("2026-09-01T10:00:00.000+0000".into()),
+                public: Some(false),
+                followers: None,
             }
         );
         assert_eq!(
@@ -959,6 +963,12 @@ mod tests {
         );
         assert_eq!(page.items[0].id, model::TrackId(77_646_168));
         assert_eq!(page.items[0].title, "Get Lucky");
+        assert_eq!(
+            page.items[0].date_added.as_deref(),
+            Some("2026-09-01T10:00:00.000+0000"),
+            "o `dateAdded` do item chega à faixa"
+        );
+        assert_eq!(page.items[0].added_by, None, "o v1 não traz `addedBy`");
         assert_eq!(page.items[1].id, model::TrackId(77_646_169));
         assert_eq!(page.items[1].title, "Contact");
         let gets = testing::gets_to(
@@ -1167,6 +1177,53 @@ mod tests {
         );
         assert_eq!(mix.title, "My Mix 1");
         assert_eq!(mix.image_url, None);
+    }
+
+    /// O cabeçalho do mix lê a cor do título (v2 `titleTextInfo.color`).
+    #[tokio::test]
+    async fn mix_header_reads_title_color() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/pages/mix",
+            ScriptedResponse::json(
+                200,
+                r##"{"rows":[{"modules":[{"type":"MIX_HEADER","mix":{
+                    "id":"0011a3f1f4f6d36dd5a4c2e9a1c6b0",
+                    "titleTextInfo":{"text":"My Mix 1","color":"#DE6859"},
+                    "subTitle":"Daft Punk"}}]}]}"##,
+            ),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let mix = api
+            .mix(&model::MixId("0011a3f1f4f6d36dd5a4c2e9a1c6b0".into()))
+            .await
+            .expect("mix");
+        assert_eq!(mix.title, "My Mix 1");
+        assert_eq!(mix.title_color.as_deref(), Some("#DE6859"));
+    }
+
+    /// Cor sem `#` não é cor: cai fora em vez de pintar errado.
+    #[tokio::test]
+    async fn mix_header_ignores_bare_title_color() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/pages/mix",
+            ScriptedResponse::json(
+                200,
+                r##"{"rows":[{"modules":[{"type":"MIX_HEADER","mix":{
+                    "id":"0011a3f1f4f6d36dd5a4c2e9a1c6b0",
+                    "titleTextInfo":{"text":"My Mix 1","color":"DE6859"},
+                    "subTitle":"Daft Punk"}}]}]}"##,
+            ),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let mix = api
+            .mix(&model::MixId("0011a3f1f4f6d36dd5a4c2e9a1c6b0".into()))
+            .await
+            .expect("mix");
+        assert_eq!(mix.title_color, None);
     }
 
     #[tokio::test]

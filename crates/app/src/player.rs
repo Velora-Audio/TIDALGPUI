@@ -3798,6 +3798,8 @@ fn catalog_of_entry(id: TrackId, entry: &DownloadEntry) -> model::Track {
         quality: Some(entry.quality),
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 
@@ -3916,6 +3918,8 @@ fn light_track_of_entry(id: u64, entry: &DownloadEntry) -> model::Track {
         quality: Some(entry.quality),
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 
@@ -4237,6 +4241,8 @@ fn light_track(
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 

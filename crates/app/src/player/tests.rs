@@ -1372,6 +1372,8 @@ fn model_track(id: u64, explicit: bool, ai: bool) -> Track {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 

@@ -30,16 +30,6 @@ pub(super) type Extra = Rc<dyn Fn(PopupMenu, &mut App) -> PopupMenu>;
 /// item: cabeçalho, Play now, Add to playlist…); refeitas junto com elas.
 pub(super) type Lead = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
-pub(super) fn fill_with(
-    menu: PopupMenu,
-    id: &PlaylistId,
-    extra: Extra,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    fill_around(menu, id, Rc::new(|menu, _, _| menu), extra, window, cx)
-}
-
 /// As entradas da playlist entre `lead` (antes) e `extra` (depois).
 pub(super) fn fill_around(
     menu: PopupMenu,

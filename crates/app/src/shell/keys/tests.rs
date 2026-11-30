@@ -81,6 +81,8 @@ fn track(artist: &str) -> model::Track {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 

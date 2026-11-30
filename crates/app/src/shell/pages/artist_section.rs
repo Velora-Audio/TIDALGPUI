@@ -252,6 +252,7 @@ impl ArtistSectionView {
                         &router,
                         &player,
                         &palette,
+                        cards::CARD_WIDTH,
                     ),
                     None => div()
                         .w(px(cards::CARD_WIDTH))

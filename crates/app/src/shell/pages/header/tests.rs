@@ -46,6 +46,8 @@ fn track(id: u64, title: &str, artist: &str, album: &str, secs: u32, volume: u32
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 
@@ -1328,4 +1330,47 @@ async fn album_credits_opens_route(cx: &mut TestAppContext) {
     router.read_with(cx, |router, _| {
         assert_eq!(router.current(), &Route::AlbumCredits(AlbumId(7)));
     });
+}
+
+/// A T30 pura: a data de 1970 (o carimbo do TIDAL sem registro) some, a
+/// real mostra o dia, e as colunas seguem os dados.
+#[test]
+fn added_date_hides_1970_and_columns_follow_data() {
+    use super::super::track_table::{display_added, show_added_columns};
+
+    assert_eq!(display_added(None), None, "sem data, sem célula");
+    assert_eq!(display_added(Some("")), None, "vazia some");
+    assert_eq!(
+        display_added(Some("1970-01-01T00:00:00.000+0000")),
+        None,
+        "o carimbo de 1970 fica escondido"
+    );
+    assert_eq!(
+        display_added(Some("2026-09-01T10:00:00.000+0000")),
+        Some("2026-09-01".to_string()),
+        "a data real mostra o dia"
+    );
+
+    let mut dated = track(71, "Alpha", "Ana", "Primeiro", 300, 1);
+    dated.date_added = Some("2026-09-01T10:00:00.000+0000".into());
+    let mut epoch = track(72, "Bravo", "Beto", "Primeiro", 100, 1);
+    epoch.date_added = Some("1970-01-01T00:00:00.000+0000".into());
+    let plain = track(73, "Charlie", "Ana", "Segundo", 200, 2);
+    assert_eq!(
+        show_added_columns(&[dated.clone(), epoch.clone(), plain.clone()]),
+        (true, false),
+        "a data real acende a coluna; sem adder, sem a dele"
+    );
+    assert_eq!(
+        show_added_columns(&[epoch, plain]),
+        (false, false),
+        "só 1970 e nada: sem colunas"
+    );
+    let mut by = dated;
+    by.added_by = Some("Ada".into());
+    assert_eq!(
+        show_added_columns(&[by]),
+        (true, true),
+        "com adder, as duas colunas"
+    );
 }

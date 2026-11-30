@@ -54,6 +54,8 @@ const HEADER_IDS: header::ActionIds = header::ActionIds {
     like: "album-like",
     share: "album-share",
     more: "album-more",
+    edit: "album-edit",
+    download: "album-download",
 };
 const STICKY_IDS: header::ActionIds = header::ActionIds {
     play: "album-sticky-play",
@@ -61,6 +63,8 @@ const STICKY_IDS: header::ActionIds = header::ActionIds {
     like: "album-sticky-like",
     share: "album-sticky-share",
     more: "album-sticky-more",
+    edit: "album-sticky-edit",
+    download: "album-sticky-download",
 };
 /// O botão Créditos do cabeçalho e o da barra fixa.
 const HEADER_CREDITS_ID: &str = "album-show-credits";
@@ -291,6 +295,7 @@ impl AlbumView {
                 // As tags mandam; sem tag que dê selo, a qualidade
                 // declarada; `DOLBY_ATMOS` sozinho não dá selo.
                 badge: model::quality_badge_of(&album.quality_tags, album.quality),
+                title_color: None,
             },
             &self.router,
             width,

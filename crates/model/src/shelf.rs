@@ -10,6 +10,14 @@ pub struct Shelf {
     /// (upload, em destaque, pago para tocar).
     pub items: Vec<ShelfCard>,
     pub more: Option<String>,
+    /// O "Porque você ouviu/gostou": o disco ouvido, que o cabeçalho
+    /// mostra em duas linhas (kicker + título) com a capa. `#[serde(default)]`:
+    /// o JSON guardado sem o campo continua decodificando (sem cabeçalho).
+    #[serde(default)]
+    pub header_title: Option<String>,
+    /// A capa do disco do cabeçalho; sem ela, só o texto.
+    #[serde(default)]
+    pub header_cover: Option<Image>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +48,14 @@ pub enum ShelfItem {
     Video(Video),
     Promo {
         title: Option<String>,
+        /// O kicker em maiúsculas ("Fresh picks" vira "FRESH PICKS"), como
+        /// o TIDAL manda no `header` da promoção.
+        #[serde(default)]
+        kicker: Option<String>,
+        /// A linha de texto sob o título (`shortSubHeader`); ausente ou em
+        /// branco vale ausente.
+        #[serde(default)]
+        text: Option<String>,
         image: Option<Image>,
         path: Option<String>,
     },

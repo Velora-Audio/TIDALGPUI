@@ -699,6 +699,9 @@ fn artist_shelf(title: &'static str, items: Vec<model::ShelfItem>) -> Option<mod
             })
             .collect(),
         more: None,
+        // Seções do artista nunca têm cabeçalho "Porque…".
+        header_title: None,
+        header_cover: None,
     })
 }
 

@@ -389,6 +389,8 @@ mod tests {
             quality: None,
             streamable: true,
             isrc: None,
+            date_added: None,
+            added_by: None,
         }
     }
 

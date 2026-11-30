@@ -59,6 +59,8 @@ const HEADER_IDS: header::ActionIds = header::ActionIds {
     like: "album-credits-like",
     share: "album-credits-share",
     more: "album-credits-more",
+    edit: "album-credits-edit",
+    download: "album-credits-download",
 };
 
 /// A aba aberta da página de créditos.
@@ -266,6 +268,7 @@ impl AlbumCreditsView {
                 avatar,
                 meta,
                 badge: model::quality_badge_of(&album.quality_tags, album.quality),
+                title_color: None,
             },
             &self.router,
             width,

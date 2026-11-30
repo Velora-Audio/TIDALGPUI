@@ -1944,3 +1944,35 @@ async fn videos_section_shows_empty_without_backend(cx: &mut TestAppContext) {
     assert!(!visible(cx, app.window, "collection-filter"));
     assert!(!visible(cx, app.window, "collection-options"));
 }
+
+/// O clique direito na playlist tem o menu completo (T32): Tocar,
+/// Aleatório, Tocar em seguida, Adicionar à playlist e Compartilhar,
+/// além da pasta (mover) e de fixar.
+#[gpui_kit::test]
+async fn playlist_row_menu_has_playback_share_folder_and_pin(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    sidebar_order(cx, app.window, &[CHARLIE, ALPHA, BRAVO]).await;
+
+    right_click(cx, app.window, &row(ALPHA));
+    wait(cx, "o menu da playlist", |cx| {
+        menu_index(cx, app.window, "Pin to top").is_some()
+    })
+    .await;
+    let labels = menu_labels(cx, app.window);
+    for wanted in [
+        "Play now",
+        "Shuffle",
+        "Play next",
+        "Add to playlist",
+        "Share",
+        "Move to folder",
+        "Pin to top",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == wanted),
+            "{wanted}: {labels:?}"
+        );
+    }
+}

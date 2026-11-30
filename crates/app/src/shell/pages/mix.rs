@@ -1,8 +1,9 @@
-//! A página de mix (T12): o herói do cabeçalho (`pages/mix`, T4 — imagem
-//! URL pronta, título, subtítulo) com o pill Play e a tabela de faixas
-//! janelada ([`TrackTable`]) de `mix_items` (T4). O cabeçalho é esforço
-//! melhor: se só ele falhar, a página segue com as faixas (o `mix` vem
-//! `Option` do armazenamento, que já degrada).
+//! A página de mix (T31): fundo `Blurred` + `hero()` como no TidalFast
+//! (`radio.rs:mix`) — o título na cor do mix, a descrição = subtítulo ou o
+//! "Com…" (no máximo 4 nomes), sem contagem de faixa — com o pill Play, o
+//! Recarregar e a tabela de faixas janelada ([`TrackTable`]). O cabeçalho
+//! é esforço melhor: se só ele falhar, a página segue com as faixas (o
+//! `mix` vem `Option` do armazenamento, que já degrada).
 //!
 //! **Tocar da página**: o pill Play e o duplo clique numa linha chamam
 //! `Player::play_ids` com as faixas carregadas (da linha clicada ao fim
@@ -19,9 +20,11 @@ use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Window, div, px,
 };
+use tidalgpui_model as model;
 
-use super::cards::hero_image;
+use super::cover_backdrop;
 use super::header;
+use super::hero::{HERO_COVER, Hero, hero};
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 use crate::favorites;
 use crate::messages;
@@ -31,16 +34,13 @@ use crate::router::{Route, Router};
 use crate::shell::item_menu::{ItemMenu, Subject};
 use crate::shell::offline;
 use crate::shell::skeleton;
-use crate::shell::{icon, like, with_text_style};
+use crate::shell::{content_width, icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
 /// Teto da coluna da página (como a Home, recon §2).
 const PAGE_CAP: f32 = 1500.0;
-/// A capa do herói (a imagem do mix é URL pronta, já no tamanho que o
-/// TIDAL serve — não é uuid de `Image`).
-const HERO_COVER: f32 = 320.0;
 
 const HEADER_IDS: header::ActionIds = header::ActionIds {
     play: "mix-play",
@@ -48,6 +48,8 @@ const HEADER_IDS: header::ActionIds = header::ActionIds {
     like: "mix-like",
     share: "mix-share",
     more: "mix-more",
+    edit: "mix-edit",
+    download: "mix-download",
 };
 const STICKY_IDS: header::ActionIds = header::ActionIds {
     play: "mix-sticky-play",
@@ -55,7 +57,91 @@ const STICKY_IDS: header::ActionIds = header::ActionIds {
     like: "mix-sticky-like",
     share: "mix-sticky-share",
     more: "mix-sticky-more",
+    edit: "mix-sticky-edit",
+    download: "mix-sticky-download",
 };
+/// O Recarregar do cabeçalho e o da barra fixa (fora do `ActionIds`: só
+/// o mix recarrega).
+const MIX_RELOAD: &str = "mix-reload";
+const MIX_STICKY_RELOAD: &str = "mix-sticky-reload";
+
+/// O "Com…" do cabeçalho do mix e da rádio (o `featuring` do TidalFast,
+/// `radio.rs:353`): os primeiros artistas distintos, no máximo 4 — o
+/// quinto em diante vira "and more". `None` sem artista.
+pub(super) fn featuring<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut unique: Vec<&str> = Vec::new();
+    for name in names {
+        if !name.is_empty() && !unique.contains(&name) {
+            unique.push(name);
+        }
+        if unique.len() == 4 {
+            break;
+        }
+    }
+    match unique.as_slice() {
+        [] => None,
+        [first] => Some(messages::WITH_ONE.fill(&[("first", first)])),
+        [first, second] => Some(messages::WITH_TWO.fill(&[("first", first), ("second", second)])),
+        [first, second, third] => Some(messages::WITH_THREE.fill(&[
+            ("first", first),
+            ("second", second),
+            ("third", third),
+        ])),
+        [first, second, third, ..] => Some(messages::WITH_MORE.fill(&[
+            ("first", first),
+            ("second", second),
+            ("third", third),
+        ])),
+    }
+}
+
+/// O herói do mix (o `hero` do TidalFast em `radio.rs:mix`): o título na
+/// cor do mix, a descrição = subtítulo ou o "Com…", sem metas nem
+/// contagem (o cabeçalho do TIDAL não conta faixa).
+fn mix_hero(mix: Option<&model::Mix>, tracks: &model::WindowedList<model::Track>) -> Hero {
+    let (title, subtitle, image, color) = match mix {
+        Some(mix) => (
+            mix.title.clone(),
+            mix.subtitle.clone(),
+            mix.image_url.clone(),
+            mix.title_color.clone(),
+        ),
+        // O cabeçalho é esforço melhor: sem ele, só o título genérico.
+        None => (messages::MIX.text().into(), None, None, None),
+    };
+    let artists = tracks
+        .windows()
+        .values()
+        .flatten()
+        .flat_map(|track| track.artists.iter().map(|artist| artist.name.as_str()));
+    Hero {
+        cover: image,
+        title,
+        kind: Some(messages::MIX.text().into()),
+        description: subtitle
+            .filter(|text| !text.is_empty())
+            .or_else(|| featuring(artists)),
+        byline: Vec::new(),
+        avatar: None,
+        meta: Vec::new(),
+        badge: None,
+        title_color: color,
+    }
+}
+
+/// O Recarregar do mix: busca o mix de novo no TIDAL (o `refresh`
+/// re-emite mesmo com a página pronta — o `ensure_loaded` do "tentar de
+/// novo" não chega).
+fn reload_button(id: &'static str, pages: &Entity<Pages>, route: Route) -> Button {
+    let pages = pages.clone();
+    Button::new(id)
+        .ghost()
+        .label(messages::RELOAD.text())
+        .icon(icon("refresh", 14.0))
+        .on_click(move |_, _, cx| {
+            pages.update(cx, |pages, cx| pages.refresh(&route, None, cx));
+        })
+}
 
 /// A página de mix, despachada em `Route::Mix`.
 pub struct MixView {
@@ -121,12 +207,14 @@ impl MixView {
             .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
     }
 
-    /// Os botões do cabeçalho — e da barra fixa, com outros ids.
+    /// Os botões do cabeçalho — e da barra fixa, com outros ids. O
+    /// Recarregar busca o mix de novo (`refresh`, mesmo pronto).
     fn actions(
         &self,
         data: &MixData,
         title: &str,
         ids: header::ActionIds,
+        reload: &'static str,
         cx: &App,
     ) -> gpui_kit::Div {
         let route = self.router.read(cx).current().clone();
@@ -134,7 +222,8 @@ impl MixView {
             .items_center()
             .gap(px(space::SCALE[3]))
             .child(header::play_button(ids.play, &self.table, cx))
-            .child(header::shuffle_button(ids.shuffle, &self.table, cx));
+            .child(header::shuffle_button(ids.shuffle, &self.table, cx))
+            .child(reload_button(reload, &self.pages, route.clone()));
         let actions = match &route {
             Route::Mix(id) => {
                 let item = tidalgpui_model::FavoriteItem::Mix(id.clone());
@@ -182,60 +271,42 @@ impl MixView {
             .mix
             .as_ref()
             .map_or_else(|| messages::MIX.text().to_string(), |mix| mix.title.clone());
+        // A capa do mix é URL pronta (como no herói, sem uuid).
+        let cover = data.mix.as_ref().and_then(|mix| mix.image_url.clone());
         Some(header::Sticky {
             actions: self
-                .actions(data, &title, STICKY_IDS, cx)
+                .actions(data, &title, STICKY_IDS, MIX_STICKY_RELOAD, cx)
                 .into_any_element(),
             title,
-            cover: None,
+            cover,
             byline: String::new(),
         })
     }
 
-    /// A página pronta: o herói (cabeçalho do mix, quando veio) + Play +
-    /// a tabela.
-    fn page(&mut self, data: &MixData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (title, subtitle, image) = match &data.mix {
-            // O cabeçalho é esforço melhor: sem ele, a página segue com
-            // as faixas e um título genérico.
-            Some(mix) => (
-                mix.title.clone(),
-                mix.subtitle.clone().unwrap_or_default(),
-                mix.image_url.clone(),
-            ),
-            None => (messages::MIX.text().into(), String::new(), None),
-        };
-        let count = data.tracks.total();
-        let hero = h_flex()
-            .id("mix-hero")
-            .test_support()
-            .w_full()
-            .items_end()
-            .gap(px(space::SCALE[6]))
-            .child(hero_image(&image, HERO_COVER, false, tidal))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(space::SCALE[2]))
-                    .child(
-                        with_text_style(div().child(subtitle), typography::PARAGRAPH_20)
-                            .text_color(tidal.text_30),
-                    )
-                    .child(
-                        with_text_style(div().child(title.clone()), typography::PAGE_TITLE)
-                            .text_color(tidal.text_10),
-                    )
-                    .child(
-                        with_text_style(
-                            div().child(messages::TRACKS.fill(count as u64, &[])),
-                            typography::PARAGRAPH_20,
-                        )
-                        .text_color(tidal.text_30),
-                    ),
-            );
+    /// A página pronta: fundo `Blurred` + o herói (título na cor do mix,
+    /// sem contagem) + ações com Recarregar + a tabela.
+    fn page(
+        &mut self,
+        data: &MixData,
+        tidal: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = data
+            .mix
+            .as_ref()
+            .map_or_else(|| messages::MIX.text().to_string(), |mix| mix.title.clone());
+        let image = data.mix.as_ref().and_then(|mix| mix.image_url.clone());
+        let width = content_width(window);
+        let hero = hero(
+            "mix-hero",
+            mix_hero(data.mix.as_ref(), &data.tracks),
+            &self.router,
+            width,
+            tidal,
+        );
         let actions = self
-            .actions(data, &title, HEADER_IDS, cx)
+            .actions(data, &title, HEADER_IDS, MIX_RELOAD, cx)
             .id("mix-actions")
             .test_support()
             .w_full()
@@ -245,6 +316,12 @@ impl MixView {
             .id("mix-page-body")
             .w_full()
             .gap(px(space::SCALE[4]))
+            .children(cover_backdrop::cover_backdrop_url(
+                image.as_deref(),
+                cover_backdrop::BackdropStyle::Blurred,
+                None,
+                cx,
+            ))
             .child(hero)
             .child(header::measured(actions, &self.header_end))
             .child(self.table.clone())
@@ -253,7 +330,7 @@ impl MixView {
 }
 
 impl Render for MixView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
         let route = self.router.read(cx).current().clone();
         let state = self.pages.read(cx).page(&route).cloned();
@@ -286,7 +363,7 @@ impl Render for MixView {
                 }
             }
             Some(Loadable::Ready { data, .. }) => match data {
-                PageData::Mix(page) => self.page(page, &tidal, cx),
+                PageData::Mix(page) => self.page(page, &tidal, window, cx),
                 // A rota Mix só traz `PageData::Mix`.
                 _ => skeleton(&tidal),
             },
@@ -353,4 +430,40 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
         )
         .child(offline::page_go_online("mix-offline-go-online"))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    //! O aceite da T31: o "Com…" lista no máximo 4 nomes, sem repetidos.
+
+    use super::featuring;
+
+    /// O "Com…" vazio: sem artista, sem texto.
+    #[test]
+    fn featuring_without_artists_is_none() {
+        assert_eq!(featuring(Vec::<&str>::new()), None);
+    }
+
+    /// Um nome e dois nomes, na ordem em que tocam.
+    #[test]
+    fn featuring_lists_names_in_order() {
+        assert_eq!(featuring(["Björk"]), Some("With Björk".to_string()));
+        assert_eq!(
+            featuring(["Björk", "Arca"]),
+            Some("With Björk and Arca".to_string())
+        );
+    }
+
+    /// Repetido não conta de novo; o quinto nome vira "and more".
+    #[test]
+    fn featuring_caps_at_four_names() {
+        assert_eq!(
+            featuring(["Björk", "Arca", "Björk"]),
+            Some("With Björk and Arca".to_string())
+        );
+        assert_eq!(
+            featuring(["A", "B", "C", "D", "E"]),
+            Some("With A, B, C and more".to_string())
+        );
+    }
 }

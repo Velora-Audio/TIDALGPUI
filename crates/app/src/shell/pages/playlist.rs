@@ -22,8 +22,11 @@ use gpui_kit::{
 };
 use tidalgpui_model as model;
 
-use super::cards::hero_image;
+use tidalgpui_library::{CollectionKind, CollectionRef};
+
+use super::cover_backdrop;
 use super::header;
+use super::hero::{Hero, hero};
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::favorites;
 use crate::messages;
@@ -35,7 +38,7 @@ use crate::session::Session;
 use crate::shell::item_menu::{ItemMenu, Subject};
 use crate::shell::offline;
 use crate::shell::skeleton;
-use crate::shell::{icon, like, with_text_style};
+use crate::shell::{content_width, icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -51,6 +54,8 @@ const HEADER_IDS: header::ActionIds = header::ActionIds {
     like: "playlist-like",
     share: "playlist-share",
     more: "playlist-more",
+    edit: "playlist-edit",
+    download: "playlist-download",
 };
 const STICKY_IDS: header::ActionIds = header::ActionIds {
     play: "playlist-sticky-play",
@@ -58,6 +63,8 @@ const STICKY_IDS: header::ActionIds = header::ActionIds {
     like: "playlist-sticky-like",
     share: "playlist-sticky-share",
     more: "playlist-sticky-more",
+    edit: "playlist-sticky-edit",
+    download: "playlist-sticky-download",
 };
 /// A janela das recomendações (o endpoint pagina em 100).
 const RECOMMENDATIONS_WINDOW: u32 = 100;
@@ -218,43 +225,89 @@ impl PlaylistView {
         self._tasks.push(task);
     }
 
-    /// Os botões do cabeçalho — e da barra fixa, com outros ids. Play e
-    /// Shuffle tocam a vista exibida (b-paginas §4); o coração só nas
-    /// playlists alheias; o More tem Refresh e, nas playlists da conta, o
-    /// menu delas.
+    /// Os botões do cabeçalho — e da barra fixa, com outros ids. À
+    /// esquerda os pills Play e Shuffle (a vista exibida, b-paginas §4);
+    /// à direita Adicionar (alheia) ou Editar (própria), Baixar,
+    /// Compartilhar e Mais, com o espaço livre entre os grupos. No
+    /// estreito, só o Reproduzir e o Mais. A playlist da própria conta já
+    /// é dela: sem coração.
     fn actions(
         &self,
         playlist: &model::Playlist,
         ids: header::ActionIds,
+        width: f32,
         cx: &App,
     ) -> gpui_kit::Div {
         let route = Route::Playlist(playlist.id.clone());
-        // A playlist da própria conta já é dela: sem coração.
         let owned =
             favorites::shared(cx).is_some_and(|favorites| favorites.read(cx).owns(&playlist.id));
+        let more = header::more_button(
+            ids.more,
+            route.clone(),
+            self.pages.clone(),
+            ItemMenu::new(
+                Subject::playlist(playlist),
+                self.table.read(cx).player(),
+                &self.router,
+            ),
+        );
+        let spacer = div().flex_1();
+        if header::is_narrow(width) {
+            return h_flex()
+                .items_center()
+                .child(header::play_button(ids.play, &self.table, cx))
+                .child(spacer)
+                .child(more);
+        }
         h_flex()
             .items_center()
-            .gap(px(space::SCALE[3]))
-            .child(header::play_button(ids.play, &self.table, cx))
-            .child(header::shuffle_button(ids.shuffle, &self.table, cx))
-            .when(!owned, |actions| {
-                actions.child(like::header_heart(
-                    ids.like,
-                    model::FavoriteItem::Playlist(playlist.id.clone()),
-                    cx,
-                ))
-            })
-            .children(header::share_button(ids.share, &route))
-            .child(header::more_button(
-                ids.more,
-                route,
-                self.pages.clone(),
-                ItemMenu::new(
-                    Subject::playlist(playlist),
-                    self.table.read(cx).player(),
-                    &self.router,
-                ),
-            ))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(space::SCALE[4]))
+                    .child(header::play_button(ids.play, &self.table, cx))
+                    .child(header::shuffle_button(ids.shuffle, &self.table, cx)),
+            )
+            .child(spacer)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(space::SCALE[2]))
+                    .when(owned, |actions| {
+                        actions.child(header::edit_button(ids.edit, playlist.id.clone()))
+                    })
+                    .when(!owned, |actions| {
+                        actions.child(self.add_button(playlist, ids.like, cx))
+                    })
+                    .child(header::download_button(
+                        ids.download,
+                        CollectionRef::new(CollectionKind::Playlist, playlist.id.0.clone()),
+                        playlist.title.clone(),
+                        cx,
+                    ))
+                    .children(header::share_button(ids.share, &route))
+                    .child(more),
+            )
+    }
+
+    /// O Adicionar/Adicionado da playlist alheia: o coração com legenda,
+    /// 80×48, no invólucro `{id}-state` que os testes leem (como o
+    /// [`like::header_heart`], que ele substitui aqui).
+    fn add_button(&self, playlist: &model::Playlist, id: &'static str, cx: &App) -> AnyElement {
+        let item = model::FavoriteItem::Playlist(playlist.id.clone());
+        let liked = like::is_liked(&item, cx);
+        let button = header::captioned_button(
+            id,
+            like::heart_icon(liked, 20.0),
+            if liked {
+                messages::ADDED.text()
+            } else {
+                messages::ADD.text()
+            },
+        )
+        .tooltip(like::heart_hint(liked))
+        .on_click(move |_, _, cx| like::toggle(item.clone(), cx));
+        like::labelled(id, like::heart_hint(liked), button).into_any_element()
     }
 
     /// O fim medido da linha de ações.
@@ -273,75 +326,85 @@ impl PlaylistView {
         else {
             return None;
         };
+        let cover = data
+            .playlist
+            .square_image
+            .as_ref()
+            .or(data.playlist.image.as_ref())
+            .map(|image| image.url(320, 320));
+        let byline = data
+            .playlist
+            .creator_name
+            .clone()
+            .unwrap_or_else(|| messages::PLAYLIST.text().into());
         Some(header::Sticky {
             title: data.playlist.title.clone(),
-            cover: None,
-            byline: String::new(),
+            cover,
+            byline,
+            // A barra fixa mostra a linha cheia (a largura dela é a da
+            // coluna com o recuo, sempre folgada).
             actions: self
-                .actions(&data.playlist, STICKY_IDS, cx)
+                .actions(&data.playlist, STICKY_IDS, f32::MAX, cx)
                 .into_any_element(),
         })
     }
 
-    /// A página pronta: herói + ações + tabela + recomendações (se houver).
-    fn page(&mut self, data: &PlaylistData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// A página pronta: fundo desfocado, herói, ações, tabela e as
+    /// recomendações (se houver).
+    fn page(
+        &mut self,
+        data: &PlaylistData,
+        tidal: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let playlist = &data.playlist;
-        let cover = playlist
-            .square_image
-            .as_ref()
-            .or(playlist.image.as_ref())
-            .map(|image| image.url(320, 320));
+        let cover = playlist.square_image.as_ref().or(playlist.image.as_ref());
+        // O tipo sai do `publicPlaylist`; o criador abre o perfil (a única
+        // página de perfil do app é a da conta).
+        let kind = kind_label(playlist.public);
         let creator = playlist
             .creator_name
             .clone()
             .unwrap_or_else(|| messages::PLAYLIST.text().into());
-        let meta = messages::TRACKS_DURATION.fill(
+        // As metas do TIDAL: faixas + duração, e quem salvou, quando o
+        // web API conta (o v1 não traz seguidores).
+        let mut meta = vec![messages::TRACKS_DURATION.fill(
             u64::from(playlist.number_of_tracks),
             &[("duration", &format_duration(playlist.duration_secs))],
-        );
-        let mut hero_text = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(px(space::SCALE[2]))
-            .child(
-                with_text_style(div().child(creator), typography::PARAGRAPH_20)
-                    .text_color(tidal.text_20),
-            )
-            .child(
-                with_text_style(
-                    div().child(
-                        div()
-                            .id("playlist-title")
-                            .aria_label(playlist.title.clone())
-                            .test_support()
-                            .child(playlist.title.clone()),
-                    ),
-                    typography::PAGE_TITLE,
-                )
-                .text_color(tidal.text_10),
-            );
-        if let Some(description) = &playlist.description {
-            hero_text = hero_text.child(
-                with_text_style(div().child(description.clone()), typography::PARAGRAPH_20)
-                    .text_color(tidal.text_30)
-                    .overflow_hidden()
-                    .text_ellipsis(),
-            );
+        )];
+        if let Some(followers) = playlist.followers {
+            meta.push(format_saves(followers));
         }
-        let hero = h_flex()
-            .id("playlist-hero")
-            .test_support()
-            .w_full()
-            .gap(px(space::SCALE[6]))
-            .child(hero_image(&cover, HERO_COVER, false, tidal))
-            .child(
-                hero_text.child(
-                    with_text_style(div().child(meta), typography::PARAGRAPH_20)
-                        .text_color(tidal.text_30),
-                ),
-            );
+        let width = content_width(window);
+        let kind_kicker = with_text_style(
+            div()
+                .id("playlist-kind")
+                .aria_label(kind.text())
+                .test_support()
+                .child(kind.text().to_uppercase()),
+            typography::PARAGRAPH_10,
+        )
+        .text_color(tidal.text_20);
+        let hero = hero(
+            "playlist-hero",
+            Hero {
+                cover: cover.map(|image| image.url(320, 320)),
+                title: playlist.title.clone(),
+                kind: Some(kind.text().into()),
+                description: playlist.description.clone(),
+                byline: vec![(creator, Some(Route::Profile))],
+                avatar: None,
+                meta,
+                badge: None,
+                title_color: None,
+            },
+            &self.router,
+            width,
+            tidal,
+        );
         let actions = self
-            .actions(playlist, HEADER_IDS, cx)
+            .actions(playlist, HEADER_IDS, width, cx)
             .id("playlist-actions")
             .test_support()
             .w_full()
@@ -350,6 +413,13 @@ impl PlaylistView {
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))
+            .children(cover_backdrop::cover_backdrop(
+                cover,
+                cover_backdrop::BackdropStyle::Blurred,
+                None,
+                cx,
+            ))
+            .child(kind_kicker)
             .child(hero)
             .child(header::measured(actions, &self.header_end));
         column = column.child(self.table.clone());
@@ -377,8 +447,33 @@ impl PlaylistView {
     }
 }
 
+/// O tipo do herói: a pública mostra "Public Playlist"; o resto é
+/// "Playlist" (a colaborativa o v1 não conta: sem `collaborative` nele,
+/// todo tipo sai daqui).
+fn kind_label(public: Option<bool>) -> messages::Message {
+    if public == Some(true) {
+        messages::PUBLIC_PLAYLIST
+    } else {
+        messages::PLAYLIST
+    }
+}
+
+/// Quem salvou a playlist como o desktop do TIDAL: `1,951,000 saves`
+/// (a mesma conta do herói do artista).
+fn format_saves(followers: u64) -> String {
+    let digits = followers.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    messages::FOLLOWERS.fill(followers, &[("count", &grouped)])
+}
+
 impl Render for PlaylistView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
         let route = self.router.read(cx).current().clone();
         let state = self.pages.read(cx).page(&route).cloned();
@@ -411,7 +506,7 @@ impl Render for PlaylistView {
                 }
             }
             Some(Loadable::Ready { data, .. }) => match data {
-                PageData::Playlist(playlist) => self.page(playlist, &tidal, cx),
+                PageData::Playlist(playlist) => self.page(playlist, &tidal, window, cx),
                 // A rota Playlist só traz `PageData::Playlist`.
                 _ => skeleton(&tidal),
             },
@@ -484,6 +579,12 @@ mod tests {
     //! `playlist_page_renders_items_and_recommendations`: a página de
     //! playlist renderiza o herói, as linhas da tabela (com capa) e a seção
     //! "Recommended" (T4) ao fim. Janela real, rede só no servidor local.
+    //!
+    //! O aceite da T29/T30: o herói mostra o tipo e o criador (que abre o
+    //! perfil), a playlist própria tem Editar sem coração, a alheia tem
+    //! Adicionar/Baixar/Compartilhar/Mais, o filtro mede 40 de altura e a
+    //! tabela mostra capa, álbum e as colunas de adição (a data de 1970, que
+    //! o TIDAL carimba sem ter, fica escondida).
 
     use std::sync::Arc;
     use std::time::Duration;
@@ -510,19 +611,20 @@ mod tests {
     /// O uuid da playlist dos testes.
     const UUID: &str = "aaaaaaaa-1111-4222-8333-444444444444";
 
-    /// Itens embrulhados (`{type, item}`) com os ids dados.
-    fn wrapped(ids: &[u64]) -> String {
-        let items: Vec<String> = ids
+    /// Itens embrulhados (`{type, item}`) com os ids e as datas de adição
+    /// dados (o 1970 é o carimbo do TIDAL para a data que ele não registrou).
+    fn wrapped(dated: &[(u64, &str)]) -> String {
+        let items: Vec<String> = dated
             .iter()
-            .map(|id| {
+            .map(|(id, added)| {
                 format!(
-                    r#"{{"type":"track","item":{{"id":{id},"title":"Track {id}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}],"album":{{"id":1,"title":"Album Um","cover":"cccc1111-2222-3333-4444-555566667780"}}}}}}"#
+                    r#"{{"type":"track","item":{{"id":{id},"title":"Track {id}","duration":200,"dateAdded":"{added}","artists":[{{"id":8847,"name":"Daft Punk"}}],"album":{{"id":1,"title":"Album Um","cover":"cccc1111-2222-3333-4444-555566667780"}}}}}}"#
                 )
             })
             .collect();
         format!(
             r#"{{"limit":100,"offset":0,"totalNumberOfItems":{},"items":[{}]}}"#,
-            ids.len(),
+            dated.len(),
             items.join(",")
         )
     }
@@ -727,18 +829,30 @@ mod tests {
             &format!("/v1/playlists/{UUID}"),
             ScriptedResponse::json(
                 200,
-                r#"{"uuid":"aaaaaaaa-1111-4222-8333-444444444444","title":"My Friday","numberOfTracks":2,"duration":400,"creator":{"id":12345678,"name":"Ada Lovelace"}}"#,
+                r#"{"uuid":"aaaaaaaa-1111-4222-8333-444444444444","title":"My Friday","numberOfTracks":2,"duration":400,"publicPlaylist":true,"creator":{"id":12345678,"name":"Ada Lovelace"}}"#,
             ),
         );
         server.on(
             "GET",
             &format!("/v1/playlists/{UUID}/items"),
-            ScriptedResponse::json(200, &wrapped(&[11, 12])),
+            ScriptedResponse::json(
+                200,
+                &wrapped(&[
+                    (11, "2026-09-01T10:00:00.000+0000"),
+                    (12, "1970-01-01T00:00:00.000+0000"),
+                ]),
+            ),
         );
         server.on(
             "GET",
             &format!("/v1/playlists/{UUID}/recommendations/items"),
-            ScriptedResponse::json(200, &wrapped(&[21, 22])),
+            ScriptedResponse::json(
+                200,
+                &wrapped(&[
+                    (21, "2026-09-02T10:00:00.000+0000"),
+                    (22, "2026-09-03T10:00:00.000+0000"),
+                ]),
+            ),
         );
         let session = signed_in_session(cx, &server).await;
         let player = test_player(cx, &session);
@@ -757,5 +871,154 @@ mod tests {
         until_visible(cx, window, "playlist-recs-row-0").await;
         until_visible(cx, window, "playlist-recs-row-1").await;
         (window, shell, (server, dir))
+    }
+
+    /// O rótulo do tipo: pública mostra "Public Playlist", o resto é
+    /// "Playlist" (a colaborativa o v1 não conta — ver `kind_label`).
+    #[test]
+    fn playlist_kind_labels_public_and_private() {
+        assert_eq!(kind_label(Some(true)), messages::PUBLIC_PLAYLIST);
+        assert_eq!(kind_label(Some(false)), messages::PLAYLIST);
+        assert_eq!(kind_label(None), messages::PLAYLIST);
+    }
+
+    /// O rótulo acessível de um elemento da janela.
+    fn label_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> String {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find(id.to_string())
+                .unwrap_or_else(|| panic!("falta o elemento {id}"))
+                .label()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .unwrap()
+    }
+
+    /// A visibilidade de um elemento na janela.
+    fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id.to_string()).is_some()
+        })
+        .unwrap()
+    }
+
+    /// O herói mostra o tipo (pública aqui) e o criador, que abre o perfil.
+    #[gpui_kit::test]
+    async fn playlist_hero_shows_kind_and_creator_opens_profile(cx: &mut TestAppContext) {
+        let (window, shell, _keep) = on_playlist_page(cx).await;
+        assert_eq!(
+            label_of(cx, window, "playlist-kind"),
+            messages::PUBLIC_PLAYLIST.text(),
+            "a pública mostra o tipo"
+        );
+        assert!(
+            label_of(cx, window, "playlist-hero-artist-0").contains("Ada Lovelace"),
+            "o criador está no herói"
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("playlist-hero-artist-0", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.read_with(cx, |router, _| {
+            assert_eq!(router.current(), &Route::Profile, "o criador abre o perfil");
+        });
+    }
+
+    /// A playlist alheia tem Adicionar, Baixar, Compartilhar e Mais — sem
+    /// Editar.
+    #[gpui_kit::test]
+    async fn foreign_playlist_shows_add_download_share_more(cx: &mut TestAppContext) {
+        let (window, _shell, _keep) = on_playlist_page(cx).await;
+        for id in [
+            "playlist-play",
+            "playlist-shuffle",
+            "playlist-like",
+            "playlist-download",
+            "playlist-share",
+            "playlist-more",
+        ] {
+            assert!(shown(cx, window, id), "falta {id}");
+        }
+        assert!(
+            !shown(cx, window, "playlist-edit"),
+            "a alheia não tem Editar"
+        );
+    }
+
+    /// A playlist própria tem Editar e não tem coração.
+    #[gpui_kit::test]
+    async fn own_playlist_shows_edit_without_heart(cx: &mut TestAppContext) {
+        let (window, shell, _keep) = on_playlist_page(cx).await;
+        let playlist = shell.read_with(cx, |shell, cx| {
+            let route = Route::Playlist(model::PlaylistId(UUID.into()));
+            match shell.pages().read(cx).page(&route) {
+                Some(Loadable::Ready {
+                    data: PageData::Playlist(data),
+                    ..
+                }) => data.playlist.clone(),
+                _ => panic!("a playlist não carregou"),
+            }
+        });
+        cx.update(|cx| {
+            crate::favorites::shared(cx)
+                .expect("os favoritos existem na shell")
+                .update(cx, |favorites, cx| {
+                    favorites.note_own_playlists(&[playlist], cx)
+                });
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, window, "playlist-edit"), "a própria tem Editar");
+        assert!(
+            !shown(cx, window, "playlist-like"),
+            "a própria não tem coração"
+        );
+    }
+
+    /// O filtro da playlist mede 40 de altura.
+    #[gpui_kit::test]
+    async fn playlist_filter_is_40_high(cx: &mut TestAppContext) {
+        let (window, _shell, _keep) = on_playlist_page(cx).await;
+        let height = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                f32::from(
+                    window
+                        .try_find("playlist-filter".to_string())
+                        .expect("a playlist tem filtro")
+                        .bounds()
+                        .size
+                        .height,
+                )
+            })
+            .unwrap();
+        assert!(
+            (height - 40.0).abs() < 1.0,
+            "filtro com {height:?}, esperado 40"
+        );
+    }
+
+    /// A coluna de adição mostra a data real e esconde a de 1970.
+    #[gpui_kit::test]
+    async fn playlist_added_column_shows_dates_and_hides_1970(cx: &mut TestAppContext) {
+        let (window, _shell, _keep) = on_playlist_page(cx).await;
+        assert!(
+            shown(cx, window, "playlist-col-added"),
+            "a tabela tem a coluna de adição"
+        );
+        assert_eq!(
+            label_of(cx, window, "playlist-row-0-added"),
+            "2026-09-01",
+            "a data real aparece"
+        );
+        assert!(
+            !shown(cx, window, "playlist-row-1-added"),
+            "a data de 1970 fica escondida"
+        );
     }
 }
