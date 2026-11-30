@@ -27,6 +27,7 @@
 //!   letra/crédito/rádio/capa de uma faixa anterior é descartada.
 
 mod backdrop;
+mod video_cover;
 
 #[cfg(test)]
 mod tests;
@@ -329,6 +330,9 @@ pub struct NowPlaying {
     /// O deslocamento do parallax da capa (até 6 px).
     cover_tilt: (f32, f32),
     cover_bounds: Option<Bounds<Pixels>>,
+    /// O decodificador H.264 da sessão (sondado uma vez: a OpenH264 não
+    /// entra nem sai em voo). Decide o loop da capa animada no `big_cover`.
+    cover_decoder: Option<bool>,
     /// (Task 12) O seguidor das letras da aba.
     tab_lyrics: LyricsFollower,
     /// O seguidor do painel lateral de letras (rola e pausa por conta
@@ -449,6 +453,7 @@ impl NowPlaying {
             last_frame: Instant::now(),
             cover_tilt: (0.0, 0.0),
             cover_bounds: None,
+            cover_decoder: None,
             tab_lyrics: LyricsFollower::new(),
             panel_lyrics: LyricsFollower::new(),
             lyrics_panel_open: false,
@@ -1157,6 +1162,24 @@ impl NowPlaying {
                 .into_any_element();
         };
         let url = cover.url(640, 640);
+        // O loop mudo sobre a fixa: com "Capas animadas" ligada, o uuid da
+        // `videoCover` do álbum e um decodificador por perto, o mp4 cobre a
+        // capa. A fixa pinta por baixo de todo jeito — é a base do primeiro
+        // quadro na referência; os quadros do loop cobrem a fixa quando o
+        // decodificador da T48 ligar os símbolos `Wels*` (hoje, só ela
+        // aparece — desligada ou sem decodificador, o teste da T50).
+        let decoder = *self
+            .cover_decoder
+            .get_or_insert_with(video_cover::decoder_present);
+        let cover_loop = video_cover::loop_url(
+            self.album
+                .as_ref()
+                .and_then(|album| album.video_cover.as_deref()),
+            self.settings.read(cx).animated_covers,
+            decoder,
+            video_cover::COVER_LOOP_PX,
+        );
+        let _overlay = cover_loop.as_deref();
         let this = cx.entity();
         let weak = this.downgrade();
         div()
