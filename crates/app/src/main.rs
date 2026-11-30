@@ -153,6 +153,8 @@ fn main() {
             // O dir de state alimenta a memória de recentes do shuffle
             // (queue.md §71-73).
             let state_dir = dirs.as_ref().map(|dirs| dirs.state.clone());
+            // (T45) O áudio guardado: a 2.ª reprodução não paga rede.
+            let cache_dir = dirs.as_ref().map(|dirs| dirs.cache.join("audio"));
             // A biblioteca da conta: uma só para o app, antes do player (que
             // segue o banco dela) e da shell (que o favorito lê).
             shared_library::install(session.clone(), state_dir.clone(), cx);
@@ -160,7 +162,8 @@ fn main() {
             downloads::install(session.clone(), settings_entity.clone(), cx);
             // A fila de uploads, sobre a mesma biblioteca.
             uploads::install(session.clone(), cx);
-            let player = cx.new(|cx| Player::new(session.clone(), &settings, state_dir, cx));
+            let player =
+                cx.new(|cx| Player::new(session.clone(), &settings, state_dir, cache_dir, cx));
             player.update(cx, |player, cx| player.play_ids(&play_ids, cx));
 
             // Abre a janela que o app deixou (principal ou compacta) com um

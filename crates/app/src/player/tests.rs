@@ -261,6 +261,7 @@ async fn muted_session_restores_muted(cx: &mut TestAppContext) {
             session,
             &settings,
             None,
+            None,
             cx,
         )
     });
@@ -1092,6 +1093,7 @@ async fn buffer_size_applies_to_engine(cx: &mut TestAppContext) {
                 session,
                 &settings,
                 None,
+                None,
                 cx,
             )
         });
@@ -1130,6 +1132,7 @@ async fn settings_rows_apply_live_to_player(cx: &mut TestAppContext) {
             Arc::default(),
             session,
             &Settings::default(),
+            None,
             None,
             cx,
         )
@@ -2054,6 +2057,8 @@ async fn the_engine_resolver_applies_the_content_filter(cx: &mut TestAppContext)
         content: Arc::new(Mutex::new(NO_EXPLICIT)),
         videos: Arc::new(Mutex::new(HashSet::new())),
         manifests: Arc::new(Mutex::new(HashMap::new())),
+        audio_cache: None,
+        pending: Arc::new(Mutex::new(HashMap::new())),
     });
     // O resolve bloqueia a thread do motor: aqui, uma thread à parte.
     let resolve = {
@@ -4482,4 +4487,188 @@ async fn video_play_keeps_queue(cx: &mut TestAppContext) {
             "o contexto do usuário não foi trocado"
         );
     });
+}
+
+/// (T44) A fase 2 resolve o resto do contexto com no máximo 4 em voo e
+/// ancora cada resposta no índice de origem: mesmo com respostas fora de
+/// ordem (a última faixa responde primeiro), a fila sai na ordem pedida.
+#[test]
+fn fase2_concorrente_preserva_ordem_e_limita_em_4() {
+    use std::sync::atomic::Ordering;
+
+    // Nove faixas; o índice 4 é o clicado (a fase 1 já o trouxe).
+    let ids: Vec<TrackId> = (1..=9u64).map(TrackId).collect();
+    let current = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (slots, skipped) = crate::runtime::runtime().block_on(super::resolve_in_order(
+        ids.clone(),
+        4,
+        super::BG_RESOLVE_LIMIT,
+        {
+            let current = Arc::clone(&current);
+            let peak = Arc::clone(&peak);
+            move |id: TrackId| {
+                let current = Arc::clone(&current);
+                let peak = Arc::clone(&peak);
+                async move {
+                    // Atraso inverso ao id: sem a âncora no índice, a fila
+                    // sairia trocada (a 9 responde primeiro).
+                    let delay_ms = 90 - id.0 * 10;
+                    let now = current.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    current.fetch_sub(1, Ordering::SeqCst);
+                    Ok::<u64, String>(id.0 * 10)
+                }
+            }
+        },
+    ));
+    assert!(skipped.is_empty(), "nada é pulado: {skipped:?}");
+    // A ordem é a do contexto, sem o clicado (índice 4 = faixa 5).
+    let got: Vec<u64> = slots.into_iter().flatten().collect();
+    let expected: Vec<u64> = ids
+        .iter()
+        .filter(|id| id.0 != 5)
+        .map(|id| id.0 * 10)
+        .collect();
+    assert_eq!(got, expected, "a fila saiu na ordem do contexto");
+    let max = peak.load(Ordering::SeqCst);
+    assert!(
+        max > 1 && max <= 4,
+        "concorrência limitada e real (pico: {max})"
+    );
+}
+
+/// (T45) A 2.ª reprodução sai do disco, sem rede: o 1.º play guarda o
+/// áudio + o lado (o fetch conta 1 busca); com o servidor fora do ar, o
+/// mesmo play toca de novo sem nenhuma busca nova.
+#[gpui_kit::test]
+async fn cache_segunda_reproducao_sem_rede(cx: &mut TestAppContext) {
+    use tidalgpui_engine::cache::AudioCache;
+
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 64 * 1024 * 1024);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+        ),
+    );
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let fetch = Arc::new(FakeFetch {
+        bytes,
+        calls: AtomicUsize::new(0),
+    });
+    let session = signed_in_session(cx, &server).await;
+    let player = cx.new(|cx| {
+        Player::with_cached_parts(
+            Box::new(factory),
+            fetch.clone(),
+            session,
+            AudioQuality::Lossless,
+            cache.clone(),
+            cx,
+        )
+    });
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // A guarda no disco acontece na carga (o fetch conta a busca).
+    until(cx, Duration::from_secs(10), || {
+        fetch.calls.load(Ordering::SeqCst) >= 1 && cache.find(TRACK, "HIGH").is_some()
+    })
+    .await;
+
+    // A rede cai (o servidor local morre): a 2.ª reprodução não pode
+    // buscar nada — e toca mesmo assim, do disco.
+    let before = fetch.calls.load(Ordering::SeqCst);
+    drop(server);
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    assert_eq!(
+        fetch.calls.load(Ordering::SeqCst),
+        before,
+        "a 2.ª reprodução veio do disco, sem rede"
+    );
+}
+
+/// (T45) O filtro de conteúdo continua valendo sem rede: o lado
+/// explícito com o filtro fechado recusa (como no online); aberto,
+/// serve a fila leve com os metadados do lado.
+#[test]
+fn cache_respeita_o_filtro_mesmo_sem_rede() {
+    use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+    use tidalgpui_engine::decode::Container;
+
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().to_path_buf(), 1024 * 1024);
+    cache
+        .store_meta(
+            TRACK,
+            &CacheMeta {
+                title: "Faixa".to_string(),
+                artist: "Artista".to_string(),
+                duration_secs: 369,
+                explicit: true,
+                ai: false,
+            },
+        )
+        .expect("lado");
+    cache
+        .store(TRACK, "HIGH", Container::Mp4, &[1u8; 64])
+        .expect("áudio");
+
+    // Fechado para explícito: recusa, como no online.
+    let manifests = Arc::new(Mutex::new(HashMap::new()));
+    let blocked = ContentFilter {
+        explicit: false,
+        ai: true,
+    };
+    let refused = super::resolve_cached(
+        Some(&cache),
+        TrackId(TRACK),
+        AudioQuality::Lossless,
+        blocked,
+        &manifests,
+    );
+    assert!(refused.is_err(), "explícito barrado sem rede");
+
+    // Aberto: serve a fila leve, com o manifesto local para o motor.
+    let manifests = Arc::new(Mutex::new(HashMap::new()));
+    let found = super::resolve_cached(
+        Some(&cache),
+        TrackId(TRACK),
+        AudioQuality::Lossless,
+        ContentFilter::default(),
+        &manifests,
+    )
+    .expect("serve")
+    .expect("há cache");
+    assert_eq!(found.0.id, TRACK);
+    assert_eq!(found.1.title, "Faixa");
+    assert!(
+        manifests.lock().expect("manifestos").contains_key(&TRACK),
+        "o motor recebe o manifesto local sem refetch"
+    );
 }

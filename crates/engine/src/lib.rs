@@ -10,6 +10,7 @@
 //! leve [`Track`].
 
 pub mod adaptive;
+pub mod cache;
 pub mod crossfade;
 pub mod dash;
 pub mod decode;
