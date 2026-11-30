@@ -618,6 +618,10 @@ pub struct Player {
     /// O EQ da conta em vigor (a página do equalizador e a troca de conta
     /// o atualizam; o restart do motor o reenvia).
     eq: EqSettings,
+    /// As configurações vivas (o EQ salvo por conta): o login tardio e a
+    /// troca de conta reaplicam sem abrir a página. `None` nos testes que
+    /// não ligam o seam.
+    eq_settings: Option<Entity<Settings>>,
 }
 
 /// Monta a fábrica de saída de um dispositivo exclusivo (`Some`) ou do
@@ -1652,6 +1656,7 @@ impl Player {
             gapless: true,
             video_quality: VideoQuality::default(),
             eq,
+            eq_settings: None,
         };
         // (regra 13) Sessão já de pé ao abrir: as listas de bloqueio são
         // lidas UMA vez agora; fora do `SignedIn`, o `session_changed` as
@@ -2221,6 +2226,15 @@ impl Player {
         }
         if !signed_in && matches!(self.state, PlayerState::Playing { .. }) {
             self.handle.send(Command::Stop);
+        }
+        // (F7/T40-fix) O EQ é por conta: o login tardio (e a troca de
+        // conta) reaplica o salvo dela sem abrir a página; sem conta,
+        // volta ao padrão. Sem mudança, nada vai ao motor.
+        if let Some(settings) = self.eq_settings.clone() {
+            let saved = settings
+                .read(cx)
+                .eq_of(user.map(|id| id.to_string()).as_deref());
+            self.apply_eq(saved, cx);
         }
         // (regra 9) A sessão de fila é por conta: a que entra restaura o
         // que ela mesma salvou por última (o logout apaga o arquivo —
@@ -2846,6 +2860,13 @@ impl Player {
         self.volume_before_mute = None;
         self.handle.send(Command::SetVolume(value));
         cx.notify();
+    }
+
+    /// Liga as configurações vivas (o EQ salvo por conta): o login tardio
+    /// e a troca de conta reaplicam sem abrir a página. O app chama ao
+    /// montar o player; os testes do login tardio também.
+    pub fn watch_eq_settings(&mut self, settings: Entity<Settings>, _cx: &mut Context<Self>) {
+        self.eq_settings = Some(settings);
     }
 
     /// Aplica o ajuste do EQ da conta (a página do equalizador e a troca

@@ -9,10 +9,11 @@
 //! passa pelo [`OfflineSwitch`] do aviso e da página de Downloads. Os
 //! textos vêm de [`crate::messages`].
 //!
-//! **Desvios do inventário** (d-conta §10–§23): proxy e client ids são
-//! leitura (valem no próximo início, sem setter no motor); a qualidade de
-//! vídeo é gravada nas configurações e no player. O equalizador mora na
-//! seção Áudio e segue como rota própria.
+//! **Desvios do inventário** (d-conta §10–§23): proxy e client ids valem
+//! na hora (o Aplicar refaz os clientes HTTP da sessão; Desligado e
+//! Sistema aplicam sem pedir endereço); a qualidade de vídeo é gravada
+//! nas configurações e no player. O equalizador mora na seção Áudio e
+//! segue como rota própria.
 //!
 //! Cada seção mora num módulo próprio, na ordem em que o TidalFast desenha
 //! cada aba (`ui/settings.rs`): a moldura comum (coluna, cartão, linha,

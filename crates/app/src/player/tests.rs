@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{App, AppContext, Entity, TestAppContext};
-use tidalgpui_engine::{Command, Fetch, FetchError, ManifestSpec, Resolver, SuggestedQuality};
+use tidalgpui_engine::{
+    Command, EqSettings, Fetch, FetchError, ManifestSpec, Resolver, SuggestedQuality,
+};
 use tidalgpui_engine::{Start, Track as EngineTrack};
 use tidalgpui_library::{CollectionKind, CollectionRef, CollectionSlot, Library, LibraryHandle};
 use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId, Video, VideoId};
@@ -273,6 +275,79 @@ async fn muted_session_restores_muted(cx: &mut TestAppContext) {
     });
     player.update(cx, |player, cx| player.toggle_mute(cx));
     assert!((player.read_with(cx, |p, _| p.volume_level()) - 0.7).abs() < 1e-6);
+}
+
+/// (F7/T40-fix) O login tardio reaplica o EQ salvo da conta sem abrir a
+/// página: o motor nasce flat (sem conta) e o `SignedIn` que chega
+/// equaliza com o ajuste guardado.
+#[gpui_kit::test]
+async fn late_login_reapplies_saved_eq(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    // Sem grant no cofre: abre deslogado.
+    let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
+    let session = cx.new(|cx| {
+        Session::new(
+            SessionDeps {
+                store: Arc::clone(&store),
+                settings: Settings::default(),
+                endpoints: endpoints(&server),
+                user_agent: "TidalGPUI-teste/0.1".into(),
+            },
+            cx,
+        )
+    });
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedOut { .. })
+    })
+    .await;
+    // O EQ salvo da conta que vai entrar.
+    let saved = EqSettings::new().with_enabled(true).with_band(0, 4.0);
+    assert!(saved.is_active(), "o ajuste de teste equaliza");
+    let mut stored = Settings::default();
+    stored
+        .edit_eq("12345678", None, |eq| *eq = saved.clone())
+        .expect("o eq de teste grava na memória");
+    let settings = cx.new(|_| stored);
+    // O player nasce sem conta (flat) e liga as configurações vivas.
+    let player = cx.new(|cx| {
+        Player::from_settings(
+            Arc::new(move |_device, _options, _report| {
+                Box::new(pacing_factory().0) as Box<dyn OutputFactory>
+            }),
+            Arc::new(RejectingFetch),
+            Arc::default(),
+            session.clone(),
+            &Settings::default(),
+            None,
+            None,
+            cx,
+        )
+    });
+    player.update(cx, |player, cx| player.watch_eq_settings(settings, cx));
+    player.read_with(cx, |player, _| {
+        assert!(!player.eq_for_test().is_active(), "nasce sem conta: flat");
+    });
+    // O login tardio chega: o motor equaliza sem abrir página nenhuma.
+    store
+        .save(VAULT_KEY, &grant_json(now_secs() + 3600))
+        .expect("grant no cofre de teste");
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.eq_for_test(), &saved, "o salvo reaplicou");
+    });
 }
 
 /// A sessão SignedIn no servidor local e o player sobre ela.

@@ -581,9 +581,9 @@ impl Settings {
         }
     }
 
-    /// Baixar em conexão limitada e grava o arquivo. (O motor ainda não
-    /// enxerga a conexão como limitada: a preferência fica guardada para a
-    /// fase que o ligar.)
+    /// Baixar em conexão limitada e grava o arquivo. (Efeito limitado: sem
+    /// sinal da plataforma, a flag segura o fundo — a sincronização das
+    /// coleções não pede faixa nova e a fila só parte o pedido manual.)
     pub fn set_download_metered(
         &mut self,
         metered: bool,

@@ -166,6 +166,11 @@ fn main() {
             uploads::install(session.clone(), cx);
             let player =
                 cx.new(|cx| Player::new(session.clone(), &settings, state_dir, cache_dir, cx));
+            // O login tardio reaplica o EQ salvo da conta sem abrir a
+            // página (o `session_changed` do player lê daqui).
+            player.update(cx, |player, cx| {
+                player.watch_eq_settings(settings_entity.clone(), cx)
+            });
             player.update(cx, |player, cx| player.play_ids(&play_ids, cx));
 
             // Abre a janela que o app deixou (principal ou compacta) com um
