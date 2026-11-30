@@ -4546,11 +4546,17 @@ async fn resolve_one(
                 note_online_cached(audio_cache.as_ref(), &pending_audio, id.0, &track, &info);
                 return Ok(finish_online_resolve(id, track, info, quality, manifests));
             }
-            // Sem rede, o cache de áudio serve (T45), como no caminho
-            // com filtro abaixo.
+            // Sem rede, a cópia que houver toca, qualquer que seja a
+            // qualidade (a loja local primeiro, o cache de áudio depois),
+            // como no caminho com filtro abaixo.
             (Err(error), _) | (_, Err(error))
                 if matches!(error, ApiError::Network(_) | ApiError::Offline) =>
             {
+                if let Some(store) = &local
+                    && let Some(found) = resolve_local(store, id, ANY_COPY, content).await?
+                {
+                    return Ok(found);
+                }
                 if let Some(found) =
                     resolve_cached(audio_cache.as_ref(), id, quality, content, manifests)?
                 {
