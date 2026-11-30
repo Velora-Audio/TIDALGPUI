@@ -31,7 +31,7 @@ use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, FocusHandle,
     FontFeatures, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ObjectFit, ParentElement, Pixels, Point, Render, ScrollEvent, StatefulInteractiveElement,
-    Styled, StyledImage, Subscription, Window, div, img, px, relative, rgb,
+    Styled, StyledImage, Subscription, Window, div, img, px, relative,
 };
 
 use tidalgpui_engine::RepeatMode;
@@ -967,7 +967,7 @@ impl PlayerBar {
             .w(px(volume_popup::POPUP_WIDTH))
             .h(px(volume_popup::POPUP_HEIGHT))
             .rounded(px(volume_popup::POPUP_RADIUS))
-            .bg(rgb(volume_popup::POPUP_BG))
+            .bg(tidal.overlay)
             .occlude()
             .flex()
             .items_center()

@@ -96,7 +96,7 @@ fn hex_color(text: &str) -> Option<Hsla> {
         return None;
     }
     let value = u32::from_str_radix(hex, 16).ok()?;
-    Some(gpui_kit::rgba(value << 8 | 0xff).into())
+    Some(media::art(value))
 }
 
 /// A fonte dos nomes da byline (o semibold 14 do TidalFast).

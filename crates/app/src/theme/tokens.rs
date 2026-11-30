@@ -170,6 +170,9 @@ pub mod color {
         pub const MIC_DISC_TOP: u32 = 0x9a9a9e;
         pub const MIC_DISC_BOTTOM: u32 = 0x3a3a3e;
         pub const ARTIST_NEUTRAL: u32 = 0x5a5a5e;
+        /// Os dois tons do degradê da capa de "Minhas músicas" (`0xRRGGBB`).
+        pub const LIKED_TOP: u32 = 0x450af5;
+        pub const LIKED_BOTTOM: u32 = 0xc4efd9;
     }
 
     /// Canal alfa de uma cor `0xRRGGBBAA` normalizado para `0.0..=1.0`.

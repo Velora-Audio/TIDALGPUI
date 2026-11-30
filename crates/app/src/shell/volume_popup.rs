@@ -7,12 +7,11 @@ use std::time::Duration;
 
 use gpui_kit::{Bounds, Pixels, Point, ScrollDelta, px};
 
-/// O cartão do popup: 32x98, raio 8, fundo `#242429` (spec T8).
+/// O cartão do popup: 32x98, raio 8; o fundo é o `overlay` do tema
+/// (o `#242429` da spec T8 no escuro).
 pub const POPUP_WIDTH: f32 = 32.0;
 pub const POPUP_HEIGHT: f32 = 98.0;
 pub const POPUP_RADIUS: f32 = 8.0;
-/// O fundo do cartão, opaco.
-pub const POPUP_BG: u32 = 0x0024_2429;
 /// O trilho vertical: 75 de alto, 4 de largo.
 pub const TRACK_HEIGHT: f32 = 75.0;
 pub const TRACK_WIDTH: f32 = 4.0;

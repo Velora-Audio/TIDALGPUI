@@ -42,7 +42,6 @@ use crate::player::{PlayContext, Player};
 use crate::router::{self, Route, Router};
 use crate::shell::item_menu::{self, ItemMenu, Subject};
 use crate::shell::{icon, with_text_style};
-use crate::theme::hsla;
 use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -245,6 +244,7 @@ pub(crate) fn promo_element(
 /// A capa do tile "Minhas músicas": o degradê roxo→verde do TidalFast
 /// (`liked_cover`) com o coração branco.
 pub(crate) fn liked_cover(size: f32) -> AnyElement {
+    let (top, bottom) = media::liked_cover();
     div()
         .size(px(size))
         .flex_shrink_0()
@@ -256,8 +256,8 @@ pub(crate) fn liked_cover(size: f32) -> AnyElement {
         // com o verde do de baixo (o meio vira o azul do TidalFast).
         .bg(linear_gradient(
             135.0,
-            linear_color_stop(hsla(0x450AF5FF), 0.0),
-            linear_color_stop(hsla(0xC4EFD9FF), 1.0),
+            linear_color_stop(top, 0.0),
+            linear_color_stop(bottom, 1.0),
         ))
         .child(icon("heart-filled", size * 0.45).text_color(media::ink()))
         .into_any_element()
