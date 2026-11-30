@@ -4417,13 +4417,16 @@ async fn queue_save_skips_video_context(cx: &mut TestAppContext) {
     assert_eq!(saved.snapshot.context_uri, "list:7");
 }
 
-/// O fetch dos testes de vídeo: serve os bytes roteirizados por URL.
+/// O fetch dos testes de vídeo e de cache DASH: serve os bytes
+/// roteirizados por URL e conta as buscas.
 struct MapFetch {
     files: HashMap<String, Vec<u8>>,
+    calls: AtomicUsize,
 }
 
 impl Fetch for MapFetch {
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.files
             .get(url)
             .cloned()
@@ -4473,6 +4476,28 @@ fn dash_video_playbackinfo(manifest: &str) -> String {
     let manifest = base64::engine::general_purpose::STANDARD.encode(manifest);
     format!(
         r#"{{"assetPresentation":"FULL","videoQuality":"HIGH","manifestMimeType":"application/dash+xml","manifest":"{manifest}"}}"#
+    )
+}
+
+/// O MPD de áudio do teste, com init + `segments` segmentos na base
+/// dada (o `frag.mp4` recortado).
+fn dash_audio_mpd(base: &str, segments: usize) -> String {
+    let repeats = segments.saturating_sub(1);
+    format!(
+        r#"<MPD mediaPresentationDuration="PT60S"><Period><AdaptationSet>
+<Representation id="audio" codecs="mp4a.40.2" audioSamplingRate="44100" bandwidth="128000">
+<SegmentTemplate initialization="{base}/init.mp4" media="{base}/$Number$.m4s" startNumber="1" timescale="44100">
+<SegmentTimeline><S t="0" d="267264" r="{repeats}"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+    )
+}
+
+/// A resposta `playbackinfopostpaywall` de áudio com o DASH dado (o MPD
+/// em base64, como o TIDAL manda).
+fn dash_audio_playbackinfo(mpd: &str) -> String {
+    let manifest = base64::engine::general_purpose::STANDARD.encode(mpd);
+    format!(
+        r#"{{"trackId":{TRACK},"assetPresentation":"FULL","audioMode":"STEREO","audioQuality":"HIGH","manifestMimeType":"application/dash+xml","manifestHash":"aGFzaA==","manifest":"{manifest}"}}"#
     )
 }
 
@@ -4529,8 +4554,16 @@ async fn video_play_keeps_queue(cx: &mut TestAppContext) {
         );
     }
     let (factory, _stats) = pacing_factory();
-    let player =
-        signed_in_player(cx, &server, Box::new(factory), Arc::new(MapFetch { files })).await;
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(MapFetch {
+            files,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
 
     player.update(cx, |player, cx| {
         player.play_ids(&[TrackId(TRACK), TrackId(SECOND)], cx)
@@ -4685,6 +4718,96 @@ async fn cache_segunda_reproducao_sem_rede(cx: &mut TestAppContext) {
         fetch.calls.load(Ordering::SeqCst),
         before,
         "a 2.ª reprodução veio do disco, sem rede"
+    );
+}
+
+/// (FIX-DASH) A 2.ª reprodução de um DASH sai do disco, sem rede: o 1.º
+/// play monta init + segmentos no cache (uma busca por URL); com o
+/// servidor fora do ar, o mesmo play toca de novo sem nenhuma busca
+/// nova.
+#[gpui_kit::test]
+async fn cache_dash_segunda_reproducao_sem_rede(cx: &mut TestAppContext) {
+    use tidalgpui_engine::cache::AudioCache;
+
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 64 * 1024 * 1024);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    let (init, segments) = dash_parts();
+    assert!(!segments.is_empty(), "o frag.mp4 tem segmentos");
+    let mut files = HashMap::new();
+    files.insert("https://cdn-teste/init.mp4".to_string(), init);
+    for (index, segment) in segments.iter().enumerate() {
+        files.insert(
+            format!("https://cdn-teste/{}.m4s", index + 1),
+            segment.clone(),
+        );
+    }
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &dash_audio_playbackinfo(&dash_audio_mpd("https://cdn-teste", segments.len())),
+        ),
+    );
+    let (factory, _stats) = pacing_factory();
+    let fetch = Arc::new(MapFetch {
+        files,
+        calls: AtomicUsize::new(0),
+    });
+    let session = signed_in_session(cx, &server).await;
+    let player = cx.new(|cx| {
+        Player::with_cached_parts(
+            Box::new(factory),
+            fetch.clone(),
+            session,
+            AudioQuality::Lossless,
+            cache.clone(),
+            cx,
+        )
+    });
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // A montagem entra no cache quando o último segmento chega.
+    until(cx, Duration::from_secs(10), || {
+        cache.find(TRACK, "HIGH").is_some()
+    })
+    .await;
+
+    // Init + um segmento por busca: a montagem buscou tudo uma vez.
+    let before = fetch.calls.load(Ordering::SeqCst);
+    assert_eq!(
+        before,
+        segments.len() + 1,
+        "a montagem buscou init + segmentos, uma vez cada"
+    );
+    // A rede cai (o servidor local morre): a 2.ª reprodução não pode
+    // buscar nada — e toca mesmo assim, do disco.
+    drop(server);
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    assert_eq!(
+        fetch.calls.load(Ordering::SeqCst),
+        before,
+        "a 2.ª reprodução do DASH veio do disco, sem rede"
     );
 }
 

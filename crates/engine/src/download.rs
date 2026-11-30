@@ -1280,6 +1280,51 @@ mod tests {
     }
 
     #[test]
+    fn expired_with_offline_refresh_is_network_and_keeps_the_part() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let part = part_in(&dir);
+        let content = body(8192);
+        let half = content.len() / 2;
+        let fetch = ScriptFetch::new(vec![
+            Expect {
+                url: SIGNED.to_string(),
+                offset: 0,
+                step: Step::Cut {
+                    bytes: content.clone(),
+                    at: half,
+                },
+            },
+            Expect {
+                url: SIGNED.to_string(),
+                offset: half as u64,
+                step: Step::Fail(FetchError::Permanent(
+                    "o stream respondeu HTTP 403".to_string(),
+                )),
+            },
+        ]);
+        // O refresh precisa de rede para o manifesto fresco: fora do ar,
+        // ele devolve `Network` (o app mapeia o offline para lá).
+        let mut hooks = DownloadHooks {
+            refresh: Some(&mut || -> Result<ManifestSpec, DownloadError> {
+                Err(DownloadError::Network)
+            }),
+            ..DownloadHooks::default()
+        };
+        let error = download_track(&fetch, &bts(SIGNED), "flac", &part, &mut hooks)
+            .expect_err("com o refresh fora do ar, é rede");
+        // Transitório (a fila retenta depois), nunca `Expired`: a URL não
+        // foi julgada — foi o refresh que não saiu — e o parcial fica
+        // para o resume com rede de volta.
+        assert_eq!(error, DownloadError::Network);
+        assert_eq!(
+            std::fs::read(&part).expect("part mantido").len(),
+            half,
+            "o parcial fica para o resume"
+        );
+        assert!(!final_of(&part).exists());
+    }
+
+    #[test]
     fn refresh_gives_up_after_three_tries() {
         let dir = tempfile::tempdir().expect("tempdir");
         let part = part_in(&dir);

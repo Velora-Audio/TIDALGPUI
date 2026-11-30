@@ -4349,13 +4349,34 @@ where
     (slots, skipped)
 }
 
-/// (T45) Um stream em voo esperando os bytes: URL → (faixa, qualidade
-/// REAL, container). A URL assinada carrega token: nunca sai em log nem
-/// em erro — só ancora o registro.
-pub(crate) struct PendingAudioEntry {
+/// (T45) Um stream em voo esperando os bytes: URL → entrada. A URL
+/// assinada carrega token: nunca sai em log nem em erro — só ancora o
+/// registro.
+pub(crate) enum PendingAudioEntry {
+    /// BTS: a URL é o arquivo inteiro (faixa, qualidade REAL, container).
+    Bts {
+        track: u64,
+        quality: String,
+        container: Container,
+    },
+    /// DASH: a URL é um pedaço (init ou segmento) da montagem partilhada
+    /// — os bytes de cada URL entram no índice dela.
+    Dash {
+        assembly: Arc<Mutex<DashAssembly>>,
+        index: usize,
+    },
+}
+
+/// (FIX-DASH) A montagem de um DASH em voo: as URLs (init + segmentos, em
+/// ordem) e os bytes já chegados por índice. Só o stream INTEIRO a partir
+/// do zero entra no cache — como no TidalFast, só a descarga completa é
+/// guardada: seek (que pula os primeiros segmentos) ou pulo no meio deixa
+/// a montagem incompleta e ela é descartada; parcial nunca é servido.
+pub(crate) struct DashAssembly {
     track: u64,
     quality: String,
-    container: Container,
+    urls: Vec<String>,
+    parts: Vec<Option<Vec<u8>>>,
 }
 
 /// (T45) Os streams em voo do cache de áudio, partilhados entre o
@@ -4366,8 +4387,10 @@ pub(crate) type PendingAudio = Arc<Mutex<HashMap<String, PendingAudioEntry>>>;
 /// quando os bytes de um stream registrado chegam INTEIROS, os guarda
 /// por (faixa, qualidade). Parcial nunca chega aqui (o `get_bytes` só
 /// volta com o corpo concluído). Sem lado dos metadados não há guarda:
-/// sem eles o filtro não pode ser conferido. O DASH passa direto (só o
-/// BTS entra nesta fase).
+/// sem eles o filtro não pode ser conferido. (FIX-DASH) O DASH monta por
+/// segmentos: cada `get_bytes` (init + segmentos, na ordem em que a
+/// decodificação os puxa) preenche o seu índice — quando todos chegam, o
+/// arquivo montado (init + segmentos, sempre MP4) entra no cache.
 pub(crate) struct CachingFetch {
     inner: Arc<dyn Fetch>,
     cache: Option<AudioCache>,
@@ -4392,12 +4415,51 @@ impl CachingFetch {
 impl Fetch for CachingFetch {
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
         let bytes = self.inner.get_bytes(url)?;
-        if let Some(cache) = self.cache.as_ref()
-            && let Some(entry) = self.pending.lock().expect("áudio pendente").remove(url)
-        {
-            // Só o arquivo completo entra — e só com o lado: sem ele o
-            // filtro não pode ser conferido e os bytes são descartados.
-            let _ = cache.store(entry.track, &entry.quality, entry.container, &bytes);
+        if let Some(cache) = self.cache.as_ref() {
+            let entry = self.pending.lock().expect("áudio pendente").remove(url);
+            match entry {
+                Some(PendingAudioEntry::Bts {
+                    track,
+                    quality,
+                    container,
+                }) => {
+                    // Só o arquivo completo entra — e só com o lado: sem
+                    // ele o filtro não pode ser conferido e os bytes são
+                    // descartados.
+                    let _ = cache.store(track, &quality, container, &bytes);
+                }
+                Some(PendingAudioEntry::Dash { assembly, index }) => {
+                    // O pedaço entra no seu índice; completo (todos os
+                    // índices preenchidos), o montado entra no cache e o
+                    // resto das URLs sai do mapa. Incompleto fica — e cai
+                    // no próximo registro DASH (carga nova ou outra
+                    // faixa), nunca no disco.
+                    let complete = {
+                        let mut mounted = assembly.lock().expect("montagem DASH");
+                        if index < mounted.parts.len() && mounted.parts[index].is_none() {
+                            mounted.parts[index] = Some(bytes.clone());
+                        }
+                        mounted.parts.iter().all(|part| part.is_some())
+                    };
+                    if complete {
+                        let mounted = assembly.lock().expect("montagem DASH");
+                        let mut whole = Vec::new();
+                        for part in mounted.parts.iter().flatten() {
+                            whole.extend_from_slice(part);
+                        }
+                        // DASH é FLAC-em-MP4: o guardado é sempre Mp4.
+                        let _ =
+                            cache.store(mounted.track, &mounted.quality, Container::Mp4, &whole);
+                        let urls = mounted.urls.clone();
+                        drop(mounted);
+                        let mut pending = self.pending.lock().expect("áudio pendente");
+                        for url in &urls {
+                            pending.remove(url);
+                        }
+                    }
+                }
+                None => {}
+            }
         }
         Ok(bytes)
     }
@@ -4408,7 +4470,9 @@ impl Fetch for CachingFetch {
         offset: u64,
         sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
     ) -> Result<RangeDone, FetchError> {
-        // DASH: sem cache nesta fase — repassa.
+        // A reprodução progressiva do motor usa `get_bytes` (o DASH monta
+        // lá); o `get_range` é o caminho do baixador da biblioteca, que
+        // não passa por este fetch — repassa sem cache.
         self.inner.get_range(url, offset, sink)
     }
 }
@@ -4439,16 +4503,66 @@ fn note_online_cached(
             ai: track.ai,
         },
     );
-    // Só o BTS entra no cache (o DASH monta por segmentos).
-    if let ManifestSpec::HttpFile { url, container } = manifest_spec_of(info) {
-        pending.lock().expect("áudio pendente").insert(
-            url,
-            PendingAudioEntry {
-                track: id,
-                quality: info.actual_quality.as_api().to_string(),
-                container,
-            },
-        );
+    // O BTS registra a URL única; o DASH registra init + segmentos para
+    // a montagem (v. `register_stream`).
+    register_stream(
+        pending,
+        id,
+        info.actual_quality.as_api(),
+        &manifest_spec_of(info),
+    );
+}
+
+/// (FIX-DASH) Registra o stream em voo para o fetch guardar os bytes: o
+/// BTS ancora a URL única, o DASH ancora init + segmentos na montagem
+/// partilhada. Montagem malformada ou protegida não registra (o MPD
+/// protegido é recusado antes de qualquer busca) — a reprodução segue
+/// sem cache. O registro de um DASH novo derruba as montagens
+/// incompletas anteriores: as cargas buscam em série (uma de cada vez) e
+/// a completa já se removeu ao guardar — o que resta é abandono (pulo no
+/// meio) ou URLs renovadas que ninguém mais busca.
+fn register_stream(pending: &PendingAudio, track: u64, quality: &str, spec: &ManifestSpec) {
+    match spec {
+        ManifestSpec::HttpFile { url, container } => {
+            pending.lock().expect("áudio pendente").insert(
+                url.clone(),
+                PendingAudioEntry::Bts {
+                    track,
+                    quality: quality.to_string(),
+                    container: *container,
+                },
+            );
+        }
+        ManifestSpec::Dash { mpd } => {
+            let parsed = match tidalgpui_engine::dash::DashManifest::parse(mpd) {
+                Ok(parsed) => parsed,
+                Err(_) => return,
+            };
+            let mut urls = Vec::with_capacity(parsed.timeline.len() + 1);
+            urls.push(parsed.init_url.clone());
+            urls.extend(parsed.segment_urls());
+            if urls.len() < 2 {
+                return;
+            }
+            let assembly = Arc::new(Mutex::new(DashAssembly {
+                track,
+                quality: quality.to_string(),
+                urls: urls.clone(),
+                parts: vec![None; urls.len()],
+            }));
+            let mut pending = pending.lock().expect("áudio pendente");
+            pending.retain(|_, entry| !matches!(entry, PendingAudioEntry::Dash { .. }));
+            for (index, url) in urls.into_iter().enumerate() {
+                pending.insert(
+                    url,
+                    PendingAudioEntry::Dash {
+                        assembly: Arc::clone(&assembly),
+                        index,
+                    },
+                );
+            }
+        }
+        ManifestSpec::LocalFile { .. } | ManifestSpec::Video { .. } => {}
     }
 }
 
@@ -4807,21 +4921,12 @@ impl LibraryResolver {
     }
 
     /// (T45) Registra o stream em voo para o fetch guardar os bytes
-    /// quando a carga concluir (só o BTS entra no cache).
+    /// quando a carga concluir (BTS e DASH — v. `register_stream`).
     fn note_stream(&self, track: u64, quality: AudioQuality, spec: &ManifestSpec) {
         if self.audio_cache.is_none() {
             return;
         }
-        if let ManifestSpec::HttpFile { url, container } = spec {
-            self.pending.lock().expect("áudio pendente").insert(
-                url.clone(),
-                PendingAudioEntry {
-                    track,
-                    quality: quality.as_api().to_string(),
-                    container: *container,
-                },
-            );
-        }
+        register_stream(&self.pending, track, quality.as_api(), spec);
     }
 
     /// A recusa do filtro: definitiva (o motor pula), salvo na janela da
