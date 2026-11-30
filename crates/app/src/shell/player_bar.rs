@@ -967,7 +967,7 @@ impl PlayerBar {
             .w(px(volume_popup::POPUP_WIDTH))
             .h(px(volume_popup::POPUP_HEIGHT))
             .rounded(px(volume_popup::POPUP_RADIUS))
-            .bg(tidal.overlay)
+            .bg(tidal.field)
             .occlude()
             .flex()
             .items_center()

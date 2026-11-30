@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::{Bounds, Pixels, Point, ScrollDelta, px};
 
-/// O cartão do popup: 32x98, raio 8; o fundo é o `overlay` do tema
+/// O cartão do popup: 32x98, raio 8; o fundo é o `field` do tema
 /// (o `#242429` da spec T8 no escuro).
 pub const POPUP_WIDTH: f32 = 32.0;
 pub const POPUP_HEIGHT: f32 = 98.0;
