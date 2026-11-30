@@ -36,6 +36,7 @@ fn track(id: u64, title: &str, artist: &str, album: &str, secs: u32, volume: u32
         artists: vec![ArtistRef {
             id: ArtistId(1),
             name: artist.into(),
+            picture: None,
         }],
         album: Some(AlbumRef {
             id: AlbumId(1),
@@ -45,6 +46,8 @@ fn track(id: u64, title: &str, artist: &str, album: &str, secs: u32, volume: u32
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 
@@ -355,8 +358,9 @@ async fn header_has_shuffle_like_share_more(cx: &mut TestAppContext) {
     }
 }
 
-/// O badge do cabeçalho mostra a qualidade que o catálogo resolveu para o
-/// álbum (MAX), não a pedida nos ajustes (Lossless por padrão).
+/// O selo do herói mostra a qualidade que o catálogo resolveu para o álbum
+/// (MAX), não a pedida nos ajustes (Lossless por padrão): ele fecha a
+/// última meta do herói (T12).
 #[gpui_kit::test]
 async fn quality_badge_shows_actual_quality(cx: &mut TestAppContext) {
     let app = on_album_page(cx).await;
@@ -365,7 +369,7 @@ async fn quality_badge_shows_actual_quality(cx: &mut TestAppContext) {
         .update_window(app.window, |_, window, cx| {
             window.render_frame(cx);
             window
-                .try_find("album-quality")
+                .try_find("album-hero-badge")
                 .and_then(|found| found.label().map(str::to_string))
         })
         .unwrap();
@@ -648,6 +652,124 @@ async fn sticky_bar_appears_after_header_scrolls(cx: &mut TestAppContext) {
     assert!(!visible(cx, app.window, "sticky-bar"));
 }
 
+/// A T18: depois de rolar, a barra fixa do álbum mostra a capa (64) com
+/// o título — e mede 88 de altura.
+#[gpui_kit::test]
+async fn sticky_bar_shows_cover_after_scrolling(cx: &mut TestAppContext) {
+    use crate::shell::pages::header::STICKY_HEIGHT;
+    assert_eq!(STICKY_HEIGHT, 88.0, "a altura da barra fixa");
+    let app = on_album_page(cx).await;
+    cx.simulate_window_resize(
+        app.window,
+        gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(300.)),
+    );
+    render(cx, app.window);
+    assert!(
+        !visible(cx, app.window, "sticky-bar"),
+        "no topo o cabeçalho está à vista"
+    );
+    let route = Route::Album(AlbumId(7));
+    app.shell.update(cx, |shell, cx| {
+        shell
+            .scroll_handle_for_test(&route)
+            .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-600.)));
+        cx.notify();
+    });
+    render(cx, app.window);
+    wait_visible(cx, app.window, "sticky-bar").await;
+    assert!(
+        visible(cx, app.window, "sticky-cover"),
+        "a capa da barra fixa"
+    );
+    let height = cx
+        .update_window(app.window, |_, window, _| {
+            window
+                .try_find("sticky-bar")
+                .map(|bar| f32::from(bar.bounds().size.height))
+        })
+        .unwrap();
+    assert!(
+        height.is_some_and(|height| (height - 88.0).abs() < 1.0),
+        "a barra mede 88, mediu {height:?}"
+    );
+}
+
+/// A T17: o rodapé do álbum traz a data por extenso e as shelves de
+/// `pages/album` — e a data longa do herói dos créditos sai dela.
+#[gpui_kit::test]
+async fn album_footer_shows_long_date_and_shelves(cx: &mut TestAppContext) {
+    use crate::shell::pages::album::long_date;
+    assert_eq!(long_date("2026-02-05"), "February 5, 2026");
+    assert_eq!(long_date("2026-02"), "2026-02", "sem dia, a data crua");
+
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        IDS,
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/22",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":22,"title":"Vinte e Dois","artists":[{"id":8847,"name":"Ana"}],"numberOfTracks":3,"duration":600,"releaseDate":"2026-02-05","copyright":"(P) 2026 Daft Life"}"#,
+        ),
+    );
+    let items = [101u64, 102, 103]
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            format!(
+                r#"{{"id":{id},"title":"Faixa {}","duration":200,"trackNumber":{},"allowStreaming":true,"artists":[{{"id":8847,"name":"Ana"}}]}}"#,
+                index + 1,
+                index + 1,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    server.on(
+        "GET",
+        "/v1/albums/22/tracks",
+        ScriptedResponse::json(
+            200,
+            &format!(r#"{{"limit":100,"offset":0,"totalNumberOfItems":3,"items":[{items}]}}"#),
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/pages/album",
+        ScriptedResponse::json(
+            200,
+            r#"{"rows":[{"modules":[
+                {"type":"ALBUM_LIST","title":"More Albums","pagedList":{"items":[{"id":11,"title":"Onze","artists":[{"id":8847,"name":"Ana"}],"duration":100,"numberOfTracks":1}],"totalNumberOfItems":1}}
+            ]}]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (player, gate) = gated_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Album(AlbumId(22)), cx));
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if visible(cx, window, "album-shelf-0-more-albums") {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    for id in ["album-footer", "album-footer-date"] {
+        assert!(visible(cx, window, id), "falta {id}");
+    }
+    drop(gate);
+}
+
 /// A faixa `id` do álbum 8, como a API a entrega.
 fn long_track(id: u64) -> String {
     format!(
@@ -897,14 +1019,58 @@ async fn sticky_bar_on_artist_page(cx: &mut TestAppContext) {
     assert!(!visible(cx, app.window, "sticky-bar"));
     scroll_page(cx, app.window, &app.shell, &route, 600.0);
     wait_visible(cx, app.window, "sticky-bar").await;
+    // A T21: os mesmos 4 redondos do cabeçalho (o Aleatório e o Rádio
+    // moram no Mais).
     for id in [
         "artist-sticky-play",
-        "artist-sticky-shuffle",
-        "artist-sticky-radio",
+        "artist-sticky-follow",
+        "artist-sticky-share",
         "artist-sticky-more",
     ] {
         assert!(visible(cx, app.window, id), "falta {id}");
     }
+}
+
+/// A seção de top tracks tem exato 5 linhas com capa (T22): a 6ª faixa
+/// da fixture não vira linha, e a linha não tem o número (a capa toca).
+#[gpui_kit::test]
+async fn artist_top_tracks_section_shows_five_with_covers(cx: &mut TestAppContext) {
+    let route = Route::Artist(ArtistId(8847));
+    let app = on_artist_route(cx, route, "artist-actions").await;
+    wait_visible(cx, app.window, "artist-top-row-4").await;
+    assert!(
+        !visible(cx, app.window, "artist-top-row-5"),
+        "a 6ª faixa não vira linha"
+    );
+    assert!(
+        !visible(cx, app.window, "artist-top-row-0-play"),
+        "com capa, sem número"
+    );
+}
+
+/// O Aleatório do artista mora no Mais (T21): abrindo o menu, o Shuffle
+/// está lá (o Rádio já morava nele).
+#[gpui_kit::test]
+async fn artist_more_menu_holds_shuffle(cx: &mut TestAppContext) {
+    let route = Route::Artist(ArtistId(8847));
+    let app = on_artist_route(cx, route, "artist-actions").await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("artist-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let found = (0..40).any(|index| {
+            window
+                .within("popup-menu")
+                .try_find(index)
+                .is_some_and(|item| item.label() == Some("Shuffle"))
+        });
+        assert!(found, "o Mais tem o Aleatório");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -1027,4 +1193,184 @@ async fn album_page_has_no_inline_credits(cx: &mut TestAppContext) {
         }
         cx.executor().timer(Duration::from_millis(10)).await;
     }
+}
+
+/// A T13: os pills medem 160×48 e os botões da direita 80×48 com a legenda
+/// sob o ícone, o grupo direito encosta na borda da coluna e a ordem é
+/// Reproduzir, Aleatório, Adicionar, Créditos, Compartilhar e Mais. A
+/// 500 px de janela, só Reproduzir e Mais ficam à vista.
+#[gpui_kit::test]
+async fn album_action_row_measures_orders_and_narrows(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        // Sem o campo de filtro de faixas na página do álbum (T14).
+        assert!(window.try_find("album-filter").is_none());
+        assert!(window.try_find("album-filter-input").is_none());
+        for (id, width) in [
+            ("album-play", 160.0),
+            ("album-shuffle", 160.0),
+            ("album-like", 80.0),
+            ("album-show-credits", 80.0),
+            ("album-share", 80.0),
+            ("album-more", 80.0),
+        ] {
+            let bounds = window.find(id).bounds();
+            let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            assert!(
+                (size.0 - width).abs() < 1.0 && (size.1 - 48.0).abs() < 1.0,
+                "{id} mede {size:?}, esperado {width}x48"
+            );
+        }
+        // A ordem da esquerda para a direita.
+        let mut lefts = ["album-play", "album-shuffle", "album-like"]
+            .into_iter()
+            .map(|id| f32::from(window.find(id).bounds().left()));
+        let mut ordered = vec![lefts.next().unwrap()];
+        for left in lefts {
+            assert!(left > *ordered.last().unwrap());
+            ordered.push(left);
+        }
+        let mut rights = [
+            "album-like",
+            "album-show-credits",
+            "album-share",
+            "album-more",
+        ]
+        .into_iter()
+        .map(|id| f32::from(window.find(id).bounds().left()));
+        let mut ordered = vec![rights.next().unwrap()];
+        for left in rights {
+            assert!(left > *ordered.last().unwrap());
+            ordered.push(left);
+        }
+        // Os grupos encostam nas bordas da linha de ações.
+        let row = window.find("album-actions").bounds();
+        let play = window.find("album-play").bounds();
+        let more = window.find("album-more").bounds();
+        assert!(
+            (f32::from(row.left()) - f32::from(play.left())).abs() < 2.0,
+            "o Play encosta na borda esquerda: linha {row:?}, play {play:?}"
+        );
+        assert!(
+            (f32::from(row.right()) - f32::from(more.right())).abs() < 2.0,
+            "o Mais encosta na borda direita: linha {row:?}, mais {more:?}"
+        );
+    })
+    .unwrap();
+    // Estreito (500 px): só Reproduzir e Mais.
+    cx.simulate_window_resize(
+        app.window,
+        gpui_kit::size(gpui_kit::px(500.), gpui_kit::px(900.)),
+    );
+    for _ in 0..50 {
+        cx.run_until_parked();
+        render(cx, app.window);
+    }
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("album-play").is_some());
+        assert!(window.try_find("album-more").is_some());
+        for id in [
+            "album-shuffle",
+            "album-like",
+            "album-show-credits",
+            "album-share",
+        ] {
+            assert!(window.try_find(id).is_none(), "{id} some no estreito");
+        }
+    })
+    .unwrap();
+}
+
+/// A T14: o botão Créditos e o item Créditos do menu do álbum abrem a rota
+/// `Route::AlbumCredits` (o esqueleto da T19).
+#[gpui_kit::test]
+async fn album_credits_opens_route(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    let router = app.shell.read_with(cx, |shell, _| shell.router().clone());
+    // O botão Créditos da linha de ações.
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("album-show-credits", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::AlbumCredits(AlbumId(7)));
+    });
+    // O esqueleto da página de créditos abre na rota.
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("album-credits").is_some());
+    })
+    .unwrap();
+    router.update(cx, |router, cx| router.back(cx));
+    // O item Créditos do menu do álbum abre a mesma rota.
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("album-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let index = (0..40)
+            .find(|index| {
+                window
+                    .within("popup-menu")
+                    .try_find(*index)
+                    .is_some_and(|item| item.label() == Some("Credits"))
+            })
+            .expect("o item Credits");
+        window.within("popup-menu").click(index, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::AlbumCredits(AlbumId(7)));
+    });
+}
+
+/// A T30 pura: a data de 1970 (o carimbo do TIDAL sem registro) some, a
+/// real mostra o dia, e as colunas seguem os dados.
+#[test]
+fn added_date_hides_1970_and_columns_follow_data() {
+    use super::super::track_table::{display_added, show_added_columns};
+
+    assert_eq!(display_added(None), None, "sem data, sem célula");
+    assert_eq!(display_added(Some("")), None, "vazia some");
+    assert_eq!(
+        display_added(Some("1970-01-01T00:00:00.000+0000")),
+        None,
+        "o carimbo de 1970 fica escondido"
+    );
+    assert_eq!(
+        display_added(Some("2026-09-01T10:00:00.000+0000")),
+        Some("2026-09-01".to_string()),
+        "a data real mostra o dia"
+    );
+
+    let mut dated = track(71, "Alpha", "Ana", "Primeiro", 300, 1);
+    dated.date_added = Some("2026-09-01T10:00:00.000+0000".into());
+    let mut epoch = track(72, "Bravo", "Beto", "Primeiro", 100, 1);
+    epoch.date_added = Some("1970-01-01T00:00:00.000+0000".into());
+    let plain = track(73, "Charlie", "Ana", "Segundo", 200, 2);
+    assert_eq!(
+        show_added_columns(&[dated.clone(), epoch.clone(), plain.clone()]),
+        (true, false),
+        "a data real acende a coluna; sem adder, sem a dele"
+    );
+    assert_eq!(
+        show_added_columns(&[epoch, plain]),
+        (false, false),
+        "só 1970 e nada: sem colunas"
+    );
+    let mut by = dated;
+    by.added_by = Some("Ada".into());
+    assert_eq!(
+        show_added_columns(&[by]),
+        (true, true),
+        "com adder, as duas colunas"
+    );
 }

@@ -15,8 +15,11 @@
 //!   symphonia do workspace só tem flac/aac/isomp4).
 //! - [`AvClock`]: a apresentação do vídeo nunca passa do áudio.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 
 use crate::dash::DashManifest;
 use crate::source::Fetch;
@@ -26,8 +29,11 @@ pub const TS_PACKET: usize = 188;
 /// Byte de sincronia de todo pacote TS.
 pub const TS_SYNC: u8 = 0x47;
 
-/// Qualidade de vídeo, como o ajuste do TIDAL a oferece.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// Qualidade de vídeo, como o ajuste do TIDAL a oferece. Gravada no
+/// `settings.json` em minúscula (`"auto"`, `"p1080"`…); arquivos antigos,
+/// sem o campo, caem no `Auto`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum VideoQuality {
     /// A melhor que cabe na janela.
     #[default]
@@ -319,6 +325,49 @@ pub fn split_ts_packets(bytes: &[u8]) -> Vec<&[u8]> {
         .collect()
 }
 
+/// Uma amostra de vídeo H.264 com o seu tempo no relógio do vídeo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoSample {
+    /// Onde a amostra aparece, em milissegundos a partir de `start_ms`.
+    pub pts_ms: u32,
+    /// A amostra (unidades Annex B do PES).
+    pub bytes: Vec<u8>,
+}
+
+/// As amostras H.264 de um segmento TS, com o tempo em ms: a âncora é o
+/// menor PTS do segmento (som ou vídeo) valendo `start_ms`.
+pub fn video_samples(segment: &[u8], start_ms: u32) -> Vec<VideoSample> {
+    let demuxed = crate::ts::demux(segment);
+    let ancora = demuxed
+        .first_audio_pts()
+        .into_iter()
+        .chain(demuxed.first_video_pts())
+        .min()
+        .unwrap_or(0);
+    demuxed
+        .video
+        .into_iter()
+        .map(|pes| VideoSample {
+            pts_ms: pes.pts.map_or(start_ms, |pts| {
+                let delta = pts as i64 - ancora as i64;
+                (start_ms as i64 + delta * 1000 / crate::ts::TS_CLOCK as i64).max(0) as u32
+            }),
+            bytes: pes.data,
+        })
+        .collect()
+}
+
+/// O som de um segmento TS como fluxo ADTS: é o que o
+/// [`decode`](crate::decode::decode) do motor toca
+/// ([`Container::Adts`](crate::decode::Container::Adts)).
+pub fn audio_adts(segment: &[u8]) -> Vec<u8> {
+    crate::ts::demux(segment)
+        .audio
+        .into_iter()
+        .flat_map(|pes| pes.data)
+        .collect()
+}
+
 /// O MPD de vídeo: recusa `ContentProtection` (DRM) ANTES de devolver
 /// qualquer URL — nada é buscado além do próprio MPD.
 pub fn parse_video_mpd(xml: &str) -> Result<DashManifest, VideoError> {
@@ -370,6 +419,102 @@ impl AvClock {
     /// A apresentação segue o áudio.
     pub fn follows_audio(&self) -> bool {
         self.presentation_secs() <= self.audio_secs
+    }
+}
+
+/// O atraso que reabre o segmento onde o som está: além dele para frente
+/// ou para trás, o aberto não serve mais (seek ou fim de segmento).
+pub const BEHIND_MS: u32 = 1_500;
+/// Sem nada pintar a vista por este tempo, a decodificação para: a vista
+/// fechou (ou a janela sumiu) e o quadro não faz falta a ninguém.
+pub const HIDDEN_AFTER_MS: u64 = 400;
+
+/// Dos quadros na espera (os tempos em ms, os mais velhos primeiro),
+/// quantos já venceram no `clock_ms` do som: o último vence e mostra, os
+/// anteriores são os atrasados que caem. Tradução direta do `due` da
+/// referência (`video_player.rs` — nunca copiada).
+pub fn due(times: impl IntoIterator<Item = u32>, clock_ms: u32) -> usize {
+    times
+        .into_iter()
+        .take_while(|time| *time <= clock_ms)
+        .count()
+}
+
+/// Se o quadro em `at_ms` (que dura `frame_ms`) chega atrasado: o som já
+/// o passou e há mais quadros na espera — cai sem mostrar. Sem mais na
+/// espera, mostra mesmo atrasado (a tela não pisca).
+pub fn late(at_ms: u32, frame_ms: u32, clock_ms: u32, queued: bool) -> bool {
+    at_ms.saturating_add(frame_ms) < clock_ms && queued
+}
+
+/// Se o segmento aberto não serve mais: o som saiu dele além da folga
+/// ([`BEHIND_MS`]) — reabre onde o som está, em vez de decodificar à toa.
+pub fn stale(first_ms: u32, end_ms: u32, clock_ms: u32) -> bool {
+    clock_ms > end_ms.saturating_add(BEHIND_MS) || clock_ms.saturating_add(BEHIND_MS) < first_ms
+}
+
+/// Se o que mostra ficou no futuro além da folga: seek para trás — limpa
+/// o que mostra, para o quadro devido entrar.
+pub fn seek_back(shown_ms: Option<u32>, clock_ms: u32) -> bool {
+    shown_ms.is_some_and(|shown| shown > clock_ms.saturating_add(BEHIND_MS))
+}
+
+/// O seletor do quadro: consome os vencidos no relógio do som e devolve o
+/// último (o devido); os anteriores caem como atrasados. Sem nada vencido
+/// e sem nada à mostra, o primeiro vale como espera — a tela não abre
+/// vazia.
+#[derive(Debug, Default)]
+pub struct FramePicker {
+    shown_ms: Option<u32>,
+}
+
+impl FramePicker {
+    /// O quadro devido no `clock_ms`, tirando os vencidos de `times` (os
+    /// mais velhos primeiro). `None` segura o que já mostra.
+    pub fn pick(&mut self, times: &mut VecDeque<u32>, clock_ms: u32) -> Option<u32> {
+        let count = due(times.iter().copied(), clock_ms);
+        let take = if count == 0 && self.shown_ms.is_none() {
+            usize::from(!times.is_empty())
+        } else {
+            count
+        };
+        let mut latest = None;
+        for _ in 0..take {
+            latest = times.pop_front();
+        }
+        if let Some(at_ms) = latest {
+            self.shown_ms = Some(at_ms);
+        }
+        latest
+    }
+
+    /// O relógio andou: seek para trás limpa o que mostra.
+    pub fn note_clock(&mut self, clock_ms: u32) {
+        if seek_back(self.shown_ms, clock_ms) {
+            self.shown_ms = None;
+        }
+    }
+}
+
+/// A vista do vídeo: anota cada pintura; sem pintura por mais de
+/// [`HIDDEN_AFTER_MS`], a decodificação para (a vista fechou). Quem
+/// decodifica consulta [`ViewGate::should_decode`] antes de abrir ou
+/// adiantar qualquer segmento.
+#[derive(Debug, Default)]
+pub struct ViewGate {
+    last_painted_ms: Option<u64>,
+}
+
+impl ViewGate {
+    /// A vista pintou agora: a decodificação pode correr.
+    pub fn painted(&mut self, now_ms: u64) {
+        self.last_painted_ms = Some(now_ms);
+    }
+
+    /// Se há quem veja o quadro: só decodifica com pintura recente.
+    pub fn should_decode(&self, now_ms: u64) -> bool {
+        self.last_painted_ms
+            .is_some_and(|last| now_ms.saturating_sub(last) <= HIDDEN_AFTER_MS)
     }
 }
 
@@ -558,5 +703,119 @@ mod tests {
             video_segment_urls(&clean_mpd()).expect("URLs"),
             manifest.segment_urls()
         );
+    }
+
+    #[test]
+    fn ts_fixture_demux_counts_samples_with_rising_pts() {
+        // Seis quadros a 25 fps a partir de 10 s (90000 * 10 em 90 kHz).
+        let bytes = crate::ts::fixture::segment(900_000, 6);
+        let demuxed = crate::ts::demux(&bytes);
+        assert_eq!(demuxed.video.len(), 6, "um PES por quadro H.264");
+        assert_eq!(demuxed.audio.len(), 6, "um PES por quadro de som");
+        let pts: Vec<u64> = demuxed
+            .video
+            .iter()
+            .map(|pes| pes.pts.expect("quadro sem tempo"))
+            .collect();
+        assert!(
+            pts.windows(2).all(|par| par[1] > par[0]),
+            "PTS sempre sobe: {pts:?}"
+        );
+        assert_eq!(demuxed.frame_rate(), Some(25.0));
+        // As amostras do vídeo carregam o tempo em ms a partir do início.
+        let samples = super::video_samples(&bytes, 0);
+        assert_eq!(samples.len(), 6);
+        assert_eq!(samples[0].pts_ms, 0);
+        assert!(samples.windows(2).all(|par| par[1].pts_ms > par[0].pts_ms));
+        assert_eq!(samples[1].pts_ms - samples[0].pts_ms, 40);
+    }
+
+    #[test]
+    fn ts_fixture_audio_plays_through_engine_decoder() {
+        use std::io::Cursor;
+
+        use crate::decode::{Container, decode};
+
+        // O som do segmento sai como ADTS e toca no `decode` do motor.
+        let bytes = crate::ts::fixture::playable_segment(0, 4);
+        let adts = super::audio_adts(&bytes);
+        assert!(!adts.is_empty(), "sem ADTS não há som");
+        let mut stream = decode(Cursor::new(adts), Container::Adts).expect("ADTS do demux");
+        let params = stream.params();
+        assert_eq!(params.sample_rate, 44_100);
+        assert_eq!(params.channels, 2);
+        let pcm = stream.next_pcm().expect("decodifica").expect("tem áudio");
+        assert!(!pcm.bytes.is_empty(), "silêncio também é PCM");
+    }
+
+    #[test]
+    fn ts_protected_media_refused_before_demux() {
+        // Criptografada recusa no manifesto: o demux nunca vê os bytes.
+        let media = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://key.test/k\"\n#EXTINF:4.0,\nseg0.ts\n";
+        let error = parse_media(media, "https://video.test/list.m3u8").expect_err("DRM recusa");
+        assert_eq!(error, VideoError::Protected);
+    }
+
+    #[test]
+    fn quadro_devido_sai_do_relogio_injetado() {
+        // Quadros de 40 ms a partir de 1000 ms (o passo da referência).
+        let quadros = [1000u32, 1040, 1080, 1120];
+        assert_eq!(super::due(quadros, 990), 0, "antes do primeiro, nada vence");
+        assert_eq!(super::due(quadros, 1000), 1);
+        // O som está em 1090: 1000 e 1040 são atrasados, 1080 mostra.
+        assert_eq!(super::due(quadros, 1090), 3);
+        assert_eq!(super::due(quadros, 5000), 4);
+        assert_eq!(super::due([], 5000), 0);
+    }
+
+    #[test]
+    fn seletor_mostra_o_devido_e_descarta_os_atrasados() {
+        use std::collections::VecDeque;
+
+        // 13 quadros a 25 fps a partir de 0 ms; o som está em 500 ms.
+        let mut espera: VecDeque<u32> = (0..13).map(|quadro| quadro * 40).collect();
+        let mut seletor = super::FramePicker::default();
+        assert_eq!(seletor.pick(&mut espera, 500), Some(480));
+        assert!(espera.is_empty(), "os atrasados caem: {espera:?}");
+
+        // Sem nada vencido e sem nada à mostra, o primeiro vale de espera.
+        let mut espera: VecDeque<u32> = [1000, 1040].into();
+        let mut seletor = super::FramePicker::default();
+        assert_eq!(seletor.pick(&mut espera, 990), Some(1000));
+        // Já mostrando e sem nada novo vencido: segura o atual.
+        assert_eq!(seletor.pick(&mut espera, 1000), None);
+        assert_eq!(espera, [1040]);
+    }
+
+    #[test]
+    fn atrasado_segmento_velho_e_seek_limpam_o_que_mostra() {
+        // O quadro dura 40 ms: em 1050 com mais na espera, o de 1000 cai.
+        assert!(super::late(1000, 40, 1050, true));
+        // Sem mais na espera, mostra mesmo atrasado (não pisca).
+        assert!(!super::late(1000, 40, 1050, false));
+        // No prazo, mostra.
+        assert!(!super::late(1000, 40, 1020, true));
+
+        // O som saiu do segmento além da folga: reabre onde ele está.
+        assert!(!super::stale(0, 1000, 500));
+        assert!(super::stale(0, 1000, 1000 + super::BEHIND_MS + 1));
+        assert!(super::stale(2000, 3000, 2000 - super::BEHIND_MS - 1));
+
+        // Seek para trás além da folga limpa o que mostra.
+        assert!(super::seek_back(Some(5000), 100));
+        assert!(!super::seek_back(Some(500), 490));
+        assert!(!super::seek_back(None, 100));
+    }
+
+    #[test]
+    fn vista_fechada_para_a_decodificacao() {
+        let mut vista = super::ViewGate::default();
+        // Sem nunca pintar, não decodifica (a vista fechou).
+        assert!(!vista.should_decode(10_000));
+        vista.painted(10_000);
+        assert!(vista.should_decode(10_000));
+        assert!(vista.should_decode(10_000 + super::HIDDEN_AFTER_MS));
+        // Passou do limite sem pintar: a decodificação para.
+        assert!(!vista.should_decode(10_000 + super::HIDDEN_AFTER_MS + 1));
     }
 }

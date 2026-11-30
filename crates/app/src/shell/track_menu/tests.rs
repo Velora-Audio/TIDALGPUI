@@ -10,7 +10,9 @@ use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, AlbumRef, ArtistId, ArtistRef, TrackId};
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
-use super::{Entry, Facts, PickedEntry, PickedFacts, QueueRow, entries, picked_entries};
+use super::{
+    Entry, Facts, PickedEntry, PickedFacts, QueueRow, embed_code, entries, picked_entries,
+};
 use crate::blocks::ContentFilter;
 use crate::downloads;
 use crate::player::Player;
@@ -35,6 +37,7 @@ fn track(id: u64) -> model::Track {
         artists: vec![ArtistRef {
             id: ArtistId(8847),
             name: "Artista".into(),
+            picture: None,
         }],
         album: Some(AlbumRef {
             id: AlbumId(1),
@@ -44,6 +47,8 @@ fn track(id: u64) -> model::Track {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 
@@ -75,14 +80,14 @@ fn menu_orders_queue_actions_first() {
             Entry::TrackRadio,
             Entry::GoToAlbum(AlbumId(1)),
             Entry::GoToArtist(vec![(ArtistId(8847), "Artista".into())]),
-            Entry::CopyLink,
+            Entry::Share,
             Entry::Download { requested: false },
         ]
     );
 }
 
-/// "Download" vem depois do link e antes do bloqueio da barra; com a faixa
-/// guardada ou na fila, o item é o de tirar.
+/// "Download" vem depois do Compartilhar e antes do bloqueio da barra; com
+/// a faixa guardada ou na fila, o item é o de tirar.
 #[test]
 fn download_follows_the_link_and_names_the_state() {
     let list = entries(
@@ -97,7 +102,7 @@ fn download_follows_the_link_and_names_the_state() {
     assert_eq!(
         list[list.len() - 3..],
         [
-            Entry::CopyLink,
+            Entry::Share,
             Entry::Download { requested: true },
             Entry::Block { blocked: false },
         ]
@@ -170,6 +175,16 @@ fn remove_from_playlist_only_when_editable() {
         ..facts()
     };
     assert!(entries(&track(7), None, &editable).contains(&Entry::RemoveFromPlaylist));
+}
+
+/// O embed aponta o player do TIDAL para a faixa.
+#[test]
+fn embed_code_points_at_the_track() {
+    let code = embed_code(TrackId(7));
+    assert!(
+        code.contains("https://embed.tidal.com/tracks/7\""),
+        "{code}"
+    );
 }
 
 /// "Remove from queue" só nas linhas futuras da fila (*Playing next* e
@@ -275,6 +290,61 @@ fn menu_open(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
     .unwrap()
 }
 
+/// A shell logada na página do álbum 1, com a tabela numerada pronta.
+async fn on_album_page(cx: &mut TestAppContext) -> Harness {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        IDS,
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/1",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":1,"title":"Album Um","artists":[{"id":8847,"name":"Daft Punk"}],"numberOfTracks":2,"duration":500}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/1/tracks",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":41,"title":"Faixa Um","duration":200},{"id":42,"title":"Faixa Dois","duration":220}]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player.clone());
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Album(AlbumId(1)), cx));
+    for _ in 0..300 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("album-row-0").is_some()
+            })
+            .unwrap();
+        if found {
+            return Harness {
+                _server: server,
+                window,
+                shell,
+                player,
+            };
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("a tabela do álbum não apareceu");
+}
+
 /// O `…` da linha abre o menu com "Play next" e "Add to queue"; escolher
 /// "Add to queue" enfileira a faixa e avisa.
 #[gpui_kit::test]
@@ -286,13 +356,25 @@ async fn row_menu_lists_play_next_and_add_to_queue(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(item_label(cx, app.window, 0).as_deref(), Some("Play next"));
-    assert_eq!(
-        item_label(cx, app.window, 1).as_deref(),
-        Some("Add to queue")
-    );
+    // O menu abre sob o cursor parado: conforme a altura do cabeçalho, o
+    // item sob o cursor pode ter submenu ("Add to playlist"), e o `within`
+    // exige um só `popup-menu`. Estaciona o mouse fora do menu.
     cx.update_window(app.window, |_, window, cx| {
-        window.within("popup-menu").click(1usize, cx);
+        window.render_frame(cx);
+        window.hover("artist-top-row-0-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // O cabeçalho (capa + título) não tem rótulo: acha os itens pelo nome.
+    let play = (0..24)
+        .find(|index| item_label(cx, app.window, *index).as_deref() == Some("Play next"))
+        .expect("Play next no menu");
+    let add = (0..24)
+        .find(|index| item_label(cx, app.window, *index).as_deref() == Some("Add to queue"))
+        .expect("Add to queue no menu");
+    assert!(play < add, "a fila vem antes");
+    cx.update_window(app.window, |_, window, cx| {
+        window.within("popup-menu").click(add, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -324,7 +406,53 @@ async fn right_click_opens_menu(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert!(menu_open(cx, app.window), "o menu abriu");
-    assert_eq!(item_label(cx, app.window, 0).as_deref(), Some("Play next"));
+    let play = (0..24)
+        .find(|index| item_label(cx, app.window, *index).as_deref() == Some("Play next"))
+        .expect("Play next no menu");
+    assert!(play > 0, "o cabeçalho vem antes");
+}
+
+/// O hover na linha traz o play no lugar do número.
+#[gpui_kit::test]
+async fn row_hover_reveals_row_play(cx: &mut TestAppContext) {
+    // A T22: a fileira do artista tem capa (a capa toca), sem número —
+    // o hover que revela o play vive na tabela numerada do álbum.
+    let app = on_album_page(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("album-row-1", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let play = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("album-row-1-row-play").is_some()
+        })
+        .unwrap();
+    assert!(play, "o hover mostra o row-play");
+}
+
+/// O `+` da linha abre o seletor de playlist.
+#[gpui_kit::test]
+async fn row_add_opens_playlist_picker(cx: &mut TestAppContext) {
+    let app = on_artist_page(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("artist-top-row-1-add", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let create = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .within("popup-menu")
+                .try_find_by_label("Create new playlist")
+                .is_some()
+        })
+        .unwrap();
+    assert!(create, "o + abre o seletor");
 }
 
 /// Faixa barrada pelo filtro de conteúdo ou bloqueada não tem "Play next"
@@ -356,7 +484,7 @@ async fn add_to_queue_blocked_track_hidden(cx: &mut TestAppContext) {
     let list = entries(&explicit, None, &facts_of(cx));
     assert!(!list.contains(&Entry::PlayNext));
     assert!(!list.contains(&Entry::AddToQueue));
-    assert!(list.contains(&Entry::CopyLink));
+    assert!(list.contains(&Entry::Share));
 
     app.player.update(cx, |player, cx| {
         player.set_content_filter(ContentFilter::default(), cx);
@@ -389,6 +517,13 @@ async fn row_menu_downloads_and_removes_the_track(cx: &mut TestAppContext) {
         cx.update_window(app.window, |_, window, cx| {
             window.render_frame(cx);
             window.click("artist-top-row-1-menu-button", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // Como acima: estaciona o mouse fora do menu antes do `within`.
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.hover("artist-top-row-0-menu-button", cx);
         })
         .unwrap();
         cx.run_until_parked();

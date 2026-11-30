@@ -15,8 +15,11 @@ use std::path::PathBuf;
 use audio_out::OutputOptions;
 use desktop_platform::fs::write_private;
 use desktop_platform::paths::AppDirs;
+use desktop_platform::secrets::{SecretError, SecretStore};
 use serde::{Deserialize, Serialize};
 use tidalgpui_engine::EqSettings;
+use tidalgpui_engine::cache::AudioCache;
+use tidalgpui_engine::video::VideoQuality;
 use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::config::ClientIds;
 use tidalgpui_tidal::http::{HttpConfig, ProxyConfig};
@@ -75,7 +78,11 @@ pub struct Settings {
     pub version: u32,
     /// Client id do fluxo device code (os embutidos quando vazio).
     pub tidal_client_id: Option<String>,
-    /// Secret do fluxo device code. Nunca em log nem `Debug`.
+    /// Secret do fluxo device code, SÓ em memória: ele mora no cofre do
+    /// sistema ([`CLIENT_SECRET_VAULT_KEY`]) e nunca é escrito no
+    /// `settings.json`. Arquivos antigos ainda o leem (migração: vale até
+    /// o próximo `save`, que o omite). Nunca em log nem `Debug`.
+    #[serde(default, skip_serializing)]
     pub tidal_client_secret: Option<String>,
     /// Client id do fluxo PKCE (os embutidos quando vazio).
     pub tidal_pkce_client_id: Option<String>,
@@ -93,6 +100,11 @@ pub struct Settings {
     /// A sidebar começa recolhida (o Ctrl+B da shell alterna e persiste
     /// aqui). Arquivos antigos, sem o campo, carregam com `false`.
     pub sidebar_collapsed: bool,
+    /// O "Hide Uploads tab" do TIDAL: escondida, a linha Upload sai da
+    /// sidebar (T6). Padrão LIGADO; arquivos antigos, sem o campo,
+    /// carregam com `true`.
+    #[serde(default = "default_true")]
+    pub hide_uploads_tab: bool,
     /// Reportar o que tocou ao TIDAL (play report para o `ec.tidal.com`).
     /// Padrão LIGADO (paridade com o TidalFast — ruling da fase); arquivos
     /// antigos, sem o campo, carregam com `true`.
@@ -110,9 +122,33 @@ pub struct Settings {
     /// Crossfade entre faixas, em segundos (porta do TidalFast; o motor
     /// segura em [`MAX_CROSSFADE_SECS`]). Padrão DESLIGADO (`0`, o padrão
     /// do TidalFast — escolha documentada nesta fase), e o modo bit-perfect
-    /// (volume `1.0`) o desliga de qualquer jeito.
+    /// (volume `1.0`) o desliga de qualquer jeito. Passo de 0,5 s nos
+    /// Ajustes (T34/T35).
     #[serde(default)]
-    pub crossfade_secs: u32,
+    pub crossfade_secs: f32,
+    /// Streaming adaptável: ligado, o motor sugere degraus de qualidade
+    /// pela saúde da rede (até o teto da qualidade pedida); desligado, a
+    /// qualidade pedida vale para toda faixa. Padrão LIGADO.
+    #[serde(default = "default_true")]
+    pub adaptive_streaming: bool,
+    /// Normalizar volume: ligado, o limitador do motor segura o teto de
+    /// pico em toda faixa. Sem metadados de loudness no pipeline, faixa
+    /// baixa segue como está. Padrão DESLIGADO.
+    #[serde(default)]
+    pub normalize_volume: bool,
+    /// Autoplay: ligado, a fila exausta pede uma rádio da última faixa e
+    /// continua sozinha; desligado, a fila para no fim. Padrão LIGADO.
+    #[serde(default = "default_true")]
+    pub autoplay: bool,
+    /// Gapless: ligado, a próxima faixa é pré-carregada e o álbum emenda
+    /// sem pausas; desligado, ela só resolve quando a atual termina.
+    /// Padrão LIGADO.
+    #[serde(default = "default_true")]
+    pub gapless: bool,
+    /// A qualidade de vídeo dos Ajustes (o teto do que o vídeo escolhe);
+    /// `Auto` = a melhor que cabe. Gravada em minúscula.
+    #[serde(default)]
+    pub video_quality: VideoQuality,
     /// O fundo do now playing (`Blur`, o padrão do TIDAL, ou `Color`).
     #[serde(default)]
     pub player_background: PlayerBackground,
@@ -167,6 +203,12 @@ pub struct Settings {
     /// [`Settings::downloads_at_once`]).
     #[serde(default = "default_download_concurrency")]
     pub download_concurrency: u32,
+    /// Baixar em conexão limitada: ligado, o fundo espera — a sincronização
+    /// das coleções não pede faixa nova e a fila só parte o pedido manual;
+    /// desligado, tudo segue. Padrão DESLIGADO. Arquivos antigos, sem o
+    /// campo, carregam com `false`.
+    #[serde(default)]
+    pub download_metered: bool,
     /// Modo offline manual: ligado, a sessão não faz nenhuma requisição ao
     /// TIDAL e resolve do que está guardado (F6/T9). Arquivos antigos, sem
     /// o campo, carregam com `false`.
@@ -189,6 +231,45 @@ pub struct Settings {
     /// `RELEASES_URL` da checagem.
     #[serde(default)]
     pub update_url: Option<String>,
+    /// O zoom da interface (1.0 = 100%): multiplica o `rem` das janelas.
+    /// Arquivos antigos, sem o campo, carregam com `1.0`.
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    /// A barra de título própria (a do TidalGPUI) em vez da do sistema.
+    /// Padrão LIGADO; arquivos antigos, sem o campo, carregam com `true`.
+    /// Vale na abertura da janela.
+    #[serde(default = "default_true")]
+    pub custom_titlebar: bool,
+    /// As capas giram no fundo do now playing. Padrão LIGADO; arquivos
+    /// antigos, sem o campo, carregam com `true`.
+    #[serde(default = "default_true")]
+    pub animated_covers: bool,
+    /// Os metadados (o artista sob o título) na barra do player. Padrão
+    /// LIGADO; arquivos antigos, sem o campo, carregam com `true`.
+    #[serde(default = "default_true")]
+    pub show_metadata: bool,
+    /// A Coleção aparece na sidebar. Padrão LIGADO; arquivos antigos, sem
+    /// o campo, carregam com `true`.
+    #[serde(default = "default_true")]
+    pub show_collection: bool,
+    /// Fechar esconde a janela em vez de sair, e a música continua.
+    /// Padrão LIGADO; arquivos antigos, sem o campo, carregam com `true`.
+    #[serde(default = "default_true")]
+    pub close_keeps_playing: bool,
+    /// Abrir com a janela minimizada. Padrão DESLIGADO; arquivos antigos,
+    /// sem o campo, carregam com `false`.
+    #[serde(default)]
+    pub start_minimized: bool,
+    /// Guardar o áudio tocado em disco (T46): ligado, a 2.ª reprodução
+    /// não paga rede. Padrão LIGADO; arquivos antigos, sem o campo,
+    /// carregam com `true`.
+    #[serde(default = "default_true")]
+    pub audio_cache_enabled: bool,
+    /// O teto do cache de áudio em bytes (T46, um de [`AUDIO_CACHE_SIZES`]
+    /// pelos Ajustes). Padrão 4 GiB; arquivos antigos, sem o campo,
+    /// carregam com ele.
+    #[serde(default = "default_audio_cache_max_bytes")]
+    pub audio_cache_max_bytes: u64,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -196,6 +277,34 @@ pub const AUDIO_BUFFER_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=500;
 
 /// A faixa válida de downloads simultâneos.
 pub const DOWNLOAD_CONCURRENCY_RANGE: std::ops::RangeInclusive<u32> = 1..=6;
+
+/// O dir do áudio guardado, dentro do cache do app (T46).
+pub const AUDIO_CACHE_DIR: &str = "audio";
+
+/// O teto padrão do cache de áudio: 4 GiB.
+pub const AUDIO_CACHE_DEFAULT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Os tetos que os Ajustes oferecem para o cache de áudio (T46): 4 GiB,
+/// 1 GiB e 512 MiB.
+pub const AUDIO_CACHE_SIZES: [u64; 3] = [
+    4 * 1024 * 1024 * 1024,
+    1024 * 1024 * 1024,
+    512 * 1024 * 1024,
+];
+
+/// A faixa válida do zoom da interface (75% a 150%).
+pub const UI_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.75..=1.5;
+
+/// O passo do zoom nos Ajustes: dez pontos por clique.
+pub const UI_SCALE_STEP: f32 = 0.1;
+
+/// A chave do segredo do cliente TIDAL no cofre do sistema.
+pub const CLIENT_SECRET_VAULT_KEY: &str = "tidal-client-secret";
+
+/// O zoom padrão da interface (100%).
+fn default_ui_scale() -> f32 {
+    1.0
+}
 
 fn default_download_concurrency() -> u32 {
     2
@@ -209,11 +318,19 @@ fn default_buffer_ms() -> u32 {
 /// Teto do crossfade em segundos (`MAX_CROSSFADE_MS`/1000 do motor): o
 /// valor gravado acima dele é segurado no motor (os Ajustes usam este
 /// teto no passo do controle).
-pub const MAX_CROSSFADE_SECS: u32 = tidalgpui_engine::MAX_CROSSFADE_MS / 1000;
+pub const MAX_CROSSFADE_SECS: f32 = tidalgpui_engine::MAX_CROSSFADE_MS as f32 / 1000.0;
+
+/// O passo do crossfade nos Ajustes: meio segundo (T34/T35).
+pub const CROSSFADE_STEP_SECS: f32 = 0.5;
 
 /// Padrão de `true` para os campos `bool` que nascem ligados.
 fn default_true() -> bool {
     true
+}
+
+/// O teto padrão do cache de áudio (T46): 4 GiB.
+fn default_audio_cache_max_bytes() -> u64 {
+    AUDIO_CACHE_DEFAULT_BYTES
 }
 
 impl Default for Settings {
@@ -229,10 +346,16 @@ impl Default for Settings {
             proxy_port: None,
             proxy_username: None,
             sidebar_collapsed: false,
+            hide_uploads_tab: true,
             report_plays: true,
             allow_explicit: true,
             allow_ai: true,
-            crossfade_secs: 0,
+            crossfade_secs: 0.0,
+            adaptive_streaming: true,
+            normalize_volume: false,
+            autoplay: true,
+            gapless: true,
+            video_quality: VideoQuality::default(),
             player_background: PlayerBackground::Blur,
             autostart: false,
             audio_device: None,
@@ -246,11 +369,21 @@ impl Default for Settings {
             equalizer: BTreeMap::new(),
             download_quality: None,
             download_concurrency: default_download_concurrency(),
+            download_metered: false,
             offline_mode: false,
             theme: ThemeChoice::Dark,
             language: None,
             whats_new_seen: None,
             update_url: None,
+            ui_scale: default_ui_scale(),
+            custom_titlebar: true,
+            animated_covers: true,
+            show_metadata: true,
+            show_collection: true,
+            close_keeps_playing: true,
+            start_minimized: false,
+            audio_cache_enabled: true,
+            audio_cache_max_bytes: AUDIO_CACHE_DEFAULT_BYTES,
         }
     }
 }
@@ -280,10 +413,16 @@ impl fmt::Debug for Settings {
             .field("proxy_port", &self.proxy_port)
             .field("proxy_username", &self.proxy_username)
             .field("sidebar_collapsed", &self.sidebar_collapsed)
+            .field("hide_uploads_tab", &self.hide_uploads_tab)
             .field("report_plays", &self.report_plays)
             .field("allow_explicit", &self.allow_explicit)
             .field("allow_ai", &self.allow_ai)
             .field("crossfade_secs", &self.crossfade_secs)
+            .field("adaptive_streaming", &self.adaptive_streaming)
+            .field("normalize_volume", &self.normalize_volume)
+            .field("autoplay", &self.autoplay)
+            .field("gapless", &self.gapless)
+            .field("video_quality", &self.video_quality)
             .field("player_background", &self.player_background)
             .field("autostart", &self.autostart)
             .field("audio_device", &self.audio_device)
@@ -297,9 +436,19 @@ impl fmt::Debug for Settings {
             .field("equalizer_accounts", &self.equalizer.len())
             .field("download_quality", &self.download_quality)
             .field("download_concurrency", &self.download_concurrency)
+            .field("download_metered", &self.download_metered)
             .field("offline_mode", &self.offline_mode)
             .field("theme", &self.theme)
             .field("language", &self.language)
+            .field("ui_scale", &self.ui_scale)
+            .field("custom_titlebar", &self.custom_titlebar)
+            .field("animated_covers", &self.animated_covers)
+            .field("show_metadata", &self.show_metadata)
+            .field("show_collection", &self.show_collection)
+            .field("close_keeps_playing", &self.close_keeps_playing)
+            .field("start_minimized", &self.start_minimized)
+            .field("audio_cache_enabled", &self.audio_cache_enabled)
+            .field("audio_cache_max_bytes", &self.audio_cache_max_bytes)
             .finish()
     }
 }
@@ -371,6 +520,16 @@ impl Settings {
         write_private(&Self::path(dirs), json.as_bytes())
     }
 
+    /// Mostra/esconde o Upload e grava o arquivo (o interruptor dos
+    /// Ajustes chama). Sem diretórios, só a memória muda.
+    pub fn set_hide_uploads_tab(&mut self, hidden: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.hide_uploads_tab = hidden;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
     /// Inverte `sidebar_collapsed` e grava o arquivo (o toggle da sidebar
     /// chama). Sem diretórios do app (`None`), só o estado em memória muda.
     pub fn toggle_sidebar_collapsed(&mut self, dirs: Option<&AppDirs>) -> io::Result<()> {
@@ -385,6 +544,52 @@ impl Settings {
     /// Downloads e o aviso offline chamam). Sem diretórios, só a memória muda.
     pub fn set_offline_mode(&mut self, offline: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.offline_mode = offline;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A qualidade dos downloads (`None` = a mesma do streaming) e grava o
+    /// arquivo. O motor resolve cada faixa nova já nela.
+    pub fn set_download_quality(
+        &mut self,
+        quality: Option<AudioQuality>,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.download_quality = quality;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Quantas faixas baixam ao mesmo tempo, já dentro de 1 a 6, e grava o
+    /// arquivo.
+    pub fn set_download_concurrency(
+        &mut self,
+        count: u32,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.download_concurrency = count.clamp(
+            *DOWNLOAD_CONCURRENCY_RANGE.start(),
+            *DOWNLOAD_CONCURRENCY_RANGE.end(),
+        );
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Baixar em conexão limitada e grava o arquivo. (Efeito limitado: sem
+    /// sinal da plataforma, a flag segura o fundo — a sincronização das
+    /// coleções não pede faixa nova e a fila só parte o pedido manual.)
+    pub fn set_download_metered(
+        &mut self,
+        metered: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.download_metered = metered;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -428,6 +633,29 @@ impl Settings {
         }
     }
 
+    /// Os ids de cliente: grava o arquivo (o segredo vai SÓ para a
+    /// memória — o cofre o guarda via [`Self::save_client_secret`]).
+    pub fn set_client_ids(
+        &mut self,
+        device_id: Option<String>,
+        pkce_id: Option<String>,
+        secret: Option<String>,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        fn clean(value: Option<String>) -> Option<String> {
+            value
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        }
+        self.tidal_client_id = clean(device_id);
+        self.tidal_pkce_client_id = clean(pkce_id);
+        self.tidal_client_secret = clean(secret);
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
     /// O proxy manual ou a política, e grava o arquivo. A senha não é
     /// guardada.
     pub fn set_proxy(
@@ -458,10 +686,68 @@ impl Settings {
         }
     }
 
-    /// O crossfade em segundos (0 = desligado), segurado no teto do motor,
-    /// e grava o arquivo.
-    pub fn set_crossfade_secs(&mut self, secs: u32, dirs: Option<&AppDirs>) -> io::Result<()> {
-        self.crossfade_secs = secs.min(MAX_CROSSFADE_SECS);
+    /// O crossfade em segundos (0 = desligado), segurado no teto do motor
+    /// e no passo de 0,5 s, e grava o arquivo.
+    pub fn set_crossfade_secs(&mut self, secs: f32, dirs: Option<&AppDirs>) -> io::Result<()> {
+        let clamped = secs.clamp(0.0, MAX_CROSSFADE_SECS);
+        self.crossfade_secs = (clamped / CROSSFADE_STEP_SECS).round() * CROSSFADE_STEP_SECS;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o streaming adaptável e grava o arquivo.
+    pub fn set_adaptive_streaming(
+        &mut self,
+        enabled: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.adaptive_streaming = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o normalizar volume e grava o arquivo.
+    pub fn set_normalize_volume(
+        &mut self,
+        enabled: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.normalize_volume = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o autoplay e grava o arquivo.
+    pub fn set_autoplay(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.autoplay = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o gapless e grava o arquivo.
+    pub fn set_gapless(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.gapless = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A qualidade de vídeo e grava o arquivo.
+    pub fn set_video_quality(
+        &mut self,
+        quality: VideoQuality,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.video_quality = quality;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -479,6 +765,117 @@ impl Settings {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
         }
+    }
+
+    /// O zoom da interface, já dentro da faixa válida, e grava o arquivo.
+    pub fn set_ui_scale(&mut self, scale: f32, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.ui_scale = scale.clamp(*UI_SCALE_RANGE.start(), *UI_SCALE_RANGE.end());
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A barra de título própria e grava o arquivo (vale na próxima janela).
+    pub fn set_custom_titlebar(&mut self, custom: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.custom_titlebar = custom;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// As capas animadas e grava o arquivo.
+    pub fn set_animated_covers(
+        &mut self,
+        animated: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.animated_covers = animated;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Os metadados na barra do player e grava o arquivo.
+    pub fn set_show_metadata(&mut self, show: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.show_metadata = show;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// A Coleção na sidebar e grava o arquivo.
+    pub fn set_show_collection(&mut self, show: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.show_collection = show;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Fechar-esconde e grava o arquivo.
+    pub fn set_close_keeps_playing(
+        &mut self,
+        keep: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.close_keeps_playing = keep;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Iniciar minimizado e grava o arquivo.
+    pub fn set_start_minimized(
+        &mut self,
+        minimized: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.start_minimized = minimized;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// O dir do áudio guardado dentro do cache do app (T46).
+    pub fn audio_cache_dir(dirs: &AppDirs) -> PathBuf {
+        dirs.cache.join(AUDIO_CACHE_DIR)
+    }
+
+    /// Liga/desliga o cache de áudio e grava o arquivo (T46): desligar
+    /// para de guardar (o guardado fica no disco e volta ao religar).
+    /// Sem diretórios, só a memória muda.
+    pub fn set_audio_cache_enabled(
+        &mut self,
+        enabled: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.audio_cache_enabled = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// O teto do cache de áudio em bytes e grava o arquivo (T46): baixar
+    /// o teto apaga o excedente do disco na hora. Sem diretórios, só a
+    /// memória muda (sem poda).
+    pub fn set_audio_cache_max_bytes(
+        &mut self,
+        max: u64,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.audio_cache_max_bytes = max;
+        if let Some(dirs) = dirs {
+            AudioCache::new(Self::audio_cache_dir(dirs), max).prune();
+            return self.save(dirs);
+        }
+        Ok(())
     }
 
     /// Liga/desliga o início com o sistema e grava o arquivo. Quem chama
@@ -655,8 +1052,15 @@ impl Settings {
     }
 
     /// Os ids de cliente TIDAL das configurações; vazio vira `None`, e aí
-    /// o `tidal` usa os ids públicos embutidos.
+    /// o `tidal` usa os ids públicos embutidos. O segredo é o da memória
+    /// (do cofre, via [`Self::load_client_secret`]).
     pub fn client_ids(&self) -> ClientIds {
+        self.client_ids_with_secret(self.tidal_client_secret.clone())
+    }
+
+    /// Os ids de cliente com o segredo dado; vazio vira `None`, e aí o
+    /// `tidal` usa os ids públicos embutidos.
+    pub fn client_ids_with_secret(&self, secret: Option<String>) -> ClientIds {
         fn provided(value: &Option<String>) -> Option<String> {
             value
                 .as_deref()
@@ -666,8 +1070,33 @@ impl Settings {
         }
         ClientIds {
             device_id: provided(&self.tidal_client_id),
-            device_secret: provided(&self.tidal_client_secret),
+            device_secret: provided(&secret),
             pkce_id: provided(&self.tidal_pkce_client_id),
+        }
+    }
+
+    /// Lê o segredo do cliente no cofre do sistema (`None` = sem segredo
+    /// guardado). Erro do cofre só vira aviso: nunca o valor (o
+    /// [`SecretError`] não o carrega).
+    pub fn load_client_secret(store: &dyn SecretStore) -> Option<String> {
+        match store.load(CLIENT_SECRET_VAULT_KEY) {
+            Ok(secret) => secret.filter(|secret| !secret.trim().is_empty()),
+            Err(error) => {
+                log::warn!("não foi possível ler o segredo do cofre: {error}");
+                None
+            }
+        }
+    }
+
+    /// Guarda o segredo do cliente no cofre do sistema (`None` ou vazio
+    /// apaga). Nunca vai para o `settings.json`, o log ou o `Debug`.
+    pub fn save_client_secret(
+        store: &dyn SecretStore,
+        secret: Option<&str>,
+    ) -> Result<(), SecretError> {
+        match secret.map(str::trim).filter(|secret| !secret.is_empty()) {
+            Some(secret) => store.save(CLIENT_SECRET_VAULT_KEY, secret),
+            None => store.delete(CLIENT_SECRET_VAULT_KEY),
         }
     }
 
@@ -836,7 +1265,18 @@ mod tests {
             json.contains("\"tidal_quality\": \"hireslossless\""),
             "{json}"
         );
-        assert_eq!(Settings::load(&dirs), settings);
+        // O segredo nunca vai para o arquivo: só a memória o tem.
+        assert!(
+            !json.contains("segredo-do-cliente"),
+            "o segredo vazou para o JSON: {json}"
+        );
+        assert!(
+            !json.contains("tidal_client_secret"),
+            "a chave do segredo está no JSON: {json}"
+        );
+        let mut expected = settings.clone();
+        expected.tidal_client_secret = None;
+        assert_eq!(Settings::load(&dirs), expected);
 
         // Só o dono lê: o arquivo pode carregar o secret do cliente TIDAL.
         #[cfg(unix)]
@@ -960,6 +1400,32 @@ mod tests {
         assert!(sem_dirs.sidebar_collapsed);
     }
 
+    /// O Upload nasce escondido (T6, paridade com o TIDAL com a aba
+    /// oculta): arquivo antigo sem o campo usa o padrão, e mostrar grava.
+    #[test]
+    fn hide_uploads_tab_defaults_on_and_persists() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert!(
+            Settings::default().hide_uploads_tab,
+            "o padrão esconde o Upload"
+        );
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert!(
+            Settings::load(&dirs).hide_uploads_tab,
+            "arquivo antigo (sem o campo) usa o padrão"
+        );
+        let mut settings = Settings::load(&dirs);
+        settings.set_hide_uploads_tab(false, Some(&dirs)).unwrap();
+        assert!(
+            !Settings::load(&dirs).hide_uploads_tab,
+            "mostrar grava e volta"
+        );
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"hide_uploads_tab\": false"), "{json}");
+    }
+
     /// O modo compacto nasce desligado, arquivo antigo carrega com `false` e
     /// o tamanho gravado volta na próxima leitura.
     #[test]
@@ -979,27 +1445,72 @@ mod tests {
         assert_eq!(loaded.compact_size, Some([340.0, 330.0]));
     }
 
-    /// O crossfade nasce DESLIGADO (0, o padrão do TidalFast), sobrevive a    /// um arquivo antigo (sem o campo) e grava o valor pedido — o motor
-    /// segura no teto de 12 s ([`MAX_CROSSFADE_SECS`]).
+    /// O crossfade nasce DESLIGADO (0, o padrão do TidalFast), sobrevive a
+    /// um arquivo antigo (sem o campo) e grava o valor pedido — o motor
+    /// segura no teto de 12 s ([`MAX_CROSSFADE_SECS`]), no passo de 0,5 s.
     #[test]
     fn crossfade_defaults_off_and_persists() {
         let root = tempfile::tempdir().unwrap();
         let dirs = dirs(root.path());
-        assert_eq!(Settings::default().crossfade_secs, 0, "padrão desligado");
-        assert_eq!(MAX_CROSSFADE_SECS, 12);
+        assert_eq!(Settings::default().crossfade_secs, 0.0, "padrão desligado");
+        assert_eq!(MAX_CROSSFADE_SECS, 12.0);
         fs::create_dir_all(&dirs.config).unwrap();
         fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
         assert_eq!(
             Settings::load(&dirs).crossfade_secs,
-            0,
+            0.0,
             "arquivo antigo (sem o campo) usa o padrão desligado"
         );
+        // Arquivo antigo com inteiro ainda lê (o passo de 0,5 s veio
+        // depois dos segundos inteiros).
+        fs::write(Settings::path(&dirs), r#"{"crossfade_secs": 2}"#).unwrap();
+        assert_eq!(Settings::load(&dirs).crossfade_secs, 2.0);
         let mut settings = Settings::load(&dirs);
-        settings.crossfade_secs = MAX_CROSSFADE_SECS;
-        settings.save(&dirs).unwrap();
-        assert_eq!(Settings::load(&dirs).crossfade_secs, 12, "gravar mantém");
+        settings.set_crossfade_secs(2.7, Some(&dirs)).unwrap();
+        assert_eq!(
+            Settings::load(&dirs).crossfade_secs,
+            2.5,
+            "o passo de 0,5 s segura"
+        );
+        settings.set_crossfade_secs(99.0, Some(&dirs)).unwrap();
+        assert_eq!(Settings::load(&dirs).crossfade_secs, 12.0, "teto");
+    }
+
+    /// (T34/T35) Os novos campos de reprodução nascem com os padrões do
+    /// TidalFast, sobrevivem a arquivo antigo e gravam a escolha.
+    #[test]
+    fn playback_fields_default_and_persist() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        let defaults = Settings::default();
+        assert!(defaults.adaptive_streaming, "adaptável nasce ligado");
+        assert!(!defaults.normalize_volume, "normalizar nasce desligado");
+        assert!(defaults.autoplay, "autoplay nasce ligado");
+        assert!(defaults.gapless, "gapless nasce ligado");
+        assert_eq!(defaults.video_quality, VideoQuality::default());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        let mut settings = Settings::load(&dirs);
+        assert!(settings.adaptive_streaming, "arquivo antigo: ligado");
+        assert!(settings.autoplay, "arquivo antigo: ligado");
+        assert!(settings.gapless, "arquivo antigo: ligado");
+        assert!(!settings.normalize_volume, "arquivo antigo: desligado");
+        assert_eq!(settings.video_quality, VideoQuality::Auto);
+        settings.set_adaptive_streaming(false, Some(&dirs)).unwrap();
+        settings.set_normalize_volume(true, Some(&dirs)).unwrap();
+        settings.set_autoplay(false, Some(&dirs)).unwrap();
+        settings.set_gapless(false, Some(&dirs)).unwrap();
+        settings
+            .set_video_quality(VideoQuality::P1080, Some(&dirs))
+            .unwrap();
+        let loaded = Settings::load(&dirs);
+        assert!(!loaded.adaptive_streaming, "adaptável grava");
+        assert!(loaded.normalize_volume, "normalizar grava");
+        assert!(!loaded.autoplay, "autoplay grava");
+        assert!(!loaded.gapless, "gapless grava");
+        assert_eq!(loaded.video_quality, VideoQuality::P1080, "vídeo grava");
         let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
-        assert!(json.contains("\"crossfade_secs\": 12"), "{json}");
+        assert!(json.contains("\"video_quality\": \"p1080\""), "{json}");
     }
 
     /// O modo offline nasce DESLIGADO, arquivo antigo sem o campo carrega
@@ -1087,7 +1598,7 @@ mod tests {
             .set_tidal_quality(AudioQuality::HiResLossless, Some(&dirs))
             .unwrap();
         settings.set_report_plays(false, Some(&dirs)).unwrap();
-        settings.set_crossfade_secs(99, Some(&dirs)).unwrap();
+        settings.set_crossfade_secs(99.0, Some(&dirs)).unwrap();
         settings
             .set_player_background(PlayerBackground::Color, Some(&dirs))
             .unwrap();
@@ -1105,6 +1616,110 @@ mod tests {
         // Sem diretórios, só a memória muda.
         settings.set_autostart(false, None).unwrap();
         assert!(!settings.autostart);
+    }
+
+    /// (T36) As preferências novas de Aparência/Janela: os padrões, o
+    /// arquivo antigo sem os campos e a gravação com o zoom na faixa.
+    #[test]
+    fn window_prefs_default_and_persist() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.ui_scale, 1.0);
+        assert!(defaults.custom_titlebar);
+        assert!(defaults.animated_covers);
+        assert!(defaults.show_metadata);
+        assert!(defaults.show_collection);
+        assert!(defaults.close_keeps_playing);
+        assert!(!defaults.start_minimized);
+
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert_eq!(Settings::load(&dirs), defaults, "arquivo antigo");
+
+        let mut settings = Settings::load(&dirs);
+        settings.set_ui_scale(9.0, Some(&dirs)).unwrap();
+        settings.set_custom_titlebar(false, Some(&dirs)).unwrap();
+        settings.set_animated_covers(false, Some(&dirs)).unwrap();
+        settings.set_show_metadata(false, Some(&dirs)).unwrap();
+        settings.set_show_collection(false, Some(&dirs)).unwrap();
+        settings
+            .set_close_keeps_playing(false, Some(&dirs))
+            .unwrap();
+        settings.set_start_minimized(true, Some(&dirs)).unwrap();
+        let loaded = Settings::load(&dirs);
+        assert_eq!(loaded.ui_scale, 1.5, "fora da faixa: ajustado");
+        assert!(!loaded.custom_titlebar);
+        assert!(!loaded.animated_covers);
+        assert!(!loaded.show_metadata);
+        assert!(!loaded.show_collection);
+        assert!(!loaded.close_keeps_playing);
+        assert!(loaded.start_minimized);
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"ui_scale\": 1.5"), "{json}");
+        // Sem diretórios, só a memória muda.
+        settings.set_start_minimized(false, None).unwrap();
+        assert!(!settings.start_minimized);
+    }
+
+    /// (T37) O segredo do cliente fica fora do JSON: um arquivo antigo
+    /// ainda migra para a memória, e o `save` seguinte o omite.
+    #[test]
+    fn client_secret_migrates_out_of_json() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(
+            Settings::path(&dirs),
+            r#"{"version":1,"tidal_client_secret":"segredo-antigo"}"#,
+        )
+        .unwrap();
+        let mut settings = Settings::load(&dirs);
+        assert_eq!(
+            settings.tidal_client_secret.as_deref(),
+            Some("segredo-antigo"),
+            "o arquivo antigo migra para a memória"
+        );
+        // O id com o segredo migrado vale (login novo usa); gravou, saiu.
+        let ids = settings.client_ids();
+        assert_eq!(ids.device_secret.as_deref(), Some("segredo-antigo"));
+        settings.save(&dirs).unwrap();
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(!json.contains("segredo-antigo"), "{json}");
+        assert_eq!(Settings::load(&dirs).tidal_client_secret, None);
+        // O `Debug` nunca traz o valor, nem com o segredo na memória.
+        settings.tidal_client_secret = Some("segredo-antigo".into());
+        let debug = format!("{settings:?}");
+        assert!(!debug.contains("segredo-antigo"), "{debug}");
+        assert!(debug.contains("<set>"), "{debug}");
+    }
+
+    /// (T37) O segredo vai para o cofre: grava, lê e vazio apaga; erro do
+    /// cofre não derruba a leitura.
+    #[test]
+    fn client_secret_vault_roundtrip() {
+        use desktop_platform::secrets::MemoryStore;
+
+        let store = MemoryStore::default();
+        assert_eq!(Settings::load_client_secret(&store), None);
+        Settings::save_client_secret(&store, Some("  segredo-novo  ")).unwrap();
+        assert_eq!(
+            Settings::load_client_secret(&store).as_deref(),
+            Some("segredo-novo"),
+            "grava aparado"
+        );
+        // Vazio apaga em vez de guardar em branco.
+        Settings::save_client_secret(&store, Some("   ")).unwrap();
+        assert_eq!(Settings::load_client_secret(&store), None);
+        Settings::save_client_secret(&store, None).unwrap();
+        assert_eq!(Settings::load_client_secret(&store), None);
+        // O id com o segredo do cofre vale; sem ele, o embutido.
+        let settings = Settings::default();
+        let ids = settings.client_ids_with_secret(Settings::load_client_secret(&store));
+        assert_eq!(ids.device_secret, None);
+        Settings::save_client_secret(&store, Some("segredo-do-cofre")).unwrap();
+        let ids = settings.client_ids_with_secret(Settings::load_client_secret(&store));
+        assert_eq!(ids.device_secret.as_deref(), Some("segredo-do-cofre"));
     }
 
     #[test]
@@ -1206,5 +1821,64 @@ mod tests {
             None,
             "sem bit-perfect, compartilhado"
         );
+    }
+
+    /// (T46) O cache de áudio nasce ligado com 4 GiB, e baixar o teto
+    /// apaga o excedente do disco na hora.
+    #[test]
+    fn audio_cache_defaults_and_lowering_the_ceiling_prunes() {
+        use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+        use tidalgpui_engine::decode::Container;
+
+        let defaults = Settings::default();
+        assert!(defaults.audio_cache_enabled, "o cache nasce ligado");
+        assert_eq!(
+            defaults.audio_cache_max_bytes, AUDIO_CACHE_DEFAULT_BYTES,
+            "o teto nasce em 4 GiB"
+        );
+        // Arquivos antigos, sem os campos, carregam o padrão.
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), br#"{"audio_buffer_ms":100}"#).unwrap();
+        let loaded = Settings::load(&dirs);
+        assert!(loaded.audio_cache_enabled);
+        assert_eq!(loaded.audio_cache_max_bytes, AUDIO_CACHE_DEFAULT_BYTES);
+
+        // Três áudios de 400 bytes no dir do cache.
+        let audio = Settings::audio_cache_dir(&dirs);
+        let seed = AudioCache::new(audio.clone(), 4096);
+        for id in [1u64, 2, 3] {
+            seed.store_meta(
+                id,
+                &CacheMeta {
+                    title: "Faixa".to_string(),
+                    artist: "Artista".to_string(),
+                    duration_secs: 369,
+                    explicit: false,
+                    ai: false,
+                },
+            )
+            .unwrap();
+            seed.store(id, "HIGH", Container::Mp4, &[7u8; 400]).unwrap();
+        }
+        assert_eq!(seed.total_bytes(), 1200);
+
+        // Baixar o teto para 800 grava e apaga o excedente na hora.
+        let mut settings = Settings::default();
+        settings
+            .set_audio_cache_max_bytes(800, Some(&dirs))
+            .unwrap();
+        assert_eq!(Settings::load(&dirs).audio_cache_max_bytes, 800);
+        assert!(
+            AudioCache::new(audio, 4096).total_bytes() <= 800,
+            "o excedente saiu do disco"
+        );
+
+        // Desligar grava sem apagar: o guardado volta ao religar.
+        settings
+            .set_audio_cache_enabled(false, Some(&dirs))
+            .unwrap();
+        assert!(!Settings::load(&dirs).audio_cache_enabled);
     }
 }

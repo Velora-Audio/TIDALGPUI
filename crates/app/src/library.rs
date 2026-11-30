@@ -166,8 +166,9 @@ impl LibraryPrefs {
             place(&mut self.pinned, dragged, target);
             return;
         }
-        // "Liked Songs" só existe na lista enquanto fixada.
-        if dragged == LIKED_KEY {
+        // "Liked Songs" está sempre no topo: não sai do lugar nem recebe
+        // soltas (fora de `shown`, a arrastada sumiria da ordem).
+        if dragged == LIKED_KEY || target == LIKED_KEY {
             return;
         }
         let was_pinned = self.is_pinned(dragged);
@@ -271,10 +272,10 @@ fn sorted<'a>(
     rest
 }
 
-/// A lista da sidebar: as fixadas (na ordem em que foram), as pastas com as
-/// playlists delas e, depois, as soltas na ordem escolhida. `history` são as
-/// tocadas segundo o TIDAL, mais antigas que as deste app. "Liked Songs" só
-/// entra fixada.
+/// A lista da sidebar: "Liked Songs" abre, sempre, sem precisar de pin;
+/// depois as fixadas (na ordem em que foram), as pastas com as playlists
+/// delas e, por fim, as soltas na ordem escolhida. `history` são as tocadas
+/// segundo o TIDAL, mais antigas que as deste app.
 pub fn sidebar_entries<'a>(
     playlists: &'a [model::Playlist],
     folders: &'a [model::PlaylistFolder],
@@ -282,10 +283,13 @@ pub fn sidebar_entries<'a>(
     prefs: &LibraryPrefs,
 ) -> Vec<Entry<'a>> {
     let mut rest = sorted(playlists, history, prefs);
-    let mut entries = Vec::new();
+    // As curtidas abrem a lista, como no TidalFast, fixadas ou não.
+    let mut entries = vec![Entry::Liked {
+        pinned: prefs.is_pinned(LIKED_KEY),
+    }];
     for key in &prefs.pinned {
         if key == LIKED_KEY {
-            entries.push(Entry::Liked { pinned: true });
+            continue;
         } else if let Some(at) = rest.iter().position(|playlist| playlist.id.0 == *key) {
             entries.push(Entry::Playlist {
                 playlist: rest.remove(at),

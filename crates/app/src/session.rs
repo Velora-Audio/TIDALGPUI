@@ -24,12 +24,15 @@ use tidalgpui_tidal::auth::{
     AuthError, PkceLogin, TidalGrant, device_poll, device_start, logout, parse_redirect,
     pkce_begin, pkce_finish,
 };
+#[cfg(test)]
+use tidalgpui_tidal::config::ClientIds;
 use tidalgpui_tidal::config::{ClientConfig, Endpoints};
 use tidalgpui_tidal::error::ApiError;
 use tidalgpui_tidal::http::{build_client, build_download_client};
 use tidalgpui_tidal::tokens::{PersistGrant, Tokens};
 
 use crate::error_text::{api_error_text, auth_error_text};
+use crate::i18n::Locale;
 use crate::messages;
 use crate::settings::Settings;
 
@@ -212,6 +215,9 @@ struct FlowCtx {
     era: u64,
     /// O manual pedia offline ao restaurar: entra guardado sem rede.
     manual_offline: bool,
+    /// O idioma dos pedidos ao TIDAL (`locale`), do idioma da interface
+    /// quando o fluxo começou.
+    locale_tag: String,
 }
 
 impl Session {
@@ -284,6 +290,25 @@ impl Session {
         }
     }
 
+    /// O cofre de segredos (os Ajustes guardam o segredo do cliente nele).
+    pub(crate) fn secret_store(&self) -> Arc<dyn SecretStore> {
+        self.deps.store.clone()
+    }
+
+    /// Troca os ids de cliente vindos dos Ajustes (o segredo mora no cofre;
+    /// vem na memória): vale nos próximos logins novos.
+    pub fn apply_client_ids(
+        &mut self,
+        settings: &Settings,
+        secret: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.deps.settings.tidal_client_id = settings.tidal_client_id.clone();
+        self.deps.settings.tidal_pkce_client_id = settings.tidal_pkce_client_id.clone();
+        self.deps.settings.tidal_client_secret = secret;
+        cx.notify();
+    }
+
     /// Troca o proxy na tela de login: os clientes HTTP renascem. Um proxy
     /// inválido deixa a sessão sem cliente, nunca em conexão direta.
     pub fn apply_proxy(&mut self, settings: &Settings, cx: &mut Context<Self>) {
@@ -313,6 +338,13 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn proxy_mode(&self) -> crate::settings::ProxyMode {
         self.deps.settings.proxy_mode
+    }
+
+    /// Os ids de cliente que os próximos logins novos usam (o segredo vem
+    /// da memória, do cofre).
+    #[cfg(test)]
+    pub(crate) fn client_ids_for_test(&self) -> ClientIds {
+        self.deps.settings.client_ids()
     }
 
     /// O estado atual do fluxo de sessão.
@@ -350,6 +382,16 @@ impl Session {
     fn apply_offline_guard(&self) {
         if let Some(api) = &self.api {
             api.set_offline_mode(self.offline_effective());
+        }
+    }
+
+    /// Aplica o idioma da interface aos pedidos ao TIDAL: vale na hora
+    /// para os próximos pedidos. A shell o chama na troca de idioma (e
+    /// quando uma sessão nova entra) e refaz as páginas em cache já no
+    /// idioma novo.
+    pub fn apply_locale(&self, locale: Locale) {
+        if let Some(api) = &self.api {
+            api.set_locale(locale.tidal_tag());
         }
     }
 
@@ -495,6 +537,7 @@ impl Session {
             live: self.live_generation.clone(),
             era,
             manual_offline: self.manual_offline,
+            locale_tag: self.deps.settings.locale().tidal_tag().to_string(),
         }
     }
 
@@ -511,7 +554,24 @@ impl Session {
         self.state = AuthState::Restoring;
         cx.notify();
         let ctx = self.flow_ctx(era);
+        let store = self.deps.store.clone();
         self._task = Some(cx.spawn(async move |this, cx| {
+            // O segredo do cliente mora no cofre, não no `settings.json`:
+            // ele é lido para a memória antes de qualquer login novo.
+            let secret = crate::runtime::spawn(async move {
+                tokio::task::spawn_blocking(move || {
+                    crate::settings::Settings::load_client_secret(&*store)
+                })
+                .await
+                .ok()
+                .flatten()
+            })
+            .await
+            .ok()
+            .flatten();
+            _ = this.update(cx, |session, _| {
+                session.deps.settings.tidal_client_secret = secret;
+            });
             let outcome = crate::runtime::spawn(async move { restore_flow(ctx).await })
                 .await
                 .unwrap_or_else(|_| crashed());
@@ -545,6 +605,7 @@ impl Session {
                 live,
                 era,
                 manual_offline,
+                locale_tag,
             } = ctx;
             // Fase 1: pedir o código de dispositivo.
             let start = crate::runtime::spawn({
@@ -624,6 +685,7 @@ impl Session {
                         live,
                         era,
                         manual_offline,
+                        locale_tag,
                     },
                     GrantOrigin::New,
                     grant,
@@ -693,6 +755,7 @@ impl Session {
                 live,
                 era,
                 manual_offline,
+                locale_tag,
             } = ctx;
             // O código vira grant no endpoint de token.
             let finish = crate::runtime::spawn({
@@ -725,6 +788,7 @@ impl Session {
                         live,
                         era,
                         manual_offline,
+                        locale_tag,
                     },
                     GrantOrigin::New,
                     grant,
@@ -891,6 +955,7 @@ fn sign_in_offline(ctx: FlowCtx, grant: TidalGrant) -> Outcome {
         api.set_download_client(download.clone());
     }
     api.set_offline_mode(true);
+    api.set_locale(&ctx.locale_tag);
     Outcome::SignedInOffline { api, user }
 }
 
@@ -937,6 +1002,7 @@ async fn establish(ctx: FlowCtx, origin: GrantOrigin, grant: TidalGrant) -> Outc
         api.set_download_client(download.clone());
     }
     api.set_offline_mode(ctx.manual_offline);
+    api.set_locale(&ctx.locale_tag);
     if needs_country && let Err(error) = api.session().await {
         return establish_error(error, &ctx, &tokens, api).await;
     }

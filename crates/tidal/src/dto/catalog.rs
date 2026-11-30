@@ -53,6 +53,7 @@ impl ArtistDto {
         model::ArtistRef {
             id: model::ArtistId(self.id),
             name: text(&self.name).unwrap_or_default().to_string(),
+            picture: text(&self.picture).map(|uuid| model::Image(uuid.to_string())),
         }
     }
 
@@ -121,6 +122,10 @@ pub(crate) struct TrackDto {
     pub stream_ready: Option<bool>,
     /// O ISRC da gravação (`tracks/{id}` e os itens das listas o trazem).
     pub isrc: Option<String>,
+    /// Quando a faixa entrou na playlist (os itens do v1 o trazem).
+    pub date_added: Option<String>,
+    /// Quem adicionou a faixa (só o web API traz; o v1 deixa `None`).
+    pub added_by: Option<String>,
     pub artist: Option<ArtistDto>,
     #[serde(deserialize_with = "null_default")]
     pub artists: Vec<ArtistDto>,
@@ -143,8 +148,46 @@ impl TrackDto {
             artists: artist_refs(self.artist, self.artists),
             album: self.album.map(AlbumRefDto::into_album_ref),
             isrc: text(&self.isrc).map(str::to_string),
+            date_added: text(&self.date_added).map(str::to_string),
+            added_by: text(&self.added_by).map(str::to_string),
         }
     }
+}
+
+/// As tags de qualidade do TIDAL (`mediaMetadata.tags`).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct RawMediaMetadata {
+    #[serde(deserialize_with = "null_default")]
+    pub tags: Vec<String>,
+}
+
+/// As tags de qualidade do álbum: o `mediaMetadata.tags`, ou o
+/// `audioQuality` quando as tags não vêm (como o TidalFast lê).
+fn quality_tags(audio_quality: Option<&str>, metadata: Option<RawMediaMetadata>) -> Vec<String> {
+    match metadata.map(|metadata| metadata.tags) {
+        Some(tags) if !tags.is_empty() => tags,
+        _ => audio_quality.map(str::to_string).into_iter().collect(),
+    }
+}
+
+/// Os créditos P/C do lançamento a partir do `copyright` solto do v1:
+/// o prefixo `(P)`/`℗` vira `P` e o resto (incluindo `(C)`/`©`) vira
+/// `C`; vazio ou ausente não vira linha.
+fn copyrights(copyright: &Option<String>) -> Vec<model::Copyright> {
+    let line = match text(copyright) {
+        Some(line) => line,
+        None => return Vec::new(),
+    };
+    let kind = if line.starts_with("(P)") || line.starts_with('℗') {
+        model::CopyrightKind::P
+    } else {
+        model::CopyrightKind::C
+    };
+    vec![model::Copyright {
+        kind,
+        text: line.to_string(),
+    }]
 }
 
 /// O álbum (`v1/albums/{id}`).
@@ -162,6 +205,8 @@ pub(crate) struct AlbumDto {
     pub copyright: Option<String>,
     pub explicit: Option<bool>,
     pub audio_quality: Option<String>,
+    pub media_metadata: Option<RawMediaMetadata>,
+    pub video_cover: Option<String>,
     pub artist: Option<ArtistDto>,
     #[serde(deserialize_with = "null_default")]
     pub artists: Vec<ArtistDto>,
@@ -180,6 +225,9 @@ impl AlbumDto {
             quality: text(&self.audio_quality).and_then(model::AudioQuality::from_api),
             artists: artist_refs(self.artist, self.artists),
             copyright: text(&self.copyright).map(str::to_string),
+            copyrights: copyrights(&self.copyright),
+            quality_tags: quality_tags(text(&self.audio_quality), self.media_metadata),
+            video_cover: text(&self.video_cover).map(str::to_string),
         }
     }
 }
@@ -245,6 +293,7 @@ pub(crate) struct PlaylistDto {
     /// Segundos.
     pub duration: Option<u32>,
     pub last_updated: Option<String>,
+    pub public_playlist: Option<bool>,
 }
 
 /// O criador da playlist (`{id, name}`); playlists de usuário nem sempre
@@ -269,6 +318,8 @@ impl PlaylistDto {
             number_of_tracks: self.number_of_tracks.unwrap_or(0),
             duration_secs: self.duration.unwrap_or(0),
             last_updated: text(&self.last_updated).map(str::to_string),
+            public: self.public_playlist,
+            followers: None,
         }
     }
 }
@@ -724,12 +775,92 @@ mod tests {
             vec![model::ArtistRef {
                 id: model::ArtistId(1),
                 name: "Um".into(),
+                picture: None,
             }]
         );
         assert_eq!(track.album, None);
         assert_eq!(track.quality, None);
         assert!(!track.streamable);
         assert_eq!(track.duration_secs, 0);
+    }
+
+    #[test]
+    fn album_reads_quality_tags_video_cover_picture_and_copyrights() {
+        // A fixture do álbum: tags do `mediaMetadata`, `videoCover`, a
+        // foto do artista e o `(P)` dos créditos.
+        let dto: AlbumDto = serde_json::from_str(
+            r#"{"id":77646164,"title":"Random Access Memories","cover":"7e58f111-5b1a-492a-aaf1-88fb55ce8a44",
+                "releaseDate":"2013-05-17","numberOfTracks":13,"duration":4473,"explicit":false,
+                "audioQuality":"LOSSLESS","mediaMetadata":{"tags":["LOSSLESS","HIRES_LOSSLESS"]},
+                "videoCover":"687b8308-7758-43f1-95eb-42915f65dd9c","copyright":"(P) 2013 Daft Life Limited",
+                "artist":{"id":8847,"name":"Daft Punk","picture":"5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"},
+                "artists":[{"id":8847,"name":"Daft Punk","picture":"5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"}]}"#,
+        )
+        .expect("álbum");
+        let album = dto.into_album();
+        assert_eq!(
+            album.quality_tags,
+            vec!["LOSSLESS".to_string(), "HIRES_LOSSLESS".to_string()]
+        );
+        assert_eq!(
+            album.video_cover.as_deref(),
+            Some("687b8308-7758-43f1-95eb-42915f65dd9c")
+        );
+        assert_eq!(
+            album.artists[0].picture,
+            Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into()))
+        );
+        assert_eq!(
+            album.copyrights,
+            vec![model::Copyright {
+                kind: model::CopyrightKind::P,
+                text: "(P) 2013 Daft Life Limited".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn album_without_the_new_keys_uses_defaults() {
+        // O JSON antigo não tem os campos novos: tudo volta ao padrão.
+        let dto: AlbumDto = serde_json::from_str(r#"{"id":1,"title":"T"}"#).expect("álbum mínimo");
+        let album = dto.into_album();
+        assert!(album.quality_tags.is_empty());
+        assert_eq!(album.video_cover, None);
+        assert!(album.copyrights.is_empty());
+        assert_eq!(album.artists, Vec::new());
+    }
+
+    #[test]
+    fn copyright_c_prefix_maps_to_c_and_tags_fall_back_to_audio_quality() {
+        // O `(C)`/`©` dos créditos vira `C`; sem tags, o `audioQuality`
+        // vira as tags (como o TidalFast faz).
+        let dto: AlbumDto = serde_json::from_str(
+            r#"{"id":2,"copyright":"(C) 2020 Exemplo","audioQuality":"LOSSLESS"}"#,
+        )
+        .expect("álbum");
+        let album = dto.into_album();
+        assert_eq!(
+            album.copyrights,
+            vec![model::Copyright {
+                kind: model::CopyrightKind::C,
+                text: "(C) 2020 Exemplo".into(),
+            }]
+        );
+        assert_eq!(album.quality_tags, vec!["LOSSLESS".to_string()]);
+        // Sem `videoCover`, sem capa animada.
+        assert_eq!(album.video_cover, None);
+    }
+
+    #[test]
+    fn track_artist_picture_is_read() {
+        let dto: TrackDto = serde_json::from_str(
+            r#"{"id":1,"artist":{"id":8847,"name":"Daft Punk","picture":"5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"}}"#,
+        )
+        .expect("faixa");
+        assert_eq!(
+            dto.into_track().artists[0].picture,
+            Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into()))
+        );
     }
 
     /// (regra 14) O rótulo de IA do TIDAL: o campo `ai` chega no JSON e
@@ -845,6 +976,9 @@ mod tests {
             explicit,
             quality: None,
             copyright: None,
+            copyrights: Vec::new(),
+            quality_tags: Vec::new(),
+            video_cover: None,
         }
     }
 

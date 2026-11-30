@@ -46,6 +46,11 @@ pub fn mic_disc() -> (Hsla, Hsla) {
     (art(media::MIC_DISC_TOP), art(media::MIC_DISC_BOTTOM))
 }
 
+/// O alto e a base da capa de "Minhas músicas".
+pub fn liked_cover() -> (Hsla, Hsla) {
+    (art(media::LIKED_TOP), art(media::LIKED_BOTTOM))
+}
+
 /// A cor do artista que o TIDAL tirou da foto, ou o cinza neutro.
 pub fn artist_tint(color: Option<[u8; 3]>) -> Hsla {
     art(color.map_or(media::ARTIST_NEUTRAL, |[r, g, b]| {

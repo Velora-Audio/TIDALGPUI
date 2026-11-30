@@ -34,7 +34,7 @@ use tidalgpui_tidal::error::ApiError;
 use crate::account_cache::{AccountCache, HomeSnapshot};
 use crate::error_text::api_error_text;
 use crate::messages;
-use crate::router::Route;
+use crate::router::{ArtistSection, Route};
 use crate::session::{AuthState, Session};
 
 #[cfg(test)]
@@ -47,6 +47,10 @@ const EXPLORE_PATH: &str = "pages/explore";
 /// outras (o `playlist_items` da API cala em 100).
 const WINDOW: u32 = 100;
 
+/// Quantas faixas e créditos por faixa a página de créditos lê, no máximo
+/// (como o TidalFast: cem por página, até mil).
+const MAX_CREDITS_TRACKS: u32 = 1000;
+
 /// Quantos itens de discografia/vídeos a página do artista traz de cada
 /// grupo (o teto do `artists/{id}/albums` do v1): as grades de cards não
 /// são janeladas nesta fase — a primeira página de cada filtro basta.
@@ -55,6 +59,20 @@ const ARTIST_ITEMS: u32 = 100;
 /// Quantos resultados a busca v2 pede de cada tipo (como a página de
 /// resultados do player web).
 const SEARCH_LIMIT: u32 = 50;
+
+/// Onde o "Show all" das top tracks do artista completa (T22): o TIDAL
+/// lista até 300 — a página corta o total e os itens além dele, na carga
+/// e em cada janela, e o scroll fundo para aí.
+pub const ARTIST_TOP_TRACKS_CAP: u32 = 300;
+
+/// Corta a janela das top tracks no teto de 300: o total passa a no
+/// máximo o teto e os itens fora dele (`offset` em diante) caem.
+pub fn cap_artist_top_tracks<T>(mut window: model::Page<T>, offset: u32) -> model::Page<T> {
+    window.total = window.total.min(ARTIST_TOP_TRACKS_CAP);
+    let keep = ARTIST_TOP_TRACKS_CAP.saturating_sub(offset) as usize;
+    window.items.truncate(keep);
+    window
+}
 
 /// Capas do despejo LRU, por tipo de página (como no desktop do TIDAL).
 const MAX_PLAYLISTS: usize = 12;
@@ -91,12 +109,16 @@ pub enum Loadable<T> {
 pub enum PageData {
     Home(HomeData),
     Album(AlbumData),
+    AlbumCredits(AlbumCreditsData),
     Playlist(PlaylistData),
     Artist(ArtistData),
     ArtistTopTracks(ArtistTopTracksData),
+    ArtistSection(ArtistSectionData),
     Mix(MixData),
     Shelf(ShelfData),
-    Search(SearchData),
+    // A maior variante (480 bytes: os resultados v2): no `Box` para o
+    // `large_enum_variant` não estourar o enum a cada página guardada.
+    Search(Box<SearchData>),
     LikedSongs(LikedSongsData),
     /// A tela de um vídeo aberto por id (card, busca ou deep link).
     Video(VideoData),
@@ -129,6 +151,27 @@ pub struct VideoData {
 pub struct AlbumData {
     pub album: model::Album,
     pub tracks: WindowedList<model::Track>,
+    /// As shelves do rodapé (`album_page`: outras versões, mais álbuns do
+    /// artista, relacionados) — esforço melhor: o erro nelas não derruba a
+    /// página.
+    pub shelves: Vec<model::Shelf>,
+}
+
+/// A página de créditos do álbum: o mesmo herói (com a data por extenso e
+/// sem o botão Créditos), as abas Créditos e Info.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumCreditsData {
+    /// O álbum do herói.
+    pub album: model::Album,
+    /// As faixas na ordem do disco (número, título e artistas dos cards).
+    pub tracks: Vec<model::Track>,
+    /// A resenha do TIDAL (`None` quando ele não tem — a Info mostra só
+    /// os créditos gerais).
+    pub review: Option<String>,
+    /// Os créditos do lançamento (a seção geral da Info).
+    pub credits: Vec<model::Credit>,
+    /// Os créditos por faixa (a aba Créditos), na ordem da API.
+    pub track_credits: Vec<model::TrackCredits>,
 }
 
 /// A página de playlist: o herói e os itens na ordem em que foram
@@ -140,10 +183,11 @@ pub struct PlaylistData {
 }
 
 /// A página de artista: o herói (com os seguidores e a bio), as top
-/// tracks (as primeiras 10 na tela; o resto é a rota
-/// [`Route::ArtistTopTracks`]) e as seções da página — a discografia
-/// pelos TRÊS filtros do v1, os similares e os vídeos (sem botão de
-/// tocar: vídeo é F8).
+/// tracks (as primeiras 5 na tela; o resto é a rota
+/// [`Route::ArtistTopTracks`], até 300) e as seções da página — a
+/// discografia pelos TRÊS filtros do v1, os módulos de tipo (`pages/artist`:
+/// playlists, ao vivo, coletâneas e aparece-em), os similares e os vídeos
+/// (sem botão de tocar: vídeo é F8).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArtistData {
     pub artist: model::Artist,
@@ -154,14 +198,27 @@ pub struct ArtistData {
     pub bio: Option<String>,
     pub top_tracks: WindowedList<model::Track>,
     pub discography: Discography,
+    /// As playlists com o artista, tiradas dos módulos da página dele
+    /// (`artist_page()`); vazias quando os módulos falham — a seção some.
+    pub playlists: Vec<model::Playlist>,
+    /// Os lançamentos ao vivo, do módulo `ARTIST_LIVE_ALBUMS`; vazios sem
+    /// o módulo — a seção some.
+    pub live_albums: Vec<model::Album>,
+    /// As coletâneas, do módulo `ARTIST_COMPILATIONS`; vazias sem o
+    /// módulo — a seção some.
+    pub module_compilations: Vec<model::Album>,
+    /// Onde o artista aparece: o módulo `ARTIST_APPEARS_ON`, ou o grupo
+    /// COMPILATIONS do v1 quando os módulos não trazem (o ruling do T3: o
+    /// v1 não tem `APPEARS_ON`, e o COMPILATIONS dele é esta lista).
+    pub appears_on: Vec<model::Album>,
     pub similar: Vec<model::Artist>,
     pub videos: Vec<model::Video>,
 }
 
 /// A discografia do artista pelos TRÊS filtros que o v1 tem (ruling da
 /// revisão do T3): o v1 não tem `APPEARS_ON` — o `COMPILATIONS` dele é a
-/// lista "Appears On". Os chips da página são estes três grupos, já
-/// carregados com a página (trocar de chip é client-side).
+/// lista "Appears On". São os três grupos que já vêm carregados com a
+/// página (T23 os mostra como carrosséis de tipo).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Discography {
     pub albums: Vec<model::Album>,
@@ -185,11 +242,47 @@ pub struct LikedSongsData {
     pub tracks: WindowedList<model::Track>,
 }
 
-/// O "show all" das top tracks do artista: a lista inteira.
+/// O "show all" das top tracks do artista: a lista até 300 faixas
+/// ([`ARTIST_TOP_TRACKS_CAP`]), carregada por janelas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArtistTopTracksData {
     pub artist: model::Artist,
     pub tracks: WindowedList<model::Track>,
+}
+
+/// Uma seção do artista em tamanho cheio (T24): o "Ver tudo" de um
+/// carrossel da página. As listas de lançamento e de vídeo são janeladas
+/// (o scroll fundo pede as próximas por [`Pages::request_window`]); as de
+/// playlists e similares vêm de uma vez (módulos e `similarArtists`) —
+/// nelas nunca falta janela, então o fim nunca pede nada.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArtistSectionData {
+    pub artist: model::Artist,
+    pub section: ArtistSection,
+    /// Os lançamentos da seção: janelados (v1) ou de uma vez (módulos).
+    pub albums: WindowedList<model::Album>,
+    /// Os vídeos da seção, janelados (v1).
+    pub videos: WindowedList<model::Video>,
+    /// As playlists da seção, de uma vez (módulos).
+    pub playlists: Vec<model::Playlist>,
+    /// Os similares da seção, de uma vez.
+    pub artists: Vec<model::Artist>,
+}
+
+impl ArtistSectionData {
+    /// Os itens de lançamento conhecidos, na ordem da lista.
+    pub fn known_albums(&self) -> Vec<&model::Album> {
+        (0..self.albums.total() as usize)
+            .filter_map(|index| self.albums.item_at(index))
+            .collect()
+    }
+
+    /// Os vídeos conhecidos, na ordem da lista.
+    pub fn known_videos(&self) -> Vec<&model::Video> {
+        (0..self.videos.total() as usize)
+            .filter_map(|index| self.videos.item_at(index))
+            .collect()
+    }
 }
 
 /// A página de mix: o cabeçalho (`pages/mix`) e as faixas de `mix_items`.
@@ -319,10 +412,100 @@ impl Pages {
         self.fetch_page(route.clone(), api, era, cx);
     }
 
+    /// A janela da lista de lançamentos da seção, se ela é janelada
+    /// (T24): o que já é conhecido não pede nada; a janela que falta é
+    /// pedida UMA vez, como nas faixas.
+    fn request_section_albums(
+        &mut self,
+        route: &Route,
+        offset: u32,
+        limit: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let missing = {
+            let Some(Loadable::Ready { data, .. }) = self.pages.get_mut(route) else {
+                return;
+            };
+            let PageData::ArtistSection(page) = data else {
+                return;
+            };
+            matches!(
+                page.albums.window_at(offset, limit),
+                WindowNeed::Missing(..)
+            )
+        };
+        if !missing {
+            return;
+        }
+        self.request_section_window(route, offset, limit, cx);
+    }
+
+    /// A janela da lista de vídeos da seção, se ela é janelada (T24).
+    fn request_section_videos(
+        &mut self,
+        route: &Route,
+        offset: u32,
+        limit: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let missing = {
+            let Some(Loadable::Ready { data, .. }) = self.pages.get_mut(route) else {
+                return;
+            };
+            let PageData::ArtistSection(page) = data else {
+                return;
+            };
+            matches!(
+                page.videos.window_at(offset, limit),
+                WindowNeed::Missing(..)
+            )
+        };
+        if !missing {
+            return;
+        }
+        self.request_section_window(route, offset, limit, cx);
+    }
+
+    /// Pede a janela de uma seção janelada (lançamentos ou vídeos), UMA
+    /// vez por visão — o pedido em voo cobre a mesma visão pedida de novo.
+    fn request_section_window(
+        &mut self,
+        route: &Route,
+        offset: u32,
+        limit: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let covered = self.windows_in_flight.get(route).is_some_and(|windows| {
+            windows.iter().any(|&(start, len)| {
+                start <= offset && start.saturating_add(len) >= offset.saturating_add(limit)
+            })
+        });
+        if covered {
+            return;
+        }
+        self.windows_in_flight
+            .entry(route.clone())
+            .or_default()
+            .push((offset, limit));
+        let Some(api) = self.session.read(cx).api() else {
+            self.remove_window(route, offset, limit);
+            return;
+        };
+        let era = match self.era_of.get(route) {
+            Some(era) => *era,
+            None => {
+                self.remove_window(route, offset, limit);
+                return;
+            }
+        };
+        self.fetch_section_window(route.clone(), era, offset, limit, api, cx);
+    }
+
     /// A visão `[offset, offset + limit)` da lista da página, para o
     /// scroll fundo. O que já é conhecido não pede nada; a janela que
     /// falta é pedida UMA vez — o pedido em voo cobre a mesma visão
     /// pedida de novo, e a resposta só entra na geração que a pediu.
+    /// Numa seção do artista, a lista é a da seção (T24).
     pub fn request_window(
         &mut self,
         route: &Route,
@@ -330,6 +513,26 @@ impl Pages {
         limit: u32,
         cx: &mut Context<Self>,
     ) {
+        // As seções janeladas do artista (lançamentos e vídeos) pedem pela
+        // lista da seção; as de uma vez (módulos e similares) nunca têm
+        // janela faltando, então nunca pedem.
+        if let Route::ArtistSection(_, section) = route {
+            match section {
+                ArtistSection::Albums
+                | ArtistSection::SinglesEps
+                | ArtistSection::Compilations
+                | ArtistSection::AppearsOn
+                | ArtistSection::LiveAlbums => {
+                    self.request_section_albums(route, offset, limit, cx);
+                    return;
+                }
+                ArtistSection::Videos => {
+                    self.request_section_videos(route, offset, limit, cx);
+                    return;
+                }
+                ArtistSection::Playlists | ArtistSection::Related => return,
+            }
+        }
         // A página precisa estar pronta e ter lista: a carga inicial já
         // cobre a primeira janela. A visão pedida vira um par (geração,
         // falta?) — o empréstimo da página acaba aqui.
@@ -399,6 +602,16 @@ impl Pages {
         }
         self.fetch_page(route.clone(), api, era, cx);
         cx.notify();
+    }
+
+    /// Refaz todas as páginas guardadas (a troca de idioma muda o que o
+    /// TIDAL responde): a pronta fica na tela até a nova chegar, e a que
+    /// falhou tenta de novo — como [`Pages::refresh`], por rota.
+    pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        let routes: Vec<Route> = self.pages.keys().cloned().collect();
+        for route in &routes {
+            self.refresh(route, None, cx);
+        }
     }
 
     /// Derruba a página da rota (e a resposta dela em voo).
@@ -858,6 +1071,54 @@ impl Pages {
         result: Result<model::Page<model::Track>, String>,
         cx: &mut Context<Self>,
     ) {
+        self.apply_section_window(
+            route,
+            era,
+            offset,
+            limit,
+            result.map(WindowPage::Tracks),
+            cx,
+        );
+    }
+
+    /// Busca a janela de lançamentos ou vídeos da seção no runtime (T24);
+    /// a resposta volta pela geração da página que a pediu.
+    fn fetch_section_window(
+        &mut self,
+        route: Route,
+        era: u64,
+        offset: u32,
+        limit: u32,
+        api: Arc<TidalApi>,
+        cx: &mut Context<Self>,
+    ) {
+        let load = crate::runtime::spawn({
+            let route = route.clone();
+            async move { load_section_window(&api, &route, offset, limit).await }
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let result = load
+                .await
+                .map_err(|_| messages::SOMETHING_WRONG.text().to_string())
+                .and_then(|window| window.map_err(|error| api_error_text(&error)));
+            let _ = this.update(cx, |pages, cx| {
+                pages.apply_section_window(route, era, offset, limit, result, cx)
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// A janela da seção chegou: entra na lista dela SE a página ainda for
+    /// a geração que a pediu (T24) — a mesma guarda das faixas.
+    fn apply_section_window(
+        &mut self,
+        route: Route,
+        era: u64,
+        offset: u32,
+        limit: u32,
+        result: Result<WindowPage, String>,
+        cx: &mut Context<Self>,
+    ) {
         // Chegou: o lugar na fila de pedidos em voo fica livre, tenha a
         // janela entrado ou não.
         self.remove_window(&route, offset, limit);
@@ -868,9 +1129,25 @@ impl Pages {
             return; // geração velha: a lista foi substituída, nunca reabsorve
         }
         match result {
-            Ok(window) => {
+            Ok(WindowPage::Tracks(window)) => {
+                let window = match &route {
+                    // O "Show all" das top tracks para em 300: cada janela
+                    // que chega é cortada no teto antes de entrar.
+                    Route::ArtistTopTracks(_) => cap_artist_top_tracks(window, offset),
+                    _ => window,
+                };
                 if let Some(list) = windowed_tracks_mut(data) {
                     list.absorb(offset, window.items, window.total);
+                }
+            }
+            Ok(WindowPage::Albums(window)) => {
+                if let PageData::ArtistSection(page) = data {
+                    page.albums.absorb(offset, window.items, window.total);
+                }
+            }
+            Ok(WindowPage::Videos(window)) => {
+                if let PageData::ArtistSection(page) = data {
+                    page.videos.absorb(offset, window.items, window.total);
                 }
             }
             Err(notice) => {
@@ -907,10 +1184,48 @@ pub fn all_windows_arrived(list: &WindowedList<model::Track>) -> bool {
 async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
     match route {
         Route::Album(id) => {
-            let (album, tracks) = tokio::join!(api.album(*id), api.album_tracks(*id, 0, WINDOW));
+            let (album, tracks, shelves) = tokio::join!(
+                api.album(*id),
+                api.album_tracks(*id, 0, WINDOW),
+                api.album_page(*id),
+            );
             Ok(PageData::Album(AlbumData {
                 album: album?,
                 tracks: windowed(tracks?),
+                // O rodapé é esforço melhor: sem shelves, a página segue.
+                shelves: shelves.unwrap_or_default(),
+            }))
+        }
+        Route::AlbumCredits(id) => {
+            let (album, first) = tokio::join!(api.album(*id), api.album_tracks(*id, 0, WINDOW));
+            let album = album?;
+            let first = first?;
+            // A lista cheia das faixas (os cards precisam de todas): até
+            // mil, em janelas.
+            let total = first.total.min(MAX_CREDITS_TRACKS);
+            let mut tracks = first.items;
+            let mut offset = tracks.len() as u32;
+            while offset < total {
+                let page = api.album_tracks(*id, offset, WINDOW).await?;
+                if page.items.is_empty() {
+                    break;
+                }
+                offset += page.items.len() as u32;
+                tracks.extend(page.items);
+            }
+            let (review, credits, track_credits) = tokio::join!(
+                api.album_review(*id),
+                api.album_credits(*id),
+                album_track_credits_all(api, *id),
+            );
+            Ok(PageData::AlbumCredits(AlbumCreditsData {
+                album,
+                tracks,
+                // O 404 da resenha é `None` na API; outro erro também não
+                // derruba a página — a Info mostra só os créditos gerais.
+                review: review.ok().flatten(),
+                credits: credits.unwrap_or_default(),
+                track_credits: track_credits.unwrap_or_default(),
             }))
         }
         Route::Playlist(id) => {
@@ -924,8 +1239,20 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
         Route::Artist(id) => {
             // O herói e as top tracks são o núcleo; as seções são esforço
             // melhor: o que falhar soma a seção vazia (como o cabeçalho
-            // do mix), e a página segue viva.
-            let (artist, top, followers, bio, albums, singles, compilations, similar, videos) = tokio::join!(
+            // do mix), e a página segue viva. Os módulos (`pages/artist`)
+            // dão as playlists e os tipos de lançamento (T23).
+            let (
+                artist,
+                top,
+                followers,
+                bio,
+                albums,
+                singles,
+                compilations,
+                similar,
+                videos,
+                modules,
+            ) = tokio::join!(
                 api.artist(*id),
                 api.artist_top_tracks(*id, 0, WINDOW),
                 api.artist_followers(*id),
@@ -935,7 +1262,17 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
                 api.artist_albums(*id, model::ReleaseFilter::Compilations, 0, ARTIST_ITEMS),
                 api.similar_artists(*id),
                 api.artist_videos(*id, 0, ARTIST_ITEMS),
+                api.artist_page(*id),
             );
+            let v1_compilations: Vec<model::Album> =
+                compilations.map(|page| page.items).unwrap_or_default();
+            let (playlists, live_albums, module_compilations, mut appears_on) =
+                split_artist_modules(&modules.unwrap_or_default());
+            if appears_on.is_empty() {
+                // Sem o módulo, o aparece-em é o grupo COMPILATIONS do v1
+                // (o ruling do T3: o v1 não tem `APPEARS_ON`).
+                appears_on = v1_compilations.clone();
+            }
             Ok(PageData::Artist(ArtistData {
                 artist: artist?,
                 top_tracks: windowed(top?),
@@ -944,8 +1281,12 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
                 discography: Discography {
                     albums: albums.map(|page| page.items).unwrap_or_default(),
                     ep_singles: singles.map(|page| page.items).unwrap_or_default(),
-                    compilations: compilations.map(|page| page.items).unwrap_or_default(),
+                    compilations: v1_compilations,
                 },
+                playlists,
+                live_albums,
+                module_compilations,
+                appears_on,
                 similar: similar.unwrap_or_default(),
                 videos: videos.map(|page| page.items).unwrap_or_default(),
             }))
@@ -955,9 +1296,10 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
                 tokio::join!(api.artist(*id), api.artist_top_tracks(*id, 0, WINDOW));
             Ok(PageData::ArtistTopTracks(ArtistTopTracksData {
                 artist: artist?,
-                tracks: windowed(top?),
+                tracks: windowed(cap_artist_top_tracks(top?, 0)),
             }))
         }
+        Route::ArtistSection(id, section) => load_artist_section(api, *id, *section).await,
         Route::Mix(id) => {
             // O cabeçalho do mix (`pages/mix`, T4) junto das faixas; se só
             // o herói falhar, as faixas seguem — o cabeçalho é esforço
@@ -977,11 +1319,11 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
         Route::Explore => Ok(PageData::Shelf(ShelfData {
             shelves: api.page_shelves(EXPLORE_PATH).await?,
         })),
-        Route::Search { query } => Ok(PageData::Search(SearchData {
+        Route::Search { query } => Ok(PageData::Search(Box::new(SearchData {
             // A consulta vazia nem sai daqui (a busca v2 devolve
             // resultados vazios sem requisição).
             results: api.search_v2(query, SEARCH_LIMIT).await?,
-        })),
+        }))),
         Route::LikedSongs => {
             let tracks = api.favorite_tracks(0, WINDOW).await?;
             Ok(PageData::LikedSongs(LikedSongsData {
@@ -1026,6 +1368,43 @@ async fn load_window(
     }
 }
 
+/// A janela pedida de uma seção janelada do artista (T24): lançamentos no
+/// v1 (o ao vivo de módulos nunca falta) ou vídeos no v1.
+async fn load_section_window(
+    api: &TidalApi,
+    route: &Route,
+    offset: u32,
+    limit: u32,
+) -> Result<WindowPage, ApiError> {
+    let Route::ArtistSection(id, section) = route else {
+        unreachable!("rota sem seção: o request_section_window não dispara");
+    };
+    match section {
+        ArtistSection::Videos => Ok(WindowPage::Videos(
+            api.artist_videos(*id, offset, limit).await?,
+        )),
+        ArtistSection::Albums
+        | ArtistSection::SinglesEps
+        | ArtistSection::Compilations
+        | ArtistSection::AppearsOn
+        | ArtistSection::LiveAlbums => Ok(WindowPage::Albums(
+            api.artist_albums(*id, section_filter(*section), offset, limit)
+                .await?,
+        )),
+        ArtistSection::Playlists | ArtistSection::Related => {
+            unreachable!("seção de uma vez: o request_window não dispara")
+        }
+    }
+}
+
+/// A janela que chega numa seção: lançamentos ou vídeos (as faixas seguem
+/// no caminho delas).
+enum WindowPage {
+    Tracks(model::Page<model::Track>),
+    Albums(model::Page<model::Album>),
+    Videos(model::Page<model::Video>),
+}
+
 /// As rotas que o armazenamento sabe carregar. A Coleção é a exceção: os
 /// grids são da própria tela e as faixas vêm da página das curtidas
 /// (`Route::LikedSongs`), que a tela garante carregada. A rádio (T12) tem
@@ -1059,11 +1438,158 @@ fn log_key(route: &Route) -> String {
     }
 }
 
+/// Os créditos por faixa do álbum, em janelas de cem, até mil (como o
+/// TidalFast): o vídeo que anda junto nas listas sai na conversão.
+async fn album_track_credits_all(
+    api: &TidalApi,
+    id: model::AlbumId,
+) -> Result<Vec<model::TrackCredits>, ApiError> {
+    let mut all = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = api.album_track_credits(id, offset, WINDOW).await?;
+        let total = page.total.min(MAX_CREDITS_TRACKS);
+        let count = page.items.len() as u32;
+        if count == 0 {
+            break;
+        }
+        offset += count;
+        all.extend(page.items);
+        if offset >= total {
+            break;
+        }
+    }
+    Ok(all)
+}
+
 /// A primeira janela de uma lista como `WindowedList`.
 fn windowed(page: model::Page<model::Track>) -> WindowedList<model::Track> {
+    windowed_list(page)
+}
+
+/// A primeira janela de qualquer lista como `WindowedList` (os lançamentos
+/// e os vídeos das seções do artista janelam como as faixas).
+fn windowed_list<T>(page: model::Page<T>) -> WindowedList<T> {
     let mut list = WindowedList::new();
     list.absorb(0, page.items, page.total);
     list
+}
+
+/// Uma seção do artista em tamanho cheio (T24): o herói com a seção, e a
+/// lista dela — janelada no v1 (lançamentos e vídeos) ou de uma vez
+/// (módulos e similares). O `ARTIST_*` que separa os tipos mora no `more`
+/// do módulo ([`artist_module_key`]).
+async fn load_artist_section(
+    api: &TidalApi,
+    id: model::ArtistId,
+    section: ArtistSection,
+) -> Result<PageData, ApiError> {
+    let artist = api.artist(id).await?;
+    let mut data = ArtistSectionData {
+        artist,
+        section,
+        albums: WindowedList::new(),
+        videos: WindowedList::new(),
+        playlists: Vec::new(),
+        artists: Vec::new(),
+    };
+    match section {
+        ArtistSection::Albums
+        | ArtistSection::SinglesEps
+        | ArtistSection::Compilations
+        | ArtistSection::AppearsOn => {
+            let page = api
+                .artist_albums(id, section_filter(section), 0, WINDOW)
+                .await?;
+            data.albums = windowed_list(page);
+        }
+        ArtistSection::LiveAlbums => {
+            // O ao vivo só existe nos módulos (o v1 não tem filtro para
+            // ele): a lista vem de uma vez, sem paginação.
+            let modules = api.artist_page(id).await.unwrap_or_default();
+            let (_, live, _, _) = split_artist_modules(&modules);
+            let total = live.len() as u32;
+            data.albums.absorb(0, live, total);
+        }
+        ArtistSection::Videos => {
+            let page = api.artist_videos(id, 0, WINDOW).await?;
+            data.videos = windowed_list(page);
+        }
+        ArtistSection::Playlists => {
+            let modules = api.artist_page(id).await.unwrap_or_default();
+            let (playlists, _, _, _) = split_artist_modules(&modules);
+            data.playlists = playlists;
+        }
+        ArtistSection::Related => {
+            data.artists = api.similar_artists(id).await.unwrap_or_default();
+        }
+    }
+    Ok(PageData::ArtistSection(data))
+}
+
+/// O filtro do v1 que alimenta a seção de lançamentos (T24): o ao vivo
+/// não tem filtro (vem dos módulos) e o aparece-em lê o COMPILATIONS (o
+/// ruling do T3).
+fn section_filter(section: ArtistSection) -> model::ReleaseFilter {
+    match section {
+        ArtistSection::Albums | ArtistSection::LiveAlbums => model::ReleaseFilter::Albums,
+        ArtistSection::SinglesEps => model::ReleaseFilter::EpSingles,
+        ArtistSection::Compilations | ArtistSection::AppearsOn => {
+            model::ReleaseFilter::Compilations
+        }
+        ArtistSection::Playlists | ArtistSection::Videos | ArtistSection::Related => {
+            unreachable!("a seção não é de lançamentos")
+        }
+    }
+}
+
+/// A chave do módulo da página do artista (`v2/artist/CHAVE/view-all?...`),
+/// tirada do `more` da shelf — é ela que separa os tipos de lançamento
+/// (T23): ao vivo, coletâneas e aparece-em moram em módulos próprios. Sem
+/// `more` conhecido, o módulo não classifica nada.
+fn artist_module_key(shelf: &model::Shelf) -> Option<&str> {
+    let more = shelf.more.as_deref()?;
+    let rest = more.strip_prefix("v2/artist/")?;
+    Some(rest.split(['/', '?']).next().unwrap_or(rest))
+}
+
+/// As seções de tipo dos módulos da página do artista (T23): as playlists
+/// (os itens de playlist de qualquer módulo, sem repetir), o ao vivo, as
+/// coletâneas e o aparece-em (cada um no seu módulo `ARTIST_*`). Módulo sem
+/// chave conhecida não entra em nada.
+fn split_artist_modules(
+    shelves: &[model::Shelf],
+) -> (
+    Vec<model::Playlist>,
+    Vec<model::Album>,
+    Vec<model::Album>,
+    Vec<model::Album>,
+) {
+    let mut playlists: Vec<model::Playlist> = Vec::new();
+    let mut live: Vec<model::Album> = Vec::new();
+    let mut compilations: Vec<model::Album> = Vec::new();
+    let mut appears_on: Vec<model::Album> = Vec::new();
+    for shelf in shelves {
+        for card in &shelf.items {
+            if let model::ShelfItem::Playlist(playlist) = &card.item
+                && !playlists.iter().any(|known| known.id == playlist.id)
+            {
+                playlists.push(playlist.clone());
+            }
+        }
+        let target = match artist_module_key(shelf) {
+            Some("ARTIST_LIVE_ALBUMS") => &mut live,
+            Some("ARTIST_COMPILATIONS") => &mut compilations,
+            Some("ARTIST_APPEARS_ON") => &mut appears_on,
+            _ => continue,
+        };
+        for card in &shelf.items {
+            if let model::ShelfItem::Album(album) = &card.item {
+                target.push(album.clone());
+            }
+        }
+    }
+    (playlists, live, compilations, appears_on)
 }
 
 /// A lista sem o item `index`: o que vem depois sobe uma posição.
@@ -1116,7 +1642,8 @@ fn with(
     next
 }
 
-/// A lista de faixas da página, se o tipo tem uma (para o scroll fundo).
+/// A lista de faixas da página, se o tipo tem uma (para o scroll fundo;
+/// as seções do artista janelam lançamentos e vídeos pelo caminho delas).
 fn windowed_tracks_mut(data: &mut PageData) -> Option<&mut WindowedList<model::Track>> {
     match data {
         PageData::Album(page) => Some(&mut page.tracks),
@@ -1125,7 +1652,12 @@ fn windowed_tracks_mut(data: &mut PageData) -> Option<&mut WindowedList<model::T
         PageData::ArtistTopTracks(page) => Some(&mut page.tracks),
         PageData::Mix(page) => Some(&mut page.tracks),
         PageData::LikedSongs(page) => Some(&mut page.tracks),
-        PageData::Home(_) | PageData::Shelf(_) | PageData::Search(_) | PageData::Video(_) => None,
+        PageData::Home(_)
+        | PageData::Shelf(_)
+        | PageData::Search(_)
+        | PageData::Video(_)
+        | PageData::AlbumCredits(_)
+        | PageData::ArtistSection(_) => None,
     }
 }
 
@@ -1145,8 +1677,10 @@ enum Bucket {
 fn bucket_of(route: &Route) -> Option<Bucket> {
     match route {
         Route::Playlist(_) => Some(Bucket::Playlist),
-        Route::Album(_) => Some(Bucket::Album),
-        Route::Artist(_) | Route::ArtistTopTracks(_) => Some(Bucket::Artist),
+        Route::Album(_) | Route::AlbumCredits(_) => Some(Bucket::Album),
+        Route::Artist(_) | Route::ArtistTopTracks(_) | Route::ArtistSection(_, _) => {
+            Some(Bucket::Artist)
+        }
         Route::Mix(_) => Some(Bucket::Mix),
         Route::Shelf { .. } => Some(Bucket::Shelf),
         Route::Home

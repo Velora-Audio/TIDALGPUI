@@ -8,11 +8,12 @@
 //! uma mistura nova, mas a página mostra as antigas até a nova chegar (uma
 //! falha no refresh mantém as antigas e avisa em linha).
 //!
-//! Herói: kind "Radio", nome "{nome da semente} Radio", byline "Based on
-//! this track/artist" ligando a página da semente (faixa não tem página: o
-//! texto fica sem link), capa da semente, contagem + duração. "Save as
-//! playlist" abre o diálogo de criar com o nome da estação e as faixas
-//! mostradas, na ordem delas.
+//! Herói (`hero()` com fundo `Blurred`, como o TidalFast): kind "Radio",
+//! nome "{nome da semente} Radio", descrição = o "Com…" das faixas, byline
+//! "Based on this track/artist" ligando a página da semente (faixa não tem
+//! página: o texto fica sem link), capa da semente, contagem + duração.
+//! "Save as playlist" abre o diálogo de criar com o nome da estação e as
+//! faixas mostradas, na ordem delas.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -20,27 +21,27 @@ use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    ParentElement, Render, Styled, Subscription, Task, Window, div, px,
 };
 use tidalgpui_model as model;
 
-use super::cards::hero_image;
+use super::cover_backdrop;
 use super::header;
+use super::hero::{Hero, hero};
+use super::mix::featuring;
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::error_text::api_error_text;
 use crate::messages;
 use crate::player::Player;
 use crate::router::{RadioSeed, Route, Router};
 use crate::session::Session;
-use crate::shell::{dialogs, icon, with_text_style};
+use crate::shell::{content_width, dialogs, icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{space, typography};
 
 /// Teto da coluna da página (como a Home e o álbum).
 const PAGE_CAP: f32 = 1500.0;
-/// A capa do herói (tamanho válido do TIDAL).
-const HERO_COVER: f32 = 320.0;
 /// Quantas faixas a estação pede (`tracks/{id}/radio?limit`, artistas idem).
 const STATION_LIMIT: u32 = 50;
 
@@ -210,6 +211,8 @@ impl RadioView {
         };
         Some(header::Sticky {
             title: station_title(seed_name),
+            cover: None,
+            byline: String::new(),
             actions: action_row(view, !page.tracks.is_empty(), STICKY_IDS).into_any_element(),
         })
     }
@@ -231,6 +234,7 @@ impl RadioView {
                     prefix: "radio",
                     layout: TableLayout::Virtual,
                     covers: true,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,
@@ -460,21 +464,24 @@ impl RadioView {
         }
     }
 
+    /// O herói da estação (fundo `Blurred` + `hero()`, como o TidalFast):
+    /// nome, o "Com…" das faixas da estação, o "Baseado em…" ligando a
+    /// página da semente (faixa não tem página: o texto fica sem link) e a
+    /// contagem com a duração.
     fn hero(
         &self,
         seed_name: Option<&str>,
         seed_cover: Option<&str>,
-        count: usize,
-        duration_secs: u32,
+        tracks: &[model::Track],
         tidal: &Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = seed_name
             .map(station_title)
             .unwrap_or_else(|| messages::RADIO.text().to_string());
-        let seed = self.route_seed(cx);
-        let mut byline = h_flex().items_center().gap(px(space::SCALE[1]));
-        if let Some(seed) = seed {
+        let mut byline = Vec::new();
+        if let Some(seed) = self.route_seed(cx) {
             let (label, route) = match &seed {
                 RadioSeed::Track(_) => (messages::BASED_ON_TRACK.text().to_string(), None),
                 RadioSeed::Artist(id) => (
@@ -482,77 +489,33 @@ impl RadioView {
                     Some(Route::Artist(*id)),
                 ),
             };
-            if let Some(route) = route {
-                let router = self.router.clone();
-                byline = byline.child(
-                    div()
-                        .id("radio-byline")
-                        .test_support()
-                        .cursor_pointer()
-                        .text_color(tidal.accent)
-                        .hover(|style| style.underline())
-                        .on_click(move |_, _, cx| {
-                            router.update(cx, |router, cx| router.open(route.clone(), cx));
-                        })
-                        .child(with_text_style(
-                            div().child(label),
-                            typography::PARAGRAPH_20,
-                        )),
-                );
-            } else {
-                byline = byline.child(
-                    div()
-                        .id("radio-byline")
-                        .test_support()
-                        .child(with_text_style(
-                            div().child(label),
-                            typography::PARAGRAPH_20,
-                        ))
-                        .text_color(tidal.text_30),
-                );
-            }
+            byline.push((label, route));
         }
-        h_flex()
-            .id("radio-hero")
-            .test_support()
-            .w_full()
-            .items_end()
-            .gap(px(space::SCALE[6]))
-            .child(hero_image(
-                &seed_cover.map(str::to_string),
-                HERO_COVER,
-                false,
-                tidal,
-            ))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(space::SCALE[2]))
-                    .child(
-                        with_text_style(
-                            div().child(messages::RADIO.text()),
-                            typography::PARAGRAPH_20,
-                        )
-                        .text_color(tidal.text_30),
-                    )
-                    .child(
-                        with_text_style(div().child(title), typography::PAGE_TITLE)
-                            .text_color(tidal.text_10),
-                    )
-                    .child(byline)
-                    .child(
-                        with_text_style(
-                            div().child(messages::TRACKS_DURATION.fill(
-                                count as u64,
-                                &[("duration", &format_duration(duration_secs))],
-                            )),
-                            typography::PARAGRAPH_20,
-                        )
-                        .text_color(tidal.text_30),
-                    ),
-            )
-            .into_any_element()
+        let duration: u32 = tracks.iter().map(|track| track.duration_secs).sum();
+        hero(
+            "radio-hero",
+            Hero {
+                cover: seed_cover.map(str::to_string),
+                title,
+                kind: Some(messages::RADIO.text().into()),
+                description: featuring(
+                    tracks
+                        .iter()
+                        .flat_map(|track| track.artists.iter().map(|artist| artist.name.as_str())),
+                ),
+                byline,
+                avatar: None,
+                meta: vec![messages::TRACKS_DURATION.fill(
+                    tracks.len() as u64,
+                    &[("duration", &format_duration(duration))],
+                )],
+                badge: None,
+                title_color: None,
+            },
+            &self.router,
+            content_width(window),
+            tidal,
+        )
     }
 
     fn actions(&self, loaded: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -567,7 +530,7 @@ impl RadioView {
 }
 
 impl Render for RadioView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
         let body: AnyElement = match &self.state {
             RadioData::Loading => v_flex()
@@ -575,7 +538,7 @@ impl Render for RadioView {
                 .test_support()
                 .w_full()
                 .gap(px(space::SCALE[4]))
-                .child(self.hero(None, None, 0, 0, &tidal, cx))
+                .child(self.hero(None, None, &[], &tidal, window, cx))
                 .child(self.actions(false, cx))
                 .child(
                     with_text_style(
@@ -637,17 +600,22 @@ impl Render for RadioView {
                 page,
                 refresh_error,
             } => {
-                let duration: u32 = page.tracks.iter().map(|track| track.duration_secs).sum();
                 let mut column = v_flex()
                     .id("radio-page-body")
                     .w_full()
                     .gap(px(space::SCALE[4]))
+                    .children(cover_backdrop::cover_backdrop_url(
+                        seed_cover.as_deref(),
+                        cover_backdrop::BackdropStyle::Blurred,
+                        None,
+                        cx,
+                    ))
                     .child(self.hero(
                         Some(seed_name),
                         seed_cover.as_deref(),
-                        page.tracks.len(),
-                        duration,
+                        &page.tracks,
                         &tidal,
+                        window,
                         cx,
                     ))
                     .child(self.actions(!page.tracks.is_empty(), cx));
@@ -715,11 +683,14 @@ mod tests {
             artists: vec![ArtistRef {
                 id: ArtistId(8847),
                 name: "Daft Punk".into(),
+                picture: None,
             }],
             album: None,
             quality: None,
             streamable: true,
             isrc: None,
+            date_added: None,
+            added_by: None,
         }
     }
 

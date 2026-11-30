@@ -287,6 +287,15 @@ async fn open_submenu(cx: &mut TestAppContext, window: AnyWindowHandle, text: &s
 /// playlist → o item `item` do submenu.
 async fn add_from_row(cx: &mut TestAppContext, app: &App, item: &str) {
     click(cx, app.window, "artist-top-row-1-menu-button");
+    // O menu abre sob o cursor parado: conforme a altura do cabeçalho, o
+    // item sob ele já abre o submenu sozinho e o `within("popup-menu")`
+    // exige um só. Estaciona o mouse fora antes de abrir de propósito.
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("artist-top-row-0-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     open_submenu(cx, app.window, "Add to playlist").await;
     pick(cx, app.window, "submenu", item).await;
 }
@@ -358,6 +367,13 @@ async fn add_to_playlist_calls_add_tracks_with_etag(cx: &mut TestAppContext) {
     let app = on_artist(cx, server).await;
 
     click(cx, app.window, "artist-top-row-1-menu-button");
+    // Como em `add_from_row`: estaciona o mouse fora do menu recém-aberto.
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("artist-top-row-0-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     open_submenu(cx, app.window, "Add to playlist").await;
     for item in ["Create new playlist", "Show all playlists", "My Friday"] {
         assert!(
@@ -641,7 +657,7 @@ async fn playlist_page_refreshes_after_edit(cx: &mut TestAppContext) {
     );
     let app = start(cx, server).await;
     go(cx, &app, Route::Playlist(model::PlaylistId(FRIDAY.into())));
-    until_label(cx, app.window, "playlist-title", "My Friday").await;
+    until_label(cx, app.window, "playlist-hero-title", "My Friday").await;
 
     click(cx, app.window, "playlist-more");
     pick(cx, app.window, "popup-menu", "Edit playlist").await;
@@ -655,7 +671,7 @@ async fn playlist_page_refreshes_after_edit(cx: &mut TestAppContext) {
     typed(cx, app.window, "Saturday");
     click(cx, app.window, "dialog-submit");
 
-    until_label(cx, app.window, "playlist-title", "Saturday").await;
+    until_label(cx, app.window, "playlist-hero-title", "Saturday").await;
     assert_eq!(
         label(cx, app.window, &format!("{ROW_FRIDAY}-title")).as_deref(),
         Some("Saturday")
@@ -690,6 +706,20 @@ async fn refused_add_rolls_back_and_toasts(cx: &mut TestAppContext) {
     go(cx, &app, Route::Playlist(model::PlaylistId(FRIDAY.into())));
     until_visible(cx, app.window, "playlist-recs-row-0").await;
 
+    // As recomendações nascem embaixo da barra do player (que retém os
+    // cliques): rola até elas, como o usuário, e estaciona o mouse fora
+    // do menu recém-aberto (como em `add_from_row`).
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "playlist-row-0",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(-200.0))),
+            cx,
+        );
+        window.hover("playlist-row-0-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     click(cx, app.window, "playlist-recs-row-0-menu-button");
     open_submenu(cx, app.window, "Add to playlist").await;
     pick(cx, app.window, "submenu", "My Friday").await;
@@ -927,6 +957,8 @@ async fn save_queue_saves_whole_queue(cx: &mut TestAppContext) {
             quality: None,
             streamable: true,
             isrc: None,
+            date_added: None,
+            added_by: None,
         })
         .collect();
     app.player.update(cx, |player, cx| {
@@ -1104,5 +1136,7 @@ fn plain_track(id: u64) -> model::Track {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }

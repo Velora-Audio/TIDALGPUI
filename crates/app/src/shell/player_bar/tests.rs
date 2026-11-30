@@ -12,20 +12,23 @@ use std::time::Duration;
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, Bounds, Entity, MouseButton, TestAppContext, WindowBounds, WindowOptions, point,
-    px, size,
+    AppContext, Bounds, Entity, MouseButton, ScrollDelta, TestAppContext, WindowBounds,
+    WindowOptions, point, px, size,
 };
 use tidalgpui_engine::{Fetch, FetchError, RepeatMode};
-use tidalgpui_model::{AudioQuality, TrackId};
+use tidalgpui_model::{ArtistId, ArtistRef, AudioQuality, TrackId, Video, VideoId};
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
 use crate::player::{Player, PlayerState};
+use crate::router::Route;
 use crate::session::tests::{USER_JSON, endpoints, local_server};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
-use crate::settings::{ProxyMode, Settings};
+use crate::settings::{ProxyMode, Settings, ThemeChoice};
 use crate::shell::Shell;
+use crate::shell::tests::{open_shell_with, signed_in_session, test_dirs, test_player};
+use crate::theme::ActiveTidalTheme;
 
 /// O id da faixa que os testes pedem.
 pub(in crate::shell) const TRACK: u64 = 7;
@@ -513,20 +516,42 @@ async fn volume_icon_toggles_mute(cx: &mut TestAppContext) {
     assert!(has_label(cx, "Mute"));
 }
 
-/// `slider_still_commits_live`: clicar no slider muda o volume na hora.
+/// `volume_popup_opens_on_hover`: passar o ponteiro no ícone abre o popup
+/// vertical 32x98 acima do botão (T8).
 #[gpui_kit::test]
-async fn slider_still_commits_live(cx: &mut TestAppContext) {
-    // O slider só responde com faixa tocando.
+async fn volume_popup_opens_on_hover(cx: &mut TestAppContext) {
+    let server = local_server();
+    let (window, _player) = idle_bar(cx, &server).await;
+    cx.update_window(window, |_, window, cx| {
+        window.hover("volume-mute", cx);
+        window.render_frame(cx);
+        let popup = window.find("volume-popup").bounds();
+        assert_eq!(popup.size, size(px(32.), px(98.)), "{popup:?}");
+        let button = window.find("volume-mute").bounds();
+        assert!(
+            popup.origin.y + popup.size.height <= button.origin.y,
+            "popup {popup:?} acima do botão {button:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// `volume_popup_click_commits_live`: clicar no trilho vertical muda o
+/// volume na hora (a 75% da altura, fração 0,25).
+#[gpui_kit::test]
+async fn volume_popup_click_commits_live(cx: &mut TestAppContext) {
+    // O trilho só responde com faixa tocando.
     let (window, player, _server) = playing_bar(cx).await;
     let bounds = cx
         .update_window(window, |_, window, cx| {
+            window.hover("volume-mute", cx);
             window.render_frame(cx);
-            window.find("volume-slider").bounds()
+            window.find("volume-track").bounds()
         })
         .unwrap();
     let at = point(
-        bounds.origin.x + bounds.size.width * 0.25,
-        bounds.origin.y + bounds.size.height / 2.0,
+        bounds.origin.x + bounds.size.width / 2.0,
+        bounds.origin.y + bounds.size.height * 0.75,
     );
     cx.update_window(window, |_, window, cx| {
         window.pointer_move(at, None, cx);
@@ -537,6 +562,351 @@ async fn slider_still_commits_live(cx: &mut TestAppContext) {
     player.read_with(cx, |player, _| {
         let level = player.volume_level();
         assert!((level - 0.25).abs() < 0.05, "volume {level}");
+    });
+}
+
+/// `volume_popup_drag_sets_half`: arrastar o trilho até o meio deixa o
+/// volume em 0,5 ± 0,05 (T8).
+#[gpui_kit::test]
+async fn volume_popup_drag_sets_half(cx: &mut TestAppContext) {
+    let (window, player, _server) = playing_bar(cx).await;
+    let track = cx
+        .update_window(window, |_, window, cx| {
+            window.hover("volume-mute", cx);
+            window.render_frame(cx);
+            window.find("volume-track").bounds()
+        })
+        .unwrap();
+    let top = point(
+        track.origin.x + track.size.width / 2.0,
+        track.origin.y + px(2.0),
+    );
+    let mid = point(
+        track.origin.x + track.size.width / 2.0,
+        track.origin.y + track.size.height / 2.0,
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.drag(top, mid, cx);
+    })
+    .unwrap();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.5).abs() < 0.05, "volume {level}");
+    });
+}
+
+/// `volume_popup_wheel_steps`: um tique da roda muda o volume em 0,05
+/// (T8): para cima sobe, para baixo desce. Para cima é `delta` positivo
+/// nos dois backends (o botão 4 do X11 vira `+SCROLL_LINES`; no Wayland
+/// o tique passa pelo modificador vertical de `-1.0`).
+#[gpui_kit::test]
+async fn volume_popup_wheel_steps(cx: &mut TestAppContext) {
+    let (window, player, _server) = playing_bar(cx).await;
+    player.update(cx, |player, cx| player.volume(0.5, cx));
+    cx.update_window(window, |_, window, cx| {
+        window.hover("volume-mute", cx);
+        window.render_frame(cx);
+        window.scroll(
+            "volume-popup",
+            ScrollDelta::Pixels(point(px(0.), px(120.))),
+            cx,
+        );
+    })
+    .unwrap();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.55).abs() < 0.015, "volume {level}");
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.scroll(
+            "volume-popup",
+            ScrollDelta::Pixels(point(px(0.), px(-120.))),
+            cx,
+        );
+    })
+    .unwrap();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.5).abs() < 0.015, "volume {level}");
+    });
+}
+
+/// `volume_popup_arrow_keys`: com o popup aberto e focado, as setas
+/// andam ±5% (cima/direita sobe, baixo/esquerda desce); outra tecla não
+/// mexe no volume.
+#[gpui_kit::test]
+async fn volume_popup_arrow_keys(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    player.update(cx, |player, cx| player.volume(0.5, cx));
+    cx.update_window(window, |_, window, cx| {
+        window.hover("volume-mute", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("volume-popup").is_some(),
+            "o hover abre o popup"
+        );
+        let bar = shell.read_with(cx, |shell, _| shell.player_bar_for_test().clone());
+        // O foco cai no popup pelo `track_focus` dele.
+        bar.update(cx, |bar, cx| bar.focus_volume(window, cx));
+        window.render_frame(cx);
+        window.press("up", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.55).abs() < 0.015, "volume {level}");
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.5).abs() < 0.015, "volume {level}");
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("a", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        let level = player.volume_level();
+        assert!((level - 0.5).abs() < 0.015, "volume {level}");
+    });
+}
+
+/// `volume_popup_closes_after_leave`: sair com o ponteiro fecha o popup
+/// depois de 0,5 s — não na hora (T8).
+#[gpui_kit::test]
+async fn volume_popup_closes_after_leave(cx: &mut TestAppContext) {
+    let server = local_server();
+    let (window, _player) = idle_bar(cx, &server).await;
+    cx.update_window(window, |_, window, cx| {
+        window.hover("volume-mute", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("volume-popup").is_some());
+        // Sai para o canto da barra...
+        let bar = window.find("player-bar").bounds();
+        window.pointer_move(bar.origin, None, cx);
+        window.render_frame(cx);
+        // ...mas o popup aguenta o período de graça.
+        assert!(window.try_find("volume-popup").is_some());
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("volume-popup").is_none());
+    })
+    .unwrap();
+}
+
+/// `player_bar_bg_is_opaque`: a barra renderiza opaca nos dois temas — o
+/// elemento `player-bar` está no quadro e o fundo que o render preenche
+/// nele (`tidal.player_bar_bg`) tem alfa 1.0. O token sozinho não prova:
+/// o render poderia pintar outro valor.
+#[gpui_kit::test]
+async fn player_bar_bg_is_opaque(cx: &mut TestAppContext) {
+    use crate::theme::tokens::color::{self, alpha};
+    assert_eq!(alpha(color::dark::PLAYER_BAR_BG), 1.0);
+    assert_eq!(alpha(color::light::PLAYER_BAR_BG), 1.0);
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, _shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    cx.run_until_parked();
+    // Com cada tema ativo, a barra está no quadro e o fundo que o render
+    // preenche nela é opaco.
+    for (theme, window_bg) in [
+        (
+            ThemeChoice::Dark,
+            crate::theme::palette::Palette::dark().window_bg,
+        ),
+        (
+            ThemeChoice::Light,
+            crate::theme::palette::Palette::light().window_bg,
+        ),
+    ] {
+        cx.update(|cx| crate::theme::apply(theme, cx));
+        cx.run_until_parked();
+        let bg = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(
+                    window.try_find("player-bar").is_some(),
+                    "a barra renderizou ({theme:?})"
+                );
+                let tidal = cx.tidal().clone();
+                // O tema pegou mesmo: o fundo da janela é o dele.
+                assert_eq!(tidal.window_bg, window_bg, "tema ativo ({theme:?})");
+                tidal.player_bar_bg
+            })
+            .unwrap();
+        // O valor que o `.bg()` do render preenche na barra é opaco.
+        assert_eq!(bg.a, 1.0, "o fundo renderizado é opaco ({theme:?})");
+    }
+}
+
+/// Abre a shell baixa (300px): as linhas de navegação da sidebar ficam
+/// geometricamente atrás da barra do player, como as linhas da biblioteca
+/// cheia ficam na janela alta.
+async fn short_shell(
+    cx: &mut TestAppContext,
+    server: &TestServer,
+) -> (
+    gpui_kit::AnyWindowHandle,
+    Entity<crate::shell::Shell>,
+    Entity<Player>,
+) {
+    cx.executor().allow_parking();
+    serve_track(server, "LOSSLESS");
+    let (session, player) = signed_in_player(
+        cx,
+        server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes: Vec::new(),
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
+        crate::router::init(cx);
+        crate::shell::init(cx);
+    });
+    let root = tempfile::tempdir().expect("diretório temporário").keep();
+    let dirs = desktop_platform::paths::AppDirs::under(&root);
+    // O Upload à vista: com 5 linhas a Coleção cai atrás da barra na
+    // janela baixa, que é o que o teste do vão precisa.
+    let settings = cx.update(|cx| {
+        cx.new(|_| Settings {
+            hide_uploads_tab: false,
+            ..Settings::default()
+        })
+    });
+    let (window, shell) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(1200.), px(800.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    crate::shell::Shell::new(
+                        session,
+                        player.clone(),
+                        settings,
+                        Some(dirs),
+                        window,
+                        cx,
+                    )
+                })
+            },
+        )
+        .expect("janela de teste")
+    });
+    cx.simulate_window_resize(window, size(px(1200.), px(300.)));
+    (window, shell, player)
+}
+
+/// `gap_click_does_not_pass_through`: a barra retém o clique nos vãos —
+/// clicar no recuo esquerdo dela (vão, fora de qualquer filho) sobre uma
+/// linha de navegação não muda a rota nem tira o player do `Idle`.
+#[gpui_kit::test]
+async fn gap_click_does_not_pass_through(cx: &mut TestAppContext) {
+    let server = local_server();
+    let (window, shell, player) = short_shell(cx, &server).await;
+    let before = shell.read_with(cx, |shell, cx| shell.router().read(cx).current().clone());
+    // O vão: o recuo esquerdo de 18px da barra, à esquerda do bloco da faixa
+    // e dentro da linha de navegação que está atrás dela.
+    let at = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let bar = window.find("player-bar").bounds();
+            let x = bar.origin.x + px(17.0);
+            for id in ["nav-collection", "nav-feed", "nav-explore", "nav-music"] {
+                let row = window.find(id).bounds();
+                let at = point(x, row.origin.y + row.size.height / 2.0);
+                if bar.contains(&at) && row.contains(&at) {
+                    return at;
+                }
+            }
+            panic!("nenhuma linha de navegação atrás da barra para o teste do vão");
+        })
+        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.router().read(cx).current(),
+            &before,
+            "o clique no vão atravessou a barra"
+        );
+    });
+    player.read_with(cx, |player, _| {
+        assert!(
+            matches!(player.state(), PlayerState::Idle),
+            "o clique no vão tirou o player do Idle: {:?}",
+            player.state()
+        );
     });
 }
 
@@ -558,4 +928,102 @@ async fn bar_tooltips_follow_the_inventory(cx: &mut TestAppContext) {
         assert!(has_label(cx, label), "faltou {label}");
         click(cx, window, "repeat");
     }
+}
+
+/// `bar_sem_pip_morto`: sem controle morto na barra — o `picture-in-picture`
+/// não aparece nela (o PiP vive só em `Route::Video`, botão `video-pip`);
+/// o `compact` (o modo compacto único) continua na barra.
+#[gpui_kit::test]
+async fn bar_sem_pip_morto(cx: &mut TestAppContext) {
+    let server = local_server();
+    let (window, _player) = idle_bar(cx, &server).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("picture-in-picture").is_none(),
+            "o PiP morto continua na barra"
+        );
+        assert!(
+            window.try_find("compact").is_some(),
+            "o modo compacto único sumiu da barra"
+        );
+    })
+    .unwrap();
+}
+
+/// `pip_vive_na_rota_de_video`: abrir `Route::Video` mostra o PiP lá — o
+/// botão `video-pip` está na tela e abre o PiP de verdade; na barra segue
+/// sem `picture-in-picture`.
+#[gpui_kit::test]
+async fn pip_vive_na_rota_de_video(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+    // Na barra, nada de PiP morto.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("picture-in-picture").is_none(),
+            "o PiP morto continua na barra"
+        );
+    })
+    .unwrap();
+
+    // Abrir a rota de vídeo mostra o PiP lá.
+    router.update(cx, |router, cx| {
+        router.open(Route::Video(VideoId(113_264)), cx)
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("video-pip").is_some(),
+            "o PiP está na tela de vídeo"
+        );
+    })
+    .unwrap();
+
+    // O botão abre o PiP de verdade no vídeo corrente.
+    player.update(cx, |player, cx| {
+        player.play_video(
+            &Video {
+                id: VideoId(113_264),
+                title: "Around the World".into(),
+                artists: vec![ArtistRef {
+                    id: ArtistId(8847),
+                    name: "Daft Punk".into(),
+                    picture: None,
+                }],
+                cover: None,
+                duration_secs: 244,
+                release_date: Some("2007-05-14".into()),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    click(cx, window, "video-pip");
+    shell.read_with(cx, |shell, cx| {
+        assert!(
+            shell.video_view().read(cx).pip().is_open(),
+            "o PiP abriu na tela de vídeo"
+        );
+    });
 }

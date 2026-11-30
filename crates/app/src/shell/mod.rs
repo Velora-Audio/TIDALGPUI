@@ -40,6 +40,7 @@ mod top_bar;
 mod track_menu;
 #[cfg(test)]
 mod upload_tests;
+mod volume_popup;
 mod whats_new;
 #[cfg(test)]
 mod whats_new_tests;
@@ -49,7 +50,9 @@ pub use login::LoginView;
 pub use now_playing::NowPlaying;
 pub use pages::activity::ActivityView;
 use pages::album::AlbumView;
+use pages::album_credits::AlbumCreditsView;
 pub use pages::artist::ArtistView;
+pub use pages::artist_section::ArtistSectionView;
 pub use pages::blocked::BlockedView;
 pub use pages::collection::{CollectionView, LikedSongsView};
 pub use pages::downloads::DownloadsView;
@@ -152,6 +155,18 @@ pub(crate) fn is_narrow(window: &Window) -> bool {
     window.viewport_size().width < px(layout::NARROW_WIDTH)
 }
 
+/// A largura da coluna principal: a janela menos a sidebar (o rail quando
+/// estreita) e as duas margens da página. O herói empilha em ≤600 dela.
+pub(crate) fn content_width(window: &Window) -> f32 {
+    let viewport = f32::from(window.viewport_size().width);
+    let (sidebar, inset) = if is_narrow(window) {
+        (sidebar::RAIL_WIDTH, layout::NARROW_SIDE_INSET)
+    } else {
+        (layout::SIDEBAR_WIDTH, layout::PAGE_SIDE_INSET)
+    };
+    (viewport - sidebar - 2.0 * inset).max(200.0)
+}
+
 /// Ícone próprio de `assets/icons`, servido como `tidal/icons/<nome>.svg`:
 /// `icon("house", 24.)` monta o caminho `tidal/icons/house.svg`.
 pub(crate) fn icon(name: &str, size: f32) -> Icon {
@@ -202,6 +217,8 @@ pub struct Shell {
     home: Entity<HomeView>,
     /// A página de álbum (T11), despachada em `Route::Album`.
     album: Entity<AlbumView>,
+    /// A página de créditos (T19), despachada em `Route::AlbumCredits`.
+    album_credits: Entity<AlbumCreditsView>,
     /// A página de playlist (T11), despachada em `Route::Playlist`.
     playlist: Entity<PlaylistView>,
     /// A página do histórico, despachada em `Route::History`.
@@ -228,6 +245,9 @@ pub struct Shell {
     /// A página de artista (T12), despachada em `Route::Artist` e
     /// `Route::ArtistTopTracks`.
     artist: Entity<ArtistView>,
+    /// A grade cheia de uma seção do artista (T24), despachada em
+    /// `Route::ArtistSection`.
+    artist_section: Entity<ArtistSectionView>,
     /// A página de mix (T12), despachada em `Route::Mix`.
     mix: Entity<MixView>,
     /// A coleção (T12), despachada em `Route::Collection`.
@@ -361,7 +381,7 @@ impl Shell {
     #[cfg(target_os = "linux")]
     pub fn attach_tray(&mut self, window: &Window, cx: &mut Context<Self>) {
         let tray = crate::tray::attach(cx, &self.player, self.window.clone());
-        tray.guard_close(window, cx);
+        tray.guard_close(window, &self.settings, cx);
         self.tray = Some(tray);
     }
 
@@ -373,7 +393,7 @@ impl Shell {
         window: &Window,
         cx: &App,
     ) {
-        tray.guard_close(window, cx);
+        tray.guard_close(window, &self.settings, cx);
         self.tray = Some(tray);
     }
 
@@ -401,7 +421,7 @@ impl Shell {
         });
         #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
-            tray.guard_close(window, cx);
+            tray.guard_close(window, &self.settings, cx);
         }
         self.bind_window(window, cx);
     }
@@ -553,6 +573,15 @@ impl Shell {
                 cx,
             )
         });
+        let album_credits = cx.new(|cx| {
+            AlbumCreditsView::new(
+                session.clone(),
+                router.clone(),
+                pages.clone(),
+                player.clone(),
+                cx,
+            )
+        });
         let playlist = cx.new(|cx| {
             PlaylistView::new(
                 session.clone(),
@@ -564,6 +593,8 @@ impl Shell {
         });
         let artist =
             cx.new(|cx| ArtistView::new(router.clone(), pages.clone(), player.clone(), cx));
+        let artist_section =
+            cx.new(|cx| ArtistSectionView::new(router.clone(), pages.clone(), player.clone(), cx));
         let mix = cx.new(|cx| MixView::new(router.clone(), pages.clone(), player.clone(), cx));
         let collection = cx.new(|cx| {
             CollectionView::new(
@@ -717,6 +748,7 @@ impl Shell {
             pages,
             home,
             album,
+            album_credits,
             playlist,
             history,
             downloads,
@@ -729,6 +761,7 @@ impl Shell {
             locale,
             offline,
             artist,
+            artist_section,
             mix,
             collection,
             liked_songs,
@@ -782,6 +815,12 @@ impl Shell {
     #[cfg(test)]
     pub fn player_for_test(&self) -> &Entity<Player> {
         &self.player
+    }
+
+    /// A barra do player (o teste das setas foca o volume por ela).
+    #[cfg(test)]
+    pub fn player_bar_for_test(&self) -> &Entity<PlayerBar> {
+        &self.player_bar
     }
 
     /// O armazenamento de páginas da shell (os testes conferem por ele).
@@ -870,6 +909,11 @@ impl Shell {
         if locale != self.locale {
             self.locale = locale;
             i18n::set_current(locale);
+            // O TIDAL responde no idioma da interface: a API troca o
+            // `locale` e as páginas em cache são refeitas já no novo.
+            self.session
+                .update(cx, |session, _| session.apply_locale(locale));
+            self.pages.update(cx, |pages, cx| pages.refresh_all(cx));
             #[cfg(target_os = "linux")]
             if let Some(tray) = &self.tray {
                 tray.relabel();
@@ -889,8 +933,12 @@ impl Shell {
     }
 
     /// A sessão mudou (o login chegou depois de a janela abrir): a rota
-    /// corrente carrega agora que há API.
+    /// corrente carrega agora que há API — com o idioma que a interface
+    /// usa (o login pode ter vindo depois da troca).
     fn session_changed(&mut self, cx: &mut Context<Self>) {
+        let locale = self.settings.read(cx).locale();
+        self.session
+            .update(cx, |session, _| session.apply_locale(locale));
         self.route_changed(cx);
     }
 
@@ -981,8 +1029,10 @@ impl Shell {
         let page: AnyElement = match route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Album(_) => self.album.clone().into_any_element(),
+            Route::AlbumCredits(_) => self.album_credits.clone().into_any_element(),
             Route::Playlist(_) => self.playlist.clone().into_any_element(),
             Route::Artist(_) | Route::ArtistTopTracks(_) => self.artist.clone().into_any_element(),
+            Route::ArtistSection(_, _) => self.artist_section.clone().into_any_element(),
             Route::Mix(_) => self.mix.clone().into_any_element(),
             Route::Collection => self.collection.clone().into_any_element(),
             Route::LikedSongs => self.liked_songs.clone().into_any_element(),
@@ -1109,12 +1159,23 @@ impl Shell {
             Route::Radio(_) => self.radio.read(cx).sticky(self.radio.clone()),
             _ => None,
         }?;
-        Some(pages::header::sticky_bar(sticky, inset, cx.tidal()))
+        Some(pages::header::sticky_bar(sticky, inset, cx.tidal(), cx))
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // O zoom gravado vale na janela: aplicado aqui, vale em toda
+        // janela nova e em troca de modo, sem depender de quem mudou a
+        // preferência. Com o zoom em 100%, nada muda (o `rem` da janela
+        // segue o padrão dela).
+        let scale = self.settings.read(cx).ui_scale;
+        if (scale - 1.0).abs() > f32::EPSILON {
+            let rem = px(16.0 * scale);
+            if window.rem_size() != rem {
+                window.set_rem_size(rem);
+            }
+        }
         if self.window_compact {
             return self.compact_view(window, cx).into_any_element();
         }

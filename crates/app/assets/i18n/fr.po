@@ -1099,10 +1099,6 @@ msgctxt "offline.indicator"
 msgid "Offline"
 msgstr ""
 
-msgctxt "artist.radio"
-msgid "Artist radio"
-msgstr "Radio de l'artiste"
-
 msgctxt "artist.top-tracks"
 msgid "Top tracks"
 msgstr "Titres populaires"
@@ -1214,10 +1210,6 @@ msgstr "Partager"
 msgctxt "home.recently-played"
 msgid "Recently played"
 msgstr "Écoutés récemment"
-
-msgctxt "home.top-artists"
-msgid "Top artists"
-msgstr ""
 
 msgctxt "home.tab.for-you"
 msgid "For you"

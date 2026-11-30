@@ -382,12 +382,15 @@ mod tests {
                 .map(|id| model::ArtistRef {
                     id: ArtistId(*id),
                     name: format!("Artist {id}"),
+                    picture: None,
                 })
                 .collect(),
             album: None,
             quality: None,
             streamable: true,
             isrc: None,
+            date_added: None,
+            added_by: None,
         }
     }
 

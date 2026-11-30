@@ -22,6 +22,50 @@ actions!(nav, [Back, Forward]);
 /// do TIDAL descarta pelo começo da pilha).
 const HISTORY_CAP: usize = 60;
 
+/// Uma seção da página do artista em tamanho cheio (T24): cada carrossel
+/// da página (`artist.rs`) abre a sua variante numa grade virtualizada
+/// paginada (`artist_section.rs`). `Copy`: a seção viaja junto da rota
+/// (que deriva `Hash`) sem custo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArtistSection {
+    Albums,
+    SinglesEps,
+    Compilations,
+    LiveAlbums,
+    AppearsOn,
+    Playlists,
+    Videos,
+    Related,
+}
+
+impl ArtistSection {
+    /// A chave estável da seção (na `encode` da rota e nos ids de teste).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Albums => "albums",
+            Self::SinglesEps => "singles",
+            Self::Compilations => "compilations",
+            Self::LiveAlbums => "live-albums",
+            Self::AppearsOn => "appears-on",
+            Self::Playlists => "playlists",
+            Self::Videos => "videos",
+            Self::Related => "related",
+        }
+    }
+
+    /// Todas as variantes, na ordem da página do artista (T23).
+    pub const ALL: [Self; 8] = [
+        Self::Albums,
+        Self::SinglesEps,
+        Self::Compilations,
+        Self::LiveAlbums,
+        Self::AppearsOn,
+        Self::Playlists,
+        Self::Videos,
+        Self::Related,
+    ];
+}
+
 /// A semente da rádio: uma faixa ou um artista (a página é da Task 12; o
 /// now playing só navega para ela).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -60,8 +104,12 @@ pub enum Route {
     },
     Collection,
     Album(model::AlbumId),
+    /// Os créditos do álbum (T14: aqui o esqueleto; a página é da T19).
+    AlbumCredits(model::AlbumId),
     Artist(model::ArtistId),
     ArtistTopTracks(model::ArtistId),
+    /// Uma seção da página do artista em tamanho cheio (T24).
+    ArtistSection(model::ArtistId, ArtistSection),
     Playlist(model::PlaylistId),
     Mix(model::MixId),
     Shelf {
@@ -108,8 +156,12 @@ impl Route {
             Route::Search { query } => format!("search:{query}"),
             Route::Collection => "collection".into(),
             Route::Album(id) => format!("album:{id}"),
+            Route::AlbumCredits(id) => format!("album-credits:{id}"),
             Route::Artist(id) => format!("artist:{id}"),
             Route::ArtistTopTracks(id) => format!("toptracks:{id}"),
+            Route::ArtistSection(id, section) => {
+                format!("artist-section:{id}:{}", section.key())
+            }
             Route::Playlist(id) => format!("playlist:{id}"),
             Route::Mix(id) => format!("mix:{id}"),
             Route::Shelf { path, .. } => format!("shelf:{path}"),

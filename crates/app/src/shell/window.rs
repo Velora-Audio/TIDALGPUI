@@ -60,27 +60,50 @@ const TRAFFIC_LIGHTS: [f32; 2] = [16., 20.];
 /// O recuo da marca da sidebar no macOS, depois dos semáforos.
 pub(super) const MAC_SIDEBAR_INSET: f32 = 80.;
 
-/// O que as duas janelas têm igual: o título e a decoração do cliente (sem a
-/// barra do sistema no Linux/Windows; no macOS os semáforos ficam à
-/// esquerda), com o arrasto por conta do app.
-fn base_options(bounds: WindowBounds, min_width: f32, min_height: f32) -> WindowOptions {
+/// A decoração que a preferência de barra própria pede: a do cliente (sem a
+/// barra do sistema, com o arrasto por conta do app) ou a do servidor.
+pub(super) fn decorations(custom_titlebar: bool) -> (Option<TitlebarOptions>, WindowDecorations) {
+    if custom_titlebar {
+        (
+            Some(TitlebarOptions {
+                title: Some(APP_TITLE.into()),
+                traffic_light_position: Some(point(px(TRAFFIC_LIGHTS[0]), px(TRAFFIC_LIGHTS[1]))),
+                ..TitleBar::title_bar_options()
+            }),
+            WindowDecorations::Client,
+        )
+    } else {
+        (None, WindowDecorations::Server)
+    }
+}
+
+/// O que as duas janelas têm igual: o título e, com a barra própria, a
+/// decoração do cliente (sem a barra do sistema no Linux/Windows; no macOS
+/// os semáforos ficam à esquerda), com o arrasto por conta do app.
+fn base_options(
+    bounds: WindowBounds,
+    min_width: f32,
+    min_height: f32,
+    custom_titlebar: bool,
+) -> WindowOptions {
+    let (titlebar, window_decorations) = decorations(custom_titlebar);
     WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(min_width), px(min_height))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(APP_TITLE.into()),
-            traffic_light_position: Some(point(px(TRAFFIC_LIGHTS[0]), px(TRAFFIC_LIGHTS[1]))),
-            ..TitleBar::title_bar_options()
-        }),
-        window_decorations: Some(WindowDecorations::Client),
-        app_owns_titlebar_drag: true,
+        titlebar,
+        window_decorations: Some(window_decorations),
+        app_owns_titlebar_drag: custom_titlebar,
         ..Default::default()
     }
 }
 
 /// As opções da principal: os `bounds` guardados (nunca abaixo do mínimo) ou
 /// o tamanho padrão centrado.
-pub(super) fn main_window_options(bounds: Option<WindowBounds>, cx: &App) -> WindowOptions {
+pub(super) fn main_window_options(
+    bounds: Option<WindowBounds>,
+    custom_titlebar: bool,
+    cx: &App,
+) -> WindowOptions {
     let clamp = |mut bounds: Bounds<_>| {
         bounds.size = bounds.size.max(&size(
             px(layout::MIN_WINDOW_WIDTH),
@@ -101,17 +124,27 @@ pub(super) fn main_window_options(bounds: Option<WindowBounds>, cx: &App) -> Win
             cx,
         )),
     };
-    base_options(bounds, layout::MIN_WINDOW_WIDTH, layout::MIN_WINDOW_HEIGHT)
+    base_options(
+        bounds,
+        layout::MIN_WINDOW_WIDTH,
+        layout::MIN_WINDOW_HEIGHT,
+        custom_titlebar,
+    )
 }
 
 /// As opções da compacta: o tamanho salvo (ou o padrão), centrada.
-pub(super) fn compact_window_options(saved: Option<[f32; 2]>, cx: &App) -> WindowOptions {
+pub(super) fn compact_window_options(
+    saved: Option<[f32; 2]>,
+    custom_titlebar: bool,
+    cx: &App,
+) -> WindowOptions {
     let [width, height] = compact_size(saved);
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     base_options(
         WindowBounds::Windowed(bounds),
         COMPACT_MIN_SIZE,
         COMPACT_MIN_SIZE,
+        custom_titlebar,
     )
 }
 
@@ -119,9 +152,10 @@ pub(super) fn compact_window_options(saved: Option<[f32; 2]>, cx: &App) -> Windo
 pub fn open_main_window<V: Render>(
     cx: &mut App,
     bounds: Option<WindowBounds>,
+    custom_titlebar: bool,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> gpui_kit::Result<(AnyWindowHandle, Entity<V>)> {
-    let options = main_window_options(bounds, cx);
+    let options = main_window_options(bounds, custom_titlebar, cx);
     gpui_kit::open_window(options, cx, build)
 }
 
@@ -129,9 +163,10 @@ pub fn open_main_window<V: Render>(
 pub fn open_compact_window<V: Render>(
     cx: &mut App,
     saved: Option<[f32; 2]>,
+    custom_titlebar: bool,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> gpui_kit::Result<(AnyWindowHandle, Entity<V>)> {
-    let options = compact_window_options(saved, cx);
+    let options = compact_window_options(saved, custom_titlebar, cx);
     gpui_kit::open_window(options, cx, build)
 }
 
@@ -153,15 +188,16 @@ pub(super) fn swap_window(shell: Entity<Shell>, cx: &mut App) {
     if compact == shown {
         return;
     }
+    let custom_titlebar = shell.read(cx).settings.read(cx).custom_titlebar;
     let moving = shell.clone();
     let build = move |window: &mut Window, cx: &mut App| {
         moving.update(cx, |shell, cx| shell.rebind_window(window, cx));
         moving
     };
     let opened = if compact {
-        open_compact_window(cx, saved, build)
+        open_compact_window(cx, saved, custom_titlebar, build)
     } else {
-        open_main_window(cx, main_bounds, build)
+        open_main_window(cx, main_bounds, custom_titlebar, build)
     };
     match opened {
         Ok(_) => {
@@ -186,10 +222,28 @@ mod tests {
     /// na posição pedida aqui.
     #[test]
     fn window_controls_placement_per_platform() {
+        // A barra própria pede a decoração do cliente; sem ela, a do
+        // servidor (o sistema desenha) e sem arrasto por conta do app.
+        let (titlebar, window_decorations) = decorations(false);
+        assert!(titlebar.is_none(), "sem a barra própria, a do sistema");
+        assert_eq!(window_decorations, WindowDecorations::Server);
+        let (titlebar, window_decorations) = decorations(true);
+        assert!(titlebar.is_some(), "com a barra própria, a nossa");
+        assert_eq!(window_decorations, WindowDecorations::Client);
+        let server = base_options(
+            WindowBounds::Windowed(Bounds::default()),
+            layout::MIN_WINDOW_WIDTH,
+            layout::MIN_WINDOW_HEIGHT,
+            false,
+        );
+        assert!(server.titlebar.is_none());
+        assert_eq!(server.window_decorations, Some(WindowDecorations::Server));
+        assert!(!server.app_owns_titlebar_drag);
         let options = base_options(
             WindowBounds::Windowed(Bounds::default()),
             layout::MIN_WINDOW_WIDTH,
             layout::MIN_WINDOW_HEIGHT,
+            true,
         );
         assert_eq!(options.window_decorations, Some(WindowDecorations::Client));
         assert!(options.app_owns_titlebar_drag);

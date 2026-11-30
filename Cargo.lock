@@ -7576,6 +7576,7 @@ name = "tidalgpui-engine"
 version = "0.1.0"
 dependencies = [
  "audio-out",
+ "libloading",
  "quick-xml 0.38.4",
  "rand 0.9.5",
  "rusty_aac",
@@ -7608,6 +7609,7 @@ name = "tidalgpui-model"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

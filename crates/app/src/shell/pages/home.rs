@@ -1,14 +1,11 @@
 //! A Home (T10): o feed da conta como no desktop do TIDAL — coluna de até
 //! 1500px centrada, abas For you / Staff Picks (só quando as shelves
-//! trazem sinal editorial; uploads é F8 e não entra), os atalhos do
-//! `SHORTCUT_LIST` (senão as 6 primeiras playlists do snapshot da
-//! biblioteca) e cada shelf como uma fileira de cards com "View all".
+//! trazem sinal editorial; uploads é F8 e não entra), os 5 atalhos do
+//! `SHORTCUT_LIST` (senão do snapshot da biblioteca) mais o tile "Minhas
+//! músicas", e cada shelf como uma fileira de cards com "View all".
 //! Ao fim do feed, as seções finais: **Recently played** e **Top
 //! tracks** (T6, adiadas do T10) na tabela compartilhada em forma
-//! compacta, e **Top artists** (T12) como grade de cards — o mesmo
-//! código da grade da coleção (os cards vivem no módulo compartilhado
-//! [`super::cards`], reusados pela discografia do artista, pela busca e
-//! pela página da shelf).
+//! compacta (sem seção de artistas — T4).
 //!
 //! Offline-first (T8): o snapshot da conta pinta a página na hora e a
 //! resposta viva entra por cima, atrás da geração. Estados: `Loading` →
@@ -52,16 +49,15 @@ use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 const FEED_CAP: f32 = 1500.0;
 /// Quantas entradas do "Recently played" a seção final mostra (T6).
 const RECENTS_LIMIT: u32 = 20;
-/// Quantos artistas o "Top artists" pede (uma página de `favorites`).
-const TOP_ARTISTS_LIMIT: u32 = 50;
 /// Altura do tile de atalho (TidalFast `TILE_HEIGHT`).
 const TILE_HEIGHT: f32 = 60.0;
 /// Capa do tile de atalho (TidalFast `TILE_ART`).
 const TILE_ART: f32 = 44.0;
 /// Colunas da grade de atalhos (TidalFast: 3).
 const TILE_COLUMNS: usize = 3;
-/// Atalhos de fallback: as 6 primeiras playlists da biblioteca.
-const FALLBACK_TILES: usize = 6;
+/// Os atalhos da fonte (feed ou biblioteca): os 5 primeiros — o sexto
+/// tile é sempre "Minhas músicas", que abre as curtidas (T27).
+const SHORTCUT_LIMIT: usize = 5;
 /// Fileiras esqueleto enquanto a Home carrega (recon §2: 3).
 const SKELETON_SHELVES: usize = 3;
 
@@ -110,9 +106,6 @@ pub struct HomeView {
     top_table: Entity<TrackTable>,
     recent_count: usize,
     top_count: usize,
-    /// Os artistas do "Top artists" (T12): os que a conta segue (o v1
-    /// não tem endpoint de mais ouvidos) — grade de cards da Coleção.
-    top_artists: Vec<model::Artist>,
     /// A geração das seções finais em voo.
     sections_era: u64,
     /// A conta dona das seções finais carregadas: trocou de conta (ou
@@ -161,6 +154,7 @@ impl HomeView {
                     prefix: "home-recently",
                     layout: TableLayout::Compact,
                     covers: true,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,
@@ -176,6 +170,7 @@ impl HomeView {
                     prefix: "home-top",
                     layout: TableLayout::Compact,
                     covers: true,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,
@@ -195,7 +190,6 @@ impl HomeView {
             top_table,
             recent_count: 0,
             top_count: 0,
-            top_artists: Vec::new(),
             sections_era: 0,
             account_id: None,
             library: None,
@@ -230,7 +224,6 @@ impl HomeView {
         self.sections_era = self.sections_era.wrapping_add(1);
         self.recent_count = 0;
         self.top_count = 0;
-        self.top_artists = Vec::new();
         self.library = None;
         self.library_for = None;
         self.recent_table
@@ -288,19 +281,11 @@ impl HomeView {
                 })
                 .unwrap_or_default();
             let top = api.user_top_tracks().await.unwrap_or_default();
-            // "Top artists": o TIDAL v1 não tem endpoint de artistas mais
-            // ouvidos (o TidalFast cría o dele vazio) — a seção mostra os
-            // artistas que a conta segue (`favorites/artists`), os
-            // artistas da conta, na grade compartilhada da Coleção.
-            let artists = api
-                .favorite_artists(0, TOP_ARTISTS_LIMIT)
-                .await
-                .map(|page| page.items)
-                .unwrap_or_default();
-            (recents, played, top, artists)
+            // Sem seção de artistas (T4): nada de `favorites/artists`.
+            (recents, played, top)
         });
         let task = cx.spawn(async move |this, cx| {
-            let Ok((recents, played, top, artists)) = load.await else {
+            let Ok((recents, played, top)) = load.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -319,7 +304,6 @@ impl HomeView {
                     .update(cx, |table, cx| table.set_owned(top, cx));
                 this.recent_count = recent_count;
                 this.top_count = top_count;
-                this.top_artists = artists;
                 cx.notify();
             });
         });
@@ -333,17 +317,16 @@ impl HomeView {
             .update(cx, |pages, cx| pages.ensure_loaded(&Route::Home, cx));
     }
 
-    /// As seções finais como os testes leem (recentes, top tracks e top
-    /// artists de UMA conta — nunca sobra o de outra).
+    /// As seções finais como os testes leem (recentes e top tracks de
+    /// UMA conta — nunca sobra o de outra).
     #[cfg(test)]
     pub(crate) fn sections_snapshot(
         &self,
         cx: &gpui_kit::App,
-    ) -> (Vec<model::Track>, Vec<model::Track>, Vec<model::Artist>) {
+    ) -> (Vec<model::Track>, Vec<model::Track>) {
         (
             self.recent_table.read(cx).owned().to_vec(),
             self.top_table.read(cx).owned().to_vec(),
-            self.top_artists.clone(),
         )
     }
 
@@ -373,13 +356,12 @@ impl HomeView {
             if self.tab == HomeTab::StaffPicks && !is_editorial(shelf) {
                 continue;
             }
-            if let Some(row) = self.shelf_row(index, shelf, tidal) {
+            if let Some(row) = self.shelf_row(index, shelf, tidal, cx) {
                 column = column.child(row);
             }
         }
         // As seções finais: Recently played e Top tracks (T6) na tabela
-        // compartilhada, forma compacta; e Top artists (T12) como grade
-        // de cards de artista — a mesma da Coleção.
+        // compartilhada, forma compacta (sem Top artists — T4).
         let recent_table = self.recent_table.clone();
         let top_table = self.top_table.clone();
         let recent_count = self.recent_count;
@@ -399,30 +381,6 @@ impl HomeView {
                 &top_table,
                 tidal,
             ));
-        }
-        if !self.top_artists.is_empty() {
-            let cards: Vec<CardView> = self.top_artists.iter().map(cards::artist_card).collect();
-            column = column.child(
-                v_flex()
-                    .id("home-top-artists-section")
-                    .test_support()
-                    .w_full()
-                    .gap(px(space::SCALE[3]))
-                    .child(
-                        with_text_style(
-                            div().child(messages::TOP_ARTISTS.text()),
-                            typography::HEADING_20,
-                        )
-                        .text_color(tidal.text_10),
-                    )
-                    .child(cards::card_grid(
-                        "home-top-artists",
-                        &cards,
-                        &self.router,
-                        &self.player,
-                        tidal,
-                    )),
-            );
         }
         if shelves
             .iter()
@@ -488,16 +446,17 @@ impl HomeView {
             .into_any_element()
     }
 
-    /// Os atalhos: o módulo `SHORTCUT_LIST` do feed; sem ele, as 6
-    /// primeiras playlists do snapshot da biblioteca (o cache da
-    /// sidebar). Enquanto carrega, nada — os tiles nunca trocam no meio.
+    /// Os atalhos: os 5 primeiros do módulo `SHORTCUT_LIST` do feed (sem
+    /// ele, do snapshot da biblioteca, o cache da sidebar) e o tile
+    /// "Minhas músicas", que abre as curtidas. Enquanto carrega, nada —
+    /// os tiles nunca trocam no meio.
     fn shortcuts(
         &mut self,
         shelves: &[model::Shelf],
         tidal: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tiles: Vec<CardView> = match shelves
+        let mut tiles: Vec<CardView> = match shelves
             .iter()
             .find(|shelf| shelf.layout == model::ShelfLayout::Shortcuts && !shelf.items.is_empty())
         {
@@ -505,21 +464,21 @@ impl HomeView {
                 .items
                 .iter()
                 .filter_map(|card| cards::describe(&card.item))
+                .take(SHORTCUT_LIMIT)
                 .collect(),
             None => self.library_tiles(cx),
         };
-        if tiles.is_empty() {
-            return div().into_any_element();
-        }
+        tiles.truncate(SHORTCUT_LIMIT);
+        tiles.push(liked_tile());
         let mut grid = v_flex()
             .id("home-shortcuts")
             .test_support()
             .w_full()
             .gap(px(space::SCALE[2]));
-        for row in tiles.chunks(TILE_COLUMNS) {
+        for (row_no, row) in tiles.chunks(TILE_COLUMNS).enumerate() {
             let mut line = h_flex().w_full().gap(px(space::SCALE[2]));
-            for (index, tile) in row.iter().enumerate() {
-                line = line.child(self.tile(index, tile, tidal));
+            for (col, tile) in row.iter().enumerate() {
+                line = line.child(self.tile(row_no * TILE_COLUMNS + col, tile, tidal));
             }
             grid = grid.child(line);
         }
@@ -527,8 +486,15 @@ impl HomeView {
     }
 
     /// Um tile de atalho: capa 44, título e subtítulo; o clique abre a
-    /// rota do seu caminho.
+    /// rota do seu caminho. O das curtidas leva o degradê com o coração
+    /// no lugar da capa.
     fn tile(&mut self, index: usize, tile: &CardView, tidal: &Palette) -> AnyElement {
+        // As curtidas: o degradê com o coração; o resto, a capa do item.
+        let art = if tile.route == Some(Route::LikedSongs) {
+            cards::liked_cover(TILE_ART)
+        } else {
+            cards::cover_image(&tile.cover, TILE_ART, tile.round, tidal)
+        };
         let mut el = h_flex()
             .id(format!("shortcut-tile-{index}"))
             .test_support()
@@ -542,7 +508,7 @@ impl HomeView {
             .bg(tidal.surface_10)
             .cursor_pointer()
             .hover(|style| style.bg(tidal.fill_30))
-            .child(cards::cover_image(&tile.cover, TILE_ART, tile.round, tidal))
+            .child(art)
             .child(
                 v_flex()
                     .min_w_0()
@@ -567,10 +533,10 @@ impl HomeView {
         el.into_any_element()
     }
 
-    /// Os atalhos de fallback: as 6 primeiras playlists do snapshot da
-    /// biblioteca da conta. O snapshot vive NA MEMÓRIA — lido do disco
-    /// UMA vez por conta (e renovado quando a resposta viva da Home
-    /// chega), nunca a cada render.
+    /// Os atalhos de fallback: as 5 primeiras playlists do snapshot da
+    /// biblioteca da conta (o sexto tile é "Minhas músicas"). O snapshot
+    /// vive NA MEMÓRIA — lido do disco UMA vez por conta (e renovado
+    /// quando a resposta viva da Home chega), nunca a cada render.
     fn library_tiles(&mut self, cx: &mut Context<Self>) -> Vec<CardView> {
         let account = match self.session.read(cx).state() {
             AuthState::SignedIn { user, .. } => Some(user.id.to_string()),
@@ -592,7 +558,7 @@ impl HomeView {
             .clone()
             .unwrap_or_default()
             .into_iter()
-            .take(FALLBACK_TILES)
+            .take(SHORTCUT_LIMIT)
             .map(|playlist| CardView {
                 cover: playlist
                     .square_image
@@ -612,16 +578,29 @@ impl HomeView {
             .collect()
     }
 
-    /// Uma shelf como fileira de cards: o módulo compartilhado
+    /// Uma shelf como fileira de cards — ou como grade compacta 3x3 quando
+    /// o módulo é `COMPACT_GRID_CARD` (T25): o módulo compartilhado
     /// ([`super::cards`]) desenha — cabeçalho (título + "View all"), a
-    /// linha rolável e o esqueleto das preguiçosas; o prefixo `home`
-    /// mantém os ids dos testes da Home.
+    /// linha rolável ou a grade, e o esqueleto das preguiçosas; o prefixo
+    /// `home` mantém os ids dos testes da Home.
     fn shelf_row(
         &mut self,
         index: usize,
         shelf: &model::Shelf,
         tidal: &Palette,
+        cx: &gpui_kit::App,
     ) -> Option<AnyElement> {
+        if shelf.layout == model::ShelfLayout::Compact {
+            return cards::compact_section(
+                "home",
+                index,
+                shelf,
+                &self.router,
+                &self.player,
+                tidal,
+                cx,
+            );
+        }
         cards::shelf_section("home", index, shelf, &self.router, &self.player, tidal)
     }
 }
@@ -680,6 +659,21 @@ impl Render for HomeView {
 /// abas.
 fn has_editorial(shelves: &[model::Shelf]) -> bool {
     shelves.iter().any(is_editorial)
+}
+
+/// O tile "Minhas músicas": sem capa (o degradê com o coração sai no
+/// lugar, em [`HomeView::tile`]) e com a rota das curtidas.
+fn liked_tile() -> CardView {
+    CardView {
+        cover: None,
+        round: false,
+        subject: None,
+        title: messages::MY_MUSIC.text().into(),
+        subtitle: String::new(),
+        route: Some(Route::LikedSongs),
+        play: None,
+        video: None,
+    }
 }
 
 /// A shelf é editorial (tem card de promoção)?
@@ -960,10 +954,14 @@ mod tests {
                     number_of_tracks: 30,
                     duration_secs: 1800,
                     last_updated: None,
+                    public: None,
+                    followers: None,
                 }),
                 marks: Vec::new(),
             }],
             more: None,
+            header_title: None,
+            header_cover: None,
         }
     }
 
@@ -1157,6 +1155,72 @@ mod tests {
         until_visible(cx, window, "home-top-row-0").await;
     }
 
+    /// `home_top_artists_section_gone` (T4): mesmo com o feed trazendo
+    /// "Your listen history" e a conta seguindo artistas, a Home não
+    /// renderiza a seção de artistas nem pede os favoritos.
+    #[gpui_kit::test]
+    async fn home_top_artists_section_gone(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("Your listen history")),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        server.on(
+            "GET",
+            "/v1/me/player/recently-played",
+            ScriptedResponse::json(200, &recent_json(31, "Recent Song")),
+        );
+        server.on(
+            "GET",
+            "/v1/me/toptracks",
+            ScriptedResponse::json(200, &top_json(32, "Top Song")),
+        );
+        // A conta segue um artista — a Home não pode pedir nem mostrar.
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/artists",
+            ScriptedResponse::json(200, &artists_json(11, "Artist A")),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, _shell) = open_shell(cx, session, player, dirs);
+
+        // O feed e as seções de faixas carregam...
+        until_visible(cx, window, "home-shelf-0-your-listen-history").await;
+        until_visible(cx, window, "home-recently-section").await;
+        until_visible(cx, window, "home-top-section").await;
+        // ...mas a seção de artistas nunca aparece nem é pedida.
+        cx.executor().timer(Duration::from_millis(300)).await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-top-artists-section").is_none(),
+                "a Home não mostra Artistas mais ouvidos"
+            );
+        })
+        .unwrap();
+        assert!(
+            gets_to(&server, "/v1/users/12345678/favorites/artists").is_empty(),
+            "a Home não pede os artistas favoritos"
+        );
+    }
+
     /// `home_offline_blank_without_cache`: sem cache e sem rede, a Home
     /// mostra o estado vazio offline (texto curto, sem spinner) — e não o
     /// aviso de falha com retry.
@@ -1320,17 +1384,6 @@ mod tests {
             "/v1/me/toptracks",
             ScriptedResponse::json(200, &top_json(42, "Top B")),
         );
-        // …e os artistas de cada conta (caminho por conta).
-        server.on(
-            "GET",
-            "/v1/users/12345678/favorites/artists",
-            ScriptedResponse::json(200, &artists_json(11, "Artist A")),
-        );
-        server.on(
-            "GET",
-            "/v1/users/87654321/favorites/artists",
-            ScriptedResponse::json(200, &artists_json(22, "Artist B")),
-        );
 
         // Entra a conta A.
         let store = Arc::new(MemoryStore::default());
@@ -1350,16 +1403,15 @@ mod tests {
         // As seções finais de A chegam.
         until(cx, Duration::from_secs(4), || {
             shell.read_with(cx, |shell, cx| {
-                let (recent, top, artists) = shell.home_view().read(cx).sections_snapshot(cx);
-                !recent.is_empty() && !top.is_empty() && !artists.is_empty()
+                let (recent, top) = shell.home_view().read(cx).sections_snapshot(cx);
+                !recent.is_empty() && !top.is_empty()
             })
         })
         .await;
         shell.read_with(cx, |shell, cx| {
-            let (recent, top, artists) = shell.home_view().read(cx).sections_snapshot(cx);
+            let (recent, top) = shell.home_view().read(cx).sections_snapshot(cx);
             assert_eq!(recent[0].id, model::TrackId(31), "recentes de A");
             assert_eq!(top[0].id, model::TrackId(32), "top tracks de A");
-            assert_eq!(artists[0].id, model::ArtistId(11), "top artists de A");
         });
 
         // Sai da conta A — o cofre esvazia antes do próximo login.
@@ -1386,14 +1438,14 @@ mod tests {
         // As seções são RE-PEDIDAS e mostram B — nada de A sobra na tela.
         until(cx, Duration::from_secs(4), || {
             shell.read_with(cx, |shell, cx| {
-                let (recent, _top, artists) = shell.home_view().read(cx).sections_snapshot(cx);
+                let (recent, top) = shell.home_view().read(cx).sections_snapshot(cx);
                 recent.first().map(|track| track.id.0) == Some(41)
-                    && artists.first().map(|artist| artist.id.0) == Some(22)
+                    && top.first().map(|track| track.id.0) == Some(42)
             })
         })
         .await;
         shell.read_with(cx, |shell, cx| {
-            let (recent, top, artists) = shell.home_view().read(cx).sections_snapshot(cx);
+            let (recent, top) = shell.home_view().read(cx).sections_snapshot(cx);
             assert_eq!(
                 recent[0].id,
                 model::TrackId(41),
@@ -1401,7 +1453,6 @@ mod tests {
             );
             assert_eq!(recent[0].title, "Recent B");
             assert_eq!(top[0].id, model::TrackId(42), "top tracks de B");
-            assert_eq!(artists[0].id, model::ArtistId(22), "top artists de B");
         });
         assert_eq!(
             gets_to(&server, "/v1/me/player/recently-played").len(),

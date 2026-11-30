@@ -19,8 +19,6 @@ use crate::error::ApiError;
 const MAX_FEED_PAGES: u32 = 3;
 /// Itens por página do feed.
 const FEED_LIMIT: u32 = 20;
-/// O locale pedido aos endpoints de página e do feed.
-pub(crate) const LOCALE: &str = "en-US";
 
 impl TidalApi {
     /// A Home: o feed v2 `home/feed/static`, seguindo o cursor até 3
@@ -46,7 +44,7 @@ impl TidalApi {
             let mut query = vec![
                 ("deviceType", "BROWSER".to_string()),
                 ("platform", "WEB".to_string()),
-                ("locale", LOCALE.to_string()),
+                ("locale", self.locale()),
                 ("limit", FEED_LIMIT.to_string()),
             ];
             if let Some(cursor) = &cursor {
@@ -70,7 +68,7 @@ impl TidalApi {
                 "pages/home",
                 &[
                     ("deviceType", "BROWSER".to_string()),
-                    ("locale", LOCALE.to_string()),
+                    ("locale", self.locale()),
                 ],
             )
             .await?;
@@ -98,7 +96,7 @@ impl TidalApi {
         };
         let mut pairs: Vec<(String, String)> = vec![
             ("deviceType".to_string(), "BROWSER".to_string()),
-            ("locale".to_string(), LOCALE.to_string()),
+            ("locale".to_string(), self.locale()),
         ];
         if base == Base::V2 {
             pairs.push(("platform".to_string(), "WEB".to_string()));
@@ -156,7 +154,7 @@ mod tests {
             [
                 "Shortcuts",
                 "Recommended for you",
-                "Because you liked Sample Record",
+                "Because you liked",
                 "Recently played",
                 "Your mixes",
             ]
@@ -197,7 +195,10 @@ mod tests {
             shelves[1].items[0]
         );
 
-        // "Because you liked": o cabeçalho entra no título; álbum e vídeo.
+        // "Because you liked": o disco ouvido vira o cabeçalho (duas
+        // linhas com a capa — T26), não um título mais longo; álbum e vídeo.
+        assert_eq!(shelves[2].header_title.as_deref(), Some("Sample Record"));
+        assert_eq!(shelves[2].header_cover, None, "a fixture não traz capa");
         assert_eq!(shelves[2].items.len(), 2);
         assert!(
             matches!(&shelves[2].items[0].item, model::ShelfItem::Album(album)
@@ -238,7 +239,7 @@ mod tests {
         assert!(
             path.contains("deviceType=BROWSER")
                 && path.contains("platform=WEB")
-                && path.contains("locale=en-US")
+                && path.contains("locale=en_US")
                 && path.contains("limit=20"),
             "{path}"
         );
@@ -311,16 +312,19 @@ mod tests {
         // EXTURL.
         assert_eq!(shelves[0].items.len(), 2);
         assert!(
-            matches!(&shelves[0].items[0].item, model::ShelfItem::Promo { title, image, path }
+            matches!(&shelves[0].items[0].item, model::ShelfItem::Promo { title, kicker, text, image, path }
                 if title.as_deref() == Some("Fresh")
+                    && kicker.as_deref() == Some("FRESH PICKS")
+                    && text.is_none()
                     && image == &Some(model::Image("11111111-2222-3333-4444-555555555555".into()))
                     && path.as_deref() == Some("tidal:playlist:11111111-aaaa-4bbb-8ccc-000000000003")),
             "{:?}",
             shelves[0].items[0]
         );
         assert!(
-            matches!(&shelves[0].items[1].item, model::ShelfItem::Promo { path, .. }
-                if path.as_deref() == Some("https://tidal.com/magazine")),
+            matches!(&shelves[0].items[1].item, model::ShelfItem::Promo { kicker, path, .. }
+                if kicker.as_deref() == Some("READ THIS")
+                    && path.as_deref() == Some("https://tidal.com/magazine")),
             "{:?}",
             shelves[0].items[1]
         );
@@ -444,7 +448,7 @@ mod tests {
         assert!(
             path.contains("limit=20")
                 && path.contains("deviceType=BROWSER")
-                && path.contains("locale=en-US"),
+                && path.contains("locale=en_US"),
             "{path}"
         );
     }
@@ -487,7 +491,7 @@ mod tests {
                 && path.contains("offset=0")
                 && path.contains("platform=WEB")
                 && path.contains("deviceType=BROWSER")
-                && path.contains("locale=en-US"),
+                && path.contains("locale=en_US"),
             "{path}"
         );
     }

@@ -15,7 +15,8 @@ use tidalgpui_model as model;
 use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
 
 use crate::account_cache::{AccountCache, Cache, HomeSnapshot};
-use crate::router::{Route, Router};
+use crate::i18n::Locale;
+use crate::router::{ArtistSection, Route, Router};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
@@ -25,6 +26,10 @@ use super::{HomeData, Loadable, PageData, Pages, evict_over_cap};
 /// A página de dados de uma shelf: itens crus que o app adivinha
 /// (playlist pelo `uuid`), como no fixture `shelf_data` do crate `tidal`.
 const SHELF_PAGE: &str = r#"{"limit":20,"offset":0,"totalNumberOfItems":2,"title":"Editor's picks","items":[{"uuid":"bbbbbbbb-0000-4000-8000-000000000001","title":"Sample One","squareImage":"cccc1111-2222-3333-4444-555566667777","numberOfTracks":30},{"uuid":"bbbbbbbb-0000-4000-8000-000000000002","title":"Sample Two","numberOfTracks":12}]}"#;
+
+/// O feed v2 com uma shelf só: basta para a Home ficar pronta (o
+/// formato é o do teste de cursor do crate `tidal`).
+const FEED_ONE_SHELF: &str = r#"{"page":{"cursor":null},"items":[{"type":"HORIZONTAL_LIST","title":"One","items":[{"type":"PLAYLIST","data":{"uuid":"u-one","title":"P One"}}]}]}"#;
 
 /// A página do cabeçalho do mix (`pages/mix`): módulo MIX_HEADER, como
 /// no fixture `mix_header` do crate `tidal`.
@@ -144,6 +149,8 @@ fn shelf(title: &str) -> model::Shelf {
         layout: model::ShelfLayout::Cards,
         items: Vec::new(),
         more: None,
+        header_title: None,
+        header_cover: None,
     }
 }
 
@@ -294,6 +301,54 @@ async fn back_forward_reuses_page_without_refetch(cx: &mut TestAppContext) {
         b_requests,
         "avançar não buscou B de novo"
     );
+}
+
+/// A troca de idioma refaz as páginas em cache já no idioma novo: a
+/// pronta fica até a nova chegar, e o pedido leva o `locale` novo.
+#[gpui_kit::test]
+async fn refresh_all_refetches_pages_in_the_new_locale(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v2/home/feed/static",
+        ScriptedResponse::json(200, FEED_ONE_SHELF),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session.clone(), test_dirs().1, cx));
+
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&Route::Home, cx));
+    wait_ready(cx, &pages, &Route::Home).await;
+    assert_eq!(gets_to(&server, "/v2/home/feed/static").len(), 1);
+    let first = gets_to(&server, "/v2/home/feed/static")[0].clone();
+    assert!(first.contains("locale=en_US"), "{first}");
+
+    // A troca de idioma chega à API e o cache é refeito: o pedido
+    // seguinte já leva o `locale` novo.
+    session.update(cx, |session, _| {
+        session.apply_locale(Locale::PortugueseBrazil)
+    });
+    pages.update(cx, |pages, cx| pages.refresh_all(cx));
+    until(cx, Duration::from_secs(3), || {
+        gets_to(&server, "/v2/home/feed/static").len() >= 2
+    })
+    .await;
+    let last = gets_to(&server, "/v2/home/feed/static")
+        .last()
+        .cloned()
+        .expect("refetch da Home");
+    assert!(last.contains("locale=pt_BR"), "{last}");
+    pages.read_with(cx, |pages, _| {
+        assert!(
+            matches!(pages.page(&Route::Home), Some(Loadable::Ready { .. })),
+            "a Home segue pronta, agora no idioma novo"
+        );
+    });
 }
 
 /// O scroll fundo pede a janela que falta UMA vez: o pedido em voo cobre
@@ -894,6 +949,330 @@ async fn artist_page_sections_render(cx: &mut TestAppContext) {
     );
 }
 
+/// Os módulos da página do artista (`pages/artist`) que alimentam as
+/// seções de tipo (T23): ao vivo, coletâneas, aparece-em e playlists —
+/// cada tipo no seu módulo (`ARTIST_*` no `more`), como no TidalFast.
+fn artist_modules_json() -> String {
+    let live = r#"{"type":"ALBUM_LIST","title":"Live albums","showMore":{"title":"View all","apiPath":"v2/artist/ARTIST_LIVE_ALBUMS/view-all?artistId=5&limit=50&offset=0"},"pagedList":{"limit":10,"offset":0,"totalNumberOfItems":1,"items":[{"id":20,"title":"Alive 2007","artists":[{"id":5,"name":"Daft Punk"}]}]}}"#;
+    let compilations = r#"{"type":"ALBUM_LIST","title":"Compilations","showMore":{"title":"View all","apiPath":"v2/artist/ARTIST_COMPILATIONS/view-all?artistId=5&limit=50&offset=0"},"pagedList":{"limit":10,"offset":0,"totalNumberOfItems":1,"items":[{"id":21,"title":"Musique Vol. 1","artists":[{"id":5,"name":"Daft Punk"}]}]}}"#;
+    let appears = r#"{"type":"ALBUM_LIST","title":"Appears on","showMore":{"title":"View all","apiPath":"v2/artist/ARTIST_APPEARS_ON/view-all?artistId=5&limit=50&offset=0"},"pagedList":{"limit":10,"offset":0,"totalNumberOfItems":1,"items":[{"id":22,"title":"Guest Mix","artists":[{"id":5,"name":"Daft Punk"}]}]}}"#;
+    let playlists = r#"{"type":"PLAYLIST_LIST","title":"Playlists","pagedList":{"limit":10,"offset":0,"totalNumberOfItems":1,"items":[{"uuid":"aaaaaaaa-0000-4000-8000-000000000009","title":"Daft Essentials","squareImage":"cccc1111-2222-3333-4444-555566667780","numberOfTracks":30}]}}"#;
+    format!(
+        "{{\"rows\":[{{\"modules\":[{live}]}},{{\"modules\":[{compilations}]}},{{\"modules\":[{appears}]}},{{\"modules\":[{playlists}]}}]}}"
+    )
+}
+
+/// Os stubs do núcleo da página do artista (herói, top tracks, os três
+/// filtros do v1, seguidores, bio, similares e vídeos).
+fn script_artist_core(server: &TestServer) {
+    server.on(
+        "GET",
+        "/v1/artists/5",
+        ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/toptracks",
+        ScriptedResponse::json(200, &tracks_json(0, 100)),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/albums",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":10,"title":"Homework","artists":[{"id":5,"name":"Daft Punk"}]},{"id":11,"title":"Discovery","artists":[{"id":5,"name":"Daft Punk"}]}]}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/openapi/artists/5",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":{"id":"5","type":"artists","attributes":{"name":"Daft Punk","numberOfFollowers":1951000}}}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/bio",
+        ScriptedResponse::json(
+            200,
+            r#"{"source":"TiVo","text":"Daft Punk is a French duo."}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/openapi/artists/5/relationships/similarArtists",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[{"id":"77","type":"artists"}],"included":[{"id":"77","type":"artists","attributes":{"name":"Air"}}],"links":{"meta":{"total":1}}}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/videos",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":1,"items":[{"id":9000001,"title":"Around the World (Video)","duration":245,"imageId":"dddd0001-0000-4000-8000-000000000001","artists":[{"id":5,"name":"Daft Punk"}]}]}"#,
+        ),
+    );
+}
+
+/// `artist_page_modules_feed_sections` (T23): as playlists vêm dos módulos
+/// da página do artista (`artist_page()`), e o ao vivo, as coletâneas e o
+/// aparece-em saem cada um do seu módulo (`ARTIST_*` no `more`) — a seção
+/// sem módulo some (lista vazia).
+#[gpui_kit::test]
+async fn artist_page_modules_feed_sections(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_artist_core(&server);
+    server.on(
+        "GET",
+        "/v1/pages/artist",
+        ScriptedResponse::json(200, &artist_modules_json()),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+
+    let artist = Route::Artist(model::ArtistId(5));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&artist, cx));
+    wait_ready(cx, &pages, &artist).await;
+
+    pages.read_with(cx, |pages, _| match pages.page(&artist) {
+        Some(Loadable::Ready {
+            data: PageData::Artist(data),
+            ..
+        }) => {
+            // As playlists dos módulos.
+            assert_eq!(data.playlists.len(), 1, "as playlists dos módulos");
+            assert_eq!(data.playlists[0].title, "Daft Essentials");
+            // Cada tipo de lançamento no seu módulo.
+            assert_eq!(data.live_albums.len(), 1, "o ao vivo do módulo");
+            assert_eq!(data.live_albums[0].title, "Alive 2007");
+            assert_eq!(data.module_compilations.len(), 1, "as coletâneas do módulo");
+            assert_eq!(data.module_compilations[0].title, "Musique Vol. 1");
+            assert_eq!(data.appears_on.len(), 1, "o aparece-em do módulo");
+            assert_eq!(data.appears_on[0].title, "Guest Mix");
+            // O núcleo do v1 segue intacto.
+            assert_eq!(data.discography.albums.len(), 2);
+            assert_eq!(data.similar.len(), 1);
+            assert_eq!(data.videos.len(), 1);
+        }
+        other => panic!("a página do artista não ficou pronta: {other:?}"),
+    });
+}
+
+/// Sem os módulos (o `pages/artist` falha), a página segue só com o v1
+/// (T23, esforço melhor): sem playlists, sem ao vivo e sem coletâneas de
+/// módulo — e o aparece-em cai para o grupo COMPILATIONS do v1 (o ruling
+/// do T3: o v1 não tem `APPEARS_ON`).
+#[gpui_kit::test]
+async fn artist_page_without_modules_falls_back(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_artist_core(&server);
+    server.on("GET", "/v1/pages/artist", ScriptedResponse::json(404, "{}"));
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+
+    let artist = Route::Artist(model::ArtistId(5));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&artist, cx));
+    wait_ready(cx, &pages, &artist).await;
+
+    pages.read_with(cx, |pages, _| match pages.page(&artist) {
+        Some(Loadable::Ready {
+            data: PageData::Artist(data),
+            ..
+        }) => {
+            assert!(data.playlists.is_empty(), "sem módulos, sem playlists");
+            assert!(data.live_albums.is_empty(), "sem módulos, sem ao vivo");
+            assert!(
+                data.module_compilations.is_empty(),
+                "sem módulos, sem coletâneas"
+            );
+            // O aparece-em cai para o COMPILATIONS do v1.
+            assert_eq!(data.appears_on.len(), 2, "o aparece-em do v1");
+            assert_eq!(data.appears_on[0].title, "Homework");
+        }
+        other => panic!("a página do artista não ficou pronta: {other:?}"),
+    });
+}
+
+/// A página de uma seção do artista (T24): cada variante renderiza os seus
+/// itens, e o fim da grade pede a janela seguinte (álbuns e vídeos).
+#[gpui_kit::test]
+async fn artist_section_pages_paginate(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5",
+        ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    // As seções paginadas respondem 150 itens (duas janelas); a mesma
+    // resposta serve qualquer janela — o teste conta as requisições.
+    server.on(
+        "GET",
+        "/v1/artists/5/albums",
+        ScriptedResponse::json(200, &albums_json(0, 150)),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/videos",
+        ScriptedResponse::json(200, &videos_json(0, 120)),
+    );
+    server.on(
+        "GET",
+        "/openapi/artists/5/relationships/similarArtists",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[{"id":"77","type":"artists"}],"included":[{"id":"77","type":"artists","attributes":{"name":"Air"}}],"links":{"meta":{"total":1}}}"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/pages/artist",
+        ScriptedResponse::json(200, &artist_modules_json()),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+
+    // Álbuns: a primeira janela e o pedido da seguinte.
+    let albums = Route::ArtistSection(model::ArtistId(5), ArtistSection::Albums);
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&albums, cx));
+    wait_ready(cx, &pages, &albums).await;
+    pages.read_with(cx, |pages, _| match pages.page(&albums) {
+        Some(Loadable::Ready {
+            data: PageData::ArtistSection(data),
+            ..
+        }) => {
+            assert_eq!(data.artist.name, "Daft Punk");
+            assert_eq!(data.section, ArtistSection::Albums);
+            assert_eq!(data.albums.total(), 150);
+            assert!(data.albums.item_at(0).is_some());
+            assert!(data.albums.item_at(149).is_none(), "a segunda janela falta");
+        }
+        other => panic!("a seção de álbuns não ficou pronta: {other:?}"),
+    });
+    // O fim da grade pede a página seguinte (uma vez só).
+    pages.update(cx, |pages, cx| {
+        pages.request_window(&albums, 100, 100, cx);
+        pages.request_window(&albums, 100, 100, cx);
+    });
+    cx.condition(&pages, |_pages, _| {
+        gets_with(&server, "/v1/artists/5/albums", "offset=100").len() == 1
+    })
+    .await;
+
+    // Vídeos: a mesma paginação.
+    let videos = Route::ArtistSection(model::ArtistId(5), ArtistSection::Videos);
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&videos, cx));
+    wait_ready(cx, &pages, &videos).await;
+    pages.read_with(cx, |pages, _| match pages.page(&videos) {
+        Some(Loadable::Ready {
+            data: PageData::ArtistSection(data),
+            ..
+        }) => assert_eq!(data.videos.total(), 120, "os vídeos da seção"),
+        other => panic!("a seção de vídeos não ficou pronta: {other:?}"),
+    });
+    pages.update(cx, |pages, cx| {
+        pages.request_window(&videos, 100, 100, cx);
+    });
+    cx.condition(&pages, |_pages, _| {
+        gets_with(&server, "/v1/artists/5/videos", "offset=100").len() == 1
+    })
+    .await;
+
+    // As demais variantes renderizam de uma vez (módulos e similares).
+    for section in [
+        ArtistSection::SinglesEps,
+        ArtistSection::Compilations,
+        ArtistSection::LiveAlbums,
+        ArtistSection::AppearsOn,
+        ArtistSection::Playlists,
+        ArtistSection::Related,
+    ] {
+        let route = Route::ArtistSection(model::ArtistId(5), section);
+        pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+        wait_ready(cx, &pages, &route).await;
+        pages.read_with(cx, |pages, _| {
+            assert!(
+                matches!(
+                    pages.page(&route),
+                    Some(Loadable::Ready {
+                        data: PageData::ArtistSection(_),
+                        ..
+                    })
+                ),
+                "a seção {section:?} não renderiza"
+            );
+        });
+    }
+    // O ao vivo, as playlists e os similares vieram dos módulos.
+    pages.read_with(cx, |pages, _| {
+        match pages.page(&Route::ArtistSection(
+            model::ArtistId(5),
+            ArtistSection::Playlists,
+        )) {
+            Some(Loadable::Ready {
+                data: PageData::ArtistSection(data),
+                ..
+            }) => assert_eq!(data.playlists.len(), 1, "as playlists da seção"),
+            other => panic!("a seção de playlists não ficou pronta: {other:?}"),
+        }
+    });
+}
+
+/// Uma página de álbuns com `total` no envelope (a mesma resposta serve
+/// qualquer janela — o teste conta as requisições).
+fn albums_json(offset: u32, total: u32) -> String {
+    let end = (offset + 100).min(total);
+    let items: Vec<String> = (offset..end)
+        .map(|index| {
+            format!(
+                r#"{{"id":{},"title":"Album {index}","artists":[{{"id":5,"name":"Daft Punk"}}]}}"#,
+                10_000 + index
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"limit":100,"offset":{offset},"totalNumberOfItems":{total},"items":[{}]}}"#,
+        items.join(",")
+    )
+}
+
+/// Uma página de vídeos com `total` no envelope.
+fn videos_json(offset: u32, total: u32) -> String {
+    let end = (offset + 100).min(total);
+    let items: Vec<String> = (offset..end)
+        .map(|index| {
+            format!(
+                r#"{{"id":{},"title":"Video {index}","duration":245,"artists":[{{"id":5,"name":"Daft Punk"}}]}}"#,
+                90_000 + index
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"limit":100,"offset":{offset},"totalNumberOfItems":{total},"items":[{}]}}"#,
+        items.join(",")
+    )
+}
+
 /// Uma página pronta tocada com o carimbo de uso dado (o relógio do LRU).
 fn visit(
     pages: &mut HashMap<Route, Loadable<PageData>>,
@@ -1005,4 +1384,241 @@ fn eviction_caps_hold() {
         "a menos usada agora é a playlist 2"
     );
     assert!(pages.contains_key(&playlist(1)), "a retocada sobreviveu");
+}
+
+/// As shelves do rodapé do álbum, vindas de `pages/album`.
+fn album_shelves_json() -> String {
+    r#"{"rows":[{"modules":[
+        {"type":"ALBUM_LIST","title":"More Albums","pagedList":{"items":[{"id":11,"title":"Onze","artists":[{"id":8847,"name":"Ana"}],"duration":100,"numberOfTracks":1}],"totalNumberOfItems":1}},
+        {"type":"ARTIST_LIST","title":"Related Artists","pagedList":{"items":[{"id":8847,"name":"Ana"}],"totalNumberOfItems":1}}
+    ]}]}"#
+    .into()
+}
+
+/// As três faixas do álbum 21, com os ids que os créditos por faixa usam.
+fn credit_tracks_json() -> String {
+    let items: Vec<String> = [101u64, 102, 103]
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            format!(
+                r#"{{"id":{id},"title":"Faixa {}","duration":200,"trackNumber":{},"volumeNumber":1,"artists":[{{"id":8847,"name":"Ana"}}],"album":{{"id":21,"title":"Vinte Um"}}}}"#,
+                index + 1,
+                index + 1,
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"limit":100,"offset":0,"totalNumberOfItems":3,"items":[{}]}}"#,
+        items.join(",")
+    )
+}
+
+/// Os créditos por faixa do álbum 21: três faixas com papéis.
+fn album_items_credits_json() -> String {
+    r#"{"limit":100,"offset":0,"totalNumberOfItems":3,"items":[
+        {"type":"track","credits":[{"type":"Producer","contributors":[{"id":8847,"name":"Ana"}]}],"item":{"id":101,"title":"Faixa 1"}},
+        {"type":"track","credits":[{"type":"Composer","contributors":[{"name":"Bo"}]}],"item":{"id":102,"title":"Faixa 2"}},
+        {"type":"track","credits":[],"item":{"id":103,"title":"Faixa 3"}}
+    ]}"#
+    .into()
+}
+
+/// O álbum 21 com resenha, créditos gerais, por faixa e shelves.
+fn script_credits_album(server: &TestServer, review: ScriptedResponse) {
+    server.on(
+        "GET",
+        "/v1/albums/21",
+        ScriptedResponse::json(200, &album_json(21, "Vinte Um")),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/21/tracks",
+        ScriptedResponse::json(200, &credit_tracks_json()),
+    );
+    server.on("GET", "/v1/albums/21/review", review);
+    server.on(
+        "GET",
+        "/v1/albums/21/credits",
+        ScriptedResponse::json(
+            200,
+            r#"[{"type":"Producer","contributors":[{"id":8847,"name":"Ana"}]}]"#,
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/21/items/credits",
+        ScriptedResponse::json(200, &album_items_credits_json()),
+    );
+    server.on(
+        "GET",
+        "/v1/pages/album",
+        ScriptedResponse::json(200, &album_shelves_json()),
+    );
+}
+
+/// A T17: o rodapé do álbum traz as shelves de `pages/album`.
+#[gpui_kit::test]
+async fn album_footer_shelves_come_from_album_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_album(&server, 1, "Album One");
+    server.on(
+        "GET",
+        "/v1/pages/album",
+        ScriptedResponse::json(200, &album_shelves_json()),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let route = Route::Album(model::AlbumId(1));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Album(album),
+            ..
+        }) => {
+            assert_eq!(album.shelves.len(), 2, "as duas shelves do rodapé");
+            assert_eq!(
+                album.shelves[0].title.as_deref(),
+                Some("More Albums"),
+                "o título do módulo"
+            );
+        }
+        other => panic!("a página do álbum não carregou: {other:?}"),
+    });
+    assert_eq!(gets_to(&server, "/v1/pages/album").len(), 1);
+}
+
+/// A T17: a `album_page` que falha não derruba a página do álbum.
+#[gpui_kit::test]
+async fn album_page_error_keeps_album_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_album(&server, 1, "Album One");
+    server.on("GET", "/v1/pages/album", ScriptedResponse::json(500, "{}"));
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let route = Route::Album(model::AlbumId(1));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::Album(album),
+            ..
+        }) => {
+            assert_eq!(album.album.title, "Album One");
+            assert!(album.shelves.is_empty(), "sem shelves, com a página viva");
+        }
+        other => panic!("o erro da album_page derrubou a página: {other:?}"),
+    });
+}
+
+/// A T19: a página de créditos junta a resenha, os créditos gerais e um
+/// card por faixa (três na fixture).
+#[gpui_kit::test]
+async fn album_credits_loads_review_and_track_cards(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_credits_album(
+        &server,
+        ScriptedResponse::json(200, r#"{"text":"Um disco diário.","source":"TiVo"}"#),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let route = Route::AlbumCredits(model::AlbumId(21));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::AlbumCredits(credits),
+            ..
+        }) => {
+            assert_eq!(credits.album.title, "Vinte Um");
+            assert_eq!(credits.review.as_deref(), Some("Um disco diário."));
+            assert_eq!(credits.credits.len(), 1, "os créditos gerais");
+            assert_eq!(credits.tracks.len(), 3, "as três faixas do disco");
+            assert_eq!(credits.track_credits.len(), 3, "um card por faixa");
+        }
+        other => panic!("a página de créditos não carregou: {other:?}"),
+    });
+}
+
+/// A T19: a resenha que falta (404) deixa a Info só com os créditos gerais.
+#[gpui_kit::test]
+async fn album_credits_review_404_keeps_general_credits(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_credits_album(&server, ScriptedResponse::json(404, "{}"));
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let route = Route::AlbumCredits(model::AlbumId(21));
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+    pages.read_with(cx, |pages, _| match pages.page(&route) {
+        Some(Loadable::Ready {
+            data: PageData::AlbumCredits(credits),
+            ..
+        }) => {
+            assert!(credits.review.is_none(), "sem resenha, sem seção dela");
+            assert_eq!(credits.credits.len(), 1, "só os créditos gerais");
+        }
+        other => panic!("o 404 da resenha derrubou a página: {other:?}"),
+    });
+}
+
+/// O "Show all" das top tracks completa em 300 (T22): além do teto, o
+/// total é cortado e os itens fora dele caem; abaixo dele, nada muda.
+#[test]
+fn artist_top_tracks_window_stops_at_three_hundred() {
+    use super::{ARTIST_TOP_TRACKS_CAP, cap_artist_top_tracks};
+    assert_eq!(ARTIST_TOP_TRACKS_CAP, 300);
+    let window = |offset: u32, len: usize, total: u32| model::Page {
+        items: vec![0u8; len],
+        offset,
+        limit: 100,
+        total,
+        scanned: len as u32,
+    };
+    let capped = cap_artist_top_tracks(window(0, 100, 500), 0);
+    assert_eq!((capped.total, capped.items.len()), (300, 100));
+    let capped = cap_artist_top_tracks(window(200, 100, 500), 200);
+    assert_eq!((capped.total, capped.items.len()), (300, 100));
+    let capped = cap_artist_top_tracks(window(300, 50, 500), 300);
+    assert_eq!((capped.total, capped.items.len()), (300, 0));
+    let small = cap_artist_top_tracks(window(0, 42, 42), 0);
+    assert_eq!((small.total, small.items.len()), (42, 42));
+}
+
+/// A variante de busca mora no `Box`: o enum carrega a maior página sem
+/// pagar os 480 bytes dela em cada `PageData` guardado (`large_enum_variant`).
+#[test]
+fn search_variant_stays_boxed() {
+    use super::SearchData;
+    assert!(
+        std::mem::size_of::<PageData>() < std::mem::size_of::<SearchData>(),
+        "PageData {} deveria caber sem o SearchData {} inline",
+        std::mem::size_of::<PageData>(),
+        std::mem::size_of::<SearchData>(),
+    );
 }

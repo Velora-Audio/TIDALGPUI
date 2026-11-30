@@ -8,6 +8,11 @@ use crate::{AlbumId, ArtistId, AudioQuality, Image, MixId, Page, PlaylistId, Tra
 pub struct ArtistRef {
     pub id: ArtistId,
     pub name: String,
+    /// A foto do artista (o uuid de imagem do TIDAL), quando quem o
+    /// mandou a traz. `#[serde(default)]`: o JSON guardado sem o campo
+    /// (e as fixtures antigas) continua decodificando.
+    #[serde(default)]
+    pub picture: Option<Image>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +45,15 @@ pub struct Track {
     /// JSON guardado sem o campo (e fixture da F1) continua decodificando.
     #[serde(default)]
     pub isrc: Option<String>,
+    /// Quando a faixa entrou na playlist (`dateAdded` dos itens do v1);
+    /// `None` nas outras listas. O 1970 que o TIDAL carimba sem ter
+    /// registrado a tabela esconde (ver `display_added`).
+    #[serde(default)]
+    pub date_added: Option<String>,
+    /// Quem adicionou a faixa (a coluna da colaborativa); o v1 não traz
+    /// (só o web API) e a coluna some sem ele.
+    #[serde(default)]
+    pub added_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,6 +71,60 @@ pub struct Album {
     /// do now playing mostram como Label quando o TIDAL a manda.
     #[serde(default)]
     pub copyright: Option<String>,
+    /// Os créditos P/C do lançamento, que o rodapé do álbum mostra como
+    /// `℗`/`©`. `#[serde(default)]`: o JSON guardado sem o campo
+    /// continua decodificando.
+    #[serde(default)]
+    pub copyrights: Vec<Copyright>,
+    /// As tags de qualidade do TIDAL (`LOSSLESS`, `HIRES_LOSSLESS`, …),
+    /// que dão o selo do herói do álbum. `#[serde(default)]`: o JSON
+    /// guardado sem o campo continua decodificando.
+    #[serde(default)]
+    pub quality_tags: Vec<String>,
+    /// A capa animada do TIDAL (`videoCover`): um clipe mudo em loop
+    /// sobre a capa, onde ela aparece grande. `#[serde(default)]`: o
+    /// JSON guardado sem o campo continua decodificando.
+    #[serde(default)]
+    pub video_cover: Option<String>,
+}
+
+/// O direito de uma linha dos créditos de um lançamento: `℗`
+/// (fonograma) ou `©` (arte).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CopyrightKind {
+    P,
+    /// O padrão: o `copyright` solto do v1 é o da arte (como o
+    /// TidalFast o lê).
+    #[default]
+    C,
+}
+
+/// Uma linha dos créditos de um lançamento: o texto como o TIDAL o
+/// manda ("(P) 2013 …") e de que direito ela é.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Copyright {
+    #[serde(default)]
+    pub kind: CopyrightKind,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// O selo de qualidade que o herói do álbum mostra: as tags do TIDAL
+/// mandam — hi-res é MAX, lossless é HIGH e só perda (o `HIGH` de um
+/// upload sem lossless) é LOW. Sem tag que dê selo, vale a qualidade
+/// declarada; sem ela, nenhum selo (nem `DOLBY_ATMOS` sozinho dá um —
+/// como no TidalFast).
+pub fn quality_badge_of(tags: &[String], quality: Option<AudioQuality>) -> Option<AudioQuality> {
+    let has = |name: &str| tags.iter().any(|tag| tag == name);
+    if has("HIRES_LOSSLESS") {
+        Some(AudioQuality::HiResLossless)
+    } else if has("LOSSLESS") {
+        Some(AudioQuality::Lossless)
+    } else if !tags.is_empty() && tags.iter().all(|tag| tag == "HIGH" || tag == "LOW") {
+        Some(AudioQuality::Low)
+    } else {
+        quality
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,6 +147,14 @@ pub struct Playlist {
     /// Quando ela mudou pela última vez, como o TIDAL escreve (ISO 8601).
     #[serde(default)]
     pub last_updated: Option<String>,
+    /// O `publicPlaylist` do `playlists/{uuid}`; `None` enquanto a página
+    /// não o contou (o nome do tipo do herói sai daqui).
+    #[serde(default)]
+    pub public: Option<bool>,
+    /// Quantos salvaram a playlist, como o desktop mostra (`1,951,000
+    /// saves`); só o web API conta — o v1 não traz e o herói a esconde.
+    #[serde(default)]
+    pub followers: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,6 +166,10 @@ pub struct Mix {
     /// O tipo como o TIDAL o nomeia (`DISCOVERY_MIX`, `TRACK_MIX`, …).
     #[serde(default)]
     pub mix_type: Option<String>,
+    /// A cor em que o TIDAL imprime o título do mix (`#DE6859`); `None`
+    /// quando a página não a trouxe (forma v1, sem `titleTextInfo`).
+    #[serde(default)]
+    pub title_color: Option<String>,
 }
 
 /// Uma linha dos créditos de um lançamento: quem fez o quê; o papel vem
@@ -219,6 +299,53 @@ mod tests {
         // O AppearsOn divide o filtro do Compilations: é o que o v1 tem
         // (o COMPILATIONS do v1 é a lista "Appears On").
         assert_eq!(AppearsOn.as_query(), "COMPILATIONS");
+    }
+
+    #[test]
+    fn quality_badge_prefers_hires_then_lossless_then_quality() {
+        // As tags do álbum mandam: hi-res é MAX, lossless é HIGH.
+        let hires = vec!["LOSSLESS".to_string(), "HIRES_LOSSLESS".to_string()];
+        assert_eq!(
+            quality_badge_of(&hires, None),
+            Some(AudioQuality::HiResLossless)
+        );
+        assert_eq!(
+            quality_badge_of(&["LOSSLESS".to_string()], None),
+            Some(AudioQuality::Lossless)
+        );
+        // Só perda (o `HIGH` de um upload sem lossless): o selo cinza LOW.
+        assert_eq!(
+            quality_badge_of(&["HIGH".to_string()], None),
+            Some(AudioQuality::Low)
+        );
+        // Sem tags, vale a qualidade que o álbum declara...
+        assert_eq!(
+            quality_badge_of(&[], Some(AudioQuality::Lossless)),
+            Some(AudioQuality::Lossless)
+        );
+        // ...e sem nada, não há selo (nem `DOLBY_ATMOS` sozinho dá um).
+        assert_eq!(quality_badge_of(&[], None), None);
+        assert_eq!(quality_badge_of(&["DOLBY_ATMOS".to_string()], None), None);
+        assert_eq!(
+            quality_badge_of(&["DOLBY_ATMOS".to_string()], Some(AudioQuality::High)),
+            Some(AudioQuality::High)
+        );
+    }
+
+    #[test]
+    fn old_json_without_the_new_fields_still_decodes() {
+        // O JSON guardado antes da T10 não tem os campos novos: tudo
+        // volta ao padrão em vez de falhar.
+        let artist: ArtistRef =
+            serde_json::from_str(r#"{"id":1,"name":"Um"}"#).expect("artista antigo");
+        assert_eq!(artist.picture, None);
+        let album: Album = serde_json::from_str(
+            r#"{"id":1,"title":"T","artists":[],"number_of_tracks":0,"duration_secs":0,"explicit":false}"#,
+        )
+        .expect("álbum antigo");
+        assert!(album.quality_tags.is_empty());
+        assert_eq!(album.video_cover, None);
+        assert!(album.copyrights.is_empty());
     }
 
     #[test]

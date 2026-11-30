@@ -6,12 +6,13 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
-    ScrollHandle, StatefulInteractiveElement, Styled, div, linear_color_stop, linear_gradient,
-    point, px, relative,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, linear_color_stop,
+    linear_gradient, point, px, relative,
 };
 use tidalgpui_model as model;
 
@@ -214,8 +215,21 @@ pub(super) fn pill_module(
         .into_any_element()
 }
 
+/// Pagina a fileira rolada por `handle` para trás ou para a frente: o
+/// passo é 80% da largura à vista, nunca menos que 200.
+pub(super) fn page_row(handle: &ScrollHandle, back: bool, window: &mut Window) {
+    let page = (f32::from(handle.bounds().size.width) * 0.8).max(200.0);
+    let at = -f32::from(handle.offset().x);
+    let end = f32::from(handle.max_offset().x);
+    let target = (at + if back { -page } else { page }).clamp(0.0, end);
+    handle.set_offset(point(px(-target), handle.offset().y));
+    window.refresh();
+}
+
 /// A seta (com o esmaecido) que pagina a fileira rolada por `handle`; o id
 /// é `{id}-previous` ou `{id}-next`. Ocupa a altura toda da fileira.
+/// Botão de verdade: Tab alcança, Enter/Espaço pagina e o foco desenha
+/// o anel.
 pub(super) fn arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette) -> AnyElement {
     let (name, label, glyph) = if back {
         ("previous", messages::PREVIOUS.text(), IconName::ChevronLeft)
@@ -245,28 +259,21 @@ pub(super) fn arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette
             }
         })
         .child(
-            div()
-                .id(format!("{id}-{name}"))
-                .aria_label(label)
-                // O clique na seta não chega à pílula debaixo dela.
-                .occlude()
-                .flex()
+            Button::new(format!("{id}-{name}"))
+                .ghost()
+                .icon(
+                    Icon::new(glyph)
+                        .with_size(px(24.0))
+                        .text_color(tidal.text_10),
+                )
+                .accessibility_label(label)
+                .tooltip(label)
                 .w(px(ARROW))
                 .h_full()
-                .items_center()
-                .justify_center()
                 .cursor_pointer()
-                .text_color(tidal.text_10)
-                .child(Icon::new(glyph).with_size(px(24.0)))
-                .on_click(move |_, window, _| {
-                    let page = (f32::from(handle.bounds().size.width) * 0.8).max(200.0);
-                    let at = -f32::from(handle.offset().x);
-                    let end = f32::from(handle.max_offset().x);
-                    let target = (at + if back { -page } else { page }).clamp(0.0, end);
-                    handle.set_offset(point(px(-target), handle.offset().y));
-                    window.refresh();
-                })
-                .test_support(),
+                // O clique na seta não chega à pílula debaixo dela.
+                .occlude()
+                .on_click(move |_, window, _| page_row(&handle, back, window)),
         )
         .into_any_element()
 }

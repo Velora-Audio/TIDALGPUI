@@ -80,13 +80,16 @@ async fn tray_menu_drives_player(cx: &mut TestAppContext) {
     }
 }
 
-/// Fechar a janela só esconde quando a bandeja está de fato à vista; sem ela
-/// (watcher ausente, host fora) esconder deixaria a janela inalcançável e o
-/// app invisível: fecha de verdade e sai.
+/// Fechar a janela só esconde quando a bandeja está de fato à vista ou o
+/// usuário pediu que fechar continue tocando; sem ela (watcher ausente,
+/// host fora) esconder deixaria a janela inalcançável e o app invisível:
+/// fecha de verdade e sai.
 #[test]
-fn close_hides_when_tray_shown_quits_otherwise() {
-    assert_eq!(on_close(true), Close::Hide);
-    assert_eq!(on_close(false), Close::Quit);
+fn close_hides_when_tray_shown_or_keeps_playing() {
+    assert_eq!(on_close(true, true), Close::Hide);
+    assert_eq!(on_close(true, false), Close::Hide);
+    assert_eq!(on_close(false, true), Close::Hide);
+    assert_eq!(on_close(false, false), Close::Quit);
 }
 
 /// "Quit" do menu é o caminho de saída que o app já tem: o `cx.quit()` do

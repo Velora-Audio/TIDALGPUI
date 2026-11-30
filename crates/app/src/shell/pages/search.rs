@@ -125,6 +125,7 @@ impl SearchView {
                     prefix: "search-tracks",
                     layout: TableLayout::Compact,
                     covers: true,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,
@@ -160,9 +161,13 @@ impl SearchView {
             query: query.clone(),
         }) {
             Some(Loadable::Ready {
-                data: PageData::Search(SearchData { results }),
+                data: PageData::Search(page),
                 generation,
-            }) => Some((query.clone(), *generation, results.tracks.items.clone())),
+            }) => Some((
+                query.clone(),
+                *generation,
+                page.results.tracks.items.clone(),
+            )),
             _ => None,
         };
         if let Some((query, generation, tracks)) = synced {

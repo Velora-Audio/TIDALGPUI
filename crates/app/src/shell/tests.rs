@@ -26,7 +26,7 @@ use audio_out::{Output, OutputError, OutputFactory};
 use crate::account_cache::AccountCache;
 use crate::pages::store::{Loadable, Pages};
 use crate::player::Player;
-use crate::router::{Route, Router};
+use crate::router::{ArtistSection, Route, Router};
 use crate::session::tests::{USER_JSON, endpoints, local_server, until};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
 use crate::settings::{ProxyMode, Settings};
@@ -404,11 +404,11 @@ async fn compact_replaces_window_single_taskbar_entry(cx: &mut TestAppContext) {
     // opções com que a compacta abre.
     cx.update(|cx| {
         assert_eq!(
-            compact_window_options(None, cx).window_min_size,
+            compact_window_options(None, true, cx).window_min_size,
             Some(size(px(200.), px(200.)))
         );
         assert_eq!(
-            main_window_options(None, cx).window_min_size,
+            main_window_options(None, true, cx).window_min_size,
             Some(size(px(800.), px(600.)))
         );
     });
@@ -464,8 +464,9 @@ async fn compact_replaces_window_single_taskbar_entry(cx: &mut TestAppContext) {
 }
 
 /// O X da barra de título desenhada pelo app segue a mesma regra do fechar
-/// do gerenciador de janelas — esconde com a bandeja à vista, senão sai —, na
-/// principal e depois de ida e volta ao compacto (cujo X é dele).
+/// do gerenciador de janelas — esconde com a bandeja à vista ou com o
+/// "fechar continua" dos Ajustes, senão sai —, na principal e depois de ida
+/// e volta ao compacto (cujo X é dele).
 #[cfg(target_os = "linux")]
 #[gpui_kit::test]
 async fn titlebar_close_follows_tray_rule(cx: &mut TestAppContext) {
@@ -491,13 +492,28 @@ async fn titlebar_close_follows_tray_rule(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // #when: o X da principal com a bandeja à vista, e sem ela
+    // #when: o X da principal com a bandeja à vista, e sem ela (o
+    // "fechar continua" nasce ligado)
     click_titlebar_close(cx, main);
     shown.store(false, Ordering::Relaxed);
     click_titlebar_close(cx, main);
 
     // #then: a regra da bandeja decidiu, e quem fecha é ela (não o kit)
-    assert_eq!(*decisions.borrow(), vec![Close::Hide, Close::Quit]);
+    assert_eq!(*decisions.borrow(), vec![Close::Hide, Close::Hide]);
+    assert_eq!(cx.update(|cx| cx.windows()), vec![main]);
+
+    // #when: sem o "fechar continua" e sem bandeja, o X sai
+    decisions.borrow_mut().clear();
+    shell.update(cx, |shell, cx| {
+        shell.settings().update(cx, |settings, cx| {
+            let _ = settings.set_close_keeps_playing(false, None);
+            cx.notify();
+        });
+    });
+    click_titlebar_close(cx, main);
+
+    // #then: sai de verdade
+    assert_eq!(*decisions.borrow(), vec![Close::Quit]);
     assert_eq!(cx.update(|cx| cx.windows()), vec![main]);
 
     // #when: o X do mini-player e o fechar do gerenciador nele
@@ -653,6 +669,8 @@ async fn sidebar_playlists_cache_first(cx: &mut TestAppContext) {
         number_of_tracks: 3,
         duration_secs: 900,
         last_updated: None,
+        public: None,
+        followers: None,
     }]);
     until(cx, Duration::from_secs(2), || {
         cache.load_library().is_some()
@@ -857,11 +875,20 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
         ),
     );
     // O artista 5: o núcleo (herói + top tracks); as seções que falharem
-    // somem (404 padrão do servidor) e a página segue.
+    // somem (404 padrão do servidor) e a página segue. A grade cheia de
+    // uma seção (T24) usa os mesmos stubs.
     server.on(
         "GET",
         "/v1/artists/5",
         ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/albums",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":1,"items":[{"id":10,"title":"Homework","artists":[{"id":5,"name":"Daft Punk"}]}]}"#,
+        ),
     );
     server.on(
         "GET",
@@ -953,6 +980,10 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
             Route::ArtistTopTracks(model::ArtistId(5)),
             "artist-toptracks-page",
         ),
+        (
+            Route::ArtistSection(model::ArtistId(5), ArtistSection::Albums),
+            "artist-section-page",
+        ),
         (Route::Playlist(playlist_id.clone()), "playlist-page"),
         (Route::Mix(model::MixId("mix-0001".into())), "mix-page"),
         (
@@ -997,6 +1028,69 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
+}
+
+/// `artist_top_tracks_page_numbers_each_row_with_cover`: a página cheia das
+/// top tracks (T22) mostra a numeração junto da capa em cada linha (o
+/// número à esquerda da capa), com Reproduzir e Aleatório no topo.
+#[gpui_kit::test]
+async fn artist_top_tracks_page_numbers_each_row_with_cover(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5",
+        ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5/toptracks",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":41,"title":"Faixa Um","duration":200,"artists":[{"id":5,"name":"Daft Punk"}],"album":{"id":1,"title":"Album","cover":"cccc1111-2222-3333-4444-555566667780"}},{"id":42,"title":"Faixa Dois","duration":220,"artists":[{"id":5,"name":"Daft Punk"}],"album":{"id":1,"title":"Album","cover":"cccc1111-2222-3333-4444-555566667780"}}]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| {
+        router.open(Route::ArtistTopTracks(model::ArtistId(5)), cx);
+    });
+    for (row, number) in [("artist-all-row-0", "1"), ("artist-all-row-1", "2")] {
+        until_visible(cx, window, row).await;
+        until_visible(cx, window, &format!("{row}-number")).await;
+        until_visible(cx, window, &format!("{row}-cover")).await;
+        let shown = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .find(format!("{row}-number"))
+                    .label()
+                    .map(str::to_string)
+            })
+            .unwrap();
+        assert_eq!(shown.as_deref(), Some(number), "o número da linha {row}");
+        let (number_left, cover_left) = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let number = window.find(format!("{row}-number")).bounds().left();
+                let cover = window.find(format!("{row}-cover")).bounds().left();
+                (f32::from(number), f32::from(cover))
+            })
+            .unwrap();
+        assert!(
+            number_left < cover_left,
+            "o número vem antes da capa na linha {row}"
+        );
+    }
+    until_visible(cx, window, "toptracks-play").await;
+    until_visible(cx, window, "toptracks-shuffle").await;
 }
 
 /// O álbum do catálogo (`v1/albums/{id}`).
@@ -1239,7 +1333,7 @@ async fn narrow_layout_keeps_queue_reachable(cx: &mut TestAppContext) {
     let (window, shell) =
         open_shell_with(cx, session, player, Settings::default(), dirs, (899., 600.));
     cx.update(|cx| {
-        let min = main_window_options(None, cx)
+        let min = main_window_options(None, true, cx)
             .window_min_size
             .expect("a principal tem mínimo");
         assert!(
@@ -1249,7 +1343,7 @@ async fn narrow_layout_keeps_queue_reachable(cx: &mut TestAppContext) {
     });
     let min_width = cx.update(|cx| {
         f32::from(
-            main_window_options(None, cx)
+            main_window_options(None, true, cx)
                 .window_min_size
                 .expect("mínimo")
                 .width,

@@ -129,11 +129,16 @@ async fn start(cx: &mut TestAppContext, server: &TestServer, dirs: &AppDirs) -> 
     cx.update(|cx| shared_library::install(session.clone(), Some(state), cx));
     let uploads = cx.update(|cx| uploads::install(session.clone(), cx));
     let player = test_player(cx, &session);
+    // Os uploads se abrem pela linha Upload: sem o "Hide Uploads tab".
+    let settings = Settings {
+        hide_uploads_tab: false,
+        ..Settings::default()
+    };
     let (window, shell) = open_shell_with(
         cx,
         session.clone(),
         player,
-        Settings::default(),
+        settings,
         dirs.clone(),
         (1300., 900.),
     );

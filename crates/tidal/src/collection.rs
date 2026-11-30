@@ -809,10 +809,12 @@ mod tests {
                     model::ArtistRef {
                         id: model::ArtistId(8847),
                         name: "Daft Punk".into(),
+                        picture: Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into(),)),
                     },
                     model::ArtistRef {
                         id: model::ArtistId(3_532_225),
                         name: "Pharrell Williams".into(),
+                        picture: None,
                     },
                 ],
                 album: Some(model::AlbumRef {
@@ -823,6 +825,8 @@ mod tests {
                 quality: Some(model::AudioQuality::Lossless),
                 streamable: true,
                 isrc: Some("USQX91300108".into()),
+                date_added: None,
+                added_by: None,
             }
         );
         assert_eq!(page.items[1].id, model::TrackId(77_646_169));
@@ -862,6 +866,7 @@ mod tests {
                 artists: vec![model::ArtistRef {
                     id: model::ArtistId(8847),
                     name: "Daft Punk".into(),
+                    picture: Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into(),)),
                 }],
                 cover: Some(model::Image("7e58f111-5b1a-492a-aaf1-88fb55ce8a44".into())),
                 release_date: Some("2013-05-17".into()),
@@ -870,6 +875,12 @@ mod tests {
                 explicit: false,
                 quality: Some(model::AudioQuality::Lossless),
                 copyright: Some("(P) 2013 Daft Life Limited".into()),
+                copyrights: vec![model::Copyright {
+                    kind: model::CopyrightKind::P,
+                    text: "(P) 2013 Daft Life Limited".into(),
+                }],
+                quality_tags: vec!["LOSSLESS".into(), "HIRES_LOSSLESS".into()],
+                video_cover: None,
             }
         );
 
@@ -1016,6 +1027,8 @@ mod tests {
                 number_of_tracks: 3,
                 duration_secs: 900,
                 last_updated: Some("2026-09-01T10:00:00.000+0000".into()),
+                public: Some(false),
+                followers: None,
             }
         );
         // Criador sem nome, capas nulas: tudo `None`, sem texto vazio.
@@ -1093,6 +1106,7 @@ mod tests {
                 subtitle: Some("Daft Punk, Justice and more".into()),
                 image_url: Some("https://images.tidal.com/mix/large.jpg".into()),
                 mix_type: Some("DISCOVERY_MIX".into()),
+                title_color: None,
             }
         );
         assert_eq!(page.items[1].title, "Get Lucky Radio");

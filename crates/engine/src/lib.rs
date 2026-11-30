@@ -10,18 +10,22 @@
 //! leve [`Track`].
 
 pub mod adaptive;
+pub mod cache;
 pub mod crossfade;
 pub mod dash;
 pub mod decode;
 pub mod dedupe;
 pub mod download;
 pub mod eq;
+pub mod h264;
+pub mod latency;
 pub mod limiter;
 pub mod player;
 pub mod queue;
 pub mod recent;
 pub mod ring;
 pub mod source;
+pub mod ts;
 pub mod video;
 
 pub use adaptive::{Meter, SuggestedQuality, Window};

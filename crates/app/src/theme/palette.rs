@@ -20,6 +20,8 @@ pub struct Palette {
     pub divider_20: Hsla,
     pub header_chip: Hsla,
     pub floating_surface: Hsla,
+    /// O fundo da barra do player: opaco (nunca deixa a página aparecer).
+    pub player_bar_bg: Hsla,
     /// O fundo do painel da fila: opaco (nunca deixa a página aparecer).
     pub queue_panel: Hsla,
     pub accent: Hsla,
@@ -27,6 +29,8 @@ pub struct Palette {
     /// O fundo, o contorno e a sombra dos avisos.
     pub overlay: Hsla,
     pub outline: Hsla,
+    /// A borda do cartão dos Ajustes (#18181b no escuro).
+    pub card_line: Hsla,
     pub shadow: Hsla,
     /// A contagem de um aviso repetido.
     pub text_dim: Hsla,
@@ -83,11 +87,13 @@ macro_rules! palette {
             divider_20: hsla(color::$theme::DIVIDER_20),
             header_chip: hsla(color::$theme::HEADER_CHIP),
             floating_surface: hsla(color::$theme::FLOATING_SURFACE),
+            player_bar_bg: hsla(color::$theme::PLAYER_BAR_BG),
             queue_panel: hsla(color::$theme::QUEUE_PANEL),
             accent: hsla(color::$theme::ACCENT),
             image_placeholder: hsla(color::$theme::IMAGE_PLACEHOLDER),
             overlay: hsla(color::$theme::OVERLAY),
             outline: hsla(color::$theme::OUTLINE),
+            card_line: hsla(color::$theme::CARD_LINE),
             shadow: hsla(color::$theme::SHADOW),
             text_dim: hsla(color::$theme::TEXT_DIM),
             danger: hsla(color::$theme::DANGER),

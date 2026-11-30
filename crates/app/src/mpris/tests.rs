@@ -95,10 +95,12 @@ fn track(id: u64, cover: Option<&str>) -> Track {
             ArtistRef {
                 id: ArtistId(1),
                 name: "Tyler, The Creator".into(),
+                picture: None,
             },
             ArtistRef {
                 id: ArtistId(2),
                 name: "Outra".into(),
+                picture: None,
             },
         ],
         album: Some(AlbumRef {
@@ -109,6 +111,8 @@ fn track(id: u64, cover: Option<&str>) -> Track {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 

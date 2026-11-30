@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use desktop_platform::secrets::{MemoryStore, SecretStore};
 use gpui_kit::{App, AppContext, Entity, TestAppContext};
-use tidalgpui_engine::{Command, Fetch, FetchError, ManifestSpec, Resolver, SuggestedQuality};
+use tidalgpui_engine::{
+    Command, EqSettings, Fetch, FetchError, ManifestSpec, Resolver, SuggestedQuality,
+};
 use tidalgpui_engine::{Start, Track as EngineTrack};
 use tidalgpui_library::{CollectionKind, CollectionRef, CollectionSlot, Library, LibraryHandle};
 use tidalgpui_model::{AlbumId, ArtistId, ArtistRef, AudioQuality, Track, TrackId, Video, VideoId};
@@ -261,6 +263,7 @@ async fn muted_session_restores_muted(cx: &mut TestAppContext) {
             session,
             &settings,
             None,
+            None,
             cx,
         )
     });
@@ -272,6 +275,79 @@ async fn muted_session_restores_muted(cx: &mut TestAppContext) {
     });
     player.update(cx, |player, cx| player.toggle_mute(cx));
     assert!((player.read_with(cx, |p, _| p.volume_level()) - 0.7).abs() < 1e-6);
+}
+
+/// (F7/T40-fix) O login tardio reaplica o EQ salvo da conta sem abrir a
+/// página: o motor nasce flat (sem conta) e o `SignedIn` que chega
+/// equaliza com o ajuste guardado.
+#[gpui_kit::test]
+async fn late_login_reapplies_saved_eq(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    // Sem grant no cofre: abre deslogado.
+    let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
+    let session = cx.new(|cx| {
+        Session::new(
+            SessionDeps {
+                store: Arc::clone(&store),
+                settings: Settings::default(),
+                endpoints: endpoints(&server),
+                user_agent: "TidalGPUI-teste/0.1".into(),
+            },
+            cx,
+        )
+    });
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedOut { .. })
+    })
+    .await;
+    // O EQ salvo da conta que vai entrar.
+    let saved = EqSettings::new().with_enabled(true).with_band(0, 4.0);
+    assert!(saved.is_active(), "o ajuste de teste equaliza");
+    let mut stored = Settings::default();
+    stored
+        .edit_eq("12345678", None, |eq| *eq = saved.clone())
+        .expect("o eq de teste grava na memória");
+    let settings = cx.new(|_| stored);
+    // O player nasce sem conta (flat) e liga as configurações vivas.
+    let player = cx.new(|cx| {
+        Player::from_settings(
+            Arc::new(move |_device, _options, _report| {
+                Box::new(pacing_factory().0) as Box<dyn OutputFactory>
+            }),
+            Arc::new(RejectingFetch),
+            Arc::default(),
+            session.clone(),
+            &Settings::default(),
+            None,
+            None,
+            cx,
+        )
+    });
+    player.update(cx, |player, cx| player.watch_eq_settings(settings, cx));
+    player.read_with(cx, |player, _| {
+        assert!(!player.eq_for_test().is_active(), "nasce sem conta: flat");
+    });
+    // O login tardio chega: o motor equaliza sem abrir página nenhuma.
+    store
+        .save(VAULT_KEY, &grant_json(now_secs() + 3600))
+        .expect("grant no cofre de teste");
+    session.update(cx, |session, cx| session.restore(cx));
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.eq_for_test(), &saved, "o salvo reaplicou");
+    });
 }
 
 /// A sessão SignedIn no servidor local e o player sobre ela.
@@ -445,6 +521,271 @@ async fn play_ids_starts_and_sets_playing(cx: &mut TestAppContext) {
     })
     .await;
     assert!(stats.played_frames() > 0, "o motor escreveu na saída");
+}
+
+/// (T42) O manifesto da fase 1 segue para o motor SEM refetch: uma faixa
+/// nova custa exatamente 1 `playbackinfo` (antes eram 2: fase 1 + resolve)
+/// e nenhum catálogo extra no resolver (o filtro padrão permite tudo).
+#[gpui_kit::test]
+async fn fase1_manifesto_sem_refetch_no_motor(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+        ),
+    );
+    let (factory, stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // O motor resolveu sem rede: 1 playbackinfo (fase 1) e 1 catálogo.
+    assert_eq!(
+        hits(&server, "GET", PLAYBACK_PATH).len(),
+        1,
+        "um playbackinfo por faixa nova — sem GET 3 no resolver"
+    );
+    assert_eq!(
+        hits(&server, "GET", TRACK_PATH).len(),
+        1,
+        "nenhum catálogo extra no resolver"
+    );
+    // O motor de fato tocou: espera a posição avançar antes de contar.
+    until(cx, Duration::from_secs(3), || {
+        player.read_with(cx, |player, _| match player.state() {
+            PlayerState::Playing { position_secs, .. } => *position_secs > 0.0,
+            _ => false,
+        })
+    })
+    .await;
+    assert!(stats.played_frames() > 0, "o motor escreveu na saída");
+}
+
+/// (T42) Manifesto de uso único: expirado (ou uma faixa tocada de novo),
+/// é buscado de novo em vez de reutilizar o velho — cada play resolve o
+/// seu na rede.
+#[gpui_kit::test]
+async fn manifesto_expirado_e_buscado_de_novo(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    // A última resposta se repete: os dois plays resolvem na rede.
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+        ),
+    );
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    for _ in 0..2 {
+        player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+        // Espera a resolução DESTE play chegar à rede (não o `Playing`
+        // velho): o playbackinfo deste play é o que conta.
+        let esperado = hits(&server, "GET", PLAYBACK_PATH).len() + 1;
+        until(cx, Duration::from_secs(10), || {
+            hits(&server, "GET", PLAYBACK_PATH).len() >= esperado
+        })
+        .await;
+    }
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // Um playbackinfo por play: nada de manifesto velho reutilizado.
+    assert_eq!(
+        hits(&server, "GET", PLAYBACK_PATH).len(),
+        2,
+        "cada play busca o seu manifesto"
+    );
+}
+
+/// (T41) Bancada de latência do clique ao primeiro som (r7 §1): com
+/// os spans ligados, um `play_context` de 2 faixas emite um span por
+/// etapa na ordem do caminho crítico, e a fase 2 (atrasada de propósito
+/// no `TestServer`) fecha por último sem atrasar o som.
+#[gpui_kit::test]
+async fn latencia_spans_em_ordem_com_atraso_configuravel(cx: &mut TestAppContext) {
+    use tidalgpui_engine::latency;
+    cx.executor().allow_parking();
+    // Ids únicos neste binário: os spans de outros testes em paralelo
+    // carregam outros ids e o filtro por faixa os ignora.
+    const CLICKED: u64 = 81_000_001;
+    const OTHER: u64 = 81_000_002;
+    // O atraso configurável da bancada: só as rotas da OUTRA faixa
+    // atrasam — a fase 2 fica lenta sem tocar no caminho do som.
+    const OTHER_DELAY: Duration = Duration::from_millis(250);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{CLICKED}"),
+        ScriptedResponse::json(200, &track_json(CLICKED)),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{CLICKED}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(CLICKED, "https://cdn-teste/lat.mp4?token=t1~x"),
+        ),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{OTHER}"),
+        ScriptedResponse::json(200, &track_json(OTHER)).with_delay(OTHER_DELAY),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{OTHER}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(OTHER, "https://cdn-teste/lat2.mp4?token=t1~y"),
+        )
+        .with_delay(OTHER_DELAY),
+    );
+    latency::set_forced(true);
+    latency::clear();
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+    player.update(cx, |player, cx| {
+        player.play_context(
+            PlayContext::List,
+            None,
+            &[TrackId(CLICKED), TrackId(OTHER)],
+            StartAt::Beginning,
+            cx,
+        )
+    });
+    // O som: a clicada assume Playing sem esperar a fase 2.
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(CLICKED))
+    })
+    .await;
+    // A fase 2 termina (o resto do contexto resolve com o atraso).
+    let fim = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let pronto = latency::recorded_for(CLICKED)
+            .iter()
+            .any(|span| span.op == "phase2_total");
+        if pronto {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < fim,
+            "a fase 2 não terminou (sem `phase2_total`)"
+        );
+        cx.executor().timer(Duration::from_millis(20)).await;
+    }
+    let spans = latency::recorded_for(CLICKED);
+    latency::set_forced(false);
+    let ops: Vec<&str> = spans.iter().map(|span| span.op).collect();
+    // Um span por etapa do caminho crítico (r7 §1), na ordem.
+    let em_ordem = [
+        "click",
+        "f1_spawn",
+        "f1_local_store",
+        "f1_track_get",
+        "f1_filter",
+        "f1_playbackinfo",
+        "f1_load_send",
+        "engine_begin",
+        "resolver_playbackinfo",
+        "engine_resolve",
+        "load_first_byte",
+        "load_first_pcm",
+        "output_open_start",
+        "started",
+    ];
+    let mut at = 0;
+    for wanted in em_ordem {
+        let achou = ops[at..]
+            .iter()
+            .position(|op| *op == wanted)
+            .unwrap_or_else(|| panic!("sem span `{wanted}` em ordem: {ops:?}"));
+        at += achou + 1;
+    }
+    // O primeiro bloco e a UI chegam depois do Started (a ordem entre os
+    // dois atravessa threads e não é fixa).
+    let started_em = ops
+        .iter()
+        .position(|op| *op == "started")
+        .expect("o `started` passou na ordem");
+    for wanted in ["first_write", "started_ui"] {
+        let em = ops
+            .iter()
+            .position(|op| *op == wanted)
+            .unwrap_or_else(|| panic!("sem span `{wanted}`: {ops:?}"));
+        assert!(em > started_em, "`{wanted}` antes do Started: {ops:?}");
+    }
+    // A fase 2 fecha tudo (o som não esperou por ela).
+    assert_eq!(
+        ops.last(),
+        Some(&"phase2_total"),
+        "a fase 2 não fechou por último: {ops:?}"
+    );
+    // Nenhum span carrega URL nem token: só nomes fixos + id numérico (o
+    // tipo `Span` nem tem campo para segredo).
+    for span in &spans {
+        assert!(
+            em_ordem.contains(&span.op)
+                || ["first_write", "started_ui", "phase2_total"].contains(&span.op),
+            "span fora do catálogo: {}",
+            span.op
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -827,6 +1168,7 @@ async fn buffer_size_applies_to_engine(cx: &mut TestAppContext) {
                 session,
                 &settings,
                 None,
+                None,
                 cx,
             )
         });
@@ -866,6 +1208,7 @@ async fn settings_rows_apply_live_to_player(cx: &mut TestAppContext) {
             session,
             &Settings::default(),
             None,
+            None,
             cx,
         )
     });
@@ -876,16 +1219,16 @@ async fn settings_rows_apply_live_to_player(cx: &mut TestAppContext) {
         assert_eq!(player.quality_for_test(), AudioQuality::Low)
     });
     // O crossfade: segurado no teto e mandado ao motor.
-    player.update(cx, |player, cx| player.set_crossfade_secs(99, cx));
+    player.update(cx, |player, cx| player.set_crossfade_secs(99.0, cx));
     player.read_with(cx, |player, _| {
         assert_eq!(
             player.output_state().crossfade_secs,
             crate::settings::MAX_CROSSFADE_SECS
         )
     });
-    player.update(cx, |player, cx| player.set_crossfade_secs(0, cx));
+    player.update(cx, |player, cx| player.set_crossfade_secs(0.0, cx));
     player.read_with(cx, |player, _| {
-        assert_eq!(player.output_state().crossfade_secs, 0)
+        assert_eq!(player.output_state().crossfade_secs, 0.0)
     });
 
     // A saída: as opções novas reiniciam o motor com a fila preservada;
@@ -1366,11 +1709,14 @@ fn model_track(id: u64, explicit: bool, ai: bool) -> Track {
         artists: vec![ArtistRef {
             id: ArtistId(8847),
             name: "Artista".into(),
+            picture: None,
         }],
         album: None,
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 
@@ -1785,6 +2131,9 @@ async fn the_engine_resolver_applies_the_content_filter(cx: &mut TestAppContext)
         local: Arc::new(Mutex::new(Some(store))),
         content: Arc::new(Mutex::new(NO_EXPLICIT)),
         videos: Arc::new(Mutex::new(HashSet::new())),
+        manifests: Arc::new(Mutex::new(HashMap::new())),
+        audio_cache: None,
+        pending: Arc::new(Mutex::new(HashMap::new())),
     });
     // O resolve bloqueia a thread do motor: aqui, uma thread à parte.
     let resolve = {
@@ -2109,6 +2458,50 @@ async fn need_autoplay_answers_station_context(cx: &mut TestAppContext) {
         cx.executor().timer(Duration::from_millis(10)).await;
     }
     panic!("o autoplay não continuou a estação: {last:?}");
+}
+
+/// (T35) Autoplay desligado: a exaustão do contexto não pede rádio — a
+/// fila para no fim em vez de continuar numa estação.
+#[gpui_kit::test]
+async fn autoplay_off_leaves_queue_ended(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let player = test_player(cx, &server, Box::new(pacing_factory().0)).await;
+    player.update(cx, |player, cx| player.set_autoplay(false, cx));
+    assert!(
+        !player.read_with(cx, |player, _| player.autoplay()),
+        "o player recebeu o desligar"
+    );
+
+    // O motor exauriu na faixa 99, mas sem autoplay nada se pede.
+    let seed = tidalgpui_engine::Track {
+        id: 99,
+        title: "Seed".into(),
+        artist: "Artista".into(),
+        duration_secs: 200,
+        isrc: None,
+        artist_ids: vec![8847],
+    };
+    player.update(cx, |player, cx| {
+        player.apply(tidalgpui_engine::Event::NeedAutoplay { seed }, cx)
+    });
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_ne!(
+            player.queue_view().context_uri,
+            "tidal:station:track:99",
+            "sem autoplay, nenhuma estação entra"
+        );
+        assert!(
+            !matches!(player.state(), PlayerState::Playing { .. }),
+            "sem autoplay, nada começa a tocar"
+        );
+    });
 }
 
 /// O catálogo e o `playbackinfo` de UMA faixa de contexto; `delay` atrasa
@@ -3166,6 +3559,7 @@ async fn blocked_artist_skips_downloaded_track_and_listen_keeps_ids(cx: &mut Tes
             vec![ArtistRef {
                 id: ArtistId(555),
                 name: "Local Artist".into(),
+                picture: None,
             }],
             "o artista da cópia guardada"
         );
@@ -3734,6 +4128,7 @@ fn model_video(id: u64) -> Video {
         artists: vec![ArtistRef {
             id: ArtistId(8847),
             name: "Artista".into(),
+            picture: None,
         }],
         cover: None,
         duration_secs: 244,
@@ -4022,13 +4417,16 @@ async fn queue_save_skips_video_context(cx: &mut TestAppContext) {
     assert_eq!(saved.snapshot.context_uri, "list:7");
 }
 
-/// O fetch dos testes de vídeo: serve os bytes roteirizados por URL.
+/// O fetch dos testes de vídeo e de cache DASH: serve os bytes
+/// roteirizados por URL e conta as buscas.
 struct MapFetch {
     files: HashMap<String, Vec<u8>>,
+    calls: AtomicUsize,
 }
 
 impl Fetch for MapFetch {
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.files
             .get(url)
             .cloned()
@@ -4078,6 +4476,28 @@ fn dash_video_playbackinfo(manifest: &str) -> String {
     let manifest = base64::engine::general_purpose::STANDARD.encode(manifest);
     format!(
         r#"{{"assetPresentation":"FULL","videoQuality":"HIGH","manifestMimeType":"application/dash+xml","manifest":"{manifest}"}}"#
+    )
+}
+
+/// O MPD de áudio do teste, com init + `segments` segmentos na base
+/// dada (o `frag.mp4` recortado).
+fn dash_audio_mpd(base: &str, segments: usize) -> String {
+    let repeats = segments.saturating_sub(1);
+    format!(
+        r#"<MPD mediaPresentationDuration="PT60S"><Period><AdaptationSet>
+<Representation id="audio" codecs="mp4a.40.2" audioSamplingRate="44100" bandwidth="128000">
+<SegmentTemplate initialization="{base}/init.mp4" media="{base}/$Number$.m4s" startNumber="1" timescale="44100">
+<SegmentTimeline><S t="0" d="267264" r="{repeats}"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+    )
+}
+
+/// A resposta `playbackinfopostpaywall` de áudio com o DASH dado (o MPD
+/// em base64, como o TIDAL manda).
+fn dash_audio_playbackinfo(mpd: &str) -> String {
+    let manifest = base64::engine::general_purpose::STANDARD.encode(mpd);
+    format!(
+        r#"{{"trackId":{TRACK},"assetPresentation":"FULL","audioMode":"STEREO","audioQuality":"HIGH","manifestMimeType":"application/dash+xml","manifestHash":"aGFzaA==","manifest":"{manifest}"}}"#
     )
 }
 
@@ -4134,8 +4554,16 @@ async fn video_play_keeps_queue(cx: &mut TestAppContext) {
         );
     }
     let (factory, _stats) = pacing_factory();
-    let player =
-        signed_in_player(cx, &server, Box::new(factory), Arc::new(MapFetch { files })).await;
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(MapFetch {
+            files,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
 
     player.update(cx, |player, cx| {
         player.play_ids(&[TrackId(TRACK), TrackId(SECOND)], cx)
@@ -4167,4 +4595,358 @@ async fn video_play_keeps_queue(cx: &mut TestAppContext) {
             "o contexto do usuário não foi trocado"
         );
     });
+}
+
+/// (T44) A fase 2 resolve o resto do contexto com no máximo 4 em voo e
+/// ancora cada resposta no índice de origem: mesmo com respostas fora de
+/// ordem (a última faixa responde primeiro), a fila sai na ordem pedida.
+#[test]
+fn fase2_concorrente_preserva_ordem_e_limita_em_4() {
+    use std::sync::atomic::Ordering;
+
+    // Nove faixas; o índice 4 é o clicado (a fase 1 já o trouxe).
+    let ids: Vec<TrackId> = (1..=9u64).map(TrackId).collect();
+    let current = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (slots, skipped) = crate::runtime::runtime().block_on(super::resolve_in_order(
+        ids.clone(),
+        4,
+        super::BG_RESOLVE_LIMIT,
+        {
+            let current = Arc::clone(&current);
+            let peak = Arc::clone(&peak);
+            move |id: TrackId| {
+                let current = Arc::clone(&current);
+                let peak = Arc::clone(&peak);
+                async move {
+                    // Atraso inverso ao id: sem a âncora no índice, a fila
+                    // sairia trocada (a 9 responde primeiro).
+                    let delay_ms = 90 - id.0 * 10;
+                    let now = current.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    current.fetch_sub(1, Ordering::SeqCst);
+                    Ok::<u64, String>(id.0 * 10)
+                }
+            }
+        },
+    ));
+    assert!(skipped.is_empty(), "nada é pulado: {skipped:?}");
+    // A ordem é a do contexto, sem o clicado (índice 4 = faixa 5).
+    let got: Vec<u64> = slots.into_iter().flatten().collect();
+    let expected: Vec<u64> = ids
+        .iter()
+        .filter(|id| id.0 != 5)
+        .map(|id| id.0 * 10)
+        .collect();
+    assert_eq!(got, expected, "a fila saiu na ordem do contexto");
+    let max = peak.load(Ordering::SeqCst);
+    assert!(
+        max > 1 && max <= 4,
+        "concorrência limitada e real (pico: {max})"
+    );
+}
+
+/// (T45) A 2.ª reprodução sai do disco, sem rede: o 1.º play guarda o
+/// áudio + o lado (o fetch conta 1 busca); com o servidor fora do ar, o
+/// mesmo play toca de novo sem nenhuma busca nova.
+#[gpui_kit::test]
+async fn cache_segunda_reproducao_sem_rede(cx: &mut TestAppContext) {
+    use tidalgpui_engine::cache::AudioCache;
+
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 64 * 1024 * 1024);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(TRACK, "https://cdn-teste/audio.mp4?token=t1~x"),
+        ),
+    );
+    let (factory, _stats) = pacing_factory();
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let fetch = Arc::new(FakeFetch {
+        bytes,
+        calls: AtomicUsize::new(0),
+    });
+    let session = signed_in_session(cx, &server).await;
+    let player = cx.new(|cx| {
+        Player::with_cached_parts(
+            Box::new(factory),
+            fetch.clone(),
+            session,
+            AudioQuality::Lossless,
+            cache.clone(),
+            cx,
+        )
+    });
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // A guarda no disco acontece na carga (o fetch conta a busca).
+    until(cx, Duration::from_secs(10), || {
+        fetch.calls.load(Ordering::SeqCst) >= 1 && cache.find(TRACK, "HIGH").is_some()
+    })
+    .await;
+
+    // A rede cai (o servidor local morre): a 2.ª reprodução não pode
+    // buscar nada — e toca mesmo assim, do disco.
+    let before = fetch.calls.load(Ordering::SeqCst);
+    drop(server);
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    assert_eq!(
+        fetch.calls.load(Ordering::SeqCst),
+        before,
+        "a 2.ª reprodução veio do disco, sem rede"
+    );
+}
+
+/// (FIX-DASH) A 2.ª reprodução de um DASH sai do disco, sem rede: o 1.º
+/// play monta init + segmentos no cache (uma busca por URL); com o
+/// servidor fora do ar, o mesmo play toca de novo sem nenhuma busca
+/// nova.
+#[gpui_kit::test]
+async fn cache_dash_segunda_reproducao_sem_rede(cx: &mut TestAppContext) {
+    use tidalgpui_engine::cache::AudioCache;
+
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 64 * 1024 * 1024);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        TRACK_PATH,
+        ScriptedResponse::json(200, &track_json(TRACK)),
+    );
+    let (init, segments) = dash_parts();
+    assert!(!segments.is_empty(), "o frag.mp4 tem segmentos");
+    let mut files = HashMap::new();
+    files.insert("https://cdn-teste/init.mp4".to_string(), init);
+    for (index, segment) in segments.iter().enumerate() {
+        files.insert(
+            format!("https://cdn-teste/{}.m4s", index + 1),
+            segment.clone(),
+        );
+    }
+    server.on(
+        "GET",
+        PLAYBACK_PATH,
+        ScriptedResponse::json(
+            200,
+            &dash_audio_playbackinfo(&dash_audio_mpd("https://cdn-teste", segments.len())),
+        ),
+    );
+    let (factory, _stats) = pacing_factory();
+    let fetch = Arc::new(MapFetch {
+        files,
+        calls: AtomicUsize::new(0),
+    });
+    let session = signed_in_session(cx, &server).await;
+    let player = cx.new(|cx| {
+        Player::with_cached_parts(
+            Box::new(factory),
+            fetch.clone(),
+            session,
+            AudioQuality::Lossless,
+            cache.clone(),
+            cx,
+        )
+    });
+
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    // A montagem entra no cache quando o último segmento chega.
+    until(cx, Duration::from_secs(10), || {
+        cache.find(TRACK, "HIGH").is_some()
+    })
+    .await;
+
+    // Init + um segmento por busca: a montagem buscou tudo uma vez.
+    let before = fetch.calls.load(Ordering::SeqCst);
+    assert_eq!(
+        before,
+        segments.len() + 1,
+        "a montagem buscou init + segmentos, uma vez cada"
+    );
+    // A rede cai (o servidor local morre): a 2.ª reprodução não pode
+    // buscar nada — e toca mesmo assim, do disco.
+    drop(server);
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    assert_eq!(
+        fetch.calls.load(Ordering::SeqCst),
+        before,
+        "a 2.ª reprodução do DASH veio do disco, sem rede"
+    );
+}
+
+/// (T45) O filtro de conteúdo continua valendo sem rede: o lado
+/// explícito com o filtro fechado recusa (como no online); aberto,
+/// serve a fila leve com os metadados do lado.
+#[test]
+fn cache_respeita_o_filtro_mesmo_sem_rede() {
+    use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+    use tidalgpui_engine::decode::Container;
+
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().to_path_buf(), 1024 * 1024);
+    cache
+        .store_meta(
+            TRACK,
+            &CacheMeta {
+                title: "Faixa".to_string(),
+                artist: "Artista".to_string(),
+                duration_secs: 369,
+                explicit: true,
+                ai: false,
+            },
+        )
+        .expect("lado");
+    cache
+        .store(TRACK, "HIGH", Container::Mp4, &[1u8; 64])
+        .expect("áudio");
+
+    // Fechado para explícito: recusa, como no online.
+    let manifests = Arc::new(Mutex::new(HashMap::new()));
+    let blocked = ContentFilter {
+        explicit: false,
+        ai: true,
+    };
+    let refused = super::resolve_cached(
+        Some(&cache),
+        TrackId(TRACK),
+        AudioQuality::Lossless,
+        blocked,
+        &manifests,
+    );
+    assert!(refused.is_err(), "explícito barrado sem rede");
+
+    // Aberto: serve a fila leve, com o manifesto local para o motor.
+    let manifests = Arc::new(Mutex::new(HashMap::new()));
+    let found = super::resolve_cached(
+        Some(&cache),
+        TrackId(TRACK),
+        AudioQuality::Lossless,
+        ContentFilter::default(),
+        &manifests,
+    )
+    .expect("serve")
+    .expect("há cache");
+    assert_eq!(found.0.id, TRACK);
+    assert_eq!(found.1.title, "Faixa");
+    assert!(
+        manifests.lock().expect("manifestos").contains_key(&TRACK),
+        "o motor recebe o manifesto local sem refetch"
+    );
+}
+
+/// (T46) Os controles do player valem na hora: baixar o teto apaga o
+/// excedente do disco e desligar para de servir (o disco fica intacto e
+/// volta ao religar).
+#[gpui_kit::test]
+async fn cache_controles_do_player_valem_na_hora(cx: &mut TestAppContext) {
+    use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+    use tidalgpui_engine::decode::Container;
+
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 4096);
+    for id in [TRACK, TRACK + 1, TRACK + 2] {
+        cache
+            .store_meta(
+                id,
+                &CacheMeta {
+                    title: "Faixa".to_string(),
+                    artist: "Artista".to_string(),
+                    duration_secs: 369,
+                    explicit: false,
+                    ai: false,
+                },
+            )
+            .expect("lado");
+        cache
+            .store(id, "HIGH", Container::Mp4, &[7u8; 400])
+            .expect("áudio");
+    }
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (factory, _stats) = pacing_factory();
+    let fetch = Arc::new(FakeFetch {
+        bytes: Vec::new(),
+        calls: AtomicUsize::new(0),
+    });
+    let player = cx.new(|cx| {
+        Player::with_cached_parts(
+            Box::new(factory),
+            fetch,
+            session,
+            AudioQuality::Lossless,
+            cache.clone(),
+            cx,
+        )
+    });
+
+    // Baixar o teto apaga o excedente na hora.
+    player.update(cx, |player, cx| player.set_audio_cache_max_bytes(800, cx));
+    assert!(
+        cache.total_bytes() <= 800,
+        "o excedente saiu do disco: {}",
+        cache.total_bytes()
+    );
+
+    // Desligar para de servir, sem apagar o disco.
+    player.update(cx, |player, cx| player.set_audio_cache_enabled(false, cx));
+    assert!(
+        player
+            .read_with(cx, |player, _| player
+                .audio_cache_for_test()
+                .expect("há cache"))
+            .find(TRACK + 2, "HIGH")
+            .is_none(),
+        "desligado não serve"
+    );
+    assert!(cache.total_bytes() > 0, "desligar não apaga o guardado");
+
+    // Religar serve de novo.
+    player.update(cx, |player, cx| player.set_audio_cache_enabled(true, cx));
+    assert!(
+        cache.find(TRACK + 2, "HIGH").is_some(),
+        "religou, serve de novo"
+    );
 }

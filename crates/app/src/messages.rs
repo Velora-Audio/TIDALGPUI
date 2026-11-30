@@ -107,7 +107,13 @@ messages! {
     ACCOUNT = "settings.account" => "Account";
     ACCOUNT_SIGNED_OUT = "settings.account.signed-out" => "You're not signed in.";
     LOG_OUT = "settings.account.log-out" => "Log out";
+    ACCOUNT_PLAN_HIFI = "settings.account.plan.hifi" => "TIDAL HiFi";
+    ACCOUNT_PLAN_HIFI_PLUS = "settings.account.plan.hifi-plus" => "TIDAL HiFi Plus";
+    ACCOUNT_PLAN_PREMIUM = "settings.account.plan.premium" => "TIDAL Premium";
+    ACCOUNT_PLAN_FREE = "settings.account.plan.free" => "TIDAL Free, playback needs a subscription";
+    ACCOUNT_PLAN_OTHER = "settings.account.plan.other" => "TIDAL {plan}";
     PLAYBACK = "settings.playback" => "Playback";
+    PLAYBACK_COMPUTER = "settings.playback.computer" => "Playback on this computer";
     OFFLINE_MODE = "settings.playback.offline" => "Offline mode";
     OFFLINE_MODE_HELP = "settings.playback.offline.help" => "Play only your downloads and make no requests to TIDAL until you turn it off.";
     ALLOW_EXPLICIT = "settings.playback.explicit" => "Allow explicit content";
@@ -121,6 +127,18 @@ messages! {
     QUALITY_HIGH = "settings.playback.quality.high" => "High";
     QUALITY_LOSSLESS = "settings.playback.quality.lossless" => "Lossless";
     QUALITY_MAX = "settings.playback.quality.max" => "Max";
+    QUALITY_LOW_DETAIL = "settings.playback.quality.low.detail" => "HE-AAC at ≈96 kbps — light on data";
+    QUALITY_HIGH_DETAIL = "settings.playback.quality.high.detail" => "AAC at 320 kbps";
+    QUALITY_LOSSLESS_DETAIL = "settings.playback.quality.lossless.detail" => "FLAC 16-bit · 44.1 kHz, lossless";
+    QUALITY_MAX_DETAIL = "settings.playback.quality.max.detail" => "FLAC up to 24-bit · 192 kHz";
+    ADAPTIVE_STREAMING = "settings.playback.adaptive" => "Adaptive streaming";
+    ADAPTIVE_STREAMING_HELP = "settings.playback.adaptive.help" => "Steps quality down on a slow connection and back up when it recovers, never above the quality above.";
+    NORMALIZE_VOLUME = "settings.playback.normalize" => "Normalize volume";
+    NORMALIZE_VOLUME_HELP = "settings.playback.normalize.help" => "Keeps loud tracks from clipping by holding the peak limiter on. Without loudness data, quiet tracks stay as they are.";
+    AUTOPLAY = "settings.playback.autoplay" => "Autoplay";
+    AUTOPLAY_HELP = "settings.playback.autoplay.help" => "When the queue runs out, keeps playing with a radio seeded from the last track. Off stops at the end.";
+    GAPLESS = "settings.playback.gapless" => "Gapless playback";
+    GAPLESS_HELP = "settings.playback.gapless.help" => "Preloads the next track so albums flow without pauses. Off loads it only when the current one ends.";
     REPORT_PLAYS = "settings.playback.report" => "Report plays to TIDAL";
     REPORT_PLAYS_HELP = "settings.playback.report.help" => "When on, your plays are reported to TIDAL for history and recommendations. Turn it off to keep listening private.";
     CROSSFADE = "settings.playback.crossfade" => "Crossfade";
@@ -139,6 +157,9 @@ messages! {
     BUFFER_VALUE = "settings.audio.buffer.value" => "{ms} ms";
     RELEASE = "settings.audio.release" => "Release device on pause";
     RELEASE_HELP = "settings.audio.release.help" => "When on, the exclusive device is freed while paused so other apps can use it.";
+    BIT_PERFECT = "settings.audio.bit-perfect" => "Bit-perfect";
+    BIT_PERFECT_HELP = "settings.audio.bit-perfect.help" => "Plays the selected device exclusively, at full volume and without mixing, so bits reach it untouched. Needs an exclusive device.";
+    BIT_PERFECT_UNAVAILABLE = "settings.audio.bit-perfect.unavailable" => "No exclusive device found";
     APPEARANCE = "settings.appearance" => "Appearance";
     THEME = "settings.appearance.theme" => "Theme";
     THEME_HELP = "settings.appearance.theme.help" => "Changes apply right away.";
@@ -146,6 +167,24 @@ messages! {
     THEME_LIGHT = "settings.appearance.theme.light" => "Light";
     BACKGROUND = "settings.appearance.background" => "Now playing background";
     BACKGROUND_HELP = "settings.appearance.background.help" => "Blurred cover or a flat color behind now playing.";
+    HIDE_UPLOADS = "settings.appearance.hide-uploads" => "Hide Uploads tab";
+    HIDE_UPLOADS_HELP = "settings.appearance.hide-uploads.help" => "Hide the Upload row from the sidebar.";
+    ZOOM = "settings.appearance.zoom" => "Zoom";
+    ZOOM_HELP = "settings.appearance.zoom.help" => "Interface size. Applies right away.";
+    ZOOM_VALUE = "settings.appearance.zoom.value" => "{percent}%";
+    CUSTOM_TITLEBAR = "settings.appearance.titlebar" => "Custom title bar";
+    CUSTOM_TITLEBAR_HELP = "settings.appearance.titlebar.help" => "TidalGPUI draws its own bar instead of the system's. Applies on the next start.";
+    ANIMATED_COVERS = "settings.appearance.animated-covers" => "Animated covers";
+    ANIMATED_COVERS_HELP = "settings.appearance.animated-covers.help" => "Spin the cover behind now playing. Off keeps it still.";
+    SHOW_METADATA = "settings.appearance.metadata" => "Track metadata";
+    SHOW_METADATA_HELP = "settings.appearance.metadata.help" => "Show the artist under the title in the player bar.";
+    SHOW_COLLECTION = "settings.appearance.collection" => "Collection in sidebar";
+    SHOW_COLLECTION_HELP = "settings.appearance.collection.help" => "Show your Collection in the sidebar.";
+    WINDOW = "settings.window" => "Window";
+    KEEP_PLAYING = "settings.window.keep-playing" => "Closing keeps playing";
+    KEEP_PLAYING_HELP = "settings.window.keep-playing.help" => "Closing hides the window instead of quitting, so the music carries on.";
+    START_MINIMIZED = "settings.window.start-minimized" => "Start minimized";
+    START_MINIMIZED_HELP = "settings.window.start-minimized.help" => "Open with the window minimized.";
     LANGUAGE = "settings.language" => "Language";
     LANGUAGE_SYSTEM = "settings.language.system" => "System language";
     LANGUAGE_HELP = "settings.language.help" => "Changes apply right away. A system language without a translation shows English.";
@@ -157,6 +196,8 @@ messages! {
     OPEN_DOWNLOADS = "settings.storage.open-downloads" => "Open Downloads";
     ABOUT = "settings.about" => "About";
     NOT_AFFILIATED = "settings.about.not-affiliated" => "TidalGPUI is not affiliated with TIDAL.";
+    ABOUT_CREDIT = "settings.about.credit" => "Behavior based on TidalFast";
+    SOURCE_CODE = "settings.about.source" => "Source code";
     KEYBOARD_SHORTCUTS = "settings.about.shortcuts" => "Keyboard shortcuts";
     WHATS_NEW = "whats-new.title" => "What's new";
     WHATS_NEW_VERSION = "whats-new.version" => "Version {version}";
@@ -167,16 +208,26 @@ messages! {
     UPDATE_CHECK_FAILED = "update.failed" => "Couldn't check for updates.";
     UPDATE_RETRY = "update.retry" => "Retry";
     UPDATE_OPEN = "update.open" => "Release notes";
+    STATUS_ONLINE = "account.status.online" => "Connected to TIDAL";
+    STATUS_OFFLINE = "account.status.offline" => "Offline — only downloads play";
+    RECONNECT = "account.reconnect" => "Reconnect";
     SETTINGS_GENERAL = "settings.tab.general" => "General";
     SETTINGS_SEARCH = "settings.search" => "Search settings";
-    SETTINGS_NO_MATCH = "settings.search.none" => "No settings match your search.";
+    SETTINGS_NO_MATCH = "settings.search.none" => "No settings match “{term}”.";
     VIDEO_QUALITY = "settings.video.quality" => "Video quality";
     VIDEO_QUALITY_HELP = "settings.video.quality.help" => "Videos play at the best quality that fits the window.";
     CACHE_SIZE = "settings.storage.cache-size" => "Cache size";
     FREE_SPACE = "settings.storage.free" => "Free space";
     SIZE_MB = "settings.storage.size-mb" => "{size} MB";
     CLEAR_CACHE = "settings.storage.clear" => "Clear cache";
-    CLEAR_CACHE_HELP = "settings.storage.clear.help" => "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse.";
+    CLEAR_CACHE_HELP = "settings.storage.clear.help" => "Removes saved audio, lyrics and the offline copies of Home and your collection. They come back as you browse and play.";
+    AUDIO_CACHE = "settings.storage.audio-cache" => "Audio cache";
+    AUDIO_CACHE_HELP = "settings.storage.audio-cache.help" => "When on, played tracks are saved on disk and replay without network. Turn it off to stop saving new tracks.";
+    AUDIO_CACHE_SIZE = "settings.storage.audio-cache.size" => "Audio cache size";
+    AUDIO_CACHE_SIZE_HELP = "settings.storage.audio-cache.size.help" => "Older saved tracks are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved.";
+    AUDIO_CACHE_4GB = "settings.storage.audio-cache.4gb" => "4 GB";
+    AUDIO_CACHE_1GB = "settings.storage.audio-cache.1gb" => "1 GB";
+    AUDIO_CACHE_512MB = "settings.storage.audio-cache.512mb" => "512 MB";
     UPDATES = "settings.updates" => "Updates";
     UPDATE_SOURCE = "settings.updates.source" => "Update source";
     UPDATE_SOURCE_NONE = "settings.updates.source.none" => "Not configured";
@@ -193,6 +244,11 @@ messages! {
     PKCE_ID = "settings.advanced.pkce-id" => "PKCE client ID";
     VALUE_BUILT_IN = "settings.advanced.built-in" => "Built-in";
     VALUE_CUSTOM = "settings.advanced.custom" => "Custom";
+    ADVANCED_EDIT = "settings.advanced.edit" => "Edit";
+    ADVANCED_DONE = "settings.advanced.done" => "Done";
+    ADVANCED_EDIT_HELP = "settings.advanced.edit.help" => "Apply to save: the secret goes to the system keyring, never to settings.json.";
+    ADVANCED_SECRET_CHANGED = "settings.advanced.secret.changed" => "Custom secret";
+    ADVANCED_SECRET_EMPTY = "settings.advanced.secret.empty" => "Leave empty to keep the saved secret.";
     PROFILE = "account.profile" => "Profile";
     MANAGE_SUBSCRIPTION = "account.subscription" => "Manage subscription";
     HELP = "account.help" => "Help";
@@ -275,6 +331,7 @@ messages! {
     ALBUM = "kind.album" => "Album";
     ARTIST = "kind.artist" => "Artist";
     PLAYLIST = "kind.playlist" => "Playlist";
+    PUBLIC_PLAYLIST = "kind.playlist.public" => "Public Playlist";
     MIX = "kind.mix" => "Mix";
     RADIO = "kind.radio" => "Radio";
     VIDEO = "kind.video" => "Video";
@@ -298,6 +355,10 @@ messages! {
     REMOVE_FROM_QUEUE = "menu.remove-from-queue" => "Remove from queue";
     ADD_TO_PLAYLIST = "menu.add-to-playlist" => "Add to playlist";
     REMOVE_FROM_PLAYLIST = "menu.remove-from-playlist" => "Remove from playlist";
+    SHARE_WITH_ANYONE = "share.title" => "Share with anyone";
+    SHARE_NOTE = "share.note" => "Music shared from TIDAL can be opened on other services";
+    COPY_EMBED = "share.copy-embed" => "Copy embed code";
+    EMBED_COPIED = "share.embed-copied" => "Embed code copied";
     GO_TO = "menu.go-to" => "Go to";
     GO_TO_ARTIST = "menu.go-to-artist" => "Go to artist";
     GO_TO_ALBUM = "menu.go-to-album" => "Go to album";
@@ -468,12 +529,20 @@ messages! {
     SEARCH_OFFLINE = "offline.page.search" => "Search will work when you're back online.";
     OFFLINE_INDICATOR = "offline.indicator" => "Offline";
 
+    // Álbum e créditos
+    ALBUM_LONG_DATE = "album.long-date" => "{month} {day}, {year}";
+    ALBUM_INFO_TAB = "album.info-tab" => "Info";
+    ALBUM_REVIEW_TITLE = "album.review.title" => "Album Review";
+    ALBUM_ADDITIONAL_CREDITS = "album.credits.additional" => "Additional Credits";
+    ALBUM_NO_CREDITS = "album.credits.empty" => "No credits for this album.";
+
     // Páginas
-    ARTIST_RADIO_BUTTON = "artist.radio" => "Artist radio";
     TOP_TRACKS = "artist.top-tracks" => "Top tracks";
     SHOW_ALL = "artist.show-all" => "Show all";
     SINGLES_AND_EPS = "artist.singles" => "Singles & EPs";
     COMPILATIONS = "artist.compilations" => "Compilations";
+    LIVE_ALBUMS = "artist.live-albums" => "Live albums";
+    APPEARS_ON = "artist.appears-on" => "Appears on";
     FANS_ALSO_LIKE = "artist.fans-also-like" => "Fans also like";
     ARTIST_ABOUT = "artist.about" => "About";
     SHOW_LESS = "artist.show-less" => "Show less";
@@ -498,12 +567,16 @@ messages! {
     NO_PLAYABLE_SONGS = "header.shuffle.disabled" => "No playable songs in this view";
     SHARE = "header.share" => "Share";
     RECENTLY_PLAYED = "home.recently-played" => "Recently played";
-    TOP_ARTISTS = "home.top-artists" => "Top artists";
     FOR_YOU = "home.tab.for-you" => "For you";
     STAFF_PICKS = "home.tab.staff-picks" => "Staff Picks";
+    MY_MUSIC = "home.my-music" => "My music";
     FILTER_PLAYLIST = "playlist.filter" => "Filter playlist on title, artist or album";
     RECOMMENDED = "playlist.recommended" => "Recommended";
     STATION_TITLE = "radio.title" => "{name} Radio";
+    WITH_ONE = "mix.with-one" => "With {first}";
+    WITH_TWO = "mix.with-two" => "With {first} and {second}";
+    WITH_THREE = "mix.with-three" => "With {first}, {second} and {third}";
+    WITH_MORE = "mix.with-more" => "With {first}, {second}, {third} and more";
     RELOAD = "radio.reload" => "Reload";
     SAVE_AS_PLAYLIST = "radio.save-as-playlist" => "Save as playlist";
     BASED_ON_TRACK = "radio.based-on-track" => "Based on this track";
@@ -516,6 +589,8 @@ messages! {
     ONLY_LOADED_PLAYING = "table.only-loaded" => "Only the songs loaded so far are playing";
     DISC_VOLUME = "table.volume" => "Volume {number}";
     COLUMN_TIME = "table.column.time" => "Time";
+    ADDED_ON = "table.column.added-on" => "Added on";
+    ADDED_BY = "table.column.added-by" => "Added by";
     NO_FILTER_MATCH = "table.no-match" => "No tracks match your filter";
 
     // Salvar para depois
@@ -543,6 +618,13 @@ messages! {
 
     // Downloads
     DOWNLOADS = "downloads.title" => "Downloads";
+    DOWNLOAD_QUALITY = "settings.downloads.quality" => "Download quality";
+    DOWNLOAD_QUALITY_HELP = "settings.downloads.quality.help" => "Downloads are kept inside TidalGPUI for offline listening, never as files to copy.";
+    DOWNLOAD_QUALITY_SAME = "settings.downloads.quality.same" => "Same as streaming";
+    DOWNLOAD_METERED = "settings.downloads.metered" => "Download over metered connections";
+    DOWNLOAD_METERED_HELP = "settings.downloads.metered.help" => "On: automatic downloads wait in the background; only the ones you start yourself go ahead.";
+    DOWNLOADS_AT_ONCE = "settings.downloads.concurrency" => "Downloads at once";
+    DOWNLOADS_AT_ONCE_HELP = "settings.downloads.concurrency.help" => "How many tracks download at the same time.";
     REMOVE_ALL_DOWNLOADS = "downloads.remove-all" => "Remove all downloads";
     REMOVE_ALL = "downloads.remove-all.action" => "Remove all";
     REMOVE_ALL_TITLE = "downloads.remove-all.title" => "Remove all downloads?";
@@ -610,6 +692,7 @@ messages! {
     PICTURE_IN_PICTURE = "player.pip" => "Picture in picture";
     MUTE = "player.mute" => "Mute";
     UNMUTE = "player.unmute" => "Unmute";
+    VOLUME = "player.volume" => "Volume";
     BACK_TO_APP = "player.pip-back" => "Back to app";
     SHOW_APP = "tray.show" => "Show TidalGPUI";
 
@@ -776,6 +859,7 @@ messages! {
     STATION_EMPTY = "player.station-empty" => "nothing playable on this station";
     COULDNT_PLAY = "player.play-failed" => "Couldn't play {name}";
     VIDEO_NOT_SUPPORTED = "player.video-not-supported" => "Video playback isn't supported yet";
+    VIDEO_DECODER_MISSING = "player.video.decoder-missing" => "Video decoder unavailable, showing the still cover";
     LOADING_TO_QUEUE = "player.queue.loading" => "Loading {name} to queue…";
     QUEUE_FAILED = "player.queue.failed" => "Couldn't add {name} to queue";
     NOTHING_TO_QUEUE = "player.queue.nothing" => "{name} has no playable tracks to queue";

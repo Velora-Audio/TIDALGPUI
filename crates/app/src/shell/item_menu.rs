@@ -12,7 +12,7 @@
 //! - **Playlist**: *Play now*, *Shuffle*, *Play next*, *Add to playlist* e,
 //!   da conta, o bloco de [`super::playlist_menu`] (*Move to folder*, *Edit
 //!   playlist*, *Make private*/*Make public*, *Delete playlist*); de outra
-//!   conta, *Follow*/*Unfollow*; *Copy link* e *Download*.
+//!   conta, *Follow*/*Unfollow*; *Share*, *Copy link* e *Download*.
 //! - **Artista**: *Bio*, *Go to artist radio*, *Block*/*Unblock*, *Credits*,
 //!   *Follow*/*Unfollow*, *Copy link*.
 //! - **Mix**: *Play next*, *Add to playlist*, o coração da coleção,
@@ -239,6 +239,9 @@ pub(super) enum Entry {
         blocked: bool,
     },
     CopyLink,
+    /// Compartilhar da playlist: copia o link (o `share` do TidalFast;
+    /// playlist não tem embed nem convite neste app, só o link).
+    Share,
     /// "Download" / "Remove download" da coleção; `kept`: já é mantida.
     Download {
         kept: bool,
@@ -298,6 +301,7 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
                     following: facts.liked,
                 });
             }
+            list.push(Entry::Share);
             list.push(Entry::CopyLink);
             list.push(Entry::Download { kept: facts.kept });
             list
@@ -336,7 +340,7 @@ fn group_of(entry: &Entry) -> u8 {
         | Entry::Block { .. }
         | Entry::OwnPlaylist => 1,
         Entry::GoToArtist(_) | Entry::ArtistRadio | Entry::Bio => 2,
-        Entry::CopyLink | Entry::Download { .. } | Entry::Credits => 3,
+        Entry::CopyLink | Entry::Share | Entry::Download { .. } | Entry::Credits => 3,
     }
 }
 
@@ -378,6 +382,9 @@ impl Tracks {
 /// O que o *Refresh* do More faz.
 type Refresh = Rc<dyn Fn(&mut App)>;
 
+/// O que a sidebar anexa no fim do menu da playlist (fixar).
+type Trailer = Rc<dyn Fn(PopupMenu, &mut App) -> PopupMenu>;
+
 /// Um menu de item: sobre o que fala e o que o abre.
 #[derive(Clone)]
 pub(crate) struct ItemMenu {
@@ -386,6 +393,9 @@ pub(crate) struct ItemMenu {
     pub router: Entity<Router>,
     /// O More do cabeçalho de uma página abre o menu com *Refresh* na frente.
     refresh: Option<Refresh>,
+    /// O que a sidebar anexa no fim do menu da playlist (fixar), inclusive
+    /// quando o bloco da playlist se refaz sozinho.
+    trailer: Option<Trailer>,
 }
 
 impl ItemMenu {
@@ -395,6 +405,7 @@ impl ItemMenu {
             player: player.clone(),
             router: router.clone(),
             refresh: None,
+            trailer: None,
         }
     }
 
@@ -402,6 +413,23 @@ impl ItemMenu {
     pub(crate) fn with_refresh(mut self, refresh: impl Fn(&mut App) + 'static) -> Self {
         self.refresh = Some(Rc::new(refresh));
         self
+    }
+
+    /// Anexa `trailer` no fim do menu (a sidebar põe o fixar da playlist).
+    pub(crate) fn with_trailer(
+        mut self,
+        trailer: impl Fn(PopupMenu, &mut App) -> PopupMenu + 'static,
+    ) -> Self {
+        self.trailer = Some(Rc::new(trailer));
+        self
+    }
+
+    /// O fim do menu com o trailer da sidebar (que pode não existir).
+    fn end(&self, menu: PopupMenu, cx: &mut App) -> PopupMenu {
+        match self.trailer.clone() {
+            Some(trailer) => trailer(menu.separator(), cx),
+            None => menu,
+        }
     }
 
     fn facts(&self, cx: &App) -> Facts {
@@ -448,13 +476,16 @@ impl ItemMenu {
             .contains(&Entry::AddToPlaylist)
             .then(|| self.tracks(cx));
         let Subject::Playlist { id, .. } = &self.subject else {
-            return self.render(menu, &list, true, tracks.as_ref(), window, cx);
+            let menu = self.render(menu, &list, true, tracks.as_ref(), window, cx);
+            return self.end(menu, cx);
         };
         let Some(split) = list.iter().position(|entry| *entry == Entry::OwnPlaylist) else {
-            return self.render(menu, &list, true, tracks.as_ref(), window, cx);
+            let menu = self.render(menu, &list, true, tracks.as_ref(), window, cx);
+            return self.end(menu, cx);
         };
         // A playlist da conta: o bloco dela se refaz sozinho (visibilidade,
-        // pastas), então o que vem antes e depois vai como funções.
+        // pastas), então o que vem antes e depois vai como funções (o fim
+        // leva o trailer da sidebar junto).
         let (before, after) = (list[..split].to_vec(), list[split + 1..].to_vec());
         let lead = {
             let (this, tracks) = (self.clone(), tracks.clone());
@@ -467,7 +498,10 @@ impl ItemMenu {
         };
         let extra = {
             let this = self.clone();
-            Rc::new(move |menu: PopupMenu, _: &mut App| this.tail(menu.separator(), &after))
+            Rc::new(move |menu: PopupMenu, cx: &mut App| {
+                let menu = this.tail(menu.separator(), &after);
+                this.end(menu, cx)
+            })
         };
         playlist_menu::fill_around(menu, id, lead, extra, window, cx)
     }
@@ -711,12 +745,10 @@ impl ItemMenu {
             }
             Entry::CopyLink => PopupMenuItem::new(messages::COPY_LINK.text())
                 .icon(icon("link", 16.0))
-                .on_click(move |_, _, cx| {
-                    if let Some(link) = share_link(&subject.route()) {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link));
-                        toast::info(messages::LINK_COPIED.text(), cx);
-                    }
-                }),
+                .on_click(move |_, _, cx| copy_page_link(&subject, cx)),
+            Entry::Share => PopupMenuItem::new(messages::SHARE.text())
+                .icon(icon("share", 16.0))
+                .on_click(move |_, _, cx| copy_page_link(&subject, cx)),
             Entry::Download { kept } => PopupMenuItem::new(like::download_label(kept))
                 .icon(icon("arrow-down-to-line", 16.0))
                 .on_click(move |_, _, cx| {
@@ -734,9 +766,17 @@ impl ItemMenu {
                         }
                     });
                 }),
-            Entry::Credits => PopupMenuItem::new(messages::CREDITS.text())
-                .icon(icon("music", 16.0))
-                .on_click(move |_, _, cx| open(&router, subject.route(), cx)),
+            Entry::Credits => {
+                // Os créditos do álbum abrem a página deles (T14); os
+                // demais itens seguem para a rota do item.
+                let route = match &subject {
+                    Subject::Album { id, .. } => Route::AlbumCredits(*id),
+                    _ => subject.route(),
+                };
+                PopupMenuItem::new(messages::CREDITS.text())
+                    .icon(icon("music", 16.0))
+                    .on_click(move |_, _, cx| open(&router, route.clone(), cx))
+            }
             Entry::Bio => PopupMenuItem::new(messages::BIO.text())
                 .icon(icon("mic", 16.0))
                 .on_click(move |_, _, cx| {
@@ -789,6 +829,14 @@ fn loaded(sub: PopupMenu, tracks: Option<Vec<model::Track>>, cx: &App) -> PopupM
         return sub.item(PopupMenuItem::new(messages::NOTHING_TO_ADD.text()).disabled(true));
     }
     playlist_picker::submenu(sub, &tracks, cx)
+}
+
+/// Copia o link da página do item (o efeito do Compartilhar).
+fn copy_page_link(subject: &Subject, cx: &mut App) {
+    if let Some(link) = share_link(&subject.route()) {
+        cx.write_to_clipboard(ClipboardItem::new_string(link));
+        toast::info(messages::LINK_COPIED.text(), cx);
+    }
 }
 
 fn open(router: &Entity<Router>, route: Route, cx: &mut App) {

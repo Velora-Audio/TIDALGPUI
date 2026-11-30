@@ -19,8 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
+use tidalgpui_engine::cache::{AudioCache, CacheMeta};
 use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::player::EngineSnapshot;
+use tidalgpui_engine::video::VideoQuality;
 use tidalgpui_engine::{
     BlockedSet, Command, EngineHandle, EqSettings, Event, Fetch, FetchError, ManifestSpec, Origin,
     QueueView, RangeDone, RepeatMode, Resolver, Start, SuggestedQuality, Track as EngineTrack,
@@ -137,6 +139,11 @@ const DOWNLOADS_URI: &str = "tidal:offline";
 
 /// Quantas faixas cada leitura de um contexto pede ao catálogo.
 const CONTEXT_PAGE: u32 = 100;
+
+/// (T44) O teto de resoluções de fundo da fase 2: o resto do contexto
+/// resolve com no máximo 4 em voo (a faixa corrente nunca espera atrás
+/// do resto — r7 §3 H1/C5).
+pub(crate) const BG_RESOLVE_LIMIT: usize = 4;
 
 /// De onde a fila toca — o contexto REAL que "Playing from" nomeia e o
 /// play report mapeia. As páginas entregam a família certa (álbum,
@@ -519,6 +526,15 @@ pub struct Player {
     content: ContentFilter,
     /// (regra 14) O mesmo filtro, no slot que o resolver lê.
     resolver_content: Arc<Mutex<ContentFilter>>,
+    /// (T42) Os manifestos que a fase 1 já buscou: o resolver do motor os
+    /// consome sem refetch (uso único). Partilhado com o `LibraryResolver`.
+    manifests: ManifestCache,
+    /// (T45) O cache de áudio em disco (a 2.ª reprodução não paga rede);
+    /// `None` sem cache (repasse puro). Partilhado com o resolver.
+    audio_cache: Option<AudioCache>,
+    /// (T45) Os streams em voo esperando os bytes: o resolver registra e
+    /// o fetch guarda. Partilhado com os dois.
+    pending_audio: PendingAudio,
     /// A bomba de eventos do motor e o relógio da posição.
     _tasks: Vec<Task<()>>,
     /// Observa a sessão: api nova e o logout que para a reprodução.
@@ -586,10 +602,26 @@ pub struct Player {
     output_options: OutputOptions,
     /// O crossfade das configurações (o status o conta como motivo de não
     /// ser bit-perfect, e o restart do motor o reenvia).
-    crossfade_secs: u32,
+    crossfade_secs: f32,
+    /// O streaming adaptável dos Ajustes (ligado, o motor sugere degraus
+    /// de qualidade; desligado, a pedida vale sempre).
+    adaptive_streaming: bool,
+    /// O normalizar volume dos Ajustes (o limiter do motor segura o teto
+    /// de pico em toda faixa).
+    normalize_volume: bool,
+    /// O autoplay dos Ajustes: a fila exausta pede rádio e continua.
+    autoplay: bool,
+    /// O gapless dos Ajustes (o motor pré-carrega a próxima faixa).
+    gapless: bool,
+    /// A qualidade de vídeo dos Ajustes (gravada; o teto do vídeo).
+    video_quality: VideoQuality,
     /// O EQ da conta em vigor (a página do equalizador e a troca de conta
     /// o atualizam; o restart do motor o reenvia).
     eq: EqSettings,
+    /// As configurações vivas (o EQ salvo por conta): o login tardio e a
+    /// troca de conta reaplicam sem abrir a página. `None` nos testes que
+    /// não ligam o seam.
+    eq_settings: Option<Entity<Settings>>,
 }
 
 /// Monta a fábrica de saída de um dispositivo exclusivo (`Some`) ou do
@@ -616,8 +648,8 @@ pub struct OutputState {
     /// O volume do jogador (0.0–1.0), no dispositivo ou em software (v.
     /// `report.hardware_volume`).
     pub volume: f32,
-    /// O crossfade em segundos (0 = desligado).
-    pub crossfade_secs: u32,
+    /// O crossfade em segundos (0 = desligado; passo de 0,5 s).
+    pub crossfade_secs: f32,
     /// A qualidade pedida é com perda (AAC): não há bits a preservar.
     pub lossy: bool,
 }
@@ -657,16 +689,28 @@ impl Player {
     /// Cria o player sobre a saída padrão da plataforma (ALSA `default`
     /// no Linux) e a API da sessão. O `state_dir` é o dir de state do
     /// app: lá mora `recent_plays.json`, a memória de recentes do
-    /// shuffle (queue.md §71-73).
+    /// shuffle (queue.md §71-73). O `cache_dir` guarda o áudio (T45: a
+    /// 2.ª reprodução não paga rede).
     pub fn new(
         session: Entity<Session>,
         settings: &Settings,
         state_dir: Option<PathBuf>,
+        cache_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
         let api = Arc::new(Mutex::new(None));
         let fetch: Arc<dyn Fetch> = Arc::new(TidalFetcher {
             slot: Arc::clone(&api),
+        });
+        // Sem dir (testes sem cache), repasse puro: o `start` só envolve
+        // o fetch quando há cache. O teto é o das configurações (a
+        // variável de ambiente o troca sem recompilar); desligado, o
+        // objeto nasce inerte e o guardado volta ao religar.
+        let audio_cache = cache_dir.map(|dir| {
+            let max = AudioCache::max_bytes_override().unwrap_or(settings.audio_cache_max_bytes);
+            let cache = AudioCache::new(dir, max);
+            cache.set_enabled(settings.audio_cache_enabled);
+            cache
         });
         Self::from_settings(
             Arc::new(system_outputs),
@@ -675,12 +719,14 @@ impl Player {
             session,
             settings,
             state_dir,
+            audio_cache,
             cx,
         )
     }
 
     /// O player que as configurações descrevem, sobre as fábricas que
     /// `outputs` montar.
+    #[allow(clippy::too_many_arguments)] // a montagem do player: saída, rede, conta e dirs
     fn from_settings(
         outputs: OutputMaker,
         fetch: Arc<dyn Fetch>,
@@ -688,6 +734,7 @@ impl Player {
         session: Entity<Session>,
         settings: &Settings,
         state_dir: Option<PathBuf>,
+        audio_cache: Option<AudioCache>,
         cx: &mut Context<Self>,
     ) -> Self {
         let audio_device = settings.exclusive_device().map(str::to_owned);
@@ -710,6 +757,7 @@ impl Player {
             settings.crossfade_secs,
             eq,
             state_dir,
+            audio_cache,
             OutputSetup {
                 maker: outputs,
                 report: output_report,
@@ -723,6 +771,23 @@ impl Player {
         if let Some(before) = settings.volume_before_mute {
             player.volume = 0.0;
             player.volume_before_mute = Some(before);
+        }
+        // Os interruptores de reprodução que o motor não liga sozinho vão
+        // AGORA (o motor nasce com o padrão: adaptável e gapless ligados,
+        // normalizar desligado).
+        player.adaptive_streaming = settings.adaptive_streaming;
+        player.normalize_volume = settings.normalize_volume;
+        player.autoplay = settings.autoplay;
+        player.gapless = settings.gapless;
+        player.video_quality = settings.video_quality;
+        if !settings.adaptive_streaming {
+            player.handle.send(Command::SetAdaptive(false));
+        }
+        if settings.normalize_volume {
+            player.handle.send(Command::SetNormalize(true));
+        }
+        if !settings.gapless {
+            player.handle.send(Command::SetGapless(false));
         }
         player
     }
@@ -761,9 +826,43 @@ impl Player {
             quality,
             ContentFilter::default(),
             true,
-            0,
+            0.0,
             EqSettings::default(),
             state_dir,
+            None,
+            OutputSetup {
+                maker: Arc::new(system_outputs),
+                report: SharedReport::default(),
+                device: None,
+                options: OutputOptions::default(),
+            },
+            cx,
+        )
+    }
+
+    /// O mesmo [`Self::with_parts`] com o cache de áudio num dir dado —
+    /// o seam dos testes da T45 (a 2.ª reprodução sai do disco, sem rede).
+    #[cfg(test)]
+    pub(crate) fn with_cached_parts(
+        factory: Box<dyn OutputFactory>,
+        fetch: Arc<dyn Fetch>,
+        session: Entity<Session>,
+        quality: AudioQuality,
+        cache: AudioCache,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::start(
+            factory,
+            fetch,
+            Arc::new(Mutex::new(None)),
+            session,
+            quality,
+            ContentFilter::default(),
+            true,
+            0.0,
+            EqSettings::default(),
+            None,
+            Some(cache),
             OutputSetup {
                 maker: Arc::new(system_outputs),
                 report: SharedReport::default(),
@@ -816,6 +915,8 @@ impl Player {
             self.pending = Some(ids.to_vec());
             return;
         };
+        // (T41) r7 §1 etapa 1: o clique ancora o relógio da latência.
+        tidalgpui_engine::latency::click(ids[0].0);
         self.resolve_and_play(api, era, ids.to_vec(), cx);
     }
 
@@ -1043,6 +1144,10 @@ impl Player {
             StartAt::Index(index) => index.min(ids.len() - 1),
         };
         let clicked = ids[start_index];
+        // (T41) r7 §1 etapa 1: o clique ancora o relógio da latência.
+        tidalgpui_engine::latency::click(clicked.0);
+        // O id latido viaja para a fase 2 (o `phase2_total` o usa).
+        let clicked_lat = clicked.0;
         let context_uri = context.uri(ids);
         // O contexto já nomeia o report; a barra só assume a linha clicada
         // quando o catálogo confirma que ela existe (a fase 1 abaixo). Um
@@ -1068,13 +1173,36 @@ impl Player {
         let feed = self.feed_era;
         self.context_pending = Some((era, feed));
         let local = self.local_store();
+        // (T44/T45) O cache de áudio e os streams em voo viajam para as
+        // fases por valor (baratos de clonar, como a loja local).
+        let audio_cache = self.audio_cache.clone();
+        let pending_audio = self.pending_audio.clone();
+        // (T42) O manifesto da fase 1 segue para o motor sem refetch.
+        let manifests = self.manifests.clone();
+        // (T41) r7 §1 etapa 2: a fase 1 saiu para o runtime.
+        tidalgpui_engine::latency::span(clicked.0, "f1_spawn");
         let task = cx.spawn(async move |this, cx| {
             // Fase 1: SÓ a linha pedida — o som começa sem esperar as
             // outras faixas do contexto chegarem.
             let early = match crate::runtime::spawn({
                 let api = api.clone();
                 let local = local.clone();
-                async move { resolve_one(&api, quality, content, clicked, local).await }
+                let manifests = manifests.clone();
+                let audio_cache = audio_cache.clone();
+                let pending_audio = pending_audio.clone();
+                async move {
+                    resolve_one(
+                        &api,
+                        quality,
+                        content,
+                        clicked,
+                        local,
+                        &manifests,
+                        audio_cache,
+                        pending_audio,
+                    )
+                    .await
+                }
             })
             .await
             {
@@ -1091,6 +1219,8 @@ impl Player {
                         player.meta.insert(track.id, meta.clone());
                         player.sync_blocked();
                         player.state = PlayerState::Loading { id: clicked };
+                        // (T41) r7 etapa 7: a fase 1 resolveu, o Load saiu.
+                        tidalgpui_engine::latency::span(track.id, "f1_load_send");
                         player.handle.send(Command::Load {
                             context_uri: context_uri.clone(),
                             tracks: vec![track.clone()],
@@ -1111,26 +1241,39 @@ impl Player {
             if !current {
                 return;
             }
-            // Fase 2: o resto do contexto, na ordem dele. Os ids que
-            // falharam ficam fora (o motor os pularia de qualquer jeito).
+            // Fase 2: o resto do contexto, na ordem dele (T44: com no
+            // máximo 4 resoluções de fundo em voo; cada resposta ancora no
+            // índice de origem). Os ids que falharam ficam fora (o motor
+            // os pularia de qualquer jeito).
             let phase2 = crate::runtime::spawn({
                 let api = api.clone();
                 let ids = ids.clone();
                 let local = local.clone();
+                let manifests = manifests.clone();
+                let audio_cache = audio_cache.clone();
+                let pending_audio = pending_audio.clone();
                 async move {
-                    let mut slots: Vec<Option<(EngineTrack, TrackMeta)>> =
-                        std::iter::repeat_with(|| None).take(ids.len()).collect();
-                    let mut skipped = Vec::new();
-                    for (index, &id) in ids.iter().enumerate() {
-                        if index == start_index {
-                            continue;
+                    resolve_in_order(ids, start_index, BG_RESOLVE_LIMIT, move |id| {
+                        let api = Arc::clone(&api);
+                        let local = local.clone();
+                        let manifests = manifests.clone();
+                        let audio_cache = audio_cache.clone();
+                        let pending_audio = pending_audio.clone();
+                        async move {
+                            resolve_one(
+                                &api,
+                                quality,
+                                content,
+                                id,
+                                local,
+                                &manifests,
+                                audio_cache,
+                                pending_audio,
+                            )
+                            .await
                         }
-                        match resolve_one(&api, quality, content, id, local.clone()).await {
-                            Ok(item) => slots[index] = Some(item),
-                            Err(reason) => skipped.push((id, reason)),
-                        }
-                    }
-                    (slots, skipped)
+                    })
+                    .await
                 }
             })
             .await;
@@ -1192,6 +1335,8 @@ impl Player {
                     } else {
                         PlayerState::Notice(skip_notice(&skipped))
                     };
+                    // (T41) r7 etapa 7: a fase 2 resolveu, o Load saiu.
+                    tidalgpui_engine::latency::span(tracks[0].id, "f1_load_send");
                     player.handle.send(Command::Load {
                         context_uri: context_uri.clone(),
                         tracks,
@@ -1203,6 +1348,9 @@ impl Player {
                 cx.notify();
                 true
             });
+            // (T41) r7 etapa 16: a fase 2 terminou (o resto do
+            // contexto resolveu, com ou sem Place).
+            tidalgpui_engine::latency::span(clicked_lat, "phase2_total");
             // Fase 3: as páginas que o pedido não trazia.
             if let Some(offset) = rest.filter(|_| placed.unwrap_or(false)) {
                 let name = name.as_deref().unwrap_or(messages::THIS_LIST.text());
@@ -1331,9 +1479,10 @@ impl Player {
         quality: AudioQuality,
         content: ContentFilter,
         report_plays: bool,
-        crossfade_secs: u32,
+        crossfade_secs: f32,
         eq: EqSettings,
         state_dir: Option<PathBuf>,
+        audio_cache: Option<AudioCache>,
         output: OutputSetup,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1356,6 +1505,21 @@ impl Player {
         let resolver_content = Arc::new(Mutex::new(content));
         // (F8) Os ids de vídeo que o resolver resolve pela rota de vídeo.
         let video_ids: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
+        // (T42) Os manifestos que a fase 1 já buscou (o resolver consome
+        // sem refetch; o retry de um expirado resolve de novo).
+        let manifests: ManifestCache = Arc::new(Mutex::new(HashMap::new()));
+        // (T45) Os streams em voo do cache: o resolver registra, o fetch
+        // que alimenta o motor guarda. O restart reaproveita os dois
+        // (vão no `fetch` e no `resolver` guardados).
+        let pending_audio: PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+        let fetch: Arc<dyn Fetch> = match &audio_cache {
+            Some(cache) => Arc::new(CachingFetch::new(
+                fetch,
+                Some(cache.clone()),
+                Arc::clone(&pending_audio),
+            )),
+            None => fetch,
+        };
         let resolver: Arc<dyn Resolver> = Arc::new(LibraryResolver {
             slot: Arc::clone(&api),
             adaptive: Arc::clone(&adaptive),
@@ -1363,6 +1527,9 @@ impl Player {
             local: Arc::clone(&local),
             content: Arc::clone(&resolver_content),
             videos: Arc::clone(&video_ids),
+            manifests: Arc::clone(&manifests),
+            audio_cache: audio_cache.clone(),
+            pending: Arc::clone(&pending_audio),
         });
         let (events_tx, events) = async_channel::unbounded();
         // O dir de state alimenta também o play report (fila em disco); o
@@ -1380,7 +1547,7 @@ impl Player {
         );
         // O crossfade das configurações vai para o motor AGORA (antes de
         // qualquer faixa: o motor nasce com ele desligado).
-        if crossfade_secs > 0 {
+        if crossfade_secs > 0.0 {
             handle.send(Command::SetCrossfade(crossfade_secs));
         }
         // O EQ da conta vai junto (flat/desligado é o padrão do motor, e
@@ -1454,6 +1621,9 @@ impl Player {
             blocked_user: None,
             content,
             resolver_content,
+            manifests,
+            audio_cache,
+            pending_audio,
             _tasks: vec![position],
             _observe: observe,
             _on_quit: on_quit,
@@ -1477,7 +1647,16 @@ impl Player {
             audio_device: output.device,
             output_options: output.options,
             crossfade_secs,
+            // O motor nasce no padrão (adaptável e gapless ligados,
+            // normalizar desligado); o `from_settings` ajusta o que fugir
+            // dele logo acima.
+            adaptive_streaming: true,
+            normalize_volume: false,
+            autoplay: true,
+            gapless: true,
+            video_quality: VideoQuality::default(),
             eq,
+            eq_settings: None,
         };
         // (regra 13) Sessão já de pé ao abrir: as listas de bloqueio são
         // lidas UMA vez agora; fora do `SignedIn`, o `session_changed` as
@@ -1563,13 +1742,29 @@ impl Player {
         let quality = self.quality;
         let content = self.content;
         let local = self.local_store();
+        // (T42) O manifesto da fase 1 segue para o motor sem refetch.
+        let manifests = self.manifests.clone();
+        // (T44/T45) O cache e os streams em voo viajam por valor.
+        let audio_cache = self.audio_cache.clone();
+        let pending_audio = self.pending_audio.clone();
+        // (T41) r7 §1 etapa 2: a fase 1 saiu para o runtime.
+        tidalgpui_engine::latency::span(ids[0].0, "f1_spawn");
         let task = cx.spawn(async move |this, cx| {
-            let resolved: Result<Resolved, String> =
-                crate::runtime::spawn(
-                    async move { resolve(&api, quality, content, &ids, local).await },
+            let resolved: Result<Resolved, String> = crate::runtime::spawn(async move {
+                resolve(
+                    &api,
+                    quality,
+                    content,
+                    &ids,
+                    local,
+                    &manifests,
+                    audio_cache,
+                    pending_audio,
                 )
                 .await
-                .map_err(|_| messages::SOMETHING_WRONG.text().to_string());
+            })
+            .await
+            .map_err(|_| messages::SOMETHING_WRONG.text().to_string());
             // A entidade pode ter sumido; a resolução morre com ela.
             let _ = this.update(cx, |player, cx| player.apply_resolved(era, resolved, cx));
         });
@@ -1640,6 +1835,8 @@ impl Player {
                     // vazio; a faixa que ainda toca é do contexto velho e
                     // não entra nele
                     self.history.start_context();
+                    // (T41) r7 etapa 7: a fase 1 resolveu, o Load saiu.
+                    tidalgpui_engine::latency::span(tracks[0].id, "f1_load_send");
                     self.handle.send(Command::Load {
                         context_uri,
                         tracks,
@@ -1678,6 +1875,8 @@ impl Player {
                 // O som começou: outra sessão de listen com PLAYBACK_START.
                 self.report_seq += 1;
                 self.report_state(Playback::Playing, 0);
+                // (T41) r7 etapa 15: a UI assumiu o som (Playing).
+                tidalgpui_engine::latency::span(id, "started_ui");
             }
             Event::Paused => {
                 let mut position_secs = 0.0;
@@ -1779,6 +1978,11 @@ impl Player {
     /// durante a busca descarta a resposta (nunca desfaz o play mais novo
     /// — a política otimista da ponte).
     fn answer_autoplay(&mut self, seed: EngineTrack, cx: &mut Context<Self>) {
+        // (T35) Autoplay desligado: a fila exausta para no fim (o motor
+        // emite `QueueEnded` sozinho, sem estação).
+        if !self.autoplay {
+            return;
+        }
         let Some(api) = self.api() else {
             return;
         };
@@ -2022,6 +2226,15 @@ impl Player {
         }
         if !signed_in && matches!(self.state, PlayerState::Playing { .. }) {
             self.handle.send(Command::Stop);
+        }
+        // (F7/T40-fix) O EQ é por conta: o login tardio (e a troca de
+        // conta) reaplica o salvo dela sem abrir a página; sem conta,
+        // volta ao padrão. Sem mudança, nada vai ao motor.
+        if let Some(settings) = self.eq_settings.clone() {
+            let saved = settings
+                .read(cx)
+                .eq_of(user.map(|id| id.to_string()).as_deref());
+            self.apply_eq(saved, cx);
         }
         // (regra 9) A sessão de fila é por conta: a que entra restaura o
         // que ela mesma salvou por última (o logout apaga o arquivo —
@@ -2649,6 +2862,13 @@ impl Player {
         cx.notify();
     }
 
+    /// Liga as configurações vivas (o EQ salvo por conta): o login tardio
+    /// e a troca de conta reaplicam sem abrir a página. O app chama ao
+    /// montar o player; os testes do login tardio também.
+    pub fn watch_eq_settings(&mut self, settings: Entity<Settings>, _cx: &mut Context<Self>) {
+        self.eq_settings = Some(settings);
+    }
+
     /// Aplica o ajuste do EQ da conta (a página do equalizador e a troca
     /// de conta chamam): sem mudança, nada é mandado ao motor.
     pub fn apply_eq(&mut self, eq: EqSettings, cx: &mut Context<Self>) {
@@ -2688,16 +2908,132 @@ impl Player {
         cx.notify();
     }
 
-    /// O crossfade novo em segundos (0 = desligado), segurado no teto do
-    /// motor: vai ao motor na hora e o status o conta.
-    pub fn set_crossfade_secs(&mut self, secs: u32, cx: &mut Context<Self>) {
-        let secs = secs.min(crate::settings::MAX_CROSSFADE_SECS);
+    /// O crossfade novo em segundos (0 = desligado, passo de 0,5 s),
+    /// segurado no teto do motor: vai ao motor na hora e o status o conta.
+    pub fn set_crossfade_secs(&mut self, secs: f32, cx: &mut Context<Self>) {
+        let secs = secs.clamp(0.0, crate::settings::MAX_CROSSFADE_SECS);
         if self.crossfade_secs == secs {
             return;
         }
         self.crossfade_secs = secs;
         self.handle.send(Command::SetCrossfade(secs));
         cx.notify();
+    }
+
+    /// O streaming adaptável novo (os Ajustes): vai ao motor na hora.
+    pub fn set_adaptive_streaming(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.adaptive_streaming == enabled {
+            return;
+        }
+        self.adaptive_streaming = enabled;
+        self.handle.send(Command::SetAdaptive(enabled));
+        cx.notify();
+    }
+
+    /// O normalizar volume novo (os Ajustes): o limiter do motor segura o
+    /// teto de pico a partir da próxima passada.
+    pub fn set_normalize_volume(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.normalize_volume == enabled {
+            return;
+        }
+        self.normalize_volume = enabled;
+        self.handle.send(Command::SetNormalize(enabled));
+        cx.notify();
+    }
+
+    /// O autoplay novo (os Ajustes): desligado, a fila exausta para no fim
+    /// em vez de pedir rádio.
+    pub fn set_autoplay(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.autoplay == enabled {
+            return;
+        }
+        self.autoplay = enabled;
+        cx.notify();
+    }
+
+    /// O gapless novo (os Ajustes): desligado, o motor para de pré-carregar
+    /// (uma pré-carga engatada cai fora).
+    pub fn set_gapless(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.gapless == enabled {
+            return;
+        }
+        self.gapless = enabled;
+        self.handle.send(Command::SetGapless(enabled));
+        cx.notify();
+    }
+
+    /// O cache de áudio novo (os Ajustes): vale na hora para o app, o
+    /// resolver e o fetch — os três guardam clones do mesmo objeto. Sem
+    /// cache (testes sem dir), não há o que mover.
+    pub fn set_audio_cache_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(cache) = &self.audio_cache {
+            cache.set_enabled(enabled);
+        }
+        cx.notify();
+    }
+
+    /// O teto novo do cache de áudio (os Ajustes): vale na hora para os
+    /// clones e o excedente sai do disco em seguida.
+    pub fn set_audio_cache_max_bytes(&mut self, max: u64, cx: &mut Context<Self>) {
+        if let Some(cache) = &self.audio_cache {
+            cache.set_max_bytes(max);
+            cache.prune();
+        }
+        cx.notify();
+    }
+
+    /// O cache de áudio, para os testes dos Ajustes lerem o que cada
+    /// controle levou ao player (só testes).
+    #[cfg(test)]
+    pub(crate) fn audio_cache_for_test(&self) -> Option<AudioCache> {
+        self.audio_cache.clone()
+    }
+
+    /// A qualidade de vídeo nova (os Ajustes): só guardada (o teto que a
+    /// escolha de variante do vídeo lê).
+    pub fn set_video_quality(&mut self, quality: VideoQuality, cx: &mut Context<Self>) {
+        if self.video_quality == quality {
+            return;
+        }
+        self.video_quality = quality;
+        cx.notify();
+    }
+
+    /// Os interruptores de reprodução, para os testes dos Ajustes lerem o
+    /// que cada controle levou ao player.
+    #[cfg(test)]
+    pub(crate) fn adaptive_streaming(&self) -> bool {
+        self.adaptive_streaming
+    }
+
+    /// Se o normalizar volume vale (só testes: o limiter segura o teto).
+    #[cfg(test)]
+    pub(crate) fn normalize_volume(&self) -> bool {
+        self.normalize_volume
+    }
+
+    /// Se a fila exausta pede rádio (só testes).
+    #[cfg(test)]
+    pub(crate) fn autoplay(&self) -> bool {
+        self.autoplay
+    }
+
+    /// Se o motor pré-carrega a próxima faixa (só testes).
+    #[cfg(test)]
+    pub(crate) fn gapless(&self) -> bool {
+        self.gapless
+    }
+
+    /// A qualidade de vídeo dos Ajustes (só testes).
+    #[cfg(test)]
+    pub(crate) fn video_quality(&self) -> VideoQuality {
+        self.video_quality
+    }
+
+    /// O crossfade em segundos, para os Ajustes mostrarem (só testes).
+    #[cfg(test)]
+    pub(crate) fn crossfade_secs(&self) -> f32 {
+        self.crossfade_secs
     }
 
     /// Buffer e política de pausa novos (os Ajustes): reinicia o motor com
@@ -2748,8 +3084,19 @@ impl Player {
             self.state_dir.clone(),
         );
         self.drain = Self::spawn_drain(events, cx);
-        if self.crossfade_secs > 0 {
+        if self.crossfade_secs > 0.0 {
             self.handle.send(Command::SetCrossfade(self.crossfade_secs));
+        }
+        // O motor novo nasce no padrão: os interruptores que fugirem dele
+        // vão de novo (a fila é preservada pelo retrato, como o resto).
+        if !self.adaptive_streaming {
+            self.handle.send(Command::SetAdaptive(false));
+        }
+        if self.normalize_volume {
+            self.handle.send(Command::SetNormalize(true));
+        }
+        if !self.gapless {
+            self.handle.send(Command::SetGapless(false));
         }
         if self.eq.is_active() {
             self.handle.send(Command::SetEq(self.eq.clone()));
@@ -3798,6 +4145,8 @@ fn catalog_of_entry(id: TrackId, entry: &DownloadEntry) -> model::Track {
         quality: Some(entry.quality),
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 
@@ -3815,6 +4164,7 @@ fn paired_artists(names: &[String], ids: &[String]) -> Vec<model::ArtistRef> {
             raw.parse::<u64>().ok().map(|id| model::ArtistRef {
                 id: ArtistId(id),
                 name: name.clone(),
+                picture: None,
             })
         })
         .collect::<Option<Vec<_>>>()
@@ -3915,53 +4265,28 @@ fn light_track_of_entry(id: u64, entry: &DownloadEntry) -> model::Track {
         quality: Some(entry.quality),
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 
 /// A qualidade que qualquer cópia atende: o pedido de quando não há rede.
 const ANY_COPY: AudioQuality = AudioQuality::Low;
 
-/// Resolve UMA faixa: primeiro a cópia guardada (sem rede, metadados da
-/// loja), senão catálogo (metadados) + `playbackinfo` (a qualidade
-/// REAL) — o manifesto em si o motor pede na hora de tocar, pela costura
-/// [`Resolver`]. O filtro de conteúdo (regra 14) é aplicado aqui: E/IA
-/// desligados não entram na fila nem tocam. A recusa é a razão legível.
-async fn resolve_one(
-    api: &TidalApi,
-    quality: AudioQuality,
-    content: ContentFilter,
+/// A faixa leve e os metadados a partir do catálogo e do `playbackinfo`
+/// que a fase 1 já trouxe — mais o manifesto guardado para o motor
+/// consumir SEM refetch (T42, uso único).
+fn finish_online_resolve(
     id: TrackId,
-    local: Option<DownloadStore>,
-) -> Result<(EngineTrack, TrackMeta), String> {
-    if let Some(store) = &local {
-        match resolve_local(store, id, quality, content).await {
-            Ok(Some(found)) => return Ok(found),
-            Ok(None) => {}
-            Err(refused) => return Err(refused),
-        }
-    }
-    let online = async {
-        let track = api.track(id).await?;
-        if let Some(reason) = content.refusal(&track) {
-            return Ok(Err(reason.to_string()));
-        }
-        let info = api.playback_info(track.id, quality).await?;
-        Ok::<_, ApiError>(Ok((track, info.actual_quality)))
-    }
-    .await;
-    let (track, actual_quality) = match online {
-        Ok(answer) => answer?,
-        // Sem rede, a cópia que houver toca, qualquer que seja a qualidade.
-        Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
-            if let Some(store) = &local
-                && let Some(found) = resolve_local(store, id, ANY_COPY, content).await?
-            {
-                return Ok(found);
-            }
-            return Err(api_error_text(&error));
-        }
-        Err(error) => return Err(api_error_text(&error)),
-    };
+    track: model::Track,
+    info: model::PlaybackManifest,
+    quality: AudioQuality,
+    manifests: &ManifestCache,
+) -> (EngineTrack, TrackMeta) {
+    manifests
+        .lock()
+        .expect("manifestos da fase 1")
+        .insert(id.0, (quality, manifest_spec_of(&info)));
     let engine = EngineTrack {
         id: id.0,
         title: track.title.clone(),
@@ -3972,8 +4297,427 @@ async fn resolve_one(
         isrc: track.isrc.clone(),
         artist_ids: track.artists.iter().map(|artist| artist.id.0).collect(),
     };
-    let meta = TrackMeta::catalog(&track, actual_quality);
-    Ok((engine, meta))
+    let meta = TrackMeta::catalog(&track, info.actual_quality);
+    (engine, meta)
+}
+
+/// (T44) Resolve `ids` com no máximo `limit` futuros em voo e devolve um
+/// slot por id, NA ORDEM de entrada: cada resposta ancora no índice de
+/// origem, então respostas fora de ordem não trocam a fila. `skip` é o
+/// índice já resolvido (a faixa clicada, que a fase 1 trouxe). A tarefa
+/// cancelada vira recusa legível, como o resto da fase.
+pub(crate) async fn resolve_in_order<F, Fut, T>(
+    ids: Vec<TrackId>,
+    skip: usize,
+    limit: usize,
+    resolve: F,
+) -> (Vec<Option<T>>, Vec<(TrackId, String)>)
+where
+    F: Fn(TrackId) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+    T: Send + 'static,
+{
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(limit.max(1)));
+    let resolve = Arc::new(resolve);
+    let mut handles = Vec::with_capacity(ids.len());
+    for (index, &id) in ids.iter().enumerate() {
+        if index == skip {
+            continue;
+        }
+        let semaphore = Arc::clone(&semaphore);
+        let resolve = Arc::clone(&resolve);
+        handles.push((
+            index,
+            tokio::spawn(async move {
+                let _permit = semaphore
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| messages::SOMETHING_WRONG.text().to_string())?;
+                resolve(id).await
+            }),
+        ));
+    }
+    let mut slots: Vec<Option<T>> = std::iter::repeat_with(|| None).take(ids.len()).collect();
+    let mut skipped = Vec::new();
+    for (index, handle) in handles {
+        match handle.await {
+            Ok(Ok(item)) => slots[index] = Some(item),
+            Ok(Err(reason)) => skipped.push((ids[index], reason)),
+            Err(_) => skipped.push((ids[index], messages::SOMETHING_WRONG.text().to_string())),
+        }
+    }
+    (slots, skipped)
+}
+
+/// (T45) Um stream em voo esperando os bytes: URL → entrada. A URL
+/// assinada carrega token: nunca sai em log nem em erro — só ancora o
+/// registro.
+pub(crate) enum PendingAudioEntry {
+    /// BTS: a URL é o arquivo inteiro (faixa, qualidade REAL, container).
+    Bts {
+        track: u64,
+        quality: String,
+        container: Container,
+    },
+    /// DASH: a URL é um pedaço (init ou segmento) da montagem partilhada
+    /// — os bytes de cada URL entram no índice dela.
+    Dash {
+        assembly: Arc<Mutex<DashAssembly>>,
+        index: usize,
+    },
+}
+
+/// (FIX-DASH) A montagem de um DASH em voo: as URLs (init + segmentos, em
+/// ordem) e os bytes já chegados por índice. Só o stream INTEIRO a partir
+/// do zero entra no cache — como no TidalFast, só a descarga completa é
+/// guardada: seek (que pula os primeiros segmentos) ou pulo no meio deixa
+/// a montagem incompleta e ela é descartada; parcial nunca é servido.
+pub(crate) struct DashAssembly {
+    track: u64,
+    quality: String,
+    urls: Vec<String>,
+    parts: Vec<Option<Vec<u8>>>,
+}
+
+/// (T45) Os streams em voo do cache de áudio, partilhados entre o
+/// resolver (que registra) e o fetch (que guarda).
+pub(crate) type PendingAudio = Arc<Mutex<HashMap<String, PendingAudioEntry>>>;
+
+/// (T45) O fetch que alimenta o cache de áudio: envolve o fetch real e,
+/// quando os bytes de um stream registrado chegam INTEIROS, os guarda
+/// por (faixa, qualidade). Parcial nunca chega aqui (o `get_bytes` só
+/// volta com o corpo concluído). Sem lado dos metadados não há guarda:
+/// sem eles o filtro não pode ser conferido. (FIX-DASH) O DASH monta por
+/// segmentos: cada `get_bytes` (init + segmentos, na ordem em que a
+/// decodificação os puxa) preenche o seu índice — quando todos chegam, o
+/// arquivo montado (init + segmentos, sempre MP4) entra no cache.
+pub(crate) struct CachingFetch {
+    inner: Arc<dyn Fetch>,
+    cache: Option<AudioCache>,
+    pending: PendingAudio,
+}
+
+impl CachingFetch {
+    /// Envolve o `inner`: com `None`, só repassa (sem cache).
+    pub(crate) fn new(
+        inner: Arc<dyn Fetch>,
+        cache: Option<AudioCache>,
+        pending: PendingAudio,
+    ) -> Self {
+        Self {
+            inner,
+            cache,
+            pending,
+        }
+    }
+}
+
+impl Fetch for CachingFetch {
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+        let bytes = self.inner.get_bytes(url)?;
+        if let Some(cache) = self.cache.as_ref() {
+            let entry = self.pending.lock().expect("áudio pendente").remove(url);
+            match entry {
+                Some(PendingAudioEntry::Bts {
+                    track,
+                    quality,
+                    container,
+                }) => {
+                    // Só o arquivo completo entra — e só com o lado: sem
+                    // ele o filtro não pode ser conferido e os bytes são
+                    // descartados.
+                    let _ = cache.store(track, &quality, container, &bytes);
+                }
+                Some(PendingAudioEntry::Dash { assembly, index }) => {
+                    // O pedaço entra no seu índice; completo (todos os
+                    // índices preenchidos), o montado entra no cache e o
+                    // resto das URLs sai do mapa. Incompleto fica — e cai
+                    // no próximo registro DASH (carga nova ou outra
+                    // faixa), nunca no disco.
+                    let complete = {
+                        let mut mounted = assembly.lock().expect("montagem DASH");
+                        if index < mounted.parts.len() && mounted.parts[index].is_none() {
+                            mounted.parts[index] = Some(bytes.clone());
+                        }
+                        mounted.parts.iter().all(|part| part.is_some())
+                    };
+                    if complete {
+                        let mounted = assembly.lock().expect("montagem DASH");
+                        let mut whole = Vec::new();
+                        for part in mounted.parts.iter().flatten() {
+                            whole.extend_from_slice(part);
+                        }
+                        // DASH é FLAC-em-MP4: o guardado é sempre Mp4.
+                        let _ =
+                            cache.store(mounted.track, &mounted.quality, Container::Mp4, &whole);
+                        let urls = mounted.urls.clone();
+                        drop(mounted);
+                        let mut pending = self.pending.lock().expect("áudio pendente");
+                        for url in &urls {
+                            pending.remove(url);
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        Ok(bytes)
+    }
+
+    fn get_range(
+        &self,
+        url: &str,
+        offset: u64,
+        sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+    ) -> Result<RangeDone, FetchError> {
+        // A reprodução progressiva do motor usa `get_bytes` (o DASH monta
+        // lá); o `get_range` é o caminho do baixador da biblioteca, que
+        // não passa por este fetch — repassa sem cache.
+        self.inner.get_range(url, offset, sink)
+    }
+}
+
+/// (T45) O lado do cache + o registro do stream: a fase 1 já tem o
+/// catálogo (o filtro passou) e o manifesto REAL — o lado ancora a fila
+/// sem rede e o registro ancora os bytes quando a carga concluir.
+fn note_online_cached(
+    cache: Option<&AudioCache>,
+    pending: &PendingAudio,
+    id: u64,
+    track: &model::Track,
+    info: &model::PlaybackManifest,
+) {
+    let Some(cache) = cache else {
+        return;
+    };
+    if !cache.is_enabled() {
+        return;
+    }
+    let _ = cache.store_meta(
+        id,
+        &CacheMeta {
+            title: track.title.clone(),
+            artist: artist_names(track),
+            duration_secs: track.duration_secs,
+            explicit: track.explicit,
+            ai: track.ai,
+        },
+    );
+    // O BTS registra a URL única; o DASH registra init + segmentos para
+    // a montagem (v. `register_stream`).
+    register_stream(
+        pending,
+        id,
+        info.actual_quality.as_api(),
+        &manifest_spec_of(info),
+    );
+}
+
+/// (FIX-DASH) Registra o stream em voo para o fetch guardar os bytes: o
+/// BTS ancora a URL única, o DASH ancora init + segmentos na montagem
+/// partilhada. Montagem malformada ou protegida não registra (o MPD
+/// protegido é recusado antes de qualquer busca) — a reprodução segue
+/// sem cache. O registro de um DASH novo derruba as montagens
+/// incompletas anteriores: as cargas buscam em série (uma de cada vez) e
+/// a completa já se removeu ao guardar — o que resta é abandono (pulo no
+/// meio) ou URLs renovadas que ninguém mais busca.
+fn register_stream(pending: &PendingAudio, track: u64, quality: &str, spec: &ManifestSpec) {
+    match spec {
+        ManifestSpec::HttpFile { url, container } => {
+            pending.lock().expect("áudio pendente").insert(
+                url.clone(),
+                PendingAudioEntry::Bts {
+                    track,
+                    quality: quality.to_string(),
+                    container: *container,
+                },
+            );
+        }
+        ManifestSpec::Dash { mpd } => {
+            let parsed = match tidalgpui_engine::dash::DashManifest::parse(mpd) {
+                Ok(parsed) => parsed,
+                Err(_) => return,
+            };
+            let mut urls = Vec::with_capacity(parsed.timeline.len() + 1);
+            urls.push(parsed.init_url.clone());
+            urls.extend(parsed.segment_urls());
+            if urls.len() < 2 {
+                return;
+            }
+            let assembly = Arc::new(Mutex::new(DashAssembly {
+                track,
+                quality: quality.to_string(),
+                urls: urls.clone(),
+                parts: vec![None; urls.len()],
+            }));
+            let mut pending = pending.lock().expect("áudio pendente");
+            pending.retain(|_, entry| !matches!(entry, PendingAudioEntry::Dash { .. }));
+            for (index, url) in urls.into_iter().enumerate() {
+                pending.insert(
+                    url,
+                    PendingAudioEntry::Dash {
+                        assembly: Arc::clone(&assembly),
+                        index,
+                    },
+                );
+            }
+        }
+        ManifestSpec::LocalFile { .. } | ManifestSpec::Video { .. } => {}
+    }
+}
+
+/// (T45) A 2.ª reprodução sem rede: o cache de áudio serve a faixa com
+/// os metadados do lado — o filtro de conteúdo (regra 14) vale aqui
+/// também, e sem o lado não há fila (nunca sem metadados). `None` é
+/// "sem cache para esta faixa" (a rede decide); `Err` é a recusa do
+/// filtro, como no online.
+fn resolve_cached(
+    cache: Option<&AudioCache>,
+    id: TrackId,
+    quality: AudioQuality,
+    content: ContentFilter,
+    manifests: &ManifestCache,
+) -> Result<Option<(EngineTrack, TrackMeta)>, String> {
+    let Some(cache) = cache else {
+        return Ok(None);
+    };
+    let Some(hit) = cache.find_best(id.0, quality.as_api()) else {
+        return Ok(None);
+    };
+    let Some(meta) = cache.read_meta(id.0) else {
+        return Ok(None);
+    };
+    if let Some(reason) = content.refusal_of(meta.explicit, meta.ai) {
+        return Err(reason.to_string());
+    }
+    let actual = AudioQuality::from_api(&hit.quality).unwrap_or(quality);
+    manifests.lock().expect("manifestos da fase 1").insert(
+        id.0,
+        (
+            quality,
+            ManifestSpec::LocalFile {
+                path: hit.path,
+                container: hit.container,
+            },
+        ),
+    );
+    // A fila leve sem o catálogo: sem ISRC/ids de artista, a dedupe por
+    // gravação cai no título+artista±2 s (como a fila restaurada).
+    let engine = EngineTrack {
+        id: id.0,
+        title: meta.title.clone(),
+        artist: meta.artist.clone(),
+        duration_secs: meta.duration_secs,
+        isrc: None,
+        artist_ids: Vec::new(),
+    };
+    Ok(Some((
+        engine,
+        TrackMeta::plain(&meta.title, &meta.artist, meta.duration_secs, actual),
+    )))
+}
+
+/// Resolve UMA faixa: primeiro a cópia guardada (sem rede, metadados da
+/// loja), senão catálogo (metadados) + `playbackinfo` (o manifesto e a
+/// qualidade REAL) — o manifesto segue para o motor SEM refetch (T42,
+/// uso único). O filtro de conteúdo (regra 14) é aplicado aqui: E/IA
+/// desligados não entram na fila nem tocam. A recusa é a razão legível.
+/// Sem rede, o cache de áudio serve (T45 — metadados do lado, filtro
+/// valendo); o lado da fase 1 ancora a próxima reprodução.
+#[allow(clippy::too_many_arguments)] // a resolução: rede, filtro, lojas e cache por valor
+async fn resolve_one(
+    api: &TidalApi,
+    quality: AudioQuality,
+    content: ContentFilter,
+    id: TrackId,
+    local: Option<DownloadStore>,
+    manifests: &ManifestCache,
+    audio_cache: Option<AudioCache>,
+    pending_audio: PendingAudio,
+) -> Result<(EngineTrack, TrackMeta), String> {
+    // (T41) r7 §1 etapa 3: a loja local foi consultada (acerto ou não).
+    tidalgpui_engine::latency::span(id.0, "f1_local_store");
+    if let Some(store) = &local {
+        match resolve_local(store, id, quality, content).await {
+            Ok(Some(found)) => return Ok(found),
+            Ok(None) => {}
+            Err(refused) => return Err(refused),
+        }
+    }
+    // (T42) Sem filtro ativo o catálogo não barra nada: ele e o manifesto
+    // vêm EM PARALELO em vez de seriais.
+    if content.allows_all() {
+        let (track, info) = tokio::join!(api.track(id), api.playback_info(id, quality));
+        match (track, info) {
+            (Ok(track), Ok(info)) => {
+                // (T41) r7 §1 etapa 4: o catálogo voltou (GET 1).
+                tidalgpui_engine::latency::span(id.0, "f1_track_get");
+                // (T41) r7 §1 etapa 5: o filtro de conteúdo passou.
+                tidalgpui_engine::latency::span(id.0, "f1_filter");
+                // (T41) r7 §1 etapa 6: o playbackinfo voltou (GET 2).
+                tidalgpui_engine::latency::span(id.0, "f1_playbackinfo");
+                // (T45) O lado + o registro do cache saem com a fase 1.
+                note_online_cached(audio_cache.as_ref(), &pending_audio, id.0, &track, &info);
+                return Ok(finish_online_resolve(id, track, info, quality, manifests));
+            }
+            // Sem rede, a cópia que houver toca, qualquer que seja a
+            // qualidade (a loja local primeiro, o cache de áudio depois),
+            // como no caminho com filtro abaixo.
+            (Err(error), _) | (_, Err(error))
+                if matches!(error, ApiError::Network(_) | ApiError::Offline) =>
+            {
+                if let Some(store) = &local
+                    && let Some(found) = resolve_local(store, id, ANY_COPY, content).await?
+                {
+                    return Ok(found);
+                }
+                if let Some(found) =
+                    resolve_cached(audio_cache.as_ref(), id, quality, content, manifests)?
+                {
+                    return Ok(found);
+                }
+                return Err(api_error_text(&error));
+            }
+            (Err(error), _) | (_, Err(error)) => return Err(api_error_text(&error)),
+        }
+    }
+    let online = async {
+        let track = api.track(id).await?;
+        // (T41) r7 §1 etapa 4: o catálogo voltou (GET 1).
+        tidalgpui_engine::latency::span(id.0, "f1_track_get");
+        if let Some(reason) = content.refusal(&track) {
+            return Ok(Err(reason.to_string()));
+        }
+        // (T41) r7 §1 etapa 5: o filtro de conteúdo passou.
+        tidalgpui_engine::latency::span(id.0, "f1_filter");
+        let info = api.playback_info(track.id, quality).await?;
+        // (T41) r7 §1 etapa 6: o playbackinfo voltou (GET 2).
+        tidalgpui_engine::latency::span(id.0, "f1_playbackinfo");
+        Ok::<_, ApiError>(Ok((track, info)))
+    }
+    .await;
+    let (track, info) = match online {
+        Ok(answer) => answer?,
+        // Sem rede, a cópia que houver toca, qualquer que seja a qualidade:
+        // a loja local primeiro, o cache de áudio depois (T45).
+        Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
+            if let Some(store) = &local
+                && let Some(found) = resolve_local(store, id, ANY_COPY, content).await?
+            {
+                return Ok(found);
+            }
+            if let Some(found) =
+                resolve_cached(audio_cache.as_ref(), id, quality, content, manifests)?
+            {
+                return Ok(found);
+            }
+            return Err(api_error_text(&error));
+        }
+        Err(error) => return Err(api_error_text(&error)),
+    };
+    // (T45) O lado + o registro do cache saem com a fase 1.
+    note_online_cached(audio_cache.as_ref(), &pending_audio, id.0, &track, &info);
+    Ok(finish_online_resolve(id, track, info, quality, manifests))
 }
 
 /// Resolve os metadados de cada id (a fila leve para o motor) e o que a
@@ -3981,18 +4725,33 @@ async fn resolve_one(
 /// `playbackinfo` — ou, quando baixada, tudo da loja sem rede.
 /// Política da fase (pular e continuar): o id que falhou
 /// é pulado com o aviso legível dele — o resto da fila toca.
+#[allow(clippy::too_many_arguments)] // a mesma resolução, para a fila inteira
 async fn resolve(
     api: &TidalApi,
     quality: AudioQuality,
     content: ContentFilter,
     ids: &[TrackId],
     local: Option<DownloadStore>,
+    manifests: &ManifestCache,
+    audio_cache: Option<AudioCache>,
+    pending_audio: PendingAudio,
 ) -> Resolved {
     let mut tracks = Vec::with_capacity(ids.len());
     let mut meta = HashMap::with_capacity(ids.len());
     let mut skipped = Vec::new();
     for &id in ids {
-        match resolve_one(api, quality, content, id, local.clone()).await {
+        match resolve_one(
+            api,
+            quality,
+            content,
+            id,
+            local.clone(),
+            manifests,
+            audio_cache.clone(),
+            pending_audio.clone(),
+        )
+        .await
+        {
             Ok((track, track_meta)) => {
                 meta.insert(id.0, track_meta);
                 tracks.push(track);
@@ -4040,8 +4799,28 @@ fn video_manifest_spec(title: &str, stream: &model::VideoStream) -> Result<Manif
     }
 }
 
+/// (T42) O manifesto que a fase 1 (`resolve_one`) já buscou, por faixa:
+/// o resolver do motor o consome SEM refetch (uso único — o retry de um
+/// manifesto expirado resolve de novo na rede). Guarda a qualidade pedida
+/// junto: se o adaptativo desceu o degrau, o guardado não serve.
+type ManifestCache = Arc<Mutex<HashMap<u64, (AudioQuality, ManifestSpec)>>>;
+
+/// O manifesto do motor a partir do `playback_info` que a fase 1 já
+/// trouxe: a mesma tradução que o resolver fazia sozinho (BTS vira
+/// arquivo HTTP, DASH vira o XML).
+fn manifest_spec_of(info: &model::PlaybackManifest) -> ManifestSpec {
+    match &info.source {
+        model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
+            url: url.clone(),
+            container: container_of(&info.codec),
+        },
+        model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml.clone() },
+    }
+}
+
 /// A costura `Resolver` do motor: primeiro a cópia guardada da biblioteca
-/// (sem rede nenhuma), senão o manifesto na hora de tocá-la, que sai do
+/// (sem rede nenhuma), depois o manifesto que a fase 1 já buscou (T42:
+/// sem refetch), senão o manifesto na hora de tocá-la, que sai do
 /// `playback_info` no runtime tokio da F1 — a thread do motor só bloqueia
 /// até a resposta. A URL assinada carrega token: nunca logada (o
 /// `TidalApi` garante). O engine segue TIDAL-free e `library`-free: só
@@ -4064,6 +4843,12 @@ struct LibraryResolver {
     /// (F8) Os ids numéricos que são vídeos: resolvem pelo
     /// `video_playbackinfo`, nunca pela rota de faixas nem pela loja.
     videos: Arc<Mutex<HashSet<u64>>>,
+    /// (T42) Os manifestos que a fase 1 já buscou (uso único).
+    manifests: ManifestCache,
+    /// (T45) O cache de áudio em disco (a 2.ª reprodução não paga rede).
+    audio_cache: Option<AudioCache>,
+    /// (T45) Os streams em voo esperando os bytes (o fetch os guarda).
+    pending: PendingAudio,
 }
 
 impl LibraryResolver {
@@ -4090,6 +4875,58 @@ impl LibraryResolver {
             path: store.path_of(&entry),
             container,
         }))
+    }
+
+    /// (T45) O áudio guardado da faixa, se COMPLETO e com o lado: o filtro
+    /// vale aqui também (regra 14). Com `exact`, só a qualidade pedida (o
+    /// online não troca); sem ela, a melhor que há (o offline toca).
+    fn cached_file(
+        &self,
+        track: &EngineTrack,
+        wanted: AudioQuality,
+        exact: bool,
+        content: ContentFilter,
+    ) -> Option<Result<ManifestSpec, &'static str>> {
+        let cache = self.audio_cache.as_ref()?;
+        let hit = if exact {
+            cache.find(track.id, wanted.as_api())
+        } else {
+            cache.find_best(track.id, wanted.as_api())
+        }?;
+        let meta = cache.read_meta(track.id)?;
+        if let Some(reason) = content.refusal_of(meta.explicit, meta.ai) {
+            return Some(Err(reason));
+        }
+        Some(Ok(ManifestSpec::LocalFile {
+            path: hit.path,
+            container: hit.container,
+        }))
+    }
+
+    /// (T45) O lado do cache a partir do catálogo (o caminho da
+    /// restauração, que não passou pela fase 1), no melhor esforço.
+    fn note_catalog(&self, track: u64, catalog: &model::Track) {
+        if let Some(cache) = self.audio_cache.as_ref() {
+            let _ = cache.store_meta(
+                track,
+                &CacheMeta {
+                    title: catalog.title.clone(),
+                    artist: artist_names(catalog),
+                    duration_secs: catalog.duration_secs,
+                    explicit: catalog.explicit,
+                    ai: catalog.ai,
+                },
+            );
+        }
+    }
+
+    /// (T45) Registra o stream em voo para o fetch guardar os bytes
+    /// quando a carga concluir (BTS e DASH — v. `register_stream`).
+    fn note_stream(&self, track: u64, quality: AudioQuality, spec: &ManifestSpec) {
+        if self.audio_cache.is_none() {
+            return;
+        }
+        register_stream(&self.pending, track, quality.as_api(), spec);
     }
 
     /// A recusa do filtro: definitiva (o motor pula), salvo na janela da
@@ -4153,6 +4990,73 @@ impl Resolver for LibraryResolver {
         if let Some(file) = self.local_file(track, quality, content) {
             return file.map_err(|reason| self.refused(reason));
         }
+        // (T45) O cache de áudio: a 2.ª reprodução não paga rede. Exato
+        // aqui — o online não troca a qualidade pedida.
+        if let Some(cached) = self.cached_file(track, quality, true, content) {
+            return cached.map_err(|reason| self.refused(reason));
+        }
+        // (T42) A fase 1 já buscou o manifesto: consome SEM refetch (uso
+        // único — o retry de um expirado resolve de novo na rede). Com
+        // filtro ativo, o catálogo é reconferido (o filtro pode ter mudado
+        // desde a fase 1); com tudo permitido, zero GET.
+        if let Some((cached_quality, spec)) = self
+            .manifests
+            .lock()
+            .expect("manifestos da fase 1")
+            .remove(&track.id)
+            && cached_quality == quality
+        {
+            // Clone curto dentro do lock; a conferência corre fora dele.
+            let api = self.slot.lock().expect("slot da api").clone();
+            if !content.allows_all() {
+                let Some(api) = api else {
+                    return Err(FetchError::Permanent(api_error_text(
+                        &ApiError::NotSignedIn,
+                    )));
+                };
+                // O filtro pode ter mudado desde a fase 1: o catálogo é
+                // reconferido (só ele — o manifesto já está guardado). A
+                // classe do erro espelha o caminho online abaixo.
+                let catalog = crate::runtime::runtime()
+                    .block_on(async { api.track(TrackId(track.id)).await });
+                match catalog {
+                    Ok(catalog) => {
+                        // (T45) O lado do cache ancora a fila sem rede (a
+                        // restauração não passou pela fase 1).
+                        self.note_catalog(track.id, &catalog);
+                        if let Some(reason) = content.refusal(&catalog) {
+                            return Err(self.refused(reason));
+                        }
+                    }
+                    Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
+                        if let Some(file) = self.local_file(track, ANY_COPY, content) {
+                            return file.map_err(|reason| self.refused(reason));
+                        }
+                        // (T45) A rede caiu entre a fase 1 e o motor: o
+                        // cache serve a melhor que há.
+                        if let Some(cached) = self.cached_file(track, quality, false, content) {
+                            return cached.map_err(|reason| self.refused(reason));
+                        }
+                        return Err(FetchError::Permanent(api_error_text(&error)));
+                    }
+                    Err(ApiError::Status { status, .. })
+                        if status == 429 || (500..600).contains(&status) =>
+                    {
+                        return Err(FetchError::Transient);
+                    }
+                    Err(ApiError::RateLimited) => return Err(FetchError::Transient),
+                    // (regra 9) Na janela da restauração a recusa segura,
+                    // como no caminho online.
+                    Err(_) if self.restoring.load(Ordering::SeqCst) => {
+                        return Err(FetchError::Transient);
+                    }
+                    Err(error) => return Err(FetchError::Permanent(api_error_text(&error))),
+                }
+            }
+            // (T41) r7 etapa 8: o manifesto voltou (da fase 1, sem rede).
+            tidalgpui_engine::latency::span(track.id, "resolver_playbackinfo");
+            return Ok(spec);
+        }
         // Clone curto dentro do lock; a resolução corre fora dele.
         let Some(api) = self.slot.lock().expect("slot da api").clone() else {
             return Err(FetchError::Permanent(api_error_text(
@@ -4165,21 +5069,27 @@ impl Resolver for LibraryResolver {
                 if let Some(reason) = content.refusal(&catalog) {
                     return Ok(Err(reason));
                 }
+                // (T45) O lado do cache: a restauração também ancora a fila.
+                self.note_catalog(track.id, &catalog);
             }
             let info = api.playback_info(TrackId(track.id), quality).await?;
-            Ok(Ok(match info.source {
-                model::ManifestSource::Bts { url } => ManifestSpec::HttpFile {
-                    url,
-                    container: container_of(&info.codec),
-                },
-                model::ManifestSource::Dash(xml) => ManifestSpec::Dash { mpd: xml },
-            }))
+            let spec = manifest_spec_of(&info);
+            // (T45) O registro do stream: a carga guarda os bytes (BTS).
+            self.note_stream(track.id, info.actual_quality, &spec);
+            // (T42) A mesma tradução da fase 1 (`manifest_spec_of`).
+            Ok(Ok(spec))
         });
+        // (T41) r7 etapa 8: o manifesto voltou na thread do motor.
+        tidalgpui_engine::latency::span(track.id, "resolver_playbackinfo");
         // Sem rede, a cópia que houver toca, mesmo abaixo do pedido.
-        if matches!(manifest, Err(ApiError::Network(_) | ApiError::Offline))
-            && let Some(file) = self.local_file(track, ANY_COPY, content)
-        {
-            return file.map_err(|reason| self.refused(reason));
+        if matches!(manifest, Err(ApiError::Network(_) | ApiError::Offline)) {
+            if let Some(file) = self.local_file(track, ANY_COPY, content) {
+                return file.map_err(|reason| self.refused(reason));
+            }
+            // (T45) Sem rede, o cache de áudio serve (o filtro vale).
+            if let Some(cached) = self.cached_file(track, quality, false, content) {
+                return cached.map_err(|reason| self.refused(reason));
+            }
         }
         let answer = manifest.map_err(|error: ApiError| match error {
             // 5xx e 429 são transitórios: o motor segura a faixa e
@@ -4216,6 +5126,7 @@ fn light_track(
             .map(|(id, name)| model::ArtistRef {
                 id: ArtistId(*id),
                 name: name.clone(),
+                picture: None,
             })
             .collect()
     } else {
@@ -4235,6 +5146,8 @@ fn light_track(
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 

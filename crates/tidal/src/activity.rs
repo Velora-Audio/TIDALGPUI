@@ -10,13 +10,12 @@ use tidalgpui_model as model;
 use crate::api::{Base, TidalApi};
 use crate::dto;
 use crate::error::ApiError;
-use crate::pages::LOCALE;
 
 impl TidalApi {
     /// Os meses que têm relatório, do mais novo ao mais velho.
     pub async fn activity_timeline(&self) -> Result<Vec<model::ActivityMonth>, ApiError> {
         let value: Value = self
-            .get_json(Base::V2, "my-activity/timeline", &locale_query())
+            .get_json(Base::V2, "my-activity/timeline", &self.locale_query())
             .await?;
         Ok(dto::activity::timeline(&value))
     }
@@ -26,7 +25,7 @@ impl TidalApi {
         &self,
         month: model::ActivityMonth,
     ) -> Result<model::ActivityReport, ApiError> {
-        let mut query = locale_query();
+        let mut query = self.locale_query();
         query.push(("year", month.year.to_string()));
         query.push(("month", month.month.to_string()));
         let value: Value = self
@@ -36,8 +35,11 @@ impl TidalApi {
     }
 }
 
-fn locale_query() -> Vec<(&'static str, String)> {
-    vec![("locale", LOCALE.to_string())]
+impl TidalApi {
+    /// A query só com o idioma dos pedidos.
+    fn locale_query(&self) -> Vec<(&'static str, String)> {
+        vec![("locale", self.locale())]
+    }
 }
 
 #[cfg(test)]
@@ -77,7 +79,7 @@ mod tests {
         let path = testing::gets_to(&server, "/v2/my-activity/timeline")[0]
             .path
             .clone();
-        assert!(path.contains("locale=en-US"), "{path}");
+        assert!(path.contains("locale=en_US"), "{path}");
     }
 
     #[tokio::test]
@@ -119,7 +121,7 @@ mod tests {
             .path
             .clone();
         assert!(
-            path.contains("year=2026") && path.contains("month=9") && path.contains("locale=en-US"),
+            path.contains("year=2026") && path.contains("month=9") && path.contains("locale=en_US"),
             "{path}"
         );
     }

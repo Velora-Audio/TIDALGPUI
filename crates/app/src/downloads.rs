@@ -16,7 +16,10 @@
 //! tudo; a resposta atrasada de um trabalho parado não muda nada. O disco e
 //! o banco só são tocados por uma thread, na ordem dos pedidos.
 //!
-//! A rede medida fica de fora: não há sinal da plataforma para ela.
+//! A rede limitada (`download_metered`) tem efeito limitado: sem sinal da
+//! plataforma, a flag vale como frugal manual — a sincronização das
+//! coleções não pede faixa nova e a fila só parte o pedido da mão do
+//! usuário.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -271,6 +274,14 @@ fn play_context(collection: &CollectionRef) -> Option<PlayContext> {
         CollectionKind::Mix => PlayContext::Mix(model::MixId(id.clone())),
         CollectionKind::Track => return None,
     })
+}
+
+/// O pedido veio da mão do usuário (faixa avulsa): a sincronização das
+/// coleções mantidas nunca cria esse contexto — só `download_tracks`.
+fn manual_job(job: &DownloadJob) -> bool {
+    job.contexts
+        .iter()
+        .any(|slot| slot.collection.kind == CollectionKind::Track)
 }
 
 fn meta_of(track: &model::Track) -> DownloadMeta {
@@ -1101,7 +1112,11 @@ impl Downloads {
             }
             self.cool_until = None;
         }
-        let limit = self.settings.read(cx).downloads_at_once();
+        let settings = self.settings.read(cx);
+        let limit = settings.downloads_at_once();
+        // (limitada) Na conexão limitada o fundo espera: só o pedido da
+        // mão do usuário parte — a sincronização das coleções não.
+        let metered = settings.download_metered;
         let mut active = self
             .queue
             .iter()
@@ -1111,6 +1126,7 @@ impl Downloads {
             let due = &self.due;
             let Some(at) = self.queue.iter().position(|job| {
                 job.state == JobState::Waiting
+                    && (!metered || manual_job(job))
                     && due.get(&job.track_id).is_none_or(|due| *due <= now)
             }) else {
                 break;
@@ -1587,15 +1603,28 @@ impl Downloads {
             }
             return;
         }
+        // (limitada) Na conexão limitada o fundo não pede faixa nova: a
+        // leitura confere as saídas, mas nada entra na fila — o pedido da
+        // mão do usuário (`download_tracks`) segue valendo.
+        let metered = self.settings.read(cx).download_metered;
         let mut changes = Changes::default();
-        for (position, track) in playable.iter().enumerate() {
-            let slot = CollectionSlot::new(collection.clone(), position as i64);
-            self.request(track, &slot, wanted, false, &mut index, &mut changes);
+        if !metered {
+            for (position, track) in playable.iter().enumerate() {
+                let slot = CollectionSlot::new(collection.clone(), position as i64);
+                self.request(track, &slot, wanted, false, &mut index, &mut changes);
+            }
         }
         if kept.synced_ms == 0 && changes.added > 0 {
             toast::info(messages::DOWNLOAD_STARTED.text(), cx);
         }
         self.record(changes);
+        if metered {
+            // Sem marcar a leitura: a próxima sincronização tenta de novo
+            // (a volta ao ilimitado recupera sem reiniciar).
+            self.settle(cx);
+            self.pump(cx);
+            return;
+        }
         let synced = KeptCollection {
             synced_ms: now_ms(),
             ..kept

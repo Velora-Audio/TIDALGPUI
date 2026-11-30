@@ -20,6 +20,7 @@ use tidalgpui_tidal::config::Endpoints;
 use tidalgpui_tidal::test_server::{RecordedRequest, ScriptedResponse, TestServer};
 
 use super::{AuthState, Session, SessionDeps, StoredGrant, VAULT_KEY};
+use crate::i18n::Locale;
 use crate::settings::{ProxyMode, Settings};
 
 /// Resposta do `/token`: access novo, usuário e país presentes.
@@ -247,6 +248,77 @@ async fn restore_with_valid_grant_signs_in(cx: &mut TestAppContext) {
     let gets = gets_to(&server, "/v1/users/12345678");
     assert_eq!(gets.len(), 1);
     assert_eq!(gets[0].header("authorization"), Some("Bearer new-access"));
+}
+
+/// O idioma da interface chega aos pedidos ao TIDAL: com pt-BR o login
+/// já pede `locale=pt_BR`, e a troca para inglês passa a pedir `en_US`.
+#[gpui_kit::test]
+async fn interface_language_reaches_tidal_requests(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let store = Arc::new(MemoryStore::default());
+    store.save(VAULT_KEY, &expired_grant_json()).unwrap();
+    let server = local_server();
+    server.on(
+        "POST",
+        "/oauth2/token",
+        ScriptedResponse::json(200, TOKEN_OK),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v2/feed/activities",
+        ScriptedResponse::json(
+            200,
+            r#"{"activities":[],"stats":{"totalNotSeenActivities":0}}"#,
+        ),
+    );
+    let session = cx.update(|cx| {
+        cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        language: Some(Locale::PortugueseBrazil.tag().to_string()),
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(&server),
+                    user_agent: "TidalGPUI-test/0.1".into(),
+                },
+                cx,
+            )
+        })
+    });
+    session.update(cx, |session, cx| session.restore(cx));
+
+    cx.condition(&session, |session, _| {
+        matches!(session.state(), AuthState::SignedIn { .. })
+    })
+    .await;
+
+    let api = session.read_with(cx, |session, _| session.api().expect("API logada"));
+    let runtime = crate::runtime::runtime();
+    runtime.block_on(api.feed()).expect("feed em pt-BR");
+    let path = gets_to(&server, "/v2/feed/activities")
+        .last()
+        .expect("pedido do feed")
+        .path
+        .clone();
+    assert!(path.contains("locale=pt_BR"), "{path}");
+
+    // A troca de idioma vale na hora, sem novo login.
+    session.update(cx, |session, _| session.apply_locale(Locale::English));
+    runtime.block_on(api.feed()).expect("feed em inglês");
+    let path = gets_to(&server, "/v2/feed/activities")
+        .last()
+        .expect("pedido do feed")
+        .path
+        .clone();
+    assert!(path.contains("locale=en_US"), "{path}");
 }
 
 /// A detecção automática: duas falhas seguidas ainda é online; a terceira

@@ -301,6 +301,7 @@ fn track_of(listen: &Listen) -> Option<model::Track> {
             .map(|(id, name)| model::ArtistRef {
                 id: model::ArtistId(id.parse().unwrap_or(0)),
                 name: name.clone(),
+                picture: None,
             })
             .collect(),
         album: listen.album_id.parse().ok().map(|id| model::AlbumRef {
@@ -311,6 +312,8 @@ fn track_of(listen: &Listen) -> Option<model::Track> {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     })
 }
 

@@ -168,10 +168,15 @@ pub(crate) enum Close {
     Quit,
 }
 
-/// O que fechar a janela faz: esconde se a bandeja está de fato à vista,
-/// senão sai (esconder sem bandeja deixaria o app invisível e sem volta).
-pub(crate) fn on_close(tray_shown: bool) -> Close {
-    if tray_shown { Close::Hide } else { Close::Quit }
+/// O que fechar a janela faz: esconde se a bandeja está de fato à vista ou
+/// o usuário pediu que fechar continue tocando, senão sai (esconder sem
+/// bandeja e sem o pedido deixaria o app invisível e sem volta).
+pub(crate) fn on_close(tray_shown: bool, keep_playing: bool) -> Close {
+    if tray_shown || keep_playing {
+        Close::Hide
+    } else {
+        Close::Quit
+    }
 }
 
 /// O ícone ARGB32 (bytes A,R,G,B, ordem de rede do SNI): um disco ciano com
@@ -613,16 +618,26 @@ impl Handle {
     }
 
     /// Fechar `window` pelo gerenciador de janelas segue [`Handle::close`].
-    /// Vale por janela: cada uma que abre precisa ser ligada.
-    pub(crate) fn guard_close(&self, window: &Window, cx: &App) {
+    /// Vale por janela: cada uma que abre precisa ser ligada. O pedido de
+    /// "fechar continua" é lido na hora (o usuário pode mudar nos Ajustes).
+    pub(crate) fn guard_close(
+        &self,
+        window: &Window,
+        settings: &Entity<crate::settings::Settings>,
+        cx: &App,
+    ) {
         let shown = Arc::clone(&self.shown);
         let effect = Rc::clone(&self.effect);
-        window.on_window_should_close(cx, move |window, cx| close(&shown, &effect, window, cx));
+        let settings = settings.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            let keep = settings.read(cx).close_keeps_playing;
+            close(&shown, &effect, keep, window, cx)
+        });
     }
 
     /// O fechar pedido de dentro do app: o mesmo do gerenciador de janelas.
-    pub(crate) fn close(&self, window: &mut Window, cx: &mut App) {
-        close(&self.shown, &self.effect, window, cx);
+    pub(crate) fn close(&self, window: &mut Window, keep_playing: bool, cx: &mut App) {
+        close(&self.shown, &self.effect, keep_playing, window, cx);
     }
 
     /// Uma bandeja sem barramento: `shown` diz se está à vista e `effect`
@@ -643,8 +658,14 @@ impl Handle {
 }
 
 /// Esconde a janela ou sai ([`on_close`]); `true` deixa o fechar seguir.
-fn close(shown: &AtomicBool, effect: &Effect, window: &mut Window, cx: &mut App) -> bool {
-    let decision = on_close(shown.load(Ordering::Relaxed));
+fn close(
+    shown: &AtomicBool,
+    effect: &Effect,
+    keep_playing: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let decision = on_close(shown.load(Ordering::Relaxed), keep_playing);
     effect(decision, window, cx);
     decision == Close::Quit
 }

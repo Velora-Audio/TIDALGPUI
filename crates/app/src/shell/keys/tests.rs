@@ -65,6 +65,7 @@ fn track(artist: &str) -> model::Track {
     let artists = (!artist.is_empty()).then(|| model::ArtistRef {
         id: model::ArtistId(1),
         name: artist.into(),
+        picture: None,
     });
     model::Track {
         id: TrackId(42),
@@ -80,6 +81,8 @@ fn track(artist: &str) -> model::Track {
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 

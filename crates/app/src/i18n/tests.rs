@@ -184,6 +184,14 @@ fn system_language_picks_the_first_offered_one() {
 }
 
 #[test]
+fn tidal_tags_use_the_tidal_format() {
+    assert_eq!(Locale::English.tidal_tag(), "en_US");
+    assert_eq!(Locale::PortugueseBrazil.tidal_tag(), "pt_BR");
+    // Sem tradução, a interface mostra inglês — e os pedidos seguem nela.
+    assert_eq!(Locale::German.tidal_tag(), "en_US");
+}
+
+#[test]
 fn locale_tags_round_trip() {
     for locale in Locale::ALL {
         assert_eq!(Locale::from_tag(locale.tag()), Some(*locale));
@@ -318,6 +326,8 @@ const ALLOWED: &[&str] = &[
     "o upload respondeu",
     // A assinatura de um PNG.
     r"\x89PNG\r\n\x1a\n",
+    // O HTML do embed (vai para a área de transferência, não para a tela).
+    r#"<iframe src=\"https://embed.tidal.com/tracks/{}\" width=\"500\" height=\"96\" allow=\"encrypted-media; fullscreen; clipboard-write https://embed.tidal.com; web-share\" sandbox=\"allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox\" style=\"color-scheme: light dark\" title=\"TIDAL Embed Player\" />"#,
     // Os nomes do protocolo da bandeja (StatusNotifierItem).
     "org.kde.StatusNotifierItem",
     "/StatusNotifierItem",

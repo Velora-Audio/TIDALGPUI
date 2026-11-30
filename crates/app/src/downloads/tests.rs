@@ -115,11 +115,14 @@ fn track(id: u64) -> model::Track {
         artists: vec![ArtistRef {
             id: ArtistId(1),
             name: "Artista".into(),
+            picture: None,
         }],
         album: None,
         quality: None,
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     }
 }
 
@@ -694,6 +697,56 @@ async fn a_kept_playlist_follows_its_changes(cx: &mut TestAppContext) {
         .await;
     rig.settled(cx).await;
     assert_eq!(rig.files().len(), 1, "{:?}", rig.files());
+}
+
+/// (limitada) Na conexão limitada o fundo não baixa: a coleção mantida é
+/// lida, mas nada entra na fila e nenhum áudio é buscado; o pedido da mão
+/// do usuário segue valendo — e a volta ao ilimitado recupera na próxima
+/// sincronização, sem reiniciar.
+#[gpui_kit::test]
+async fn metered_connection_skips_background_but_keeps_manual(cx: &mut TestAppContext) {
+    let server = server();
+    for id in [1, 2, 3] {
+        serve(&server, id);
+    }
+    server.on("GET", &playlist_path(), whole(&[1, 2]));
+    let rig = Rig::new(cx, &server).await;
+    rig.change_settings(cx, |settings| settings.download_metered = true);
+
+    // A coleção mantida é lida, mas o fundo não pede nada.
+    rig.act(cx, |downloads, cx| {
+        downloads.download_collection(playlist(), "Road trip".into(), cx)
+    });
+    until(cx, WAIT, || hits(&server, &playlist_path()) >= 1).await;
+    rig.settled(cx).await;
+    assert!(rig.read(cx, |downloads| downloads.queue().is_empty()));
+    assert!(rig.downloaded(cx).is_empty());
+    assert_eq!(hits(&server, &info_path(1)), 0, "o fundo não busca");
+    assert_eq!(hits(&server, &audio_path(1)), 0, "o fundo não baixa");
+
+    // A sincronização periódica também não pede.
+    cx.executor()
+        .advance_clock(SYNC_EVERY + Duration::from_secs(1));
+    rig.settled(cx).await;
+    assert!(rig.read(cx, |downloads| downloads.queue().is_empty()));
+    assert_eq!(hits(&server, &info_path(1)), 0, "o fundo segue sem buscar");
+    assert_eq!(hits(&server, &audio_path(2)), 0, "o fundo segue sem baixar");
+
+    // O pedido manual da mão do usuário baixa na hora.
+    rig.download(cx, &[3]);
+    rig.until(cx, |downloads| downloads.downloaded() == [3])
+        .await;
+    assert_eq!(hits(&server, &audio_path(3)), 1);
+
+    // De volta ao ilimitado, a próxima sincronização recupera o fundo.
+    rig.change_settings(cx, |settings| settings.download_metered = false);
+    rig.act(cx, |downloads, cx| downloads.sync_kept(cx));
+    rig.until(cx, |downloads| {
+        let mut ids = downloads.downloaded();
+        ids.sort_unstable();
+        ids == [1, 2, 3]
+    })
+    .await;
 }
 
 #[gpui_kit::test]

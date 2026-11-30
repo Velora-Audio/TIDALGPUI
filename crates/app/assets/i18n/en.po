@@ -28,6 +28,10 @@ msgctxt "settings.playback"
 msgid "Playback"
 msgstr "Playback"
 
+msgctxt "settings.playback.computer"
+msgid "Playback on this computer"
+msgstr "Playback on this computer"
+
 msgctxt "settings.playback.offline"
 msgid "Offline mode"
 msgstr "Offline mode"
@@ -79,6 +83,55 @@ msgstr "Lossless"
 msgctxt "settings.playback.quality.max"
 msgid "Max"
 msgstr "Max"
+
+
+msgctxt "settings.playback.quality.low.detail"
+msgid "HE-AAC at ≈96 kbps — light on data"
+msgstr "HE-AAC at ≈96 kbps — light on data"
+
+msgctxt "settings.playback.quality.high.detail"
+msgid "AAC at 320 kbps"
+msgstr "AAC at 320 kbps"
+
+msgctxt "settings.playback.quality.lossless.detail"
+msgid "FLAC 16-bit · 44.1 kHz, lossless"
+msgstr "FLAC 16-bit · 44.1 kHz, lossless"
+
+msgctxt "settings.playback.quality.max.detail"
+msgid "FLAC up to 24-bit · 192 kHz"
+msgstr "FLAC up to 24-bit · 192 kHz"
+
+msgctxt "settings.playback.adaptive"
+msgid "Adaptive streaming"
+msgstr "Adaptive streaming"
+
+msgctxt "settings.playback.adaptive.help"
+msgid "Steps quality down on a slow connection and back up when it recovers, never above the quality above."
+msgstr "Steps quality down on a slow connection and back up when it recovers, never above the quality above."
+
+msgctxt "settings.playback.normalize"
+msgid "Normalize volume"
+msgstr "Normalize volume"
+
+msgctxt "settings.playback.normalize.help"
+msgid "Keeps loud tracks from clipping by holding the peak limiter on. Without loudness data, quiet tracks stay as they are."
+msgstr "Keeps loud tracks from clipping by holding the peak limiter on. Without loudness data, quiet tracks stay as they are."
+
+msgctxt "settings.playback.autoplay"
+msgid "Autoplay"
+msgstr "Autoplay"
+
+msgctxt "settings.playback.autoplay.help"
+msgid "When the queue runs out, keeps playing with a radio seeded from the last track. Off stops at the end."
+msgstr "When the queue runs out, keeps playing with a radio seeded from the last track. Off stops at the end."
+
+msgctxt "settings.playback.gapless"
+msgid "Gapless playback"
+msgstr "Gapless playback"
+
+msgctxt "settings.playback.gapless.help"
+msgid "Preloads the next track so albums flow without pauses. Off loads it only when the current one ends."
+msgstr "Preloads the next track so albums flow without pauses. Off loads it only when the current one ends."
 
 msgctxt "settings.playback.report"
 msgid "Report plays to TIDAL"
@@ -152,6 +205,19 @@ msgctxt "settings.audio.release.help"
 msgid "When on, the exclusive device is freed while paused so other apps can use it."
 msgstr "When on, the exclusive device is freed while paused so other apps can use it."
 
+
+msgctxt "settings.audio.bit-perfect"
+msgid "Bit-perfect"
+msgstr "Bit-perfect"
+
+msgctxt "settings.audio.bit-perfect.help"
+msgid "Plays the selected device exclusively, at full volume and without mixing, so bits reach it untouched. Needs an exclusive device."
+msgstr "Plays the selected device exclusively, at full volume and without mixing, so bits reach it untouched. Needs an exclusive device."
+
+msgctxt "settings.audio.bit-perfect.unavailable"
+msgid "No exclusive device found"
+msgstr "No exclusive device found"
+
 msgctxt "settings.appearance"
 msgid "Appearance"
 msgstr "Appearance"
@@ -179,6 +245,78 @@ msgstr "Now playing background"
 msgctxt "settings.appearance.background.help"
 msgid "Blurred cover or a flat color behind now playing."
 msgstr "Blurred cover or a flat color behind now playing."
+
+msgctxt "settings.appearance.hide-uploads"
+msgid "Hide Uploads tab"
+msgstr "Hide Uploads tab"
+
+msgctxt "settings.appearance.hide-uploads.help"
+msgid "Hide the Upload row from the sidebar."
+msgstr "Hide the Upload row from the sidebar."
+
+msgctxt "settings.appearance.zoom"
+msgid "Zoom"
+msgstr "Zoom"
+
+msgctxt "settings.appearance.zoom.help"
+msgid "Interface size. Applies right away."
+msgstr "Interface size. Applies right away."
+
+msgctxt "settings.appearance.zoom.value"
+msgid "{percent}%"
+msgstr "{percent}%"
+
+msgctxt "settings.appearance.titlebar"
+msgid "Custom title bar"
+msgstr "Custom title bar"
+
+msgctxt "settings.appearance.titlebar.help"
+msgid "TidalGPUI draws its own bar instead of the system's. Applies on the next start."
+msgstr "TidalGPUI draws its own bar instead of the system's. Applies on the next start."
+
+msgctxt "settings.appearance.animated-covers"
+msgid "Animated covers"
+msgstr "Animated covers"
+
+msgctxt "settings.appearance.animated-covers.help"
+msgid "Spin the cover behind now playing. Off keeps it still."
+msgstr "Spin the cover behind now playing. Off keeps it still."
+
+msgctxt "settings.appearance.metadata"
+msgid "Track metadata"
+msgstr "Track metadata"
+
+msgctxt "settings.appearance.metadata.help"
+msgid "Show the artist under the title in the player bar."
+msgstr "Show the artist under the title in the player bar."
+
+msgctxt "settings.appearance.collection"
+msgid "Collection in sidebar"
+msgstr "Collection in sidebar"
+
+msgctxt "settings.appearance.collection.help"
+msgid "Show your Collection in the sidebar."
+msgstr "Show your Collection in the sidebar."
+
+msgctxt "settings.window"
+msgid "Window"
+msgstr "Window"
+
+msgctxt "settings.window.keep-playing"
+msgid "Closing keeps playing"
+msgstr "Closing keeps playing"
+
+msgctxt "settings.window.keep-playing.help"
+msgid "Closing hides the window instead of quitting, so the music carries on."
+msgstr "Closing hides the window instead of quitting, so the music carries on."
+
+msgctxt "settings.window.start-minimized"
+msgid "Start minimized"
+msgstr "Start minimized"
+
+msgctxt "settings.window.start-minimized.help"
+msgid "Open with the window minimized."
+msgstr "Open with the window minimized."
 
 msgctxt "settings.language"
 msgid "Language"
@@ -527,6 +665,10 @@ msgstr "Artist"
 msgctxt "kind.playlist"
 msgid "Playlist"
 msgstr "Playlist"
+
+msgctxt "kind.playlist.public"
+msgid "Public Playlist"
+msgstr "Public Playlist"
 
 msgctxt "kind.mix"
 msgid "Mix"
@@ -1232,10 +1374,6 @@ msgctxt "offline.indicator"
 msgid "Offline"
 msgstr "Offline"
 
-msgctxt "artist.radio"
-msgid "Artist radio"
-msgstr "Artist radio"
-
 msgctxt "artist.top-tracks"
 msgid "Top tracks"
 msgstr "Top tracks"
@@ -1251,6 +1389,14 @@ msgstr "Singles & EPs"
 msgctxt "artist.compilations"
 msgid "Compilations"
 msgstr "Compilations"
+
+msgctxt "artist.live-albums"
+msgid "Live albums"
+msgstr "Live albums"
+
+msgctxt "artist.appears-on"
+msgid "Appears on"
+msgstr "Appears on"
 
 msgctxt "artist.fans-also-like"
 msgid "Fans also like"
@@ -1344,13 +1490,25 @@ msgctxt "header.share"
 msgid "Share"
 msgstr "Share"
 
+msgctxt "share.title"
+msgid "Share with anyone"
+msgstr "Share with anyone"
+
+msgctxt "share.note"
+msgid "Music shared from TIDAL can be opened on other services"
+msgstr "Music shared from TIDAL can be opened on other services"
+
+msgctxt "share.copy-embed"
+msgid "Copy embed code"
+msgstr "Copy embed code"
+
+msgctxt "share.embed-copied"
+msgid "Embed code copied"
+msgstr "Embed code copied"
+
 msgctxt "home.recently-played"
 msgid "Recently played"
 msgstr "Recently played"
-
-msgctxt "home.top-artists"
-msgid "Top artists"
-msgstr "Top artists"
 
 msgctxt "home.tab.for-you"
 msgid "For you"
@@ -1359,6 +1517,10 @@ msgstr "For you"
 msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
 msgstr "Staff Picks"
+
+msgctxt "home.my-music"
+msgid "My music"
+msgstr "My music"
 
 msgctxt "playlist.filter"
 msgid "Filter playlist on title, artist or album"
@@ -1371,6 +1533,22 @@ msgstr "Recommended"
 msgctxt "radio.title"
 msgid "{name} Radio"
 msgstr "{name} Radio"
+
+msgctxt "mix.with-one"
+msgid "With {first}"
+msgstr "With {first}"
+
+msgctxt "mix.with-two"
+msgid "With {first} and {second}"
+msgstr "With {first} and {second}"
+
+msgctxt "mix.with-three"
+msgid "With {first}, {second} and {third}"
+msgstr "With {first}, {second} and {third}"
+
+msgctxt "mix.with-more"
+msgid "With {first}, {second}, {third} and more"
+msgstr "With {first}, {second}, {third} and more"
 
 msgctxt "radio.reload"
 msgid "Reload"
@@ -1419,6 +1597,14 @@ msgstr "Volume {number}"
 msgctxt "table.column.time"
 msgid "Time"
 msgstr "Time"
+
+msgctxt "table.column.added-on"
+msgid "Added on"
+msgstr "Added on"
+
+msgctxt "table.column.added-by"
+msgid "Added by"
+msgstr "Added by"
 
 msgctxt "table.no-match"
 msgid "No tracks match your filter"
@@ -1755,6 +1941,10 @@ msgstr "Mute"
 msgctxt "player.unmute"
 msgid "Unmute"
 msgstr "Unmute"
+
+msgctxt "player.volume"
+msgid "Volume"
+msgstr "Volume"
 
 msgctxt "player.pip-back"
 msgid "Back to app"
@@ -2100,6 +2290,10 @@ msgctxt "player.video-not-supported"
 msgid "Video playback isn't supported yet"
 msgstr "Video playback isn't supported yet"
 
+msgctxt "player.video.decoder-missing"
+msgid "Video decoder unavailable, showing the still cover"
+msgstr "Video decoder unavailable, showing the still cover"
+
 msgctxt "player.queue.loading"
 msgid "Loading {name} to queue…"
 msgstr "Loading {name} to queue…"
@@ -2304,6 +2498,26 @@ msgctxt "activity.tab"
 msgid "{month} ’{year}"
 msgstr "{month} ’{year}"
 
+msgctxt "album.long-date"
+msgid "{month} {day}, {year}"
+msgstr "{month} {day}, {year}"
+
+msgctxt "album.info-tab"
+msgid "Info"
+msgstr "Info"
+
+msgctxt "album.review.title"
+msgid "Album Review"
+msgstr "Album Review"
+
+msgctxt "album.credits.additional"
+msgid "Additional Credits"
+msgstr "Additional Credits"
+
+msgctxt "album.credits.empty"
+msgid "No credits for this album."
+msgstr "No credits for this album."
+
 msgctxt "activity.updated"
 msgid "Updated once a day"
 msgstr "Updated once a day"
@@ -2478,13 +2692,26 @@ msgctxt "settings.tab.general"
 msgid "General"
 msgstr "General"
 
+
+msgctxt "account.status.online"
+msgid "Connected to TIDAL"
+msgstr "Connected to TIDAL"
+
+msgctxt "account.status.offline"
+msgid "Offline — only downloads play"
+msgstr "Offline — only downloads play"
+
+msgctxt "account.reconnect"
+msgid "Reconnect"
+msgstr "Reconnect"
+
 msgctxt "settings.search"
 msgid "Search settings"
 msgstr "Search settings"
 
 msgctxt "settings.search.none"
-msgid "No settings match your search."
-msgstr "No settings match your search."
+msgid "No settings match “{term}”."
+msgstr "No settings match “{term}”."
 
 msgctxt "settings.video.quality"
 msgid "Video quality"
@@ -2511,8 +2738,36 @@ msgid "Clear cache"
 msgstr "Clear cache"
 
 msgctxt "settings.storage.clear.help"
-msgid "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse."
-msgstr "Removes saved lyrics and the offline copies of Home and your collection. They come back as you browse."
+msgid "Removes saved audio, lyrics and the offline copies of Home and your collection. They come back as you browse and play."
+msgstr "Removes saved audio, lyrics and the offline copies of Home and your collection. They come back as you browse and play."
+
+msgctxt "settings.storage.audio-cache"
+msgid "Audio cache"
+msgstr "Audio cache"
+
+msgctxt "settings.storage.audio-cache.help"
+msgid "When on, played tracks are saved on disk and replay without network. Turn it off to stop saving new tracks."
+msgstr "When on, played tracks are saved on disk and replay without network. Turn it off to stop saving new tracks."
+
+msgctxt "settings.storage.audio-cache.size"
+msgid "Audio cache size"
+msgstr "Audio cache size"
+
+msgctxt "settings.storage.audio-cache.size.help"
+msgid "Older saved tracks are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+msgstr "Older saved tracks are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+
+msgctxt "settings.storage.audio-cache.4gb"
+msgid "4 GB"
+msgstr "4 GB"
+
+msgctxt "settings.storage.audio-cache.1gb"
+msgid "1 GB"
+msgstr "1 GB"
+
+msgctxt "settings.storage.audio-cache.512mb"
+msgid "512 MB"
+msgstr "512 MB"
 
 msgctxt "settings.updates"
 msgid "Updates"
@@ -2578,6 +2833,26 @@ msgctxt "settings.advanced.custom"
 msgid "Custom"
 msgstr "Custom"
 
+msgctxt "settings.advanced.edit"
+msgid "Edit"
+msgstr "Edit"
+
+msgctxt "settings.advanced.done"
+msgid "Done"
+msgstr "Done"
+
+msgctxt "settings.advanced.edit.help"
+msgid "Apply to save: the secret goes to the system keyring, never to settings.json."
+msgstr "Apply to save: the secret goes to the system keyring, never to settings.json."
+
+msgctxt "settings.advanced.secret.changed"
+msgid "Custom secret"
+msgstr "Custom secret"
+
+msgctxt "settings.advanced.secret.empty"
+msgid "Leave empty to keep the saved secret."
+msgstr "Leave empty to keep the saved secret."
+
 msgctxt "account.profile"
 msgid "Profile"
 msgstr "Profile"
@@ -2609,3 +2884,59 @@ msgstr "You haven't made any playlists yet."
 msgctxt "profile.signed-out"
 msgid "Sign in to see your profile."
 msgstr "Sign in to see your profile."
+
+msgctxt "settings.downloads.quality"
+msgid "Download quality"
+msgstr "Download quality"
+
+msgctxt "settings.downloads.quality.help"
+msgid "Downloads are kept inside TidalGPUI for offline listening, never as files to copy."
+msgstr "Downloads are kept inside TidalGPUI for offline listening, never as files to copy."
+
+msgctxt "settings.downloads.quality.same"
+msgid "Same as streaming"
+msgstr "Same as streaming"
+
+msgctxt "settings.downloads.metered"
+msgid "Download over metered connections"
+msgstr "Download over metered connections"
+
+msgctxt "settings.downloads.metered.help"
+msgid "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
+msgstr "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
+
+msgctxt "settings.downloads.concurrency"
+msgid "Downloads at once"
+msgstr "Downloads at once"
+
+msgctxt "settings.downloads.concurrency.help"
+msgid "How many tracks download at the same time."
+msgstr "How many tracks download at the same time."
+
+msgctxt "settings.account.plan.hifi"
+msgid "TIDAL HiFi"
+msgstr "TIDAL HiFi"
+
+msgctxt "settings.account.plan.hifi-plus"
+msgid "TIDAL HiFi Plus"
+msgstr "TIDAL HiFi Plus"
+
+msgctxt "settings.account.plan.premium"
+msgid "TIDAL Premium"
+msgstr "TIDAL Premium"
+
+msgctxt "settings.account.plan.free"
+msgid "TIDAL Free, playback needs a subscription"
+msgstr "TIDAL Free, playback needs a subscription"
+
+msgctxt "settings.account.plan.other"
+msgid "TIDAL {plan}"
+msgstr "TIDAL {plan}"
+
+msgctxt "settings.about.credit"
+msgid "Behavior based on TidalFast"
+msgstr "Behavior based on TidalFast"
+
+msgctxt "settings.about.source"
+msgid "Source code"
+msgstr "Source code"

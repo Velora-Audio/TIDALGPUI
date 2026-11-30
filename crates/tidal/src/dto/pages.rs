@@ -85,12 +85,15 @@ pub(crate) struct MixImageDto {
     pub height: Option<u32>,
 }
 
-/// O texto de um card v2 (`titleTextInfo`/`subtitleTextInfo`).
+/// O texto de um card v2 (`titleTextInfo`/`subtitleTextInfo`): a cor só
+/// vem no título (o `color` do mix, `#DE6859`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct TextInfoDto {
     #[serde(deserialize_with = "null_default")]
     pub text: String,
+    #[serde(deserialize_with = "null_default")]
+    pub color: String,
 }
 
 /// O mix nas duas formas em que aparece em páginas: v1 (`title`,
@@ -116,6 +119,13 @@ pub(crate) struct MixDto {
 
 impl MixDto {
     pub(crate) fn into_mix(self) -> model::Mix {
+        // A cor do título, como o web do TIDAL imprime (`#DE6859`): só
+        // vale com `#` na frente, o resto é dado sujo e cai fora.
+        let title_color = self
+            .title_text_info
+            .as_ref()
+            .map(|info| info.color.clone())
+            .filter(|color| color.starts_with('#'));
         let title = present(&self.title_text_info.map(|info| info.text))
             .or_else(|| present(&self.title))
             .unwrap_or_default();
@@ -136,6 +146,7 @@ impl MixDto {
             subtitle,
             image_url,
             mix_type: present(&self.mix_type).or_else(|| present(&self.kind)),
+            title_color,
         }
     }
 }
@@ -213,6 +224,25 @@ fn card_of(kind: &str, value: &Value) -> Option<model::ShelfCard> {
         item,
         marks: marks(value),
     })
+}
+
+/// A capa do cabeçalho "Porque…": a do disco ouvido, seja qual for a
+/// entidade (faixa usa a do álbum); sem capa, só o texto (T26).
+fn header_image(item: &model::ShelfItem) -> Option<model::Image> {
+    match item {
+        model::ShelfItem::Track(track) => {
+            track.album.as_ref().and_then(|album| album.cover.clone())
+        }
+        model::ShelfItem::Album(album) => album.cover.clone(),
+        model::ShelfItem::Artist(artist) => artist.picture.clone(),
+        model::ShelfItem::Playlist(playlist) => {
+            playlist.square_image.clone().or(playlist.image.clone())
+        }
+        model::ShelfItem::Video(video) => video.cover.clone(),
+        model::ShelfItem::Promo { image, .. } => image.clone(),
+        model::ShelfItem::Shortcut { image, .. } => image.clone(),
+        _ => None,
+    }
 }
 
 /// Uma entidade de tipo conhecido como card; entidade sem id não vira card.
@@ -351,13 +381,23 @@ fn shortcut(value: &Value) -> Option<model::ShelfCard> {
 fn promotion(value: &Value) -> Option<model::ShelfCard> {
     let promo: PromotionDto = decode(value)?;
     let title = present(&promo.short_header).or_else(|| present(&promo.header));
+    // O kicker em maiúsculas e a linha de texto, como o TidalFast guarda
+    // (`magazine`): ausente ou em branco vale ausente.
+    let kicker = present(&promo.header).map(|header| header.to_uppercase());
+    let text = present(&promo.short_sub_header);
     let image = present(&promo.image_id).map(model::Image);
     let path = promo
         .artifact_id
         .as_deref()
         .and_then(|artifact| promotion_path(promo.kind.as_deref(), artifact));
     Some(model::ShelfCard {
-        item: model::ShelfItem::Promo { title, image, path },
+        item: model::ShelfItem::Promo {
+            title,
+            kicker,
+            text,
+            image,
+            path,
+        },
         marks: marks(value),
     })
 }
@@ -447,6 +487,9 @@ fn links_shelf(layout: model::ShelfLayout, module: &Value) -> Option<model::Shel
         layout,
         items,
         more: more.map(|path| normalize_path(&path)),
+        // Módulos v1 não têm cabeçalho "Porque…".
+        header_title: None,
+        header_cover: None,
     })
 }
 
@@ -488,6 +531,8 @@ fn module_shelf(module: &Value) -> Option<model::Shelf> {
             layout: model::ShelfLayout::Cards,
             items,
             more: more.map(|path| normalize_path(&path)),
+            header_title: None,
+            header_cover: None,
         });
     }
     // Sem cards: a lista está no `dataApiPath`, senão atrás do "View all".
@@ -502,6 +547,8 @@ fn module_shelf(module: &Value) -> Option<model::Shelf> {
         layout: model::ShelfLayout::Cards,
         items: Vec::new(),
         more: Some(normalize_path(&source)),
+        header_title: None,
+        header_cover: None,
     })
 }
 
@@ -512,24 +559,36 @@ fn feed_shelf(module: &Value) -> Option<model::Shelf> {
     if module.get("data").is_some() {
         return None;
     }
-    let mut title = non_empty(module.get("title"));
-    // O "Because you liked" diz do que gosta no cabeçalho.
-    if let Some(about) = module
+    let title = non_empty(module.get("title"));
+    // O "Because you liked/gostou" diz do que gosta no cabeçalho: o nome
+    // vira o título do cabeçalho (duas linhas com a capa — T26) em vez de
+    // grudar no título da shelf, que fica como o kicker.
+    let header_data = module
         .get("header")
-        .and_then(|header| header.get("data").or_else(|| header.get("item")))
-        .and_then(|data| data.get("title").or_else(|| data.get("name")))
+        .and_then(|header| header.get("data").or_else(|| header.get("item")));
+    let header_item = module
+        .get("header")
+        .and_then(|header| header.get("type"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        && title
-            .as_deref()
-            .is_none_or(|current| !current.contains(about))
-    {
-        title = Some(match title {
-            Some(current) => format!("{current} {about}"),
-            None => about.to_string(),
-        });
-    }
+        .zip(header_data)
+        .and_then(|(kind, data)| item(kind, data));
+    let header_title = header_item
+        .as_ref()
+        .and_then(|item| match item {
+            model::ShelfItem::Track(track) => Some(track.title.clone()),
+            model::ShelfItem::Album(album) => Some(album.title.clone()),
+            model::ShelfItem::Artist(artist) => Some(artist.name.clone()),
+            model::ShelfItem::Playlist(playlist) => Some(playlist.title.clone()),
+            model::ShelfItem::Mix(mix) => Some(mix.title.clone()),
+            model::ShelfItem::Video(video) => Some(video.title.clone()),
+            model::ShelfItem::Promo { title, .. } => title.clone(),
+            model::ShelfItem::Shortcut { title, .. } => Some(title.clone()),
+            model::ShelfItem::PageLink { title, .. } => Some(title.clone()),
+            model::ShelfItem::Unknown => None,
+        })
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    let header_cover = header_item.as_ref().and_then(header_image);
     let layout = match module.get("type").and_then(Value::as_str) {
         Some("COMPACT_GRID_CARD") => model::ShelfLayout::Compact,
         Some("SHORTCUT_LIST") => model::ShelfLayout::Shortcuts,
@@ -559,6 +618,8 @@ fn feed_shelf(module: &Value) -> Option<model::Shelf> {
             layout,
             items: Vec::new(),
             more: Some(more),
+            header_title: header_title.clone(),
+            header_cover: header_cover.clone(),
         });
     }
     Some(model::Shelf {
@@ -566,6 +627,8 @@ fn feed_shelf(module: &Value) -> Option<model::Shelf> {
         layout,
         items,
         more,
+        header_title,
+        header_cover,
     })
 }
 
@@ -645,6 +708,8 @@ pub(crate) fn shelves_of(page: &Value) -> Vec<model::Shelf> {
                 layout: model::ShelfLayout::Cards,
                 items,
                 more: None,
+                header_title: None,
+                header_cover: None,
             }];
         }
     }
@@ -765,6 +830,42 @@ mod tests {
             assert!(shelves_of(&value).is_empty(), "{text}");
             assert!(feed_cursor(&value).is_none(), "{text}");
         }
+    }
+
+    #[test]
+    fn because_header_becomes_a_header_not_a_longer_title() {
+        let page: Value = serde_json::from_str(
+            r#"{"items": [
+                {"type": "HORIZONTAL_LIST_WITH_CONTEXT", "title": "Because you liked",
+                 "moduleId": "because",
+                 "header": {"type": "ALBUM",
+                            "data": {"id": 1000002, "title": "Sample Record",
+                                     "cover": "aaaa1111-2222-3333-4444-555566667770"}},
+                 "items": [{"type": "ALBUM", "data": {"id": 1000003, "title": "Similar Record"}}]},
+                {"type": "HORIZONTAL_LIST_WITH_CONTEXT", "title": "Because you listened",
+                 "moduleId": "because2",
+                 "header": {"type": "ALBUM", "data": {"id": 1000004, "title": "Bare Record"}},
+                 "items": [{"type": "ALBUM", "data": {"id": 1000005, "title": "Other Record"}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let shelves = feed_shelves(&page);
+        assert_eq!(shelves.len(), 2);
+        // O título do módulo vira o kicker, verbatim (a tradução vem no T3).
+        assert_eq!(shelves[0].title.as_deref(), Some("Because you liked"));
+        assert_eq!(
+            shelves[0].header_title.as_deref(),
+            Some("Sample Record"),
+            "o disco ouvido sai do título"
+        );
+        assert_eq!(
+            shelves[0].header_cover,
+            Some(model::Image("aaaa1111-2222-3333-4444-555566667770".into())),
+            "a capa do disco ouvido"
+        );
+        assert_eq!(shelves[1].title.as_deref(), Some("Because you listened"));
+        assert_eq!(shelves[1].header_title.as_deref(), Some("Bare Record"));
+        assert_eq!(shelves[1].header_cover, None, "sem capa, só o texto (T26)");
     }
 
     #[test]

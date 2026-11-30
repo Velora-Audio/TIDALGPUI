@@ -30,6 +30,8 @@ pub mod color {
         pub const DIVIDER_10: u32 = 0xffffff4d;
         pub const FROSTED_NAV: u32 = 0x0000008c;
         pub const FLOATING_SURFACE: u32 = 0x282828bf;
+        /// O fundo da barra do player: opaco (o `#1e1e1e` do TidalFast).
+        pub const PLAYER_BAR_BG: u32 = 0x1e1e1eff;
         /// O painel da fila é totalmente opaco: TIDAL desktop's #171717.
         pub const QUEUE_PANEL: u32 = 0x171717ff;
         pub const HEADER_CHIP: u32 = 0x282828bf;
@@ -52,6 +54,8 @@ pub mod color {
         pub const HEADLINERS: u32 = 0xc0ff00ff;
         pub const OVERLAY: u32 = 0x18181bff;
         pub const OUTLINE: u32 = 0x26262bff;
+        /// A borda do cartão dos Ajustes: a #18181b do TIDAL.
+        pub const CARD_LINE: u32 = 0x18181bff;
         pub const SHADOW: u32 = 0x000000a0;
         pub const TEXT_DIM: u32 = 0x79777fff;
         pub const DANGER: u32 = 0xff6b7aff;
@@ -105,6 +109,8 @@ pub mod color {
         pub const ROW_HOVER: u32 = 0x0000000f;
         pub const DIVIDER_20: u32 = 0x0000001a;
         pub const FLOATING_SURFACE: u32 = 0xfafafaf2;
+        /// O fundo da barra do player: opaco (par do escuro no tema claro).
+        pub const PLAYER_BAR_BG: u32 = 0xfafafaff;
         pub const QUEUE_PANEL: u32 = 0xf5f5f6ff;
         pub const HEADER_CHIP: u32 = 0x0000000f;
         pub const TEXT_10: u32 = 0x101012ff;
@@ -116,6 +122,8 @@ pub mod color {
         pub const RED: u32 = 0xc41030ff;
         pub const OVERLAY: u32 = 0xffffffff;
         pub const OUTLINE: u32 = 0xdcdce0ff;
+        /// A borda do cartão dos Ajustes (o contorno no claro).
+        pub const CARD_LINE: u32 = 0xdcdce0ff;
         pub const SHADOW: u32 = 0x00000040;
         pub const TEXT_DIM: u32 = 0x6b6a70ff;
         pub const DANGER: u32 = 0xc41030ff;
@@ -162,6 +170,9 @@ pub mod color {
         pub const MIC_DISC_TOP: u32 = 0x9a9a9e;
         pub const MIC_DISC_BOTTOM: u32 = 0x3a3a3e;
         pub const ARTIST_NEUTRAL: u32 = 0x5a5a5e;
+        /// Os dois tons do degradê da capa de "Minhas músicas" (`0xRRGGBB`).
+        pub const LIKED_TOP: u32 = 0x450af5;
+        pub const LIKED_BOTTOM: u32 = 0xc4efd9;
     }
 
     /// Canal alfa de uma cor `0xRRGGBBAA` normalizado para `0.0..=1.0`.

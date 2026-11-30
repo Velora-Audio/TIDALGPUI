@@ -30,6 +30,29 @@ pub struct VideoStream {
     pub mpd: Option<String>,
 }
 
+/// Os tamanhos quadrados que o TIDAL serve para a capa animada
+/// (`videoCover`): um clipe H.264 mudo em loop sobre a capa, onde ela
+/// aparece grande. Tradução direta da referência (`convert.rs` — nunca
+/// copiada): 80, 160, 320, 640, 750 e 1280.
+pub const VIDEO_COVER_SIZES: &[u32] = &[80, 160, 320, 640, 750, 1280];
+
+/// O menor tamanho servido que cobre `pixels` (o maior, além do teto).
+pub fn video_cover_size(pixels: u32) -> u32 {
+    VIDEO_COVER_SIZES
+        .iter()
+        .copied()
+        .find(|&tamanho| tamanho >= pixels)
+        .unwrap_or(1280)
+}
+
+/// A URL do loop mudo da capa animada `uuid` no tamanho `size`.
+pub fn video_cover_url(uuid: &str, size: u32) -> String {
+    format!(
+        "https://resources.tidal.com/videos/{}/{size}x{size}.mp4",
+        uuid.replace('-', "/")
+    )
+}
+
 impl fmt::Debug for VideoStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // As URLs assinadas e as URLs dentro do MPD carregam token na
@@ -40,5 +63,32 @@ impl fmt::Debug for VideoStream {
             .field("codec", &self.codec)
             .field("mpd", &self.mpd.as_ref().map(|_| "<mpd xml>"))
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capa_animada_cobre_os_tamanhos_servidos() {
+        // A referência serve 80, 160, 320, 640, 750 e 1280: o menor que
+        // cobre o pedido (o maior, além do teto).
+        assert_eq!(video_cover_size(0), 80);
+        assert_eq!(video_cover_size(80), 80);
+        assert_eq!(video_cover_size(81), 160);
+        assert_eq!(video_cover_size(640), 640);
+        assert_eq!(video_cover_size(641), 750);
+        assert_eq!(video_cover_size(750), 750);
+        assert_eq!(video_cover_size(751), 1280);
+        assert_eq!(video_cover_size(5000), 1280);
+    }
+
+    #[test]
+    fn capa_animada_aponta_o_mp4_do_uuid() {
+        assert_eq!(
+            video_cover_url("6878308-7758431-95eb42915fdd9c", 640),
+            "https://resources.tidal.com/videos/6878308/7758431/95eb42915fdd9c/640x640.mp4"
+        );
     }
 }

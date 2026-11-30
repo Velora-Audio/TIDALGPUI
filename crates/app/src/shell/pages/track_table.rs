@@ -47,6 +47,7 @@ use std::rc::Rc;
 use gpui_kit::base::{InteractiveElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -67,7 +68,7 @@ use crate::player::{PlayContext, Player, PlayerState, StartAt};
 use crate::playlists;
 use crate::router::{Route, Router};
 use crate::shell::track_menu::{self, PickedMenu, PlaylistRow, TrackMenu};
-use crate::shell::{icon, like, toast, with_text_style};
+use crate::shell::{icon, like, playlist_picker, toast, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -123,9 +124,21 @@ const PREFETCH_ROWS: u32 = 100;
 const ROW_COVER: f32 = 32.0;
 /// A largura da coluna do artista.
 const ARTIST_COL: f32 = 240.0;
+/// O cabeçalho de colunas: 12 semibold em maiúsculas (o TIDAL usa caps 12
+/// branco 60%: aqui `text_20`, com a coluna ordenada em `text_10`).
+const HEAD_CELL: typography::TextStyle = typography::TextStyle {
+    size: 12.0,
+    line_height: 16.0,
+    weight: 600,
+    uppercase: true,
+    letter_spacing: 0.6,
+};
 /// Abaixo desta largura a tabela fica só com a coluna do título, e os
 /// artistas passam para baixo dele.
 const TIGHT_WIDTH: f32 = 600.0;
+/// A largura das colunas de adição (data e quem adicionou).
+const ADDED_ON_COL: f32 = 110.0;
+const ADDED_BY_COL: f32 = 150.0;
 
 /// Como a tabela se apresenta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +177,9 @@ pub struct TableConfig {
     /// A 1ª coluna mostra a capa (itens de playlist, seções da Home) em
     /// vez do número.
     pub covers: bool,
+    /// Mostra o número junto da capa (a página cheia das top tracks, T22);
+    /// nas outras telas com capa, só a capa.
+    pub number_with_cover: bool,
     /// Quantas linhas a tabela mostra no máximo (as 10 primeiras das top
     /// tracks do artista); `None` = a lista inteira.
     pub row_cap: Option<u32>,
@@ -201,6 +217,38 @@ pub fn next_sort(current: Option<Sort>, column: SortColumn) -> Option<Sort> {
         _ if column == SortColumn::Index => Some((column, SortDir::Desc)),
         _ => Some((column, SortDir::Asc)),
     }
+}
+
+/// A data de adição exibida (`YYYY-MM-DD`, o dia que o TIDAL escreve):
+/// o `1970-01-01` que ele carimba sem ter registrado, o vazio e a
+/// ausência somem (a célula nem é desenhada).
+pub fn display_added(date: Option<&str>) -> Option<String> {
+    let date = date.filter(|date| !date.is_empty() && !date.starts_with("1970-01-01"))?;
+    Some(date.get(..10).unwrap_or(date).to_string())
+}
+
+/// Quais colunas de adição a lista pede: a de data quando alguma faixa a
+/// mostra, a de quem adicionou quando algum nome existe (a colaborativa).
+pub fn show_added_columns(tracks: &[model::Track]) -> (bool, bool) {
+    show_added_columns_iter(tracks.iter())
+}
+
+/// O mesmo, sobre qualquer coleção de faixas já carregadas.
+fn show_added_columns_iter<'a>(tracks: impl Iterator<Item = &'a model::Track>) -> (bool, bool) {
+    let mut added = false;
+    let mut by = false;
+    for track in tracks {
+        if display_added(track.date_added.as_deref()).is_some() {
+            added = true;
+        }
+        if track.added_by.as_deref().is_some_and(|by| !by.is_empty()) {
+            by = true;
+        }
+        if added && by {
+            break;
+        }
+    }
+    (added, by)
 }
 
 /// O filtro casa título, artista ou álbum, sem distinguir caixa
@@ -378,6 +426,8 @@ pub struct TrackTable {
     heart_focus: HashMap<usize, FocusHandle>,
     /// O foco do `…` de cada linha (mesma regra do coração).
     more_focus: HashMap<usize, FocusHandle>,
+    /// O foco do `+` de cada linha (mesma regra do coração).
+    add_focus: HashMap<usize, FocusHandle>,
     /// A linha com o menu `…` aberto.
     menu_open: Option<usize>,
     /// Filtro, ordem e cabeçalho de colunas (ver [`Self::enable_sorting`]).
@@ -463,6 +513,7 @@ impl TrackTable {
             context: None,
             heart_focus: HashMap::new(),
             more_focus: HashMap::new(),
+            add_focus: HashMap::new(),
             menu_open: None,
             handle: cx.weak_entity(),
             width: Rc::default(),
@@ -751,7 +802,12 @@ impl TrackTable {
             PageData::ArtistTopTracks(page) => &page.tracks,
             PageData::Mix(page) => &page.tracks,
             PageData::LikedSongs(page) => &page.tracks,
-            PageData::Home(_) | PageData::Shelf(_) | PageData::Search(_) | PageData::Video(_) => {
+            PageData::Home(_)
+            | PageData::Shelf(_)
+            | PageData::Search(_)
+            | PageData::Video(_)
+            | PageData::AlbumCredits(_)
+            | PageData::ArtistSection(_) => {
                 return None;
             }
         };
@@ -761,6 +817,24 @@ impl TrackTable {
     /// O total de linhas da tabela (0 enquanto não há lista).
     pub fn len(&self, cx: &App) -> usize {
         self.total(cx)
+    }
+
+    /// Quais colunas de adição a tabela mostra, pelo que já carregou: a
+    /// de data quando alguma faixa a exibe, a de quem adicionou quando
+    /// algum nome existe. O 1970 escondido não acende nada.
+    fn added_columns(&self, cx: &App) -> (bool, bool) {
+        match &self.source {
+            TableSource::CurrentRoute | TableSource::Route(_) => self
+                .with_list(cx, |list| {
+                    show_added_columns_iter(list.windows().values().flatten())
+                })
+                .unwrap_or((false, false)),
+            TableSource::Owned => self
+                .owned
+                .as_deref()
+                .map(show_added_columns)
+                .unwrap_or((false, false)),
+        }
     }
 
     /// O total de linhas da lista da fonte (o teto de linhas, quando há).
@@ -1307,26 +1381,73 @@ impl TrackTable {
                     .test_support(),
             );
         }
-        // 1ª coluna: capa (playlist/Home) ou o número — e o ícone de tocando.
-        if self.config.covers {
-            let cover = track
-                .album
-                .as_ref()
-                .and_then(|album| album.cover.as_ref())
-                .map(|image| image.url(80, 80));
+        // 1ª coluna: capa (playlist/Home), o número — que vira o play no
+        // hover — ou o ícone de tocando. Com número E capa (a top cheia,
+        // T22), o número vai à esquerda da capa, os dois com id de teste.
+        let numbered = self.config.covers && self.config.number_with_cover;
+        let cover = track
+            .album
+            .as_ref()
+            .and_then(|album| album.cover.as_ref())
+            .map(|image| image.url(80, 80));
+        if self.config.covers && !numbered {
             row = row.child(cover_image(&cover, ROW_COVER, false, tidal));
+        } else if playing {
+            row = row.child(
+                div().w(px(32.0)).flex_shrink_0().child(
+                    div()
+                        .id(format!("{id}-playing"))
+                        .test_support()
+                        .child(icon("audio-lines", 16.0).text_color(tidal.accent))
+                        .into_any_element(),
+                ),
+            );
         } else {
-            row = row.child(div().w(px(32.0)).flex_shrink_0().child(if playing {
-                div()
-                    .id(format!("{id}-playing"))
-                    .test_support()
-                    .child(icon("audio-lines", 16.0).text_color(tidal.accent))
-                    .into_any_element()
+            // O `id` troca o tipo para `Stateful`, então o ramo com número
+            // move a célula para dentro do filho com id de teste.
+            let cell = div()
+                .w(px(32.0))
+                .flex_shrink_0()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    with_text_style(div().child(format!("{number}")), typography::PARAGRAPH_10)
+                        .text_color(tidal.text_30)
+                        .group_hover(group.clone(), |style| style.opacity(0.0)),
+                )
+                .child(
+                    div()
+                        .id(format!("{id}-row-play"))
+                        .test_support()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("play-filled", 14.0).text_color(tidal.text_10))
+                        .opacity(0.0)
+                        .group_hover(group.clone(), |style| style.opacity(1.0)),
+                );
+            if numbered {
+                row = row.child(
+                    cell.id(format!("{id}-number"))
+                        .aria_label(format!("{number}"))
+                        .test_support(),
+                );
             } else {
-                with_text_style(div().child(format!("{number}")), typography::PARAGRAPH_10)
-                    .text_color(tidal.text_30)
-                    .into_any_element()
-            }));
+                row = row.child(cell);
+            }
+        }
+        if numbered {
+            row = row.child(
+                div()
+                    .id(format!("{id}-cover"))
+                    .test_support()
+                    .flex_shrink_0()
+                    .child(cover_image(&cover, ROW_COVER, false, tidal)),
+            );
         }
         // Título (com a versão) + a tag explícita.
         let mut title = track.title.clone();
@@ -1365,7 +1486,7 @@ impl TrackTable {
             if position > 0 {
                 artist_cell = artist_cell.child(
                     with_text_style(div().child(", "), typography::PARAGRAPH_10)
-                        .text_color(tidal.text_30),
+                        .text_color(tidal.text_10),
                 );
             }
             let router = self.router.clone();
@@ -1379,7 +1500,7 @@ impl TrackTable {
                         .child(artist.name.clone()),
                     typography::PARAGRAPH_10,
                 )
-                .text_color(tidal.text_20)
+                .text_color(tidal.text_10)
                 .cursor_pointer()
                 .hover(|style| style.text_color(tidal.text_10))
                 .overflow_hidden()
@@ -1402,6 +1523,7 @@ impl TrackTable {
         } else {
             row = row.child(title_cell).child(artist_cell);
         }
+        let (show_added, show_added_by) = self.added_columns(cx);
         if !self.view.no_album && !tight {
             let mut album_cell = h_flex()
                 .id(format!("{id}-album"))
@@ -1419,7 +1541,7 @@ impl TrackTable {
                             .child(album.title.clone()),
                         typography::PARAGRAPH_10,
                     )
-                    .text_color(tidal.text_20)
+                    .text_color(tidal.text_10)
                     .cursor_pointer()
                     .hover(|style| style.text_color(tidal.text_10))
                     .overflow_hidden()
@@ -1431,6 +1553,51 @@ impl TrackTable {
             }
             row = row.child(album_cell);
         }
+        // A adição: a data (o 1970 some com a célula) e quem adicionou (a
+        // colaborativa); fora do estreito, como o álbum.
+        if show_added
+            && !tight
+            && let Some(added) = display_added(track.date_added.as_deref())
+        {
+            row = row.child(
+                h_flex()
+                    .id(format!("{id}-added"))
+                    .aria_label(added.clone())
+                    .test_support()
+                    .w(px(ADDED_ON_COL))
+                    .flex_shrink_0()
+                    .justify_end()
+                    .overflow_hidden()
+                    .child(
+                        with_text_style(div().child(added), typography::PARAGRAPH_10)
+                            .text_color(tidal.text_20)
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    ),
+            );
+        }
+        if show_added_by
+            && !tight
+            && let Some(by) = track.added_by.as_deref().filter(|by| !by.is_empty())
+        {
+            row = row.child(
+                h_flex()
+                    .id(format!("{id}-added-by"))
+                    .aria_label(by)
+                    .test_support()
+                    .w(px(ADDED_BY_COL))
+                    .flex_shrink_0()
+                    .justify_end()
+                    .overflow_hidden()
+                    .child(
+                        with_text_style(div().child(by.to_string()), typography::PARAGRAPH_10)
+                            .text_color(tidal.text_20)
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    ),
+            );
+        }
+        row = row.child(self.row_add(&id, index, &track, group.clone(), tidal, window, cx));
         row = row.child(self.row_heart(&id, index, &track, group.clone(), tidal, window, cx));
         // Duração, à direita.
         row = row.child(
@@ -1439,7 +1606,7 @@ impl TrackTable {
                     div().child(format_duration(track.duration_secs)),
                     typography::PARAGRAPH_10,
                 )
-                .text_color(tidal.text_30),
+                .text_color(tidal.text_10),
             ),
         );
         // O menu de contexto da faixa: o `…` e o clique direito abrem o mesmo.
@@ -1522,6 +1689,55 @@ impl TrackTable {
             .into_any_element()
     }
 
+    /// O `+` da linha: abre o seletor de playlist ancorado nele. Aparece
+    /// com o ponteiro na linha, com o seletor aberto ou com o foco.
+    #[allow(clippy::too_many_arguments)]
+    fn row_add(
+        &mut self,
+        row_id: &str,
+        index: usize,
+        track: &model::Track,
+        group: SharedString,
+        tidal: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focus = self
+            .add_focus
+            .entry(index)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        let shown = self.menu_open == Some(index) || focus.contains_focused(window, cx);
+        let owner = self.handle.clone();
+        let tracks = vec![track.clone()];
+        div()
+            .track_focus(&focus)
+            .flex_shrink_0()
+            .opacity(if shown { 1.0 } else { 0.0 })
+            .group_hover(group, |style| style.opacity(1.0))
+            .child(
+                Button::new(SharedString::from(format!("{row_id}-add")))
+                    .ghost()
+                    .tooltip(messages::ADD_TO_PLAYLIST.text())
+                    .icon(icon("row-add", 16.0).text_color(tidal.text_30))
+                    .h(px(28.0))
+                    .w(px(28.0))
+                    .p_0()
+                    .rounded_full()
+                    .dropdown_menu(move |popup, _, cx| playlist_picker::submenu(popup, &tracks, cx))
+                    .on_open_change(move |open, _, cx| {
+                        owner
+                            .update(cx, |this, cx| {
+                                this.menu_open = open.then_some(index);
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .into_any_element(),
+            )
+            .into_any_element()
+    }
+
     /// O `…` da linha ("More"): abre o menu de contexto da faixa
     /// ancorado nele. Aparece com o ponteiro na linha, com o menu aberto
     /// ou com o foco.
@@ -1601,7 +1817,7 @@ impl TrackTable {
         }
     }
 
-    /// O campo de filtro: largo, 40 de altura, borda 12 (b-paginas §6).
+    /// O campo de filtro: largo, 40 de altura (o campo do TIDAL, T30).
     fn filter_field(&self, tidal: &Palette) -> Option<AnyElement> {
         let input = self.filter_input.as_ref()?;
         Some(
@@ -1609,9 +1825,11 @@ impl TrackTable {
                 .id(format!("{}-filter", self.config.prefix))
                 .test_support()
                 .w_full()
+                .h(px(40.0))
                 .child(
                     Input::new(input)
                         .id(format!("{}-filter-input", self.config.prefix))
+                        .h(px(40.0))
                         .prefix(
                             Icon::new(IconName::Search)
                                 .with_size(px(16.0))
@@ -1624,10 +1842,25 @@ impl TrackTable {
     }
 
     /// O cabeçalho de colunas: `#`, Title, Artist, Album (fora da página de
-    /// álbum) e Duration, com a seta da ordem ativa.
-    fn column_header(&self, tidal: &Palette) -> AnyElement {
+    /// álbum), a adição (data e quem adicionou, quando a lista as pede) e
+    /// Duration, com a seta da ordem ativa. A adição não ordena.
+    fn column_header(&self, tidal: &Palette, added: (bool, bool)) -> AnyElement {
         let prefix = self.config.prefix;
         let sort = self.view.sort;
+        // A coluna que não ordena: o rótulo em maiúsculas, à direita como
+        // a célula dela.
+        let plain = |slug: &'static str, label: &'static str| {
+            h_flex()
+                .id(format!("{prefix}-{slug}"))
+                .test_support()
+                .w_full()
+                .items_center()
+                .justify_end()
+                .child(
+                    with_text_style(div().child(label.to_uppercase()), HEAD_CELL)
+                        .text_color(tidal.text_20),
+                )
+        };
         let cell = |slug: &'static str,
                     label: &'static str,
                     column: SortColumn,
@@ -1645,8 +1878,8 @@ impl TrackTable {
                 .gap(px(space::SCALE[1]))
                 .cursor_pointer()
                 .child(
-                    with_text_style(div().child(label), typography::PARAGRAPH_10)
-                        .text_color(if lit { tidal.text_10 } else { tidal.text_30 }),
+                    with_text_style(div().child(label.to_uppercase()), HEAD_CELL)
+                        .text_color(if lit { tidal.text_10 } else { tidal.text_20 }),
                 );
             if let Some(dir) = arrow {
                 cell = cell.child(
@@ -1673,7 +1906,7 @@ impl TrackTable {
             .id(format!("{prefix}-header"))
             .test_support()
             .w_full()
-            .h(px(32.0))
+            .h(px(36.0))
             .items_center()
             .px(px(space::SCALE[2]))
             .gap(px(space::SCALE[4]))
@@ -1705,6 +1938,24 @@ impl TrackTable {
                     handle.clone(),
                 )))
             })
+            .when(added.0 && !tight, |header| {
+                header.child(
+                    div()
+                        .w(px(ADDED_ON_COL))
+                        .flex_shrink_0()
+                        .child(plain("col-added", messages::ADDED_ON.text())),
+                )
+            })
+            .when(added.1 && !tight, |header| {
+                header.child(
+                    div()
+                        .w(px(ADDED_BY_COL))
+                        .flex_shrink_0()
+                        .child(plain("col-added-by", messages::ADDED_BY.text())),
+                )
+            })
+            // Sem título: o `+` e o coração da linha.
+            .child(div().w(px(28.0)).flex_shrink_0())
             .child(div().w(px(28.0)).flex_shrink_0())
             .child(
                 h_flex()
@@ -1734,12 +1985,13 @@ impl Render for TrackTable {
             return self.measured(list);
         }
         let empty = self.view_active() && self.total(cx) == 0;
+        let added = self.added_columns(cx);
         let table = v_flex()
             .w_full()
             .gap(px(space::SCALE[2]))
             .children(field)
             .when(self.view.header, |column| {
-                column.child(self.column_header(&tidal))
+                column.child(self.column_header(&tidal, added))
             })
             .child(if empty {
                 with_text_style(
@@ -2098,6 +2350,7 @@ mod tests {
                     prefix: "album",
                     layout: TableLayout::Virtual,
                     covers: false,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,
@@ -2254,6 +2507,7 @@ mod tests {
                     prefix: "album",
                     layout: TableLayout::Virtual,
                     covers: false,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,

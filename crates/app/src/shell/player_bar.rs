@@ -1,5 +1,5 @@
 //! Player bar funcional do app desktop do TIDAL (spec §11 + §15): sobreposta
-//! na base da janela, largura total, fundo `FLOATING_SURFACE`, hairline
+//! na base da janela, largura total, fundo opaco `PLAYER_BAR_BG`, hairline
 //! superior. A barra renderiza só do estado do [`Player`] (Task 6):
 //!
 //! - `Idle`: controles desabilitados, sem tempo, sem pílula;
@@ -28,10 +28,10 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, FontFeatures,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels,
-    Point, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img,
-    px, relative,
+    AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, FocusHandle,
+    FontFeatures, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ObjectFit, ParentElement, Pixels, Point, Render, ScrollEvent, StatefulInteractiveElement,
+    Styled, StyledImage, Subscription, Window, div, img, px, relative,
 };
 
 use tidalgpui_engine::RepeatMode;
@@ -54,6 +54,7 @@ use super::audio_output::{AudioOutputMenu, output_button};
 use super::quality_pill::quality_pill;
 use super::queue_panel::{QueueDrag, QueuePanel};
 use super::track_menu::{self, TrackMenu};
+use super::volume_popup;
 use super::{icon, like, with_text_style};
 
 /// Título da faixa no player: 14/20 w600 (spec §11).
@@ -84,9 +85,6 @@ const PROGRESS_WINDOW_SHARE: f32 = 0.37;
 const PROGRESS_BAR_HEIGHT: f32 = 4.0;
 const SLIDER_HIT_HEIGHT: f32 = 16.0;
 
-/// Largura do slider de volume (utilitários à direita, spec §11).
-const VOLUME_WIDTH: f32 = 80.0;
-const COMPACT_VOLUME_WIDTH: f32 = 64.0;
 /// Quanto da barra o bloco da faixa pode tomar; o título trunca.
 const TRACK_MAX_SHARE: f32 = 0.28;
 
@@ -109,8 +107,14 @@ pub struct PlayerBar {
     /// Bounds da barra de progresso, capturados no prepaint para mapear o
     /// ponteiro em fração no `on_mouse_down`.
     seek_bounds: Option<Bounds<Pixels>>,
-    /// Bounds do slider de volume, o mesmo para o `on_mouse_down` dele.
-    volume_bounds: Option<Bounds<Pixels>>,
+    /// Bounds do trilho vertical do popup, para o `on_mouse_down` dele.
+    volume_track_bounds: Option<Bounds<Pixels>>,
+    /// O popup aberto agora (hover ou foco; fecha 0,5 s depois de sair).
+    volume_open: bool,
+    /// A geração do fechamento adiado: sair e voltar cancela o anterior.
+    volume_close_gen: u64,
+    /// O foco do controle de volume (o popup abre com o teclado junto).
+    volume_focus: FocusHandle,
     /// O painel abriu/fechou: o ícone Queue (accent quando aberto)
     /// re-renderiza junto.
     _queue_panel: Subscription,
@@ -143,6 +147,15 @@ struct BarView {
     shown_secs: f64,
 }
 
+/// O que o bloco da faixa mostra: o título, o artista, se a faixa
+/// está valendo e se os metadados (o artista) aparecem.
+struct TrackText<'a> {
+    title: &'a str,
+    artist: &'a str,
+    enabled: bool,
+    show_metadata: bool,
+}
+
 impl PlayerBar {
     pub fn new(
         player: Entity<Player>,
@@ -164,7 +177,10 @@ impl PlayerBar {
             output_menu,
             seek_drag: None,
             seek_bounds: None,
-            volume_bounds: None,
+            volume_track_bounds: None,
+            volume_open: false,
+            volume_close_gen: 0,
+            volume_focus: cx.focus_handle(),
             _queue_panel: queue_panel_subscription,
             _favorites: favorites::observe(cx),
         }
@@ -186,7 +202,37 @@ impl PlayerBar {
     /// O volume commita ao vivo (no pressionar e no arraste): `SetVolume`
     /// contínuo, como o TidalFast faz no volume local.
     fn set_volume_fraction(&mut self, frac: f32, cx: &mut Context<Self>) {
-        self.player.update(cx, |player, cx| player.volume(frac, cx));
+        self.player
+            .update(cx, |player, cx| player.volume(frac.clamp(0.0, 1.0), cx));
+    }
+
+    /// Abre o popup na hora (o hover ou o foco chegaram): uma geração nova
+    /// cancela o fechamento adiado que ainda esteja esperando.
+    fn open_volume_popup(&mut self, cx: &mut Context<Self>) {
+        self.volume_close_gen += 1;
+        if !self.volume_open {
+            self.volume_open = true;
+            cx.notify();
+        }
+    }
+
+    /// Fecha o popup 0,5 s depois de sair, salvo se o ponteiro ou o foco
+    /// voltarem antes (a geração nova cancela este agendamento).
+    fn schedule_volume_close(&mut self, cx: &mut Context<Self>) {
+        self.volume_close_gen += 1;
+        let era = self.volume_close_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(volume_popup::CLOSE_DELAY)
+                .await;
+            let _ = this.update(cx, |bar: &mut Self, cx| {
+                if bar.volume_close_gen == era {
+                    bar.volume_open = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -265,10 +311,15 @@ impl Render for PlayerBar {
         let compact = window.viewport_size().width < px(layout::COMPACT_PLAYER_WIDTH);
 
         h_flex()
+            .id("player-bar")
+            .test_support()
             .absolute()
             .bottom_0()
             .left_0()
             .right_0()
+            // A barra retém o clique nos vãos: sem isto ele atravessa para
+            // a linha da sidebar ou da página que está atrás dela.
+            .occlude()
             .h(px(layout::PLAYER_BAR_HEIGHT))
             .items_center()
             .px(px(18.0))
@@ -277,14 +328,17 @@ impl Render for PlayerBar {
             } else {
                 space::SCALE[7]
             }))
-            .bg(tidal.floating_surface)
+            .bg(tidal.player_bar_bg)
             .border_t_1()
             .border_color(tidal.divider_20)
             .child(self.track_info(
                 &tidal,
-                &title,
-                &artist,
-                playing.is_some(),
+                TrackText {
+                    title: &title,
+                    artist: &artist,
+                    enabled: playing.is_some(),
+                    show_metadata: self.settings.read(cx).show_metadata,
+                },
                 CurrentTrack { id: current, liked },
                 self.player.read(cx).current_catalog_track(),
             ))
@@ -305,9 +359,7 @@ impl PlayerBar {
     fn track_info(
         &self,
         tidal: &Palette,
-        title: &str,
-        artist: &str,
-        enabled: bool,
+        text: TrackText<'_>,
         track: CurrentTrack,
         menu_track: Option<model::Track>,
     ) -> AnyElement {
@@ -347,7 +399,7 @@ impl PlayerBar {
                                 .test_support(),
                         )
                     })
-                    .when(enabled, |cover| {
+                    .when(text.enabled, |cover| {
                         cover
                             .cursor_pointer()
                             .hover(|style| style.opacity(0.8))
@@ -361,16 +413,24 @@ impl PlayerBar {
                 v_flex()
                     .min_w_0()
                     .child(with_text_style(
-                        div().child(title.to_owned()).truncate(),
+                        div().child(text.title.to_owned()).truncate(),
                         TRACK_TITLE,
                     ))
-                    .child(
-                        with_text_style(
-                            div().child(artist.to_owned()).truncate(),
-                            typography::PARAGRAPH_10,
+                    // Os metadados (o artista) saem com a preferência dos
+                    // Ajustes; sem faixa, o título já diz que nada toca.
+                    .when(text.show_metadata, |column| {
+                        column.child(
+                            with_text_style(
+                                div()
+                                    .id("player-artist")
+                                    .test_support()
+                                    .child(text.artist.to_owned())
+                                    .truncate(),
+                                typography::PARAGRAPH_10,
+                            )
+                            .text_color(tidal.text_20),
                         )
-                        .text_color(tidal.text_20),
-                    ),
+                    }),
             )
             .child(
                 h_flex()
@@ -396,7 +456,7 @@ impl PlayerBar {
                             }
                         }),
                     ))
-                    .child(self.more_menu(tidal, enabled, menu_track)),
+                    .child(self.more_menu(tidal, text.enabled, menu_track)),
             )
             .into_any_element()
     }
@@ -682,8 +742,8 @@ impl PlayerBar {
     }
 
     /// Direita: `player-queue`, `player-output`, volume (ícone + slider),
-    /// `picture-in-picture` — 24px `TEXT_20`, gap 16 — e a pílula de
-    /// qualidade no fim (spec §11 + §15).
+    /// `compact` e a pílula de qualidade no fim (spec §11 + §15). O PiP
+    /// vive só em `Route::Video`.
     fn utilities(
         &mut self,
         window: &mut Window,
@@ -752,7 +812,7 @@ impl PlayerBar {
                 )
                 .accessibility_label(messages::AUDIO_OUTPUT.text()),
             ))
-            .child(self.volume_control(window, cx, tidal, volume, enabled, compact))
+            .child(self.volume_control(window, cx, tidal, volume, enabled))
             .child(
                 player_button(
                     "compact",
@@ -762,22 +822,14 @@ impl PlayerBar {
                 )
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleCompact), cx)),
             )
-            // Ainda sem função: na barra apertada ele sai.
-            .when(!compact, |row| {
-                row.child(player_button(
-                    "picture-in-picture",
-                    icon("picture-in-picture", 24.0).text_color(tidal.text_20),
-                    messages::PICTURE_IN_PICTURE.text(),
-                    true,
-                ))
-            })
+            // O PiP vive só em `Route::Video`: sem botão morto na barra.
             .when_some(quality, |row, q| {
                 row.child(quality_pill("quality-pill", q, tidal))
             })
     }
 
-    /// O controle de volume: ícone conforme o nível e um slider 0–100 que
-    /// commita ao vivo (`Player::volume` → `SetVolume`).
+    /// O controle de volume: só o ícone na barra (o clique alterna o
+    /// mudo); o trilho mora no popup vertical que abre por hover ou foco.
     fn volume_control(
         &mut self,
         window: &mut Window,
@@ -785,82 +837,31 @@ impl PlayerBar {
         tidal: &Palette,
         volume: f32,
         enabled: bool,
-        compact: bool,
     ) -> impl IntoElement {
         let this = cx.entity();
-        let weak = this.downgrade();
-        let icon_name = if volume <= 0.0 {
-            "player-volume-mute"
-        } else if volume < 0.5 {
-            "player-volume-mid"
-        } else {
-            "player-volume"
-        };
         // O mudo é o volume a zero (`Player::toggle_mute` guarda o de antes).
         let mute_label = if volume <= 0.0 {
             messages::UNMUTE.text()
         } else {
             messages::MUTE.text()
         };
-        let mut slider = div()
-            .id("volume-slider")
+        let open = self.volume_open || self.volume_focus.contains_focused(window, cx);
+        div()
+            .id("volume-anchor")
             .test_support()
-            .w(px(if compact {
-                COMPACT_VOLUME_WIDTH
-            } else {
-                VOLUME_WIDTH
+            .relative()
+            .track_focus(&self.volume_focus)
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                if *inside {
+                    this.open_volume_popup(cx);
+                } else {
+                    this.schedule_volume_close(cx);
+                }
             }))
-            .h(px(SLIDER_HIT_HEIGHT))
-            .flex()
-            .items_center()
-            .on_prepaint(move |bounds, _, cx| {
-                let _ = weak.update(cx, |bar, _| bar.volume_bounds = Some(bounds));
-            })
-            .child(
-                div()
-                    .w_full()
-                    .h(px(PROGRESS_BAR_HEIGHT))
-                    .rounded(px(2.0))
-                    .bg(tidal.fill_30)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(volume.clamp(0.0, 1.0)))
-                            .rounded(px(2.0))
-                            .bg(tidal.text_10),
-                    ),
-            );
-        if enabled {
-            slider = slider
-                .on_mouse_down(
-                    MouseButton::Left,
-                    window.listener_for(&this, |bar, event: &MouseDownEvent, _, cx| {
-                        if let Some(bounds) = bar.volume_bounds {
-                            bar.set_volume_fraction(fraction_at(bounds, event.position), cx);
-                        }
-                    }),
-                )
-                .on_drag(VolumeDrag, |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.new(|_| VolumeDrag)
-                })
-                .on_drag_move(window.listener_for(
-                    &this,
-                    |bar, event: &DragMoveEvent<VolumeDrag>, _, cx| {
-                        bar.set_volume_fraction(
-                            fraction_at(event.bounds, event.event.position),
-                            cx,
-                        );
-                    },
-                ));
-        }
-        h_flex()
-            .items_center()
-            .gap(px(space::SCALE[2]))
             .child(
                 player_button(
                     "volume-mute",
-                    icon(icon_name, 24.0).text_color(tidal.text_20),
+                    icon(volume_popup::icon_name(volume), 24.0).text_color(tidal.text_20),
                     mute_label,
                     false,
                 )
@@ -876,7 +877,130 @@ impl PlayerBar {
                     });
                 })),
             )
-            .child(slider)
+            .when(open, |anchor| {
+                anchor.child(self.volume_popup(window, cx, tidal, volume, enabled))
+            })
+    }
+
+    /// O popup do volume: cartão 32x98 acima do botão, trilho vertical de
+    /// 75x4 que commita ao vivo no clique e no arraste e anda ±5% na roda.
+    fn volume_popup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        volume: f32,
+        enabled: bool,
+    ) -> impl IntoElement {
+        let this = cx.entity();
+        let weak = this.downgrade();
+        let mut track = div()
+            .id("volume-track")
+            .test_support()
+            .w_full()
+            .h(px(volume_popup::TRACK_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_prepaint(move |bounds, _, cx| {
+                let _ = weak.update(cx, |bar, _| bar.volume_track_bounds = Some(bounds));
+            })
+            .child(
+                div()
+                    .w(px(volume_popup::TRACK_WIDTH))
+                    .h(px(volume_popup::TRACK_HEIGHT))
+                    .rounded(px(2.0))
+                    .bg(tidal.fill_30)
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(relative(volume.clamp(0.0, 1.0)))
+                            .rounded(px(2.0))
+                            .bg(tidal.text_10),
+                    ),
+            );
+        if enabled {
+            track = track
+                .on_mouse_down(
+                    MouseButton::Left,
+                    window.listener_for(&this, |bar, event: &MouseDownEvent, _, cx| {
+                        if let Some(bounds) = bar.volume_track_bounds {
+                            bar.set_volume_fraction(
+                                volume_popup::fraction_at_vertical(bounds, event.position),
+                                cx,
+                            );
+                        }
+                    }),
+                )
+                .on_drag(VolumeDrag, |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| VolumeDrag)
+                })
+                .on_drag_move(window.listener_for(
+                    &this,
+                    |bar, event: &DragMoveEvent<VolumeDrag>, _, cx| {
+                        bar.set_volume_fraction(
+                            volume_popup::fraction_at_vertical(event.bounds, event.event.position),
+                            cx,
+                        );
+                    },
+                ))
+                .on_scroll(
+                    window.listener_for(&this, |bar, event: &ScrollEvent, _, cx| {
+                        let step = volume_popup::wheel_step(&event.delta);
+                        if step != 0.0 {
+                            let next = bar.player.read(cx).volume_level() + step;
+                            bar.set_volume_fraction(next, cx);
+                        }
+                    }),
+                );
+        }
+        let mut popup = div()
+            .id("volume-popup")
+            .test_support()
+            .absolute()
+            .bottom(px(volume_popup::POPUP_GAP + 32.0))
+            .left(px(0.0))
+            .w(px(volume_popup::POPUP_WIDTH))
+            .h(px(volume_popup::POPUP_HEIGHT))
+            .rounded(px(volume_popup::POPUP_RADIUS))
+            .bg(tidal.field)
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            // O foco mora no popup aberto: as setas caem no `on_key_down`
+            // dele (o `contains_focused` da âncora o mantém aberto).
+            .track_focus(&self.volume_focus)
+            .aria_label(messages::VOLUME.text());
+        if enabled {
+            popup = popup.on_key_down(window.listener_for(
+                &this,
+                |bar, event: &KeyDownEvent, _, cx| {
+                    // Com modificador a tecla é dos atalhos globais
+                    // (`ctrl-up`/`ctrl-down`); aqui só a seta pura.
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let step = volume_popup::arrow_step(&event.keystroke.key);
+                    if step != 0.0 {
+                        let next = bar.player.read(cx).volume_level() + step;
+                        bar.set_volume_fraction(next, cx);
+                    }
+                },
+            ));
+        }
+        popup.child(track)
+    }
+
+    /// Foca o controle de volume (o teste das setas): com o popup aberto
+    /// pelo hover, o foco cai nele e o `on_key_down` recebe as setas.
+    #[cfg(test)]
+    pub(crate) fn focus_volume(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        window.focus(&self.volume_focus, cx);
     }
 }
 

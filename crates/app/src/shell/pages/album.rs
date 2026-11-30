@@ -1,6 +1,10 @@
-//! A página de álbum (T11): o herói (capa 320, título, artista com link
-//! para a rota, contagem + duração total), a linha de ações com o pill
-//! Play e a tabela de faixas virtualizada ([`TrackTable`]).
+//! A página de álbum (T11–T14): o fundo de capa `Sharp`, o herói (capa
+//! 240, título, foto + artista com link para a rota, contagem + duração
+//! total, ano + selo), a linha de ações (pills 160×48 à esquerda;
+//! Adicionar, Créditos, Compartilhar e Mais 80×48 à direita — o Download
+//! mora dentro do Mais) e a tabela de faixas virtualizada
+//! ([`TrackTable`]), sem filtro de faixas. Os Créditos abrem a
+//! [`Route::AlbumCredits`].
 //!
 //! **Tocar da página**: o pill Play e o duplo clique numa linha chamam
 //! `Player::play_context_from` com a vista exibida (ver [`TrackTable`]) — uma
@@ -16,15 +20,16 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    Render, Styled, Subscription, Window, div, px,
 };
 use tidalgpui_model as model;
 
-use super::cards::hero_image;
+use super::cards;
+use super::cover_backdrop;
 use super::header;
+use super::hero::{self, Hero};
 use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable, format_duration};
 use crate::favorites;
 use crate::messages;
@@ -34,17 +39,14 @@ use crate::router::{Route, Router};
 use crate::session::Session;
 use crate::shell::item_menu::{ItemMenu, Subject};
 use crate::shell::offline;
-use crate::shell::quality_pill::quality_pill;
 use crate::shell::skeleton;
-use crate::shell::{icon, like, with_text_style};
+use crate::shell::{content_width, icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
 /// Teto da coluna da página (como a Home, recon §2).
 const PAGE_CAP: f32 = 1500.0;
-/// A capa do herói (tamanho válido do TIDAL, recon §6).
-const HERO_COVER: f32 = 320.0;
 
 const HEADER_IDS: header::ActionIds = header::ActionIds {
     play: "album-play",
@@ -52,6 +54,8 @@ const HEADER_IDS: header::ActionIds = header::ActionIds {
     like: "album-like",
     share: "album-share",
     more: "album-more",
+    edit: "album-edit",
+    download: "album-download",
 };
 const STICKY_IDS: header::ActionIds = header::ActionIds {
     play: "album-sticky-play",
@@ -59,7 +63,12 @@ const STICKY_IDS: header::ActionIds = header::ActionIds {
     like: "album-sticky-like",
     share: "album-sticky-share",
     more: "album-sticky-more",
+    edit: "album-sticky-edit",
+    download: "album-sticky-download",
 };
+/// O botão Créditos do cabeçalho e o da barra fixa.
+const HEADER_CREDITS_ID: &str = "album-show-credits";
+const STICKY_CREDITS_ID: &str = "album-sticky-show-credits";
 
 /// A página de álbum, despachada em `Route::Album`.
 pub struct AlbumView {
@@ -95,6 +104,7 @@ impl AlbumView {
                     prefix: "album",
                     layout: TableLayout::Virtual,
                     covers: false,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,
@@ -103,7 +113,7 @@ impl AlbumView {
         table.update(cx, |table, _| {
             table.hide_album_column();
             table.enable_sorting();
-            table.enable_filter(messages::FILTER_TRACKS);
+            // A página do álbum não tem filtro de faixas (T14).
         });
         // O Play liga e desliga com a vista da tabela (filtro, ordem).
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
@@ -136,32 +146,77 @@ impl AlbumView {
             .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
     }
 
-    /// Os botões do cabeçalho — e da barra fixa, com outros ids. Play e
-    /// Shuffle tocam a vista exibida (b-paginas §4) e desligam numa vista
-    /// sem faixa tocável.
-    fn actions(&self, album: &model::Album, ids: header::ActionIds, cx: &App) -> gpui_kit::Div {
+    /// Os botões do cabeçalho — e da barra fixa, com outros ids. À
+    /// esquerda os pills Play e Shuffle (a vista exibida, b-paginas §4);
+    /// à direita Adicionar, Créditos, Compartilhar e Mais, com o espaço
+    /// livre entre os grupos. No estreito, só o Reproduzir e o Mais.
+    /// O Download mora dentro do Mais (o menu do item).
+    fn actions(
+        &self,
+        album: &model::Album,
+        ids: header::ActionIds,
+        credits_id: &'static str,
+        width: f32,
+        cx: &App,
+    ) -> gpui_kit::Div {
         let route = Route::Album(album.id);
+        let more = header::more_button(
+            ids.more,
+            route.clone(),
+            self.pages.clone(),
+            ItemMenu::new(
+                Subject::album(album),
+                self.table.read(cx).player(),
+                &self.router,
+            ),
+        );
+        let spacer = div().flex_1();
+        if header::is_narrow(width) {
+            return h_flex()
+                .items_center()
+                .child(header::play_button(ids.play, &self.table, cx))
+                .child(spacer)
+                .child(more);
+        }
         h_flex()
             .items_center()
-            .gap(px(space::SCALE[3]))
-            .child(header::play_button(ids.play, &self.table, cx))
-            .child(header::shuffle_button(ids.shuffle, &self.table, cx))
-            .child(like::header_heart(
-                ids.like,
-                model::FavoriteItem::Album(album.id),
-                cx,
-            ))
-            .children(header::share_button(ids.share, &route))
-            .child(header::more_button(
-                ids.more,
-                route,
-                self.pages.clone(),
-                ItemMenu::new(
-                    Subject::album(album),
-                    self.table.read(cx).player(),
-                    &self.router,
-                ),
-            ))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(space::SCALE[4]))
+                    .child(header::play_button(ids.play, &self.table, cx))
+                    .child(header::shuffle_button(ids.shuffle, &self.table, cx)),
+            )
+            .child(spacer)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(space::SCALE[2]))
+                    .child(self.add_button(album, ids.like, cx))
+                    .child(header::credits_button(credits_id, album.id, &self.router))
+                    .children(header::share_button(ids.share, &route))
+                    .child(more),
+            )
+    }
+
+    /// O Adicionar/Adicionado do álbum: o coração com legenda, 80×48, no
+    /// invólucro `{id}-state` que os testes leem (como o
+    /// [`like::header_heart`]).
+    fn add_button(&self, album: &model::Album, id: &'static str, cx: &App) -> AnyElement {
+        let item = model::FavoriteItem::Album(album.id);
+        let liked = like::is_liked(&item, cx);
+        let button = header::captioned_button(
+            id,
+            like::heart_icon(liked, 20.0),
+            if liked {
+                messages::ADDED.text()
+            } else {
+                messages::ADD.text()
+            },
+        )
+        .tooltip(like::heart_hint(liked))
+        .on_click(move |_, _, cx| like::toggle(item.clone(), cx));
+        like::labelled(id, like::heart_hint(liked), button).into_any_element()
     }
 
     /// A tabela das faixas (os testes tocam por ela).
@@ -188,77 +243,66 @@ impl AlbumView {
         };
         Some(header::Sticky {
             title: data.album.title.clone(),
-            actions: self.actions(&data.album, STICKY_IDS, cx).into_any_element(),
+            cover: data.album.cover.as_ref().map(|image| image.url(320, 320)),
+            byline: cards::artists_names(&data.album.artists),
+            // A barra fixa mostra a linha cheia (a largura dela é a da
+            // coluna com o recuo, sempre folgada).
+            actions: self
+                .actions(&data.album, STICKY_IDS, STICKY_CREDITS_ID, f32::MAX, cx)
+                .into_any_element(),
         })
     }
 
     /// A página pronta: herói + ações + a tabela.
-    fn page(&mut self, data: &AlbumData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn page(
+        &mut self,
+        data: &AlbumData,
+        tidal: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let album = &data.album;
-        let cover = album.cover.as_ref().map(|image| image.url(320, 320));
-        // Byline: cada artista abre a rota dele.
-        let mut byline = h_flex().items_center().gap(px(space::SCALE[1]));
-        for (position, artist) in album.artists.iter().enumerate() {
-            if position > 0 {
-                byline = byline.child(
-                    with_text_style(div().child(", "), typography::PARAGRAPH_20)
-                        .text_color(tidal.text_30),
-                );
-            }
-            let router = self.router.clone();
-            let route = Route::Artist(artist.id);
-            byline = byline.child(
-                with_text_style(
-                    div()
-                        .id(format!("album-artist-{position}"))
-                        .child(artist.name.clone()),
-                    typography::PARAGRAPH_20,
-                )
-                .text_color(tidal.text_20)
-                .cursor_pointer()
-                .hover(|style| style.text_color(tidal.text_10))
-                .on_click(move |_, _, cx| {
-                    router.update(cx, |router, cx| router.open(route.clone(), cx))
-                }),
-            );
-        }
-        let meta = messages::TRACKS_DURATION.fill(
+        // A foto da byline é a do primeiro artista, como no TidalFast.
+        let avatar = album
+            .artists
+            .first()
+            .and_then(|artist| artist.picture.as_ref())
+            .map(|picture| picture.url(80, 80));
+        let byline = album
+            .artists
+            .iter()
+            .map(|artist| (artist.name.clone(), Some(Route::Artist(artist.id))))
+            .collect();
+        // As metas do TIDAL: faixas + duração, ano; o selo fecha o ano.
+        let mut meta = vec![messages::TRACKS_DURATION.fill(
             u64::from(album.number_of_tracks),
             &[("duration", &format_duration(album.duration_secs))],
+        )];
+        if let Some(year) = album.release_date.as_deref().and_then(|date| date.get(..4)) {
+            meta.push(year.to_string());
+        }
+        let width = content_width(window);
+        let hero = hero::hero(
+            "album-hero",
+            Hero {
+                cover: album.cover.as_ref().map(|image| image.url(320, 320)),
+                title: album.title.clone(),
+                kind: None,
+                description: None,
+                byline,
+                avatar,
+                meta,
+                // As tags mandam; sem tag que dê selo, a qualidade
+                // declarada; `DOLBY_ATMOS` sozinho não dá selo.
+                badge: model::quality_badge_of(&album.quality_tags, album.quality),
+                title_color: None,
+            },
+            &self.router,
+            width,
+            tidal,
         );
-        let hero = h_flex()
-            .id("album-hero")
-            .test_support()
-            .w_full()
-            .gap(px(space::SCALE[6]))
-            .child(hero_image(&cover, HERO_COVER, false, tidal))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(space::SCALE[2]))
-                    .child(byline)
-                    .child(
-                        with_text_style(div().child(album.title.clone()), typography::PAGE_TITLE)
-                            .text_color(tidal.text_10),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(space::SCALE[2]))
-                            // A qualidade que o catálogo dá ao álbum, não a
-                            // pedida nos ajustes.
-                            .when_some(album.quality, |row, quality| {
-                                row.child(quality_pill("album-quality", quality, tidal))
-                            })
-                            .child(
-                                with_text_style(div().child(meta), typography::PARAGRAPH_20)
-                                    .text_color(tidal.text_30),
-                            ),
-                    ),
-            );
         let actions = self
-            .actions(album, HEADER_IDS, cx)
+            .actions(album, HEADER_IDS, HEADER_CREDITS_ID, width, cx)
             .id("album-actions")
             .test_support()
             .w_full()
@@ -270,57 +314,178 @@ impl AlbumView {
             .child(hero)
             .child(header::measured(actions, &self.header_end))
             .child(self.table.clone())
+            .child(self.footer(data, tidal, cx))
             .into_any_element()
+    }
+
+    /// O rodapé: a data por extenso, a contagem de faixas, as linhas
+    /// `℗`/`©` e as shelves (`album_page`), com o `shelf()` novo (T20)
+    /// via [`cards::shelf_section`].
+    fn footer(&self, data: &AlbumData, tidal: &Palette, cx: &App) -> AnyElement {
+        let album = &data.album;
+        let mut column = v_flex()
+            .id("album-footer")
+            .test_support()
+            .w_full()
+            .pt(px(space::SCALE[6]))
+            .pb(px(space::SCALE[10]))
+            .gap(px(space::SCALE[2]));
+        // Sem data, sem linha dela (a data crua vazia não pinta nada).
+        if let Some(date) = album
+            .release_date
+            .as_deref()
+            .map(long_date)
+            .filter(|date| !date.is_empty())
+        {
+            column = column.child(
+                with_text_style(
+                    div().id("album-footer-date").test_support().child(date),
+                    typography::PARAGRAPH_10,
+                )
+                .text_color(tidal.text_20),
+            );
+        }
+        column = column.child(
+            with_text_style(
+                div().child(messages::TRACKS.fill(u64::from(album.number_of_tracks), &[])),
+                typography::PARAGRAPH_10,
+            )
+            .text_color(tidal.text_30),
+        );
+        for line in copyright_lines(album) {
+            column = column.child(
+                with_text_style(div().child(line), typography::PARAGRAPH_10)
+                    .text_color(tidal.text_30),
+            );
+        }
+        let player = self.table.read(cx).player().clone();
+        for (index, shelf) in data.shelves.iter().enumerate() {
+            if let Some(section) =
+                cards::shelf_section("album", index, shelf, &self.router, &player, tidal)
+            {
+                column = column.child(section);
+            }
+        }
+        column.into_any_element()
     }
 }
 
+/// A data do lançamento por extenso ("September 27, 2011", como o
+/// TidalFast): sem dia válido, a data crua.
+pub(crate) fn long_date(iso: &str) -> String {
+    let mut parts = iso.get(..10).unwrap_or(iso).split('-');
+    let (year, month, day) = match (
+        parts.next(),
+        parts.next().and_then(|month| month.parse::<u32>().ok()),
+        parts.next().and_then(|day| day.parse::<u8>().ok()),
+    ) {
+        (Some(year), Some(month), Some(day)) if (1..=12).contains(&month) => (year, month, day),
+        _ => return iso.to_string(),
+    };
+    messages::ALBUM_LONG_DATE.fill(&[
+        ("month", &crate::activity::month_name(month)),
+        ("day", &day.to_string()),
+        ("year", &year.to_string()),
+    ])
+}
+
+/// As linhas `℗`/`©` do lançamento: o mesmo texto sob os dois direitos sai
+/// numa linha só com as duas marcas (como o TidalFast).
+fn copyright_lines(album: &model::Album) -> Vec<String> {
+    let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
+    for copyright in &album.copyrights {
+        let mark = match copyright.kind {
+            model::CopyrightKind::P => "℗",
+            model::CopyrightKind::C => "©",
+        };
+        let core = copyright
+            .text
+            .trim_start_matches(['©', '℗'])
+            .trim_start_matches("(C)")
+            .trim_start_matches("(P)")
+            .trim()
+            .to_string();
+        match groups.iter_mut().find(|(held, _)| *held == core) {
+            Some((_, marks)) => {
+                if !marks.contains(&mark) {
+                    marks.push(mark);
+                }
+            }
+            None => groups.push((core, vec![mark])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(core, marks)| format!("{} {core}", marks.join(" ")))
+        .collect()
+}
+
 impl Render for AlbumView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
         let route = self.router.read(cx).current().clone();
         let state = self.pages.read(cx).page(&route).cloned();
-        let body: AnyElement = match &state {
-            None | Some(Loadable::Loading) => skeleton(&tidal),
+        let (backdrop, body): (Option<AnyElement>, AnyElement) = match &state {
+            None | Some(Loadable::Loading) => (None, skeleton(&tidal)),
             Some(Loadable::Failed {
                 notice, offline, ..
             }) => {
                 if *offline {
-                    offline_blank(&tidal)
+                    (None, offline_blank(&tidal))
                 } else {
-                    v_flex()
-                        .id("album-failed")
-                        .test_support()
-                        .w_full()
-                        .items_center()
-                        .gap(px(space::SCALE[3]))
-                        .py(px(space::SCALE[10]))
-                        .child(
-                            with_text_style(div().child(notice.clone()), typography::PARAGRAPH_20)
+                    (
+                        None,
+                        v_flex()
+                            .id("album-failed")
+                            .test_support()
+                            .w_full()
+                            .items_center()
+                            .gap(px(space::SCALE[3]))
+                            .py(px(space::SCALE[10]))
+                            .child(
+                                with_text_style(
+                                    div().child(notice.clone()),
+                                    typography::PARAGRAPH_20,
+                                )
                                 .text_color(tidal.text_20),
-                        )
-                        .child(
-                            Button::new("album-retry")
-                                .ghost()
-                                .label(messages::TRY_AGAIN.text())
-                                .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
-                        )
-                        .into_any_element()
+                            )
+                            .child(
+                                Button::new("album-retry")
+                                    .ghost()
+                                    .label(messages::TRY_AGAIN.text())
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                            )
+                            .into_any_element(),
+                    )
                 }
             }
             Some(Loadable::Ready { data, .. }) => match data {
-                PageData::Album(album) => self.page(album, &tidal, cx),
+                PageData::Album(album) => (
+                    cover_backdrop::cover_backdrop(
+                        album.album.cover.as_ref(),
+                        cover_backdrop::BackdropStyle::Sharp,
+                        None,
+                        cx,
+                    ),
+                    self.page(album, &tidal, window, cx),
+                ),
                 // A rota Album só traz `PageData::Album`.
-                _ => skeleton(&tidal),
+                _ => (None, skeleton(&tidal)),
             },
         };
         v_flex()
             .id("album-page")
             .test_support()
             .w_full()
-            .max_w(px(PAGE_CAP))
-            .mx_auto()
-            .pt(px(space::SCALE[6]))
-            .child(body)
+            .children(backdrop)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(PAGE_CAP))
+                    .mx_auto()
+                    .pt(px(space::SCALE[6]))
+                    .child(body),
+            )
     }
 }
 
@@ -335,8 +500,8 @@ fn skeleton(tidal: &Palette) -> AnyElement {
         .child(
             h_flex().w_full().gap(px(space::SCALE[6])).child(
                 skeleton::block(tidal)
-                    .w(px(HERO_COVER))
-                    .h(px(HERO_COVER))
+                    .w(px(hero::HERO_COVER))
+                    .h(px(hero::HERO_COVER))
                     .rounded(px(radius::EXTRA_SMALL)),
             ),
         )

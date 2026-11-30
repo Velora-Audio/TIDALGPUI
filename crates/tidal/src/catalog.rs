@@ -436,7 +436,7 @@ impl TidalApi {
                 &[
                     ("mixId", id.0.clone()),
                     ("deviceType", "BROWSER".to_string()),
-                    ("locale", crate::pages::LOCALE.to_string()),
+                    ("locale", self.locale()),
                 ],
             )
             .await?;
@@ -555,10 +555,12 @@ mod tests {
                     model::ArtistRef {
                         id: model::ArtistId(8847),
                         name: "Daft Punk".into(),
+                        picture: Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into(),)),
                     },
                     model::ArtistRef {
                         id: model::ArtistId(3_532_225),
                         name: "Pharrell Williams".into(),
+                        picture: None,
                     },
                 ],
                 album: Some(model::AlbumRef {
@@ -569,6 +571,8 @@ mod tests {
                 quality: Some(model::AudioQuality::Lossless),
                 streamable: true,
                 isrc: Some("USQX91300108".into()),
+                date_added: None,
+                added_by: None,
             }
         );
         assert_eq!(testing::gets_to(&server, "/v1/tracks/77646168").len(), 1);
@@ -592,6 +596,7 @@ mod tests {
                 artists: vec![model::ArtistRef {
                     id: model::ArtistId(8847),
                     name: "Daft Punk".into(),
+                    picture: Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into(),)),
                 }],
                 cover: Some(model::Image("7e58f111-5b1a-492a-aaf1-88fb55ce8a44".into())),
                 release_date: Some("2013-05-17".into()),
@@ -600,6 +605,12 @@ mod tests {
                 explicit: false,
                 quality: Some(model::AudioQuality::Lossless),
                 copyright: Some("(P) 2013 Daft Life Limited".into()),
+                copyrights: vec![model::Copyright {
+                    kind: model::CopyrightKind::P,
+                    text: "(P) 2013 Daft Life Limited".into(),
+                }],
+                quality_tags: vec!["LOSSLESS".into(), "HIRES_LOSSLESS".into()],
+                video_cover: None,
             }
         );
         assert_eq!(testing::gets_to(&server, "/v1/albums/77646164").len(), 1);
@@ -840,7 +851,7 @@ mod tests {
         let path = &gets[0].path;
         assert!(path.contains("albumId=496439179"), "{path}");
         assert!(path.contains("deviceType=BROWSER"), "{path}");
-        assert!(path.contains("locale=en-US"), "{path}");
+        assert!(path.contains("locale=en_US"), "{path}");
     }
 
     #[tokio::test]
@@ -915,6 +926,8 @@ mod tests {
                 number_of_tracks: 3,
                 duration_secs: 900,
                 last_updated: Some("2026-09-01T10:00:00.000+0000".into()),
+                public: Some(false),
+                followers: None,
             }
         );
         assert_eq!(
@@ -950,6 +963,12 @@ mod tests {
         );
         assert_eq!(page.items[0].id, model::TrackId(77_646_168));
         assert_eq!(page.items[0].title, "Get Lucky");
+        assert_eq!(
+            page.items[0].date_added.as_deref(),
+            Some("2026-09-01T10:00:00.000+0000"),
+            "o `dateAdded` do item chega à faixa"
+        );
+        assert_eq!(page.items[0].added_by, None, "o v1 não traz `addedBy`");
         assert_eq!(page.items[1].id, model::TrackId(77_646_169));
         assert_eq!(page.items[1].title, "Contact");
         let gets = testing::gets_to(
@@ -1131,7 +1150,7 @@ mod tests {
             "{path}"
         );
         assert!(path.contains("deviceType=BROWSER"), "{path}");
-        assert!(path.contains("locale=en-US"), "{path}");
+        assert!(path.contains("locale=en_US"), "{path}");
     }
 
     #[tokio::test]
@@ -1158,6 +1177,53 @@ mod tests {
         );
         assert_eq!(mix.title, "My Mix 1");
         assert_eq!(mix.image_url, None);
+    }
+
+    /// O cabeçalho do mix lê a cor do título (v2 `titleTextInfo.color`).
+    #[tokio::test]
+    async fn mix_header_reads_title_color() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/pages/mix",
+            ScriptedResponse::json(
+                200,
+                r##"{"rows":[{"modules":[{"type":"MIX_HEADER","mix":{
+                    "id":"0011a3f1f4f6d36dd5a4c2e9a1c6b0",
+                    "titleTextInfo":{"text":"My Mix 1","color":"#DE6859"},
+                    "subTitle":"Daft Punk"}}]}]}"##,
+            ),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let mix = api
+            .mix(&model::MixId("0011a3f1f4f6d36dd5a4c2e9a1c6b0".into()))
+            .await
+            .expect("mix");
+        assert_eq!(mix.title, "My Mix 1");
+        assert_eq!(mix.title_color.as_deref(), Some("#DE6859"));
+    }
+
+    /// Cor sem `#` não é cor: cai fora em vez de pintar errado.
+    #[tokio::test]
+    async fn mix_header_ignores_bare_title_color() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v1/pages/mix",
+            ScriptedResponse::json(
+                200,
+                r##"{"rows":[{"modules":[{"type":"MIX_HEADER","mix":{
+                    "id":"0011a3f1f4f6d36dd5a4c2e9a1c6b0",
+                    "titleTextInfo":{"text":"My Mix 1","color":"DE6859"},
+                    "subTitle":"Daft Punk"}}]}]}"##,
+            ),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let mix = api
+            .mix(&model::MixId("0011a3f1f4f6d36dd5a4c2e9a1c6b0".into()))
+            .await
+            .expect("mix");
+        assert_eq!(mix.title_color, None);
     }
 
     #[tokio::test]
@@ -1561,10 +1627,12 @@ mod tests {
                 model::ArtistRef {
                     id: model::ArtistId(8847),
                     name: "Daft Punk".into(),
+                    picture: Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into(),)),
                 },
                 model::ArtistRef {
                     id: model::ArtistId(146),
                     name: "Julian Casablancas".into(),
+                    picture: None,
                 },
             ]
         );

@@ -266,6 +266,8 @@ mod tests {
             layout: model::ShelfLayout::Cards,
             items: Vec::new(),
             more: None,
+            header_title: None,
+            header_cover: None,
         }
     }
 
@@ -281,6 +283,8 @@ mod tests {
             number_of_tracks: 1,
             duration_secs: 200,
             last_updated: None,
+            public: None,
+            followers: None,
         }
     }
 

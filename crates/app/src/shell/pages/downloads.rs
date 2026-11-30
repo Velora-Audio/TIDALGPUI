@@ -85,6 +85,7 @@ impl DownloadsView {
                     prefix: "downloads",
                     layout: TableLayout::Virtual,
                     covers: true,
+                    number_with_cover: false,
                     row_cap: None,
                 },
                 cx,
@@ -701,6 +702,7 @@ fn track_of(entry: &DownloadEntry) -> Option<model::Track> {
             .map(|name| model::ArtistRef {
                 id: model::ArtistId(0),
                 name: name.clone(),
+                picture: None,
             })
             .collect(),
         album: entry.meta.album_id.parse().ok().map(|id| model::AlbumRef {
@@ -711,6 +713,8 @@ fn track_of(entry: &DownloadEntry) -> Option<model::Track> {
         quality: Some(entry.quality),
         streamable: true,
         isrc: None,
+        date_added: None,
+        added_by: None,
     })
 }
 

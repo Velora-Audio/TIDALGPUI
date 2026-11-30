@@ -16,9 +16,10 @@ use super::icon;
 use crate::messages;
 use crate::playlists::{self, Playlists};
 
-/// A largura do menu e a do submenu.
-const MENU_WIDTH: f32 = 240.0;
-const SUBMENU_WIDTH: f32 = 200.0;
+/// A largura do menu e a do submenu (o TIDAL: 240 e 200 com 4 de cada
+/// lado para o conteúdo, `menus.rs:28-31` do TidalFast).
+const MENU_WIDTH: f32 = 232.0;
+const SUBMENU_WIDTH: f32 = 192.0;
 /// Quantas pastas o "Recent" mostra.
 const RECENT_FOLDERS: usize = 4;
 
@@ -28,16 +29,6 @@ pub(super) type Extra = Rc<dyn Fn(PopupMenu, &mut App) -> PopupMenu>;
 /// As entradas que quem abre o menu põe antes das da playlist (o menu do
 /// item: cabeçalho, Play now, Add to playlist…); refeitas junto com elas.
 pub(super) type Lead = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
-
-pub(super) fn fill_with(
-    menu: PopupMenu,
-    id: &PlaylistId,
-    extra: Extra,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    fill_around(menu, id, Rc::new(|menu, _, _| menu), extra, window, cx)
-}
 
 /// As entradas da playlist entre `lead` (antes) e `extra` (depois).
 pub(super) fn fill_around(
