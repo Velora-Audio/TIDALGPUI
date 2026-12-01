@@ -546,8 +546,8 @@ messages! {
     APPEARS_ON = "artist.appears-on" => "Appears on";
     FANS_ALSO_LIKE = "artist.fans-also-like" => "Fans also like";
     ARTIST_ABOUT = "artist.about" => "About";
-    SHOW_LESS = "artist.show-less" => "Show less";
-    READ_MORE = "artist.read-more" => "Read more";
+    ARTIST_OVERVIEW = "artist.overview" => "Overview";
+    ARTIST_ABOUT_TAB = "artist.about-tab" => "About";
     VIEW_ALL = "shelf.view-all" => "View all";
     PROFILES = "collection.profiles" => "Profiles";
     NO_SAVED_ALBUMS = "collection.albums.empty" => "No saved albums";

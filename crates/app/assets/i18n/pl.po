@@ -1123,14 +1123,6 @@ msgctxt "artist.about"
 msgid "About"
 msgstr "O programie"
 
-msgctxt "artist.show-less"
-msgid "Show less"
-msgstr ""
-
-msgctxt "artist.read-more"
-msgid "Read more"
-msgstr "Czytaj więcej"
-
 msgctxt "shelf.view-all"
 msgid "View all"
 msgstr "Zobacz wszystko"

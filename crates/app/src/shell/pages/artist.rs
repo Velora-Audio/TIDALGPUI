@@ -1,18 +1,19 @@
 //! A página de artista (T12, herói e top tracks na T21/T22): o herói (o
 //! retrato centralizado com as laterais e o degradê, o nome e os
-//! seguidores no pé, sem abas — R9), as 4 ações compactas sem rótulo
-//! (Reproduzir, Seguir, Compartilhar, Mais — o Aleatório e o Rádio moram
-//! no Mais), a bio (inline: recolhida mostra o começo com "Read more",
-//! expandida o texto inteiro), as **top tracks** (as primeiras 5 na
-//! tabela compacta com capa + "Show all" → [`Route::ArtistTopTracks`],
-//! a lista até 300 janelada) e as **seções por tipo** (T23): Álbuns,
-//! Singles & EPs, Coletâneas, Ao vivo, Aparece em, Playlists, Vídeos e
-//! Fãs também curtem — cada uma um carrossel do [`cards::shelf_section`]
-//! (a migração da T20) com "Ver tudo" para a grade cheia
-//! (`Route::ArtistSection`, T24); a vazia some. Os lançamentos do v1 dão
-//! álbuns, singles e o aparece-em (o ruling do T3: o COMPILATIONS do v1 é
-//! o "Appears On"); os módulos (`pages/artist`) dão as playlists, o ao
-//! vivo, as coletâneas e o aparece-em fino.
+//! seguidores no pé), as 4 ações compactas sem rótulo (Reproduzir,
+//! Seguir, Compartilhar, Mais — o Aleatório e o Rádio moram no Mais) e,
+//! abaixo delas, as abas Visão geral e Sobre (a D6, no padrão de abas de
+//! `album_credits.rs` com o sublinhado accent). A Visão geral traz as
+//! **top tracks** (as primeiras 5 na tabela compacta com capa +
+//! "Show all" → [`Route::ArtistTopTracks`], a lista até 300 janelada) e
+//! as **seções por tipo** (T23) menos o "Fãs também curtem": Álbuns,
+//! Singles & EPs, Coletâneas, Ao vivo, Aparece em, Playlists e Vídeos —
+//! cada uma um carrossel do [`cards::shelf_section`] com "Ver tudo" para
+//! a grade cheia (`Route::ArtistSection`, T24); a vazia some. A Sobre
+//! traz a bio inteira e o carrossel "Fãs também curtem". Os lançamentos
+//! do v1 dão álbuns, singles e o aparece-em (o ruling do T3: o
+//! COMPILATIONS do v1 é o "Appears On"); os módulos (`pages/artist`)
+//! dão as playlists, o ao vivo, as coletâneas e o aparece-em fino.
 //!
 //! A seção de top tracks desta página fica fora dos carrosséis de
 //! propósito — o cabeçalho dela é o par título + "Show all" para a rota,
@@ -30,8 +31,8 @@ use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Render, Styled, StyledImage, Subscription, Window, div, img,
-    linear_color_stop, linear_gradient, px,
+    ObjectFit, ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Window, div, img, linear_color_stop, linear_gradient, px,
 };
 use tidalgpui_model as model;
 
@@ -69,9 +70,6 @@ const BACKDROP_SIDE_DIM: f32 = 0.4;
 /// Quantas top tracks a página do artista mostra (exato 5, T22 — o resto
 /// é a rota do "Show all").
 const TOP_TRACKS_SHOWN: u32 = 5;
-/// Quantos caracteres da bio aparecem recolhidos (o clamp é de texto —
-/// linha a linha fica para o polish F7).
-const BIO_CLAMP: usize = 300;
 
 /// O último *Bio* pedido: de qual artista.
 struct AboutRequest(model::ArtistId);
@@ -99,6 +97,17 @@ const STICKY_IDS: ArtistIds = ArtistIds {
     more: "artist-sticky-more",
 };
 
+/// A aba aberta da página do artista.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ArtistTab {
+    /// Herói, top tracks e as seções por tipo — sem a bio e sem o
+    /// "Fãs também curtem".
+    #[default]
+    Overview,
+    /// A bio inteira e o carrossel "Fãs também curtem".
+    About,
+}
+
 /// Os 4 botões do cabeçalho do artista, em ordem: Reproduzir, Seguir,
 /// Compartilhar, Mais.
 #[derive(Clone, Copy)]
@@ -114,6 +123,8 @@ struct ArtistIds {
 pub struct ArtistView {
     /// Onde a linha de ações termina (a barra fixa depende dela).
     header_end: header::HeaderEnd,
+    /// Onde as abas terminam (o *Bio* do menu rola até aí).
+    tabs_end: header::HeaderEnd,
     router: Entity<Router>,
     pages: Entity<Pages>,
     player: Entity<Player>,
@@ -123,8 +134,10 @@ pub struct ArtistView {
     /// A lista inteira (a rota do "Show all", virtualizada com scroll
     /// fundo).
     all_tracks: Entity<TrackTable>,
-    /// A bio está expandida?
-    bio_expanded: bool,
+    /// A aba aberta.
+    tab: ArtistTab,
+    /// O artista da aba aberta (trocar de artista volta à Visão geral).
+    tab_artist: Option<model::ArtistId>,
     /// O artista cujo "About" um *Bio* pediu e ainda não veio à vista.
     about: Option<model::ArtistId>,
     /// Ouve os pedidos de *Bio*.
@@ -189,8 +202,11 @@ impl ArtistView {
         let _top10 = cx.observe(&top10, |_, _, cx| cx.notify());
         let _all_tracks = cx.observe(&all_tracks, |_, _, cx| cx.notify());
         let _about = cx.observe_global::<AboutRequest>(|this, cx| {
-            this.about = Some(cx.global::<AboutRequest>().0);
-            this.bio_expanded = true;
+            let id = cx.global::<AboutRequest>().0;
+            this.about = Some(id);
+            // O *Bio* do menu abre a aba Sobre (a bio é toda dela).
+            this.tab = ArtistTab::About;
+            this.tab_artist = Some(id);
             cx.notify();
         });
         Self {
@@ -199,13 +215,15 @@ impl ArtistView {
             player,
             top10,
             all_tracks,
-            bio_expanded: false,
+            tab: ArtistTab::default(),
+            tab_artist: None,
             _router,
             _pages,
             _top10,
             _all_tracks,
             _favorites: favorites::observe(cx),
             header_end: header::HeaderEnd::default(),
+            tabs_end: header::HeaderEnd::default(),
             about: None,
             _about,
         }
@@ -216,14 +234,25 @@ impl ArtistView {
         &self.header_end
     }
 
-    /// O *Bio* pedido para `id` vale agora (a página dele está pronta):
-    /// devolve `true` uma vez.
-    pub fn take_about(&mut self, id: model::ArtistId, cx: &App) -> bool {
+    /// O fim medido das abas (o *Bio* do menu mira a bio abaixo dele).
+    pub fn tabs_end(&self) -> &header::HeaderEnd {
+        &self.tabs_end
+    }
+
+    /// Há um *Bio* para `id` ainda não levado à vista (não consome: a
+    /// rolagem se repete até pegar).
+    pub fn about_pending(&self, id: model::ArtistId, cx: &App) -> bool {
         let ready = matches!(
             self.pages.read(cx).page(&Route::Artist(id)),
             Some(Loadable::Ready { .. })
         );
-        ready && self.about.take_if(|about| *about == id).is_some()
+        ready && self.about == Some(id)
+    }
+
+    /// O *Bio* pedido para `id` vale agora (a página dele está pronta):
+    /// devolve `true` uma vez.
+    pub fn take_about(&mut self, id: model::ArtistId, cx: &App) -> bool {
+        self.about_pending(id, cx) && self.about.take().is_some()
     }
 
     /// Os 4 botões do cabeçalho (T21): Reproduzir, Seguir, Compartilhar
@@ -353,11 +382,6 @@ impl ArtistView {
         })
     }
 
-    /// A bio expandiu/recolheu.
-    fn toggle_bio(&mut self, _cx: &mut Context<Self>) {
-        self.bio_expanded = !self.bio_expanded;
-    }
-
     /// O "tentar de novo" do aviso de falha: re-emite a página da rota.
     fn retry(&mut self, cx: &mut Context<Self>) {
         let route = self.router.read(cx).current().clone();
@@ -365,8 +389,8 @@ impl ArtistView {
             .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
     }
 
-    /// A página do artista pronta: herói, ações, bio, top tracks (5 +
-    /// "Show all") e as seções por tipo (T23).
+    /// A página do artista pronta: herói, ações, as abas e a aba aberta
+    /// (a Visão geral ou a Sobre).
     fn artist_page(
         &mut self,
         data: &ArtistData,
@@ -374,6 +398,12 @@ impl ArtistView {
         tidal: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Trocar de artista volta à Visão geral (o *Bio* escolhe a Sobre
+        // e já marca o artista, então a troca dele não o desmarca).
+        if self.tab_artist != Some(id) {
+            self.tab = ArtistTab::Overview;
+            self.tab_artist = Some(id);
+        }
         let artist = &data.artist;
         let photo = artist.picture.as_ref().map(|image| image.url(320, 320));
         let mut meta = String::new();
@@ -408,17 +438,80 @@ impl ArtistView {
             .w_full()
             .gap(px(space::SCALE[6]))
             .child(hero)
-            .child(header::measured(actions, &self.header_end));
-        // A bio: recolhida mostra o começo com "Read more" (clamp de
-        // texto); expandida o texto inteiro.
-        if let Some(bio) = &data.bio {
-            column = column.child(self.bio(bio, tidal, cx));
+            .child(header::measured(actions, &self.header_end))
+            .child(header::measured(self.tabs(tidal, cx), &self.tabs_end));
+        match self.tab {
+            ArtistTab::Overview => {
+                column = column.child(self.top_section(id, tidal));
+                // As seções por tipo (T23) menos o "Fãs também curtem"
+                // (ele é da aba Sobre): um carrossel por tipo com "Ver
+                // tudo" para a grade cheia (`Route::ArtistSection`); a
+                // vazia some. Os lançamentos do v1 dão álbuns, singles e
+                // o aparece-em (o ruling do T3: o COMPILATIONS do v1 é o
+                // "Appears On"); os módulos dão as playlists, o ao vivo,
+                // as coletâneas e o aparece-em fino.
+                for (index, (section, shelf)) in artist_sections(data).iter().enumerate() {
+                    if *section == ArtistSection::Related {
+                        continue;
+                    }
+                    let view_all = Route::ArtistSection(id, *section);
+                    if let Some(row) = cards::shelf_section_with_route(
+                        "artist",
+                        index,
+                        shelf,
+                        Some(view_all),
+                        &self.router,
+                        &self.player,
+                        tidal,
+                    ) {
+                        column = column.child(row);
+                    }
+                }
+            }
+            ArtistTab::About => {
+                // A bio inteira (sem clamp: a aba é o "About" todo).
+                if let Some(bio) = &data.bio {
+                    column = column.child(self.bio(bio, tidal));
+                }
+                // O "Fãs também curtem" da Sobre, com "Ver tudo" para a
+                // grade cheia; sem similar, a aba mostra só a bio.
+                let related = data
+                    .similar
+                    .iter()
+                    .cloned()
+                    .map(model::ShelfItem::Artist)
+                    .collect::<Vec<_>>();
+                let view_all = Route::ArtistSection(id, ArtistSection::Related);
+                if let Some(shelf) = artist_shelf(messages::FANS_ALSO_LIKE.text(), related)
+                    && let Some(row) = cards::shelf_section_with_route(
+                        "artist-about",
+                        0,
+                        &shelf,
+                        Some(view_all),
+                        &self.router,
+                        &self.player,
+                        tidal,
+                    )
+                {
+                    column = column.child(
+                        div()
+                            .id("artist-about-related")
+                            .test_support()
+                            .w_full()
+                            .child(row),
+                    );
+                }
+            }
         }
-        // Top tracks: as 5 primeiras com capa + "Show all" (a lista até
-        // 300 é a rota `ArtistTopTracks`).
+        column.into_any_element()
+    }
+
+    /// As top tracks da Visão geral: as 5 primeiras com capa + "Show all"
+    /// (a lista até 300 é a rota `ArtistTopTracks`).
+    fn top_section(&self, id: model::ArtistId, tidal: &Palette) -> AnyElement {
         let router = self.router.clone();
         let show_all = Route::ArtistTopTracks(id);
-        let top_section = v_flex()
+        v_flex()
             .id("artist-top-section")
             .test_support()
             .w_full()
@@ -444,39 +537,70 @@ impl ArtistView {
                             }),
                     ),
             )
-            .child(self.top10.clone());
-        column = column.child(top_section);
-        // As seções por tipo (T23): um carrossel por tipo com "Ver tudo"
-        // para a grade cheia (`Route::ArtistSection`); a vazia some. Os
-        // lançamentos do v1 dão álbuns, singles e o aparece-em (o ruling
-        // do T3: o COMPILATIONS do v1 é o "Appears On"); os módulos dão as
-        // playlists, o ao vivo, as coletâneas e o aparece-em fino.
-        for (index, (section, shelf)) in artist_sections(data).iter().enumerate() {
-            let view_all = Route::ArtistSection(id, *section);
-            if let Some(row) = cards::shelf_section_with_route(
-                "artist",
-                index,
-                shelf,
-                Some(view_all),
-                &self.router,
-                &self.player,
-                tidal,
-            ) {
-                column = column.child(row);
-            }
-        }
-        column.into_any_element()
+            .child(self.top10.clone())
+            .into_any_element()
     }
 
-    /// A seção da bio: "About" + o texto (recolhido com "Read more").
-    fn bio(&mut self, bio: &str, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let expanded = self.bio_expanded;
-        let shown = if expanded || bio.chars().count() <= BIO_CLAMP {
-            bio.to_string()
-        } else {
-            let cut: String = bio.chars().take(BIO_CLAMP).collect();
-            format!("{cut}…")
-        };
+    /// As duas abas: Visão geral e Sobre, 40 apartadas, a aberta com a
+    /// linha de destaque.
+    fn tabs(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .id("artist-tabs")
+            .test_support()
+            .w_full()
+            .gap(px(40.0))
+            .child(self.tab_button(
+                "artist-tab-overview",
+                messages::ARTIST_OVERVIEW.text().into(),
+                ArtistTab::Overview,
+                tidal,
+                cx,
+            ))
+            .child(self.tab_button(
+                "artist-tab-about",
+                messages::ARTIST_ABOUT_TAB.text().into(),
+                ArtistTab::About,
+                tidal,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// Um botão de aba: o texto e a linha de 2 px da aberta.
+    fn tab_button(
+        &self,
+        id: &'static str,
+        text: String,
+        tab: ArtistTab,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.tab == tab;
+        div()
+            .id(id)
+            .test_support()
+            .cursor_pointer()
+            .pb(px(6.0))
+            .border_b_2()
+            .border_color(if active {
+                tidal.accent
+            } else {
+                tidal.divider_20
+            })
+            .child(
+                with_text_style(div().child(text), typography::PARAGRAPH_20)
+                    .text_color(if active { tidal.text_10 } else { tidal.text_30 }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.tab = tab;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// A seção da bio na aba Sobre: "About" + o texto inteiro (sem
+    /// clamp — a aba é o "About" todo).
+    fn bio(&self, bio: &str, tidal: &Palette) -> AnyElement {
         v_flex()
             .id("artist-bio")
             .test_support()
@@ -490,19 +614,9 @@ impl ArtistView {
                 .text_color(tidal.text_10),
             )
             .child(
-                with_text_style(div().child(shown), typography::PARAGRAPH_20)
+                with_text_style(div().child(bio.to_string()), typography::PARAGRAPH_20)
                     .text_color(tidal.text_20)
                     .w_full(),
-            )
-            .child(
-                Button::new("artist-bio-more")
-                    .ghost()
-                    .label(if expanded {
-                        messages::SHOW_LESS.text()
-                    } else {
-                        messages::READ_MORE.text()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_bio(cx))),
             )
             .into_any_element()
     }
@@ -841,22 +955,22 @@ mod tests {
     use super::*;
     use crate::shell::pages::track_table::format_duration;
 
+    use std::time::Duration;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+    use crate::session::tests::{USER_JSON, local_server};
+    use crate::shell::Shell;
+    use crate::shell::tests::{gated_player, open_shell, signed_in_session};
+
     #[test]
     fn followers_format_like_the_desktop() {
         assert_eq!(format_followers(0), "0 followers");
         assert_eq!(format_followers(999), "999 followers");
         assert_eq!(format_followers(1_000), "1,000 followers");
         assert_eq!(format_followers(1_951_000), "1,951,000 followers");
-    }
-
-    #[test]
-    fn bio_clamp_cuts_on_chars_not_bytes() {
-        // O clamp conta `chars` — texto multi-byte não quebra no meio de
-        // um caractere (o `bio.chars().take(BIO_CLAMP)`).
-        let bio = "ç".repeat(BIO_CLAMP + 10);
-        assert!(bio.chars().count() > BIO_CLAMP);
-        let cut: String = bio.chars().take(BIO_CLAMP).collect();
-        assert_eq!(cut.chars().count(), BIO_CLAMP);
     }
 
     /// A duração segue a tabela (h:mm:ss acima de uma hora): o reexport
@@ -871,6 +985,186 @@ mod tests {
     #[test]
     fn top_tracks_shows_exactly_five() {
         assert_eq!(TOP_TRACKS_SHOWN, 5);
+    }
+
+    /// O arnês da página do artista: a shell logada com o artista dado
+    /// (bio comprida, 6 top tracks e um similar), janela alta com a
+    /// página pronta (`artist-actions` visível).
+    struct Harness {
+        server: TestServer,
+        window: AnyWindowHandle,
+        shell: Entity<Shell>,
+        _gate: std::sync::mpsc::Sender<()>,
+    }
+
+    /// O artista `id` com bio, top tracks e um similar no servidor.
+    fn mock_artist(server: &TestServer, id: u64, name: &str) {
+        server.on(
+            "GET",
+            &format!("/v1/artists/{id}"),
+            ScriptedResponse::json(200, &format!(r#"{{"id":{id},"name":"{name}"}}"#)),
+        );
+        let bio = "Uma história comprida. ".repeat(60);
+        server.on(
+            "GET",
+            &format!("/v1/artists/{id}/bio"),
+            ScriptedResponse::json(200, &format!(r#"{{"text":"{bio}"}}"#)),
+        );
+        let tracks = (1..=6)
+            .map(|track| {
+                format!(
+                    r#"{{"id":{track},"title":"Faixa {track}","duration":100,"allowStreaming":true,"artists":[{{"id":{id},"name":"{name}"}}],"album":{{"id":8,"title":"Longo"}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let page =
+            format!(r#"{{"limit":100,"offset":0,"totalNumberOfItems":6,"items":[{tracks}]}}"#);
+        for path in [
+            format!("/v1/artists/{id}/toptracks"),
+            format!("/v1/artists/{id}/radio"),
+        ] {
+            server.on("GET", &path, ScriptedResponse::json(200, &page));
+        }
+        // O similar (JSON:API, como no teste do armazenamento).
+        server.on(
+            "GET",
+            &format!("/openapi/artists/{id}/relationships/similarArtists"),
+            ScriptedResponse::json(
+                200,
+                r#"{"data":[{"id":"77","type":"artists"}],"included":[{"id":"77","type":"artists","attributes":{"name":"Air"}}],"links":{"meta":{"total":1}}}"#,
+            ),
+        );
+    }
+
+    /// Abre a shell logada na página do artista `id`, com a página pronta.
+    async fn on_artist_page(cx: &mut TestAppContext, id: u64, name: &str) -> Harness {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/ids",
+            ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+        );
+        mock_artist(&server, id, name);
+        let session = signed_in_session(cx, &server).await;
+        let (player, gate) = gated_player(cx, &session);
+        let (window, shell) = open_shell(cx, session, player.clone());
+        drop(player);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(1600.)),
+        );
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| {
+            router.open(Route::Artist(model::ArtistId(id)), cx)
+        });
+        for _ in 0..500 {
+            cx.run_until_parked();
+            let ready = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find("artist-actions".to_string()).is_some()
+                })
+                .unwrap();
+            if ready {
+                return Harness {
+                    server,
+                    window,
+                    shell,
+                    _gate: gate,
+                };
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("a página do artista {id} não ficou pronta");
+    }
+
+    /// Se o elemento com o id dado está na janela.
+    fn visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id.to_string()).is_some()
+        })
+        .unwrap()
+    }
+
+    /// Espera o elemento com o id dado aparecer na janela.
+    async fn wait_visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if visible(cx, window, id) {
+                return;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("o elemento {id} não apareceu na janela");
+    }
+
+    /// A página do artista tem as abas Visão geral / Sobre: a visão geral
+    /// não mostra nem a bio nem o "Fãs também curtem"; a aba Sobre traz a
+    /// bio inteira (sem "Ler mais") e o carrossel dela.
+    #[gpui_kit::test]
+    async fn artist_about_tab_hides_bio_from_overview(cx: &mut TestAppContext) {
+        let app = on_artist_page(cx, 5, "Daft Punk").await;
+        assert!(
+            !visible(cx, app.window, "artist-bio"),
+            "a bio mora na aba Sobre"
+        );
+        assert!(
+            !visible(cx, app.window, "artist-about-related"),
+            "o carrossel mora na aba Sobre"
+        );
+        assert!(
+            visible(cx, app.window, "artist-top-section"),
+            "a visão geral tem as top tracks"
+        );
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("artist-tab-about", cx);
+        })
+        .unwrap();
+        wait_visible(cx, app.window, "artist-bio").await;
+        wait_visible(cx, app.window, "artist-about-related").await;
+        assert!(
+            !visible(cx, app.window, "artist-bio-more"),
+            "a bio da Sobre é inteira, sem clamp"
+        );
+    }
+
+    /// Trocar de artista volta a aba para a Visão geral.
+    #[gpui_kit::test]
+    async fn artist_tab_resets_on_artist_change(cx: &mut TestAppContext) {
+        let app = on_artist_page(cx, 5, "Daft Punk").await;
+        mock_artist(&app.server, 6, "Air");
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("artist-tab-about", cx);
+        })
+        .unwrap();
+        wait_visible(cx, app.window, "artist-bio").await;
+        let router = app.shell.read_with(cx, |shell, _| shell.router().clone());
+        let target = Route::Artist(model::ArtistId(6));
+        router.update(cx, |router, cx| router.open(target.clone(), cx));
+        let pages = app.shell.read_with(cx, |shell, _| shell.pages().clone());
+        cx.condition(&pages, |pages, _| {
+            matches!(pages.page(&target), Some(Loadable::Ready { .. }))
+        })
+        .await;
+        cx.run_until_parked();
+        assert!(
+            !visible(cx, app.window, "artist-bio"),
+            "a troca de artista volta à Visão geral"
+        );
+        assert!(
+            visible(cx, app.window, "artist-top-section"),
+            "a Visão geral do novo artista"
+        );
     }
 
     /// Os 8 ids de botão do cabeçalho e da barra fixa são todos

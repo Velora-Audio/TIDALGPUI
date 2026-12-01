@@ -1020,10 +1020,8 @@ impl Shell {
         };
         let handle = self.scroll_handle_for(route);
         // (Bio) A página do artista pede para trazer o "About" à vista.
-        if let Route::Artist(id) = route
-            && let Some(offset) = self.about_offset(*id, cx)
-        {
-            handle.set_offset(point(px(0.), px(-offset)));
+        if let Route::Artist(id) = route {
+            self.about_scroll(*id, &handle, cx);
         }
         let sticky = self.sticky_bar(route, &handle, inset, cx);
         let page_top = self.page_top.clone();
@@ -1113,17 +1111,33 @@ impl Shell {
         Some(end.get()? - self.page_top.get()?)
     }
 
-    /// A rolagem que põe o "About" do artista logo abaixo da barra fixa,
-    /// uma vez por pedido.
-    fn about_offset(
+    /// A rolagem que põe o "About" do artista logo abaixo da barra fixa
+    /// (a bio começa um vão abaixo do fim das abas). O pedido vale até a
+    /// rolagem pegar: a pintura prende o offset no máximo das métricas do
+    /// quadro anterior, e a troca de aba deixa o conteúdo mais alto — sem
+    /// a repetição, o pedido se perde no clamp.
+    fn about_scroll(
         &mut self,
         id: tidalgpui_model::ArtistId,
+        handle: &ScrollHandle,
         cx: &mut Context<Self>,
-    ) -> Option<f32> {
-        let header = self.header_height(self.artist.read(cx).header_end())?;
-        self.artist
-            .update(cx, |artist, cx| artist.take_about(id, cx))
-            .then(|| (header + space::SCALE[6] - pages::header::STICKY_HEIGHT).max(0.))
+    ) {
+        if !self
+            .artist
+            .read_with(cx, |artist, cx| artist.about_pending(id, cx))
+        {
+            return;
+        }
+        let Some(tabs) = self.header_height(self.artist.read(cx).tabs_end()) else {
+            return;
+        };
+        let offset = (tabs + space::SCALE[6] - pages::header::STICKY_HEIGHT).max(0.);
+        if handle.offset().y == px(-offset) {
+            self.artist
+                .update(cx, |artist, cx| artist.take_about(id, cx));
+        } else {
+            handle.set_offset(point(px(0.), px(-offset)));
+        }
     }
 
     /// A barra fixa das páginas de coleção (álbum, playlist, mix, Liked

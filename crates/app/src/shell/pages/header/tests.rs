@@ -978,6 +978,15 @@ async fn on_artist_route(cx: &mut TestAppContext, route: Route, ready: &str) -> 
         "/v1/artists/8847/radio",
         ScriptedResponse::json(200, &page),
     );
+    // O similar (JSON:API): a aba Sobre mostra o "Fãs também curtem".
+    server.on(
+        "GET",
+        "/openapi/artists/8847/relationships/similarArtists",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[{"id":"77","type":"artists"}],"included":[{"id":"77","type":"artists","attributes":{"name":"Air"}}],"links":{"meta":{"total":1}}}"#,
+        ),
+    );
     let session = signed_in_session(cx, &server).await;
     let (player, gate) = gated_player(cx, &session);
     let (window, shell) = open_shell(cx, session, player.clone());
@@ -1086,7 +1095,8 @@ async fn sticky_bar_on_radio_page(cx: &mut TestAppContext) {
     }
 }
 
-/// *Bio* do menu do artista abre o "About" inteiro e o traz para a vista.
+/// *Bio* do menu do artista abre a aba Sobre com o "About" inteiro e o
+/// traz para a vista.
 #[gpui_kit::test]
 async fn artist_bio_item_shows_about(cx: &mut TestAppContext) {
     let route = Route::Artist(ArtistId(8847));
@@ -1096,8 +1106,10 @@ async fn artist_bio_item_shows_about(cx: &mut TestAppContext) {
         app.window,
         gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(700.)),
     );
-    let (before, bottom) = edges(cx, app.window, "artist-bio");
-    let collapsed = bottom - before;
+    assert!(
+        !visible(cx, app.window, "artist-bio"),
+        "a bio mora na aba Sobre, não na Visão geral"
+    );
     cx.update_window(app.window, |_, window, cx| {
         window.render_frame(cx);
         window.click("artist-more", cx);
@@ -1121,9 +1133,16 @@ async fn artist_bio_item_shows_about(cx: &mut TestAppContext) {
         cx.run_until_parked();
         render(cx, app.window);
     }
-    let (top, bottom) = edges(cx, app.window, "artist-bio");
-    assert!(bottom - top > collapsed, "o texto inteiro aparece");
-    assert!(top < 200.0, "o About vem à vista: {top} (era {before})");
+    assert!(
+        visible(cx, app.window, "artist-bio"),
+        "a Sobre mostra a bio"
+    );
+    assert!(
+        !visible(cx, app.window, "artist-bio-more"),
+        "a bio da Sobre é inteira, sem clamp"
+    );
+    let (top, _) = edges(cx, app.window, "artist-bio");
+    assert!(top < 200.0, "o About vem à vista: {top}");
 }
 
 /// No layout estreito, com a fila aberta, o cabeçalho e as linhas cabem na
