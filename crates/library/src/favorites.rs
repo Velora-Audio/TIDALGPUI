@@ -54,6 +54,38 @@ fn key(item: &FavoriteItem) -> (&'static str, String) {
     }
 }
 
+/// Uma linha do `SELECT` de favoritos vira [`FavoriteRow`]; `None` para
+/// linha que não lê (um id que não é número, por exemplo).
+fn favorite_row(
+    kind: String,
+    id: String,
+    added_ms: i64,
+    title: String,
+    subtitle: String,
+    cover: Option<String>,
+) -> Option<FavoriteRow> {
+    Some(FavoriteRow {
+        item: item_of(&kind, &id)?,
+        title,
+        subtitle,
+        cover,
+        added_ms,
+    })
+}
+
+/// Escapa os curingas do `LIKE` (`%`, `_` e o próprio `\`): o que foi
+/// digitado casa literal.
+fn escape_like(query: &str) -> String {
+    let mut escaped = String::with_capacity(query.len());
+    for c in query.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
 /// O inverso de [`key`]; `None` para linha que não lê (um id que não é
 /// número, por exemplo).
 fn item_of(kind: &str, id: &str) -> Option<FavoriteItem> {
@@ -147,13 +179,7 @@ impl LibraryHandle {
             let rows = stored
                 .into_iter()
                 .filter_map(|(kind, id, added_ms, title, subtitle, cover)| {
-                    Some(FavoriteRow {
-                        item: item_of(&kind, &id)?,
-                        title,
-                        subtitle,
-                        cover,
-                        added_ms,
-                    })
+                    favorite_row(kind, id, added_ms, title, subtitle, cover)
                 })
                 .collect();
             Ok(FavoritesState::Known(rows))
@@ -184,6 +210,63 @@ impl LibraryHandle {
                 log::warn!("a biblioteca não tirou um favorito: {error}");
             }
         });
+    }
+
+    /// Busca local nos favoritos (sem rede): casa `query` no título ou
+    /// no subtítulo (`LIKE`; o que foi digitado casa literal), mais
+    /// recentes primeiro. `kinds` filtra os tipos (`"track"`, `"album"`…);
+    /// vazio casa todos. Vazia não despeja a coleção.
+    pub async fn search_local(
+        &self,
+        query: &str,
+        kinds: &[&str],
+        limit: usize,
+    ) -> Result<Vec<FavoriteRow>, LibraryError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", escape_like(trimmed));
+        let kinds: Vec<String> = kinds.iter().map(|kind| kind.to_string()).collect();
+        let fetch = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |conn| {
+            let mut sql = String::from(
+                "SELECT kind, id, added_ms, title, subtitle, cover FROM favorites \
+                 WHERE (title LIKE ? ESCAPE '\\' OR subtitle LIKE ? ESCAPE '\\')",
+            );
+            if !kinds.is_empty() {
+                sql.push_str(&format!(
+                    " AND kind IN ({})",
+                    kinds.iter().map(|_| "?").collect::<Vec<_>>().join(", ")
+                ));
+            }
+            sql.push_str(" ORDER BY added_ms DESC, kind, id LIMIT ?");
+            let mut values: Vec<rusqlite::types::Value> =
+                vec![rusqlite::types::Value::Text(pattern.clone())];
+            values.push(rusqlite::types::Value::Text(pattern));
+            values.extend(kinds.into_iter().map(rusqlite::types::Value::Text));
+            values.push(rusqlite::types::Value::Integer(fetch));
+            let mut stmt = conn.prepare(&sql)?;
+            let stored = stmt
+                .query_map(rusqlite::params_from_iter(values), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(stored
+                .into_iter()
+                .filter_map(|(kind, id, added_ms, title, subtitle, cover)| {
+                    favorite_row(kind, id, added_ms, title, subtitle, cover)
+                })
+                .collect())
+        })
+        .await
     }
 
     /// Começa uma sincronização (sem tocar no banco ainda).
@@ -263,6 +346,36 @@ mod tests {
         assert_eq!(known(&lib), HashSet::from([track(7), track(8)]));
     }
 
+    /// R7-1: a sincronização parcial não apaga a coleção: o que foi
+    /// abandonado antes do commit não toca o banco, e gravar um tipo não
+    /// encosta nos outros.
+    #[test]
+    fn sync_parcial_nao_apaga_colecao() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path(), "42").unwrap();
+        let album = FavoriteItem::Album(AlbumId(9));
+        let mut first = lib.favorites_sync();
+        first.read("track", vec![row(track(1)), row(track(2))]);
+        first.read("album", vec![row(album.clone())]);
+        first.commit_detached();
+        assert_eq!(known(&lib).len(), 3);
+
+        // A leitura parcial é abandonada antes do commit: nada muda.
+        let mut partial = lib.favorites_sync();
+        partial.read("track", vec![row(track(1))]);
+        drop(partial);
+        assert_eq!(
+            known(&lib),
+            HashSet::from([track(1), track(2), album.clone()])
+        );
+
+        // Gravar só um tipo não encosta nos outros.
+        let mut only_tracks = lib.favorites_sync();
+        only_tracks.read("track", vec![row(track(1)), row(track(2))]);
+        only_tracks.commit_detached();
+        assert_eq!(known(&lib), HashSet::from([track(1), track(2), album]));
+    }
+
     #[test]
     fn a_partial_or_failed_sync_deletes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -283,6 +396,60 @@ mod tests {
         drop(lib.favorites_sync());
 
         assert_eq!(known(&lib), HashSet::from([track(1), track(2), album]));
+    }
+
+    /// R7-6: a busca local acha favoritado sem rede: casa pedaço do
+    /// título ou do subtítulo e ignora o resto.
+    #[test]
+    fn busca_local_nos_favoritos_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path(), "42").unwrap();
+        let mut sync = lib.favorites_sync();
+        sync.read(
+            "track",
+            vec![
+                FavoriteRow {
+                    item: track(1),
+                    title: "Abbey Road Blues".into(),
+                    subtitle: "Os Trovões".into(),
+                    cover: None,
+                    added_ms: 1,
+                },
+                FavoriteRow {
+                    item: track(2),
+                    title: "Outra Coisa".into(),
+                    subtitle: "Os Trovões Ao Vivo".into(),
+                    cover: None,
+                    added_ms: 2,
+                },
+                FavoriteRow {
+                    item: track(3),
+                    title: "Nada a Ver".into(),
+                    subtitle: "Desconhecidos".into(),
+                    cover: None,
+                    added_ms: 3,
+                },
+            ],
+        );
+        sync.commit_detached();
+
+        // Sem rede nenhuma (só o sqlite): o pedaço casa título e subtítulo.
+        let found = block_on(lib.search_local("trov", &[], 10)).unwrap();
+        let ids: HashSet<FavoriteItem> = found.into_iter().map(|row| row.item).collect();
+        assert_eq!(ids, HashSet::from([track(1), track(2)]));
+        // Maiúscula também casa.
+        let found = block_on(lib.search_local("ABBEY", &[], 10)).unwrap();
+        assert_eq!(
+            found.into_iter().map(|row| row.item).collect::<Vec<_>>(),
+            vec![track(1)]
+        );
+        // Vazia não despeja a coleção; sem casa, volta vazio.
+        assert!(block_on(lib.search_local("", &[], 10)).unwrap().is_empty());
+        assert!(
+            block_on(lib.search_local("zzz-ninguém", &[], 10))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
