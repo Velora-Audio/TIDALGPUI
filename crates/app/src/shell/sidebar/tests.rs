@@ -946,6 +946,21 @@ fn albums(server: &TestServer) {
     );
 }
 
+/// Os vídeos favoritados da conta.
+fn videos(server: &TestServer) {
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/videos"),
+        ScriptedResponse::json(
+            200,
+            &page_json(&[
+                r#"{"item":{"id":1,"title":"Around the World","duration":244,"artists":[{"id":8847,"name":"Daft Punk"}],"releaseDate":"2007-05-14"}}"#.into(),
+                r#"{"item":{"id":2,"title":"Starboy","duration":281,"artists":[{"id":5534200,"name":"The Weeknd"}]}}"#.into(),
+            ]),
+        ),
+    );
+}
+
 async fn open_section(cx: &mut TestAppContext, app: &App, section: &str) {
     go(cx, app, Route::Collection);
     let pill = format!("collection-section-{section}");
@@ -1212,6 +1227,7 @@ async fn collection_flyout_rows_navigate_to_their_sections(cx: &mut TestAppConte
     accounts(&server);
     mixes(&server);
     albums(&server);
+    videos(&server);
     section_playlists(&server);
     section_tracks(&server);
     let app = start(cx, server).await;
@@ -1237,13 +1253,7 @@ async fn collection_flyout_rows_navigate_to_their_sections(cx: &mut TestAppConte
             "albums" => until_label(cx, app.window, &card_title(slug, 0), "Zeta").await,
             "tracks" => until_visible(cx, app.window, "liked-row-0").await,
             "videos" => {
-                until_label(
-                    cx,
-                    app.window,
-                    "collection-videos-empty-title",
-                    "Videos aren't available here yet",
-                )
-                .await;
+                until_label(cx, app.window, &card_title(slug, 0), "Around the World").await;
             }
             _ => until_label(cx, app.window, &card_title(slug, 0), "Yara").await,
         }
@@ -1929,20 +1939,25 @@ async fn artists_section_lists_artists(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn videos_section_shows_empty_without_backend(cx: &mut TestAppContext) {
+async fn videos_section_shows_empty_grid(cx: &mut TestAppContext) {
     let server = local_server();
     accounts(&server);
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/videos"),
+        ScriptedResponse::json(200, &page_json(&[])),
+    );
     let app = start(cx, server).await;
     open_section(cx, &app, "videos").await;
     until_label(
         cx,
         app.window,
         "collection-videos-empty-title",
-        "Videos aren't available here yet",
+        "No saved videos",
     )
     .await;
-    assert!(!visible(cx, app.window, "collection-filter"));
-    assert!(!visible(cx, app.window, "collection-options"));
+    assert!(visible(cx, app.window, "collection-filter"));
+    assert!(visible(cx, app.window, "collection-options"));
 }
 
 /// O clique direito na playlist tem o menu completo (T32): Tocar,

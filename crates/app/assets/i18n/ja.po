@@ -1168,8 +1168,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "コレクションに追加したミックスとラジオはここに表示されます。"
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "ビデオはまだここでは利用できません"
+msgid "No saved videos"
+msgstr "保存されたビデオがありません"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "保存されたビデオはここに表示されます。"
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1182,6 +1186,10 @@ msgstr "プロフィールを絞り込む"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "プレイリストを絞り込む"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "ビデオを絞り込む"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"

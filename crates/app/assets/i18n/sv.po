@@ -1168,8 +1168,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "Mixar och radiostationer som du lägger till i din samling visas här."
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "Videor är inte tillgängliga här än"
+msgid "No saved videos"
+msgstr "Inga sparade videor"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "Sparade videor visas här."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1182,6 +1186,10 @@ msgstr "Filtrera profiler"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "Filtrera spellistor"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "Filtrera videor"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"

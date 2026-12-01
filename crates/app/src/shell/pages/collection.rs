@@ -1,8 +1,8 @@
 //! A Coleção (T12; inventário egui §20–§21): as páginas da conta com o
 //! trocador de seções — Mixes & Radio, Playlists (próprias e seguidas),
 //! Albums, Tracks (a tabela janelada das faixas favoritadas, a MESMA página
-//! de [`Route::LikedSongs`] do armazenamento), Videos (ainda sem leitura:
-//! só o vazio) e Profiles. Os grids são da própria tela (uma busca
+//! de [`Route::LikedSongs`] do armazenamento), Videos (o grid dos vídeos
+//! favoritados) e Profiles. Os grids são da própria tela (uma busca
 //! por sessão, em todas as páginas, atrás de geração); as faixas vêm do
 //! armazenamento, que a tela garante carregado. Cada grid tem o título com
 //! o "…" da ordem (gravada por conta, [`crate::library`]) e, menos os
@@ -126,15 +126,15 @@ impl CollectionSection {
         }
     }
 
-    /// A página de grid da seção; as faixas são uma tabela e os vídeos não
-    /// têm página.
+    /// A página de grid da seção; as faixas são uma tabela.
     fn shelf(self) -> Option<Shelf> {
         match self {
             Self::Mixes => Some(Shelf::Mixes),
             Self::Playlists => Some(Shelf::Playlists),
             Self::Albums => Some(Shelf::Albums),
+            Self::Videos => Some(Shelf::Videos),
             Self::Artists => Some(Shelf::Artists),
-            Self::Tracks | Self::Videos => None,
+            Self::Tracks => None,
         }
     }
 }
@@ -162,6 +162,11 @@ fn empty_words(shelf: Shelf) -> (&'static str, &'static str, &'static str) {
             messages::NO_MIXES.text(),
             messages::MIXES_HERE.text(),
         ),
+        Shelf::Videos => (
+            "videos",
+            messages::NO_SAVED_VIDEOS.text(),
+            messages::SAVED_VIDEOS_HERE.text(),
+        ),
     }
 }
 
@@ -178,6 +183,7 @@ fn filter_placeholder(shelf: Shelf) -> Option<&'static str> {
         Shelf::Albums => Some(messages::FILTER_ALBUMS.text()),
         Shelf::Artists => Some(messages::FILTER_PROFILES.text()),
         Shelf::Playlists => Some(messages::FILTER_PLAYLISTS.text()),
+        Shelf::Videos => Some(messages::FILTER_VIDEOS.text()),
         Shelf::Mixes => None,
     }
 }
@@ -248,6 +254,7 @@ struct Failure {
 struct CollectionGrids {
     albums: Vec<model::Album>,
     artists: Vec<model::Artist>,
+    videos: Vec<model::Video>,
     playlists: Vec<model::Playlist>,
     /// As playlists de outros que a conta segue.
     followed: Vec<model::Playlist>,
@@ -451,13 +458,14 @@ impl CollectionView {
             tokio::join!(
                 read_all(|offset| api.favorite_albums(offset, GRID_PAGE)),
                 read_all(|offset| api.favorite_artists(offset, GRID_PAGE)),
+                read_all(|offset| api.favorite_videos(offset, GRID_PAGE)),
                 read_all(|offset| api.user_playlists(offset, GRID_PAGE)),
                 read_all(|offset| api.favorite_mixes(offset, GRID_PAGE)),
                 read_all(|offset| api.collection_playlists(offset, GRID_PAGE)),
             )
         });
         let task = cx.spawn(async move |this, cx| {
-            let Ok((albums, artists, playlists, mixes, combined)) = load.await else {
+            let Ok((albums, artists, videos, playlists, mixes, combined)) = load.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -470,6 +478,7 @@ impl CollectionView {
                     followed: followed_of(combined, &playlists, &mut failed),
                     albums: kept(Shelf::Albums, albums, &mut failed),
                     artists: kept(Shelf::Artists, artists, &mut failed),
+                    videos: kept(Shelf::Videos, videos, &mut failed),
                     playlists,
                     mixes: kept(Shelf::Mixes, mixes, &mut failed),
                     failed,
@@ -544,7 +553,6 @@ impl CollectionView {
             )
             .children(shelf.map(|shelf| self.options_button(shelf, tidal, cx)));
         let body = match shelf {
-            None if active == CollectionSection::Videos => videos_blank(tidal),
             None => v_flex()
                 .w_full()
                 .mt(px(space::SCALE[4]))
@@ -768,6 +776,13 @@ impl CollectionView {
                     .map(artist_card)
                     .collect(),
             ),
+            Shelf::Videos => (
+                grids.videos.len(),
+                library::video_view(&grids.videos, &needle, sort)
+                    .into_iter()
+                    .map(video_card)
+                    .collect(),
+            ),
             Shelf::Playlists => {
                 let me = match self.session.read(cx).state() {
                     AuthState::SignedIn { user, .. } => user.name.clone(),
@@ -916,6 +931,31 @@ pub(super) fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionC
         play: PlayContext::Playlist(playlist.id.clone()),
         subject: Some(Subject::playlist(playlist)),
         extra: None,
+    }
+}
+
+/// O card de um vídeo: o clique abre a rota do vídeo, e o play do card
+/// toca e abre (como o Play do menu do card de fileira).
+fn video_card(video: &model::Video) -> CollectionCard {
+    CollectionCard {
+        cover: video.cover.as_ref().map(cards::cover_url),
+        round: false,
+        title: video.title.clone(),
+        subtitle: cards::artists_names(&video.artists),
+        subtitle_lines: 1,
+        meta: video
+            .release_date
+            .as_deref()
+            .and_then(|date| date.get(..4))
+            .unwrap_or_default()
+            .to_string(),
+        explicit: false,
+        text_height: 102.0,
+        route: Route::Video(video.id),
+        // Sem contexto de faixas: o play do card usa o vídeo do `extra`.
+        play: PlayContext::List,
+        subject: None,
+        extra: Some(cards::CardExtra::Video(video.clone())),
     }
 }
 
@@ -1226,31 +1266,6 @@ fn empty_blank(id: &str, shelf: Shelf, tidal: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// A seção de vídeos: ainda não há leitura dos vídeos salvos.
-fn videos_blank(tidal: &Palette) -> AnyElement {
-    let title = messages::NO_VIDEOS_YET.text();
-    v_flex()
-        .id("collection-videos-empty")
-        .test_support()
-        .w_full()
-        .items_center()
-        .gap(px(space::SCALE[4]))
-        .py(px(space::SCALE[11]))
-        .child(icon("videos", 48.0).text_color(tidal.text_30))
-        .child(
-            with_text_style(
-                div()
-                    .id("collection-videos-empty-title")
-                    .aria_label(title)
-                    .test_support()
-                    .child(title),
-                typography::HEADING_20,
-            )
-            .text_color(tidal.text_10),
-        )
-        .into_any_element()
-}
-
 /// O estado vazio offline (sem cache de página): texto curto, sem
 /// spinner — o `id` identifica a página.
 fn offline_blank(id: impl Into<gpui_kit::SharedString>, tidal: &Palette) -> AnyElement {
@@ -1537,6 +1552,95 @@ mod tests {
             assert_eq!(second.bounds().top(), first.bounds().bottom());
         })
         .unwrap();
+    }
+
+    /// Clica no elemento com o id dado e espera a interface assentar.
+    fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// `collection_videos_grid_shows_favorites`: a seção Videos lista os
+    /// vídeos favoritados em cards, e o clique no card abre a rota do vídeo.
+    #[gpui_kit::test]
+    async fn collection_videos_grid_shows_favorites(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        for path in [
+            "/v1/users/12345678/favorites/tracks",
+            "/v1/users/12345678/favorites/albums",
+            "/v1/users/12345678/favorites/artists",
+            "/v1/users/12345678/playlists",
+        ] {
+            server.on(
+                "GET",
+                path,
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+        }
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/videos",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":2,"items":[
+                    {"created":"2026-10-01T12:00:00.000+0000",
+                     "item":{"id":113264,"title":"Around the World","duration":244,
+                      "imageId":"9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d",
+                      "artists":[{"id":8847,"name":"Daft Punk"}],
+                      "releaseDate":"2007-05-14"}},
+                    {"created":"2026-09-20T18:30:00.000+0000",
+                     "item":{"id":208625,"title":"Starboy","duration":281,
+                      "artists":[{"id":5534200,"name":"The Weeknd"}]}}
+                ]}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+        click(cx, window, "collection-section-videos");
+        until_visible(cx, window, "collection-videos-card-0").await;
+        until_visible(cx, window, "collection-videos-card-1").await;
+
+        // Os grids carregam os dois vídeos favoritados.
+        shell.read_with(cx, |shell, cx| {
+            let grids = shell
+                .collection_view()
+                .read(cx)
+                .grids
+                .as_ref()
+                .expect("grids da conta");
+            assert_eq!(grids.videos.len(), 2, "os vídeos favoritados");
+            assert_eq!(grids.videos[0].id, model::VideoId(113_264));
+        });
+
+        // O clique no card abre a rota do vídeo.
+        click(cx, window, "collection-videos-card-0");
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Video(model::VideoId(113_264)),
+                "o card de vídeo abre a rota do vídeo"
+            );
+        });
     }
 
     /// O grant no cofre para a conta dada (id do usuário), válido por uma

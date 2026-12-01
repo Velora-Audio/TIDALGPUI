@@ -460,6 +460,52 @@ pub(crate) enum CardExtra {
     Track(Box<model::Track>),
     /// Uma coleção baixada: o clique direito oferece "Remove download".
     Download(CollectionRef),
+    /// Um vídeo: o clique abre a rota (que toca por ela), e o play do
+    /// card toca e abre (o `PlayContext` não tem vídeo).
+    Video(model::Video),
+}
+
+/// O botão de play de um card de vídeo da Coleção: toca o vídeo e abre a
+/// rota dele, como o Play do menu do card de fileira.
+fn video_play_button(
+    id: String,
+    group: &str,
+    left: f32,
+    top: f32,
+    video: &model::Video,
+    router: &Entity<Router>,
+    player: &Entity<Player>,
+) -> AnyElement {
+    let video = video.clone();
+    let router = router.clone();
+    let player = player.clone();
+    div()
+        .id(id)
+        .test_support()
+        .absolute()
+        .size(px(40.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(media::ink())
+        .text_color(media::black())
+        .hover(|style| style.bg(media::button_hover()))
+        .invisible()
+        .group_hover(group.to_string(), |style| style.visible())
+        .left(px(left))
+        .top(px(top))
+        .child(icon("play-filled", 16.0))
+        .on_click(move |event, _, cx| {
+            cx.stop_propagation();
+            // O segundo clique de um duplo não toca de novo.
+            if event.click_count() > 1 {
+                return;
+            }
+            player.update(cx, |player, cx| player.play_video(&video, cx));
+            router.update(cx, |router, cx| router.open(Route::Video(video.id), cx));
+        })
+        .into_any_element()
 }
 
 /// O card de 232 da Coleção: a capa que escurece e mostra o play com o
@@ -475,6 +521,10 @@ pub(crate) fn collection_card(
     let width = COLLECTION_CARD_WIDTH;
     let track = match &card.extra {
         Some(CardExtra::Track(track)) => Some(track.as_ref()),
+        _ => None,
+    };
+    let video = match &card.extra {
+        Some(CardExtra::Video(video)) => Some(video),
         _ => None,
     };
     let play = match track {
@@ -503,6 +553,7 @@ pub(crate) fn collection_card(
         .clone()
         .map(|subject| ItemMenu::new(subject, player, router));
     let router = router.clone();
+    let video_router = router.clone();
     let route = card.route.clone();
     let line = |text: String| with_text_style(div().w_full().child(text), COLLECTION_LINE);
     v_flex()
@@ -549,9 +600,22 @@ pub(crate) fn collection_card(
                     } else {
                         (16.0, width - 16.0 - 40.0)
                     };
-                    play.button(format!("{id}-play"), id)
-                        .left(px(left))
-                        .top(px(top))
+                    match video {
+                        Some(video) => video_play_button(
+                            format!("{id}-play"),
+                            id,
+                            left,
+                            top,
+                            video,
+                            &video_router,
+                            player,
+                        ),
+                        None => play
+                            .button(format!("{id}-play"), id)
+                            .left(px(left))
+                            .top(px(top))
+                            .into_any_element(),
+                    }
                 })
                 .children(item.map(|menu| {
                     // No canto de baixo à direita; no retrato redondo, sob
@@ -696,7 +760,8 @@ pub(crate) fn grid_card(
             item_menu::on_right_click(element, ItemMenu::new(subject.clone(), player, router))
                 .into_any_element()
         }
-        (None, None) => element.into_any_element(),
+        // O vídeo não tem menu na Coleção: o clique (e o play) abre a rota.
+        (Some(CardExtra::Video(_)), _) | (None, None) => element.into_any_element(),
     }
 }
 
