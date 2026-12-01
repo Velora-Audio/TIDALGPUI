@@ -69,3 +69,17 @@ Nada abaixo foi testado com uma conta real — só com servidor falso e fixtures
 6. Navegar Home → álbum → artista → playlist duas vezes: na 2.ª vez as capas aparecem sem piscar.
 7. Rodar com `RUST_LOG=tidalgpui::perf=info`: o log mostra a GPU escolhida e o FPS.
 8. Enfileirar vários downloads: se o TIDAL limitar, aparece um aviso só, e a fila retoma sozinha.
+
+## Áudio no macOS e no Windows — 2026-12-01
+
+Spec: `docs/superpowers/specs/2026-12-01-audio-macos-windows-design.md` · Plano: `docs/superpowers/plans/2026-12-01-audio-macos-windows.md`.
+
+### Reprodução
+
+- **Música tocando no macOS**: backend CoreAudio compartilhado (`audio-out`), no formato da faixa (a unidade converte para o dispositivo); `pause` drena e libera, `resume` reabre sem zerar a posição. Antes o player montava `NoAudio` e nada saía da placa.
+- **Música tocando no Windows**: backend WASAPI compartilhado com `autoconvert` (taxa e container por conta do sistema); mesmo ciclo de pausa/retomada; relógio nunca anda para trás. Verificação de compilação no alvo Windows; fumaça de runtime a cargo do autor.
+- **Exclusivo bit-perfect continua futuro** (fase F5): o compartilhado não carimba bit-perfect em nenhuma plataforma.
+
+### Interface
+
+- **Topo da sidebar no macOS**: o botão recolher (`<|`) fica à esquerda, depois dos semáforos, com a marca losango ao lado (branca no tema escuro, preta no claro); com o rail recolhido, o expandir vai para a barra superior, na mesma altura. Nada clicável sob os semáforos.
