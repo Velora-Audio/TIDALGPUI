@@ -36,11 +36,9 @@ use crate::dash::{DashError, DashManifest};
 use crate::decode::Container;
 use crate::source::{Fetch, FetchError, ManifestSpec};
 
-/// Tentativas transitórias seguidas antes de desistir como `Network`
-/// (porta do `ATTEMPTS = 4` do TidalFast).
+/// Tentativas transitórias seguidas antes de desistir como `Network`.
 const MAX_TRANSIENTS: u32 = 4;
-/// Manifestos frescos pedidos por execução antes de devolver `Expired`
-/// (porta do `REFRESHES = 3` do TidalFast).
+/// Manifestos frescos pedidos por execução antes de devolver `Expired`.
 const MAX_REFRESHES: u32 = 3;
 
 /// Falha de um download. Nenhuma variante carrega URL, caminho ou byte:

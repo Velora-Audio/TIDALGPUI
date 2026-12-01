@@ -1,7 +1,7 @@
 //! Trilha de vídeo: DASH-vídeo/HLS/TS, demux e relógio A/V.
 //!
-//! Reescrita a partir do comportamento do TidalFast (`tidal_engine/video.rs`,
-//! `hls.rs`, `ts.rs` — nunca copiada): o som do vídeo é o relógio (o quadro
+//! Implementação própria (nada copiado de outro projeto): o som do vídeo
+//! é o relógio (o quadro
 //! nunca passa do áudio), o manifesto protegido (DRM) é recusado ANTES de
 //! qualquer busca e nada de vídeo é guardado para offline (streaming só).
 //!

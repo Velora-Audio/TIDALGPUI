@@ -1,5 +1,5 @@
 //! As buscas recentes: os resultados que o usuário abriu pela busca, não o
-//! texto digitado (como o TidalFast guarda). Ficam os últimos
+//! texto digitado. Ficam os últimos
 //! [`RECENT_SEARCHES_CAP`]; abrir de novo um item o leva ao topo, sem
 //! duplicar.
 

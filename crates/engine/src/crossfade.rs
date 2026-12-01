@@ -8,8 +8,7 @@
 //! potência igual (`sin`/`cos` de `progresso·π/2`: os quadrados somam 1,
 //! então o volume percebido não oscila na junção).
 //!
-//! Porta da estrutura do `labs/TidalFast/src/tidal_engine/crossfade.rs`
-//! (mesmo autor), para os tipos daqui: a saída é o anel PCM do motor e
+//! Estrutura adaptada aos tipos daqui: a saída é o anel PCM do motor e
 //! as faixas são as que já tocam, não fluxos do decodificador.
 //!
 //! Regras de engate (recon §5): só no fim NATURAL da faixa; só com a
@@ -21,11 +20,11 @@
 
 use audio_out::{PcmFormat, StreamParams};
 
-/// Teto do crossfade, em milissegundos (porta do TidalFast): mais de 12 s
-/// não é crossfade, é outra faixa tocando por cima.
+/// Teto do crossfade, em milissegundos: mais de 12 s não é crossfade,
+/// é outra faixa tocando por cima.
 pub const MAX_CROSSFADE_MS: u32 = 12_000;
 /// Menos que isso de faixa restante não é uma sobreposição: a junção é
-/// gapless seco (porta do TidalFast).
+/// gapless seco.
 pub const MIN_CROSSFADE_MS: f64 = 50.0;
 
 /// Os ganhos, de entrada e de saída, `frame` frames dentro de uma
@@ -44,7 +43,7 @@ pub struct Crossfade {
     /// A taxa com que a sobreposição é misturada.
     params: StreamParams,
     /// O ganho de volume da faixa que sai: ela o mantém até o fim (o
-    /// volume é aplicado antes do crossfade, como no TidalFast).
+    /// volume é aplicado antes do crossfade).
     factor: f32,
     /// Frames da sobreposição, e frames já misturados.
     frames: usize,

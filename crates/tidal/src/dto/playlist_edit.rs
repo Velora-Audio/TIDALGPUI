@@ -2,8 +2,7 @@
 //! contadores da playlist (o fallback quando o v1 quebra com vídeo na
 //! lista), o id da faixa de cada entrada embrulhada (vídeo ocupa a posição
 //! e fica sem id) e o anúncio/parse do `artworks` com o link de upload
-//! assinado — as formas são as do OpenAPI do TIDAL (o mesmo que o
-//! TidalFast usa em `api/tidal/uploads.rs`).
+//! assinado — as formas são as do OpenAPI do TIDAL.
 
 use serde_json::Value;
 

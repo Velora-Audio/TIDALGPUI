@@ -104,7 +104,7 @@ fn protected_mpd() -> String {
 struct FakeResolver {
     manifests: HashMap<u64, ManifestSpec>,
     errors: Mutex<Vec<(u64, FetchError)>>,
-    /// Atraso artificial por faixa (T43): prova que a thread de comandos
+    /// Atraso artificial por faixa: prova que a thread de comandos
     /// segue livre durante uma resolução lenta.
     delays: HashMap<u64, Duration>,
     /// As faixas resolvidas, na ordem (T43/T42): prova re-resoluções.
@@ -1207,7 +1207,7 @@ fn resolver_permanent_skips_to_next() {
     wait_for(&harness.events, queue_ended);
 }
 
-/// (T43) Com a resolução lenta, o Stop responde antes dela terminar: a
+/// Com a resolução lenta, o Stop responde antes dela terminar: a
 /// thread de comandos não bloqueia mais no `resolve` (o Talune resolve
 /// no runtime e consome por `loads_rx` do mesmo jeito). No caminho
 /// antigo o `Stopped` só sairia depois dos 15 s da resolução (bem além
@@ -1227,7 +1227,7 @@ fn stop_answers_before_a_slow_resolve_finishes() {
     wait_for(&harness.events, |event| matches!(event, Event::Stopped));
 }
 
-/// (T43) Com a resolução lenta da 1, o Next troca antes dela terminar:
+/// Com a resolução lenta da 1, o Next troca antes dela terminar:
 /// a resposta morta é ignorada e a 2 toca sem a 1 ter soado.
 #[test]
 fn next_answers_before_a_slow_resolve_finishes() {
@@ -1258,7 +1258,7 @@ fn next_answers_before_a_slow_resolve_finishes() {
     wait_for(&harness.events, queue_ended);
 }
 
-/// (T42) O link expirou no meio da carga: o hold volta SEM o manifesto
+/// O link expirou no meio da carga: o hold volta SEM o manifesto
 /// e cada retry resolve DE NOVO (manifesto novo, URL nova) em vez de
 /// reutilizar a URL velha — que falharia para sempre.
 #[test]
@@ -2755,7 +2755,7 @@ fn play_pair(
     pcm16(&record.lock().expect("mutex").bytes)
 }
 
-/// (T35) Gapless ligado (o padrão): a próxima faixa é pré-carregada num
+/// Gapless ligado (o padrão): a próxima faixa é pré-carregada num
 /// segundo anel enquanto a atual toca — a busca dela chega antes do fim.
 #[test]
 fn gapless_on_preloads_next_while_first_plays() {
@@ -2777,7 +2777,7 @@ fn gapless_on_preloads_next_while_first_plays() {
     wait_for(&harness.events, |event| matches!(event, Event::Stopped));
 }
 
-/// (T35) Gapless desligado: sem pré-carga — a próxima faixa só é buscada
+/// Gapless desligado: sem pré-carga — a próxima faixa só é buscada
 /// quando a atual termina, e a fila anda mesmo assim.
 #[test]
 fn gapless_off_skips_preload() {

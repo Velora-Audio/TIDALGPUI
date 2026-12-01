@@ -3,7 +3,7 @@
 //! `model` — ao lado do `SearchDto` do v1 no catálogo. As duas respostas
 //! não são documentadas, então cada parte é lida tolerante: a que não
 //! decodifica fica vazia (ou some), e a busca nunca falha por um pedaço
-//! estranho (a lição do TidalFast).
+//! estranho.
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;

@@ -7,7 +7,7 @@
 //! a placa é convidado a largar antes, pelo protocolo de reserva de
 //! dispositivo ([`super::reserve`]) — e a retoma quando largamos.
 //!
-//! Blueprint TidalFast (`exclusive/alsa.rs`), ADAPTADO ao nosso contrato
+//! Blueprint do `exclusive/alsa.rs`, ADAPTADO ao nosso contrato
 //! [`crate::Output`] (push síncrono): sem thread de render — o `write`
 //! entrega os bytes ao dispositivo em loop `writei` como o backend
 //! compartilhado —, com contador `played_frames` próprio em software que

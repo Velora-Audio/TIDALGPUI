@@ -3,9 +3,9 @@
 //! Porta o parser de MPD do Talune (mesmo autor): quick-xml com recusa de
 //! `ContentProtection` ANTES de qualquer busca — defesa em profundidade,
 //! o app já recusa manifestos protegidos na fronteira dele. Onde cada
-//! segmento começa na mídia é lido do `tfdt` do fragmento (porta do
-//! TidalFast), e a busca dos segmentos é serial pelo [`Fetch`], no ritmo
-//! em que a decodificação os puxa.
+//! segmento começa na mídia é lido do `tfdt` do fragmento, e a busca dos
+//! segmentos é serial pelo [`Fetch`], no ritmo em que a decodificação os
+//! puxa.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -617,7 +617,7 @@ pub fn track_timescale(init: &[u8]) -> Option<u32> {
 }
 
 /// Onde o primeiro fragmento do segmento começa na mídia, em segundos:
-/// o `tfdt` do `moof/traf` na timescale da faixa (porta do TidalFast).
+/// o `tfdt` do `moof/traf` na timescale da faixa.
 pub fn fragment_start_secs(segment: &[u8], timescale: u32) -> Option<f64> {
     let moof = child(segment, b"moof")?;
     let traf = child(moof, b"traf")?;
@@ -794,7 +794,7 @@ mod tests {
         ));
     }
 
-    /// Caixas MP4 mínimas para os testes do tfdt (porta do TidalFast).
+    /// Caixas MP4 mínimas para os testes do tfdt.
     fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
         out.extend_from_slice(kind);

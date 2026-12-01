@@ -1,7 +1,7 @@
 //! A ordem de tocar: um contexto (álbum, playlist, mix…) na ordem dele,
 //! as faixas que o ouvinte enfileirou à mão na frente, e o que toca
-//! agora. Puro e sem threads — testável sozinho (porta da estrutura do
-//! `TidalFast/tidal_engine/queue.rs`, egui-free, para os nossos tipos).
+//! agora. Puro e sem threads — testável sozinho (estrutura sem egui,
+//! para os nossos tipos).
 //!
 //! A lei é a das 14 regras numeradas de `queue.md` (cada método cita a
 //! sua): as enfileiradas tocam antes de o contexto seguir, um contexto
@@ -196,8 +196,8 @@ impl Default for Queue {
 
 /// (regra 9) Um índice da lista salva que a ordem ainda segura: tirar é
 /// uma vez só (o mapa entrega a posição e a esvazia); o que a ordem não
-/// tem (o contexto mudou) ou já foi tomado fica fora — como um uri que
-/// a fila do TidalFast não conhecia.
+/// tem (o contexto mudou) ou já foi tomado fica fora — como um uri
+/// desconhecido.
 fn take_saved(
     indices: &[usize],
     slot_of: &mut HashMap<usize, usize>,
@@ -341,8 +341,8 @@ impl Queue {
     /// toca, para não replayarem (a rodada de Repeat all continua
     /// segurando todos), os por vir seguem atrás dela na ordem salva e o
     /// que nenhuma lista nomeia entra no fim. Nada sem shuffle, sem
-    /// salvação ou sem a que toca liderando a ordem (porta do
-    /// `follow_order` do TidalFast, índices no lugar das uris: uma
+    /// salvação ou sem a que toca liderando a ordem (`follow_order` com
+    /// índices no lugar das uris: uma
     /// duplicata é o seu índice — a ocorrência certa; um índice que o
     /// contexto novo não tem mais cai fora, como um uri desconhecido).
     pub fn follow_order(&mut self, order: &[usize], played: &[usize]) {
@@ -2023,8 +2023,8 @@ mod tests {
 
     /// O shuffle é uniforme: toda faixa igualmente provável na PRIMEIRA
     /// e na ÚLTIMA posição, e a página que chega depois mistura sem
-    /// favorecer velhas nem novas (versão enxuta dos testes
-    /// chi-quadrado do TidalFast: 20 posições → limiar 60; 19 → 50).
+    /// favorecer velhas nem novas (versão enxuta dos testes chi-quadrado:
+    /// 20 posições → limiar 60; 19 → 50).
     #[test]
     fn shuffle_uniformity() {
         // primeira e última posição, 20 faixas, 3000 sementes

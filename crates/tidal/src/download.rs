@@ -17,8 +17,8 @@ use std::time::Duration;
 use crate::api::TidalApi;
 use crate::error::ApiError;
 
-/// Ociosidade máxima sem progresso numa busca de download (o TidalFast
-/// usa 20 s de `OUTAGE`): sem nenhum byte novo nesse prazo, a busca morre
+/// Ociosidade máxima sem progresso numa busca de download (20 s):
+/// sem nenhum byte novo nesse prazo, a busca morre
 /// como [`ApiError::Network`]. Nunca há timeout total no download.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 

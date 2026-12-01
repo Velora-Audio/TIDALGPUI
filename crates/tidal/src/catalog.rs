@@ -12,7 +12,7 @@ use crate::dto;
 use crate::error::ApiError;
 
 /// O teto de itens por página dos endpoints de lista do artista e da
-/// rádio (o que o v1 responde, como o TidalFast pede).
+/// rádio (o que a API v1 responde).
 const ARTIST_ITEMS_LIMIT: u32 = 100;
 /// Quantos similares no máximo (o que a página do TIDAL lista antes de
 /// "ver mais" não existir lá).
@@ -296,7 +296,7 @@ impl TidalApi {
 
     /// A página v1 da rádio; o endpoint não tem paginação (só `limit`, no
     /// teto que o v1 responde) e responde 404 quando não há rádio — lista
-    /// vazia, não erro (o `get_optional` do TidalFast).
+    /// vazia, não erro.
     async fn radio_tracks(
         &self,
         base: Base,
@@ -463,65 +463,65 @@ mod tests {
     const PLAYLIST: &str = include_str!("../tests/fixtures/playlist.json");
     const PLAYLIST_ITEMS: &str = include_str!("../tests/fixtures/playlist_items.json");
     const MIX_ITEMS: &str = include_str!("../tests/fixtures/mix_items.json");
-    /// Sintética (o TidalFast não tem fixture de discografia): a página
+    /// Sintética (sem captura de discografia): a página
     /// v1 de `artists/{id}/albums` com as versões repetidas de título que
     /// o endpoint lista de verdade (limpa e explícita, sem ordem estável).
     const ARTIST_ALBUMS: &str = include_str!("../tests/fixtures/artist_albums.json");
     /// Sintética (a biografia real não está no repositório): `{source,
     /// text}` com a marcação `[wimpLink]`/`<br/>` que o TIDAL manda.
     const ARTIST_BIO: &str = include_str!("../tests/fixtures/artist_bio.json");
-    /// Sintética (o TidalFast não tem fixture de vídeos): a página v1 de
+    /// Sintética (sem captura de vídeos): a página v1 de
     /// `artists/{id}/videos`.
     const ARTIST_VIDEOS: &str = include_str!("../tests/fixtures/artist_videos.json");
-    /// Sintética (o TidalFast só tem `openapi_artist.json`): o documento
+    /// Sintética (só há captura de `openapi_artist.json`): o documento
     /// JSON:API de `relationships/similarArtists`, com um identificador
     /// sem recurso incluído e uma capa de `profileArt`.
     const SIMILAR_ARTISTS: &str = include_str!("../tests/fixtures/similar_artists.json");
     /// Sintética: a página v1 do artista (`pages/artist?artistId=`), com
     /// os módulos na ordem da real (`tidal-api.md:211`).
     const ARTIST_PAGE: &str = include_str!("../tests/fixtures/artist_page.json");
-    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/album_review.json`
+    /// Captura da API do TIDAL (`fixtures/album_review.json`
     /// (dados).
     const ALBUM_REVIEW: &str = include_str!("../tests/fixtures/album_review.json");
-    /// Sintética (o TidalFast só tem `album_items_credits.json`, de outro
+    /// Sintética (só há captura de `album_items_credits.json`, de outro
     /// endpoint): a resposta de `albums/{id}/credits`, `[{type,
     /// contributors: [{name}]}]` com os cantos que o TIDAL manda (papel
     /// sem gente, gente sem nome, entrada sem papel).
     const ALBUM_CREDITS: &str = include_str!("../tests/fixtures/album_credits.json");
-    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/page_album.json`
+    /// Captura da API do TIDAL (`fixtures/page_album.json`
     /// (dados): a página v1 do álbum (`pages/album?albumId=`).
     const ALBUM_PAGE: &str = include_str!("../tests/fixtures/album_page.json");
-    /// Sintética (o TidalFast não tem fixture do cabeçalho): a página v1
+    /// Sintética (sem captura do cabeçalho): a página v1
     /// do mix (`pages/mix?mixId=`), módulo MIX_HEADER com o mix na forma
     /// v1 (`title`, `subTitle`, `images.{SMALL,MEDIUM,LARGE}` — docs
     /// `tidal-api.md:190,214`), mais o módulo de faixas logo depois.
     const MIX_HEADER: &str = include_str!("../tests/fixtures/mix_header.json");
     /// Copiada de
-    /// `labs/TidalFast/src/api/tidal/fixtures/playlist_recommendations.json`
+    /// `fixtures/playlist_recommendations.json`
     /// (dados): uma página de `playlists/{id}/recommendations/items`.
     const PLAYLIST_RECOMMENDATIONS: &str =
         include_str!("../tests/fixtures/playlist_recommendations.json");
-    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/openapi_artist.json`
+    /// Captura da API do TIDAL (`fixtures/openapi_artist.json`
     /// (dados).
     const OPENAPI_ARTIST: &str = include_str!("../tests/fixtures/openapi_artist.json");
-    /// Sintética (o TidalFast não tem fixture de rádio): a página v1 de
+    /// Sintética (sem captura de rádio): a página v1 de
     /// `tracks/{id}/radio`, duas faixas com ISRC e artistas convidados.
     const TRACK_RADIO: &str = include_str!("../tests/fixtures/track_radio.json");
-    /// Sintética (o TidalFast não tem fixture de rádio): a página v1 de
+    /// Sintética (sem captura de rádio): a página v1 de
     /// `artists/{id}/radio`.
     const ARTIST_RADIO: &str = include_str!("../tests/fixtures/artist_radio.json");
-    /// Sintética (o TidalFast não tem fixture do mix): a resposta de
+    /// Sintética (sem captura do mix): a resposta de
     /// `tracks/{id}/mix` — o id do TRACK_MIX que a faixa da fixture anuncia.
     const TRACK_MIX: &str = include_str!("../tests/fixtures/track_mix.json");
     /// Sintética: a resposta de `artists/{id}/mix`, o id do ARTIST_MIX do
     /// artista das fixtures.
     const ARTIST_MIX: &str = include_str!("../tests/fixtures/artist_mix.json");
-    /// Sintética (o TidalFast não tem fixture de créditos de faixa): a
+    /// Sintética (sem captura de créditos de faixa): a
     /// resposta de `tracks/{id}/credits`, `[{type, contributors}]` com
     /// papel sem gente e gente sem nome.
     const TRACK_CREDITS: &str = include_str!("../tests/fixtures/track_credits.json");
     /// Copiada de
-    /// `labs/TidalFast/src/api/tidal/fixtures/album_items_credits.json`
+    /// `fixtures/album_items_credits.json`
     /// (dados): a página de `albums/{id}/items/credits`, com faixa sem
     /// créditos e um vídeo no meio.
     const ALBUM_ITEMS_CREDITS: &str = include_str!("../tests/fixtures/album_items_credits.json");
@@ -1656,7 +1656,7 @@ mod tests {
     async fn track_radio_404_is_empty() {
         let server = TestServer::start().await;
         // Faixa sem rádio: o TIDAL responde 404 e a rádio sai vazia (como
-        // o `get_optional` do TidalFast) — não é erro.
+        // resposta vazia) — não é erro.
         server.on(
             "GET",
             "/v1/tracks/1/radio",

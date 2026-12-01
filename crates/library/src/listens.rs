@@ -16,7 +16,7 @@ use crate::{LibraryError, LibraryHandle};
 /// curta (a regra do TIDAL, a mesma do play report).
 pub const STREAM_AFTER_MS: u64 = 30_000;
 /// Dois registros da mesma faixa de fontes diferentes, com início a essa
-/// distância um do outro, são o mesmo play (`SAME_PLAY` do TidalFast).
+/// distância um do outro, são o mesmo play (`SAME_PLAY`).
 pub const SAME_PLAY_MS: i64 = 60_000;
 
 /// A regra de stream: `listened_ms` de uma faixa de `duration_ms`.

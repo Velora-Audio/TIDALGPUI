@@ -14,7 +14,7 @@
 //! (`"HIGH"`, `"HI_RES_LOSSLESS"`…), higienizado para o nome do arquivo.
 //! Sem o lado dos metadados o áudio nem é guardado nem servido: sem eles
 //! o filtro de conteúdo (regra 14) não pode ser conferido — o filtro
-//! continua valendo no cache (T45).
+//! continua valendo no cache.
 
 use std::fs;
 use std::io;
@@ -62,7 +62,7 @@ pub struct CacheHit {
     pub container: Container,
 }
 
-/// O estado móvel do cache (T46): o liga/desliga e o teto que os
+/// O estado móvel do cache: o liga/desliga e o teto que os
 /// Ajustes movem. Vive num `Arc` para que o app, o resolver e o fetch —
 /// que guardam cada um o seu clone — passem a respeitar o novo valor na
 /// hora, sem recriar o motor.
@@ -646,7 +646,7 @@ mod tests {
         assert!(cache.find(7, "../../etc").is_some(), "acha pelo sujo");
     }
 
-    /// (T46) O teto novo vale para todos os clones na hora e a poda
+    /// O teto novo vale para todos os clones na hora e a poda
     /// apaga o excedente: baixar o teto nunca deixa o disco acima dele.
     #[test]
     fn teto_novo_apaga_o_excedente_em_todos_os_clones() {
@@ -667,7 +667,7 @@ mod tests {
         assert!(clone.total_bytes() <= 800, "o clone vê o mesmo disco");
     }
 
-    /// (T46) Desligado, o cache nem guarda nem serve: o disco fica
+    /// Desligado, o cache nem guarda nem serve: o disco fica
     /// intacto e a fila volta a pagar rede. Religar reativa o guardado.
     #[test]
     fn desligado_nem_guarda_nem_serve() {

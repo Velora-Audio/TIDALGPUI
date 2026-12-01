@@ -1,8 +1,8 @@
 //! Configuração do cliente OAuth e endpoints da API TIDAL.
 //!
-//! Os ids de cliente públicos embutidos (os mesmos que python-tidal,
-//! TidalFast e Talune usam) ficam aqui em base64 duplo, como no
-//! python-tidal, e só são decodificados em tempo de execução. Nunca são
+//! Os ids de cliente públicos embutidos (os mesmos do python-tidal)
+//! ficam aqui em base64 duplo, como no python-tidal, e só são
+//! decodificados em tempo de execução. Nunca são
 //! impressos: o `Debug` de [`ClientConfig`] mostra `"<set>"`.
 
 use base64::Engine;

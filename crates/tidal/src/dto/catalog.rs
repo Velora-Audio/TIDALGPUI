@@ -163,7 +163,7 @@ pub(crate) struct RawMediaMetadata {
 }
 
 /// As tags de qualidade do álbum: o `mediaMetadata.tags`, ou o
-/// `audioQuality` quando as tags não vêm (como o TidalFast lê).
+/// `audioQuality` quando as tags não vêm.
 fn quality_tags(audio_quality: Option<&str>, metadata: Option<RawMediaMetadata>) -> Vec<String> {
     match metadata.map(|metadata| metadata.tags) {
         Some(tags) if !tags.is_empty() => tags,
@@ -833,7 +833,7 @@ mod tests {
     #[test]
     fn copyright_c_prefix_maps_to_c_and_tags_fall_back_to_audio_quality() {
         // O `(C)`/`©` dos créditos vira `C`; sem tags, o `audioQuality`
-        // vira as tags (como o TidalFast faz).
+        // vira as tags.
         let dto: AlbumDto = serde_json::from_str(
             r#"{"id":2,"copyright":"(C) 2020 Exemplo","audioQuality":"LOSSLESS"}"#,
         )

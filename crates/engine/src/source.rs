@@ -796,7 +796,7 @@ fn open_dash_segments(
     let mut prefix = init.clone();
     if start_secs > 0.0 {
         // seek: o segmento do alvo pela linha do tempo do MPD,
-        // confirmado pelo `tfdt` do fragmento (porta do TidalFast)
+        // confirmado pelo `tfdt` do fragmento
         let timescale = track_timescale(&init)
             .ok_or_else(|| LoadError::Permanent("init sem timescale".to_string()))?;
         let mut candidate = manifest.segment_for_time(start_secs).unwrap_or(0);
@@ -935,8 +935,8 @@ fn dash_read_error(slot: &Arc<Mutex<Option<FetchError>>>) -> LoadError {
 
 /// [`DecodeError`] → [`LoadError`].
 ///
-/// Decodificação que falha por conteúdo é recusa definitiva, como o
-/// TidalFast pula a faixa que não decodifica. Falha de rede no meio do
+/// Decodificação que falha por conteúdo é recusa definitiva (a faixa que
+/// não decodifica é pulada). Falha de rede no meio do
 /// fluxo (DASH ou janelas de `Range`) fica registrada no slot do leitor:
 /// vale a classe da busca — transitória segura a faixa.
 fn decode_error(error: DecodeError) -> LoadError {
