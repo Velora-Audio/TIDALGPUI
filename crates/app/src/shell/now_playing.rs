@@ -54,6 +54,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 
 use crate::error_text::api_error_text;
+use crate::gpu::FpsMeter;
 use crate::lyrics::{FollowState, LyricsQuery, LyricsService, failure_notice};
 use crate::messages;
 use crate::player::{Player, PlayerState};
@@ -329,6 +330,8 @@ pub struct NowPlaying {
     playing: bool,
     coast: Option<Coast>,
     last_frame: Instant,
+    /// Os quadros da animação: a média sai no log a cada 10 s.
+    fps: FpsMeter,
     /// O deslocamento do parallax da capa (até 6 px).
     cover_tilt: (f32, f32),
     cover_bounds: Option<Bounds<Pixels>>,
@@ -484,6 +487,7 @@ impl NowPlaying {
             playing: false,
             coast: None,
             last_frame: Instant::now(),
+            fps: FpsMeter::new(),
             cover_tilt: (0.0, 0.0),
             cover_bounds: None,
             cover_decoder: None,
@@ -1196,6 +1200,14 @@ impl NowPlaying {
         }
     }
 
+    /// Regista um quadro de animação: a média sai no log a cada 10 s, sob
+    /// `tidalgpui::perf`.
+    fn tick_fps(&mut self, now: Instant) {
+        if let Some(average) = self.fps.tick(now) {
+            log::info!(target: "tidalgpui::perf", "fps médio {average:.1}");
+        }
+    }
+
     /// O relógio do fundo: só corre enquanto a tela está montada e algo se
     /// move (nunca um `notify` incondicional).
     fn advance_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1213,6 +1225,7 @@ impl NowPlaying {
                 self.angle = (self.angle + SPIN_DEGREES_PER_SECOND * dt) % 360.0;
                 self.last_frame = now;
             }
+            self.tick_fps(now);
             window.request_animation_frame();
         } else if self.playing {
             self.last_frame = now;
@@ -1224,6 +1237,7 @@ impl NowPlaying {
                 let elapsed = (now - coast.started).as_secs_f32() / COAST_SECONDS;
                 self.angle = coast.from + COAST_DEGREES * ease_out_cubic(elapsed.min(1.0));
                 if elapsed < 1.0 {
+                    self.tick_fps(now);
                     window.request_animation_frame();
                 } else {
                     self.coast = None;

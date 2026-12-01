@@ -272,6 +272,13 @@ pub struct Settings {
     /// 1 GiB; arquivos antigos, sem o campo, carregam com ele.
     #[serde(default = "default_cover_cache_max_bytes")]
     pub cover_cache_max_bytes: u64,
+    /// Preferir a GPU dedicada (discreta): ligada, o app a pede antes de
+    /// abrir a janela (no Linux, `DRI_PRIME=1`, salvo o do usuário) e a
+    /// ordem do wgpu já a tenta antes da integrada. Vale no próximo
+    /// início. Padrão LIGADO; arquivos antigos, sem o campo, carregam
+    /// com `true`.
+    #[serde(default = "default_true")]
+    pub prefer_discrete_gpu: bool,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -392,6 +399,7 @@ impl Default for Settings {
             audio_cache_enabled: true,
             audio_cache_max_bytes: AUDIO_CACHE_DEFAULT_BYTES,
             cover_cache_max_bytes: crate::image_cache::COVER_CACHE_DEFAULT_BYTES,
+            prefer_discrete_gpu: true,
         }
     }
 }
@@ -458,6 +466,7 @@ impl fmt::Debug for Settings {
             .field("audio_cache_enabled", &self.audio_cache_enabled)
             .field("audio_cache_max_bytes", &self.audio_cache_max_bytes)
             .field("cover_cache_max_bytes", &self.cover_cache_max_bytes)
+            .field("prefer_discrete_gpu", &self.prefer_discrete_gpu)
             .finish()
     }
 }
@@ -924,6 +933,20 @@ impl Settings {
     pub fn set_audio_buffer_ms(&mut self, ms: u32, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.audio_buffer_ms =
             ms.clamp(*AUDIO_BUFFER_MS_RANGE.start(), *AUDIO_BUFFER_MS_RANGE.end());
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Preferir a GPU dedicada e grava o arquivo (vale no próximo início,
+    /// quando o app aplica o ambiente antes do init do GPUI).
+    pub fn set_prefer_discrete_gpu(
+        &mut self,
+        prefer: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.prefer_discrete_gpu = prefer;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -1965,5 +1988,27 @@ mod tests {
             ImageCache::new(covers, 300).usage().still_bytes <= 100,
             "o excedente saiu do disco"
         );
+    }
+
+    /// A dedicada nasce LIGADA, um arquivo antigo (sem o campo) usa o
+    /// padrão e desligar grava.
+    #[test]
+    fn gpu_dedicada_ligada_por_padrao() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert!(Settings::default().prefer_discrete_gpu, "padrão ligado");
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert!(
+            Settings::load(&dirs).prefer_discrete_gpu,
+            "arquivo antigo (sem o campo) usa o padrão ligado"
+        );
+        let mut settings = Settings::load(&dirs);
+        settings
+            .set_prefer_discrete_gpu(false, Some(&dirs))
+            .unwrap();
+        assert!(!Settings::load(&dirs).prefer_discrete_gpu, "desligar grava");
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"prefer_discrete_gpu\": false"), "{json}");
     }
 }

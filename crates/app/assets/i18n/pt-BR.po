@@ -2927,6 +2927,18 @@ msgctxt "settings.advanced.secret.empty"
 msgid "Leave empty to keep the saved secret."
 msgstr "Vazio mantém o segredo guardado."
 
+msgctxt "settings.advanced.gpu-discrete"
+msgid "Dedicated GPU acceleration"
+msgstr "Aceleração por GPU dedicada"
+
+msgctxt "settings.advanced.gpu-discrete.help"
+msgid "Prefers the dedicated GPU when available. Applies on restart."
+msgstr "Prefere a GPU dedicada quando há uma. Vale ao reiniciar."
+
+msgctxt "settings.advanced.gpu-discrete.fallback"
+msgid "Dedicated GPU unavailable; using the default GPU."
+msgstr "GPU dedicada indisponível; usando a GPU padrão."
+
 msgctxt "account.profile"
 msgid "Profile"
 msgstr "Perfil"

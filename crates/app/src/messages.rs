@@ -257,6 +257,9 @@ messages! {
     ADVANCED_EDIT_HELP = "settings.advanced.edit.help" => "Apply to save: the secret goes to the system keyring, never to settings.json.";
     ADVANCED_SECRET_CHANGED = "settings.advanced.secret.changed" => "Custom secret";
     ADVANCED_SECRET_EMPTY = "settings.advanced.secret.empty" => "Leave empty to keep the saved secret.";
+    GPU_DISCRETE = "settings.advanced.gpu-discrete" => "Dedicated GPU acceleration";
+    GPU_DISCRETE_HELP = "settings.advanced.gpu-discrete.help" => "Prefers the dedicated GPU when available. Applies on restart.";
+    GPU_FALLBACK = "settings.advanced.gpu-discrete.fallback" => "Dedicated GPU unavailable; using the default GPU.";
     PROFILE = "account.profile" => "Profile";
     MANAGE_SUBSCRIPTION = "account.subscription" => "Manage subscription";
     HELP = "account.help" => "Help";

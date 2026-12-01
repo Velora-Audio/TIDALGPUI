@@ -470,6 +470,8 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::PKCE_ID,
             messages::VALUE_CUSTOM,
             messages::VALUE_BUILT_IN,
+            messages::GPU_DISCRETE,
+            messages::GPU_DISCRETE_HELP,
         ],
         (SettingsTab::Playback, "quality") => &[
             messages::QUALITY,

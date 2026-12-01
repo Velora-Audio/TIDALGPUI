@@ -25,12 +25,33 @@ primeiro que passa vence. Um adaptador pode aparecer na lista e mesmo
 assim perder no teste (ver o caso Wayland abaixo); nesse caso o log
 mostra `Adapter ... failed: ..., trying next...`.
 
+## A dedicada por padrão
+
+Ajustes › Geral › Avançado tem "Aceleração por GPU dedicada", ligada por
+padrão. Ligada, o app define `DRI_PRIME=1` sozinho no Linux antes de
+iniciar o GPUI — salvo o `DRI_PRIME` que o usuário já definiu, que nunca
+é sobrescrito. Vale no próximo início (o ambiente é lido na criação do
+contexto). Desligada, nada é definido e vale a ordem padrão do wgpu
+(discreta antes da integrada, com teste de superfície por adaptador).
+
+Se a janela não abrir com a dedicada (o `DRI_PRIME=1` pode esconder a
+integrada no Mesa e a superfície da discreta falhar no Wayland híbrido),
+o app tenta de novo sem ele — caindo na integrada — e mostra um aviso uma
+vez ("GPU dedicada indisponível; usando a GPU padrão.").
+
+A média de quadros da animação sai no log a cada 10 s, sob o alvo
+`tidalgpui::perf`:
+
+```text
+fps médio 59.8
+```
+
 ## Forçar a discreta
 
 - `ZED_DEVICE_ID=<hex>`: o id de 4 dígitos hex do campo `device` da
   lista `Found ...` (vale com ou sem `0x`, ex. `ZED_DEVICE_ID=0x6390`).
   Vale no próximo início — defina antes de abrir o app.
-- Mesa/GL: `DRI_PRIME=1 ./tidalgpui`, ou o atalho `prime-run ./tidalgpui`.
+- Mesa/GL manual: `DRI_PRIME=1 ./tidalgpui`, ou o atalho `prime-run ./tidalgpui`.
 - Escolher o driver Vulkan: `VK_ICD_FILENAMES` com o JSON do ICD da
   discreta (o loader Vulkan respeita; o Mesa também obedece `DRI_PRIME`).
 

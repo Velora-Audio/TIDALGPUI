@@ -5,6 +5,7 @@ mod downloads;
 mod error_text;
 mod favorites;
 mod feed;
+mod gpu;
 mod handoff;
 mod http;
 mod i18n;
@@ -74,6 +75,25 @@ fn main() {
     // de volta e, sem bandeja, o usuário a alcança pelo painel de tarefas.
     let arg_minimized = std::env::args().skip(1).any(|arg| arg == MINIMIZED_FLAG);
 
+    // As configurações carregam antes do init do GPUI: a GPU dedicada é
+    // pedida pelo ambiente (`DRI_PRIME` no Linux), lido na criação do
+    // contexto — definir depois não vale. Ver `docs/gpu.md`.
+    let dirs = AppDirs::for_app("com", "tidalgpui", "TidalGPUI");
+    let settings = match &dirs {
+        Some(dirs) => settings::Settings::load(dirs),
+        None => {
+            log::error!("sem os diretórios do usuário; usando as configurações padrão");
+            settings::Settings::default()
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let gpu_applied = gpu::apply_discrete_gpu_env(settings.prefer_discrete_gpu);
+    #[cfg(not(target_os = "linux"))]
+    let gpu_applied = false;
+    if gpu_applied {
+        log::info!(target: "tidalgpui::perf", "GPU dedicada preferida: DRI_PRIME=1 aplicado; a escolhida sai no log gpui_wgpu::wgpu_context");
+    }
+
     // Instância única: uma segunda execução entrega o pedido (foco, `--play`,
     // um link `tidal:`) à primeira e sai antes de abrir qualquer janela.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -116,16 +136,9 @@ fn main() {
             router::init(cx);
             shell::init(cx);
 
-            // Diretórios, configurações e a sessão TIDAL — antes de abrir a
+            // Diretórios, configurações (carregados antes do init, para o
+            // ambiente da GPU valer) e a sessão TIDAL — antes de abrir a
             // janela, para o app abrir já sabendo se há login guardado.
-            let dirs = AppDirs::for_app("com", "tidalgpui", "TidalGPUI");
-            let settings = match &dirs {
-                Some(dirs) => settings::Settings::load(dirs),
-                None => {
-                    log::error!("sem os diretórios do usuário; usando as configurações padrão");
-                    settings::Settings::default()
-                }
-            };
             // O idioma vale antes de qualquer texto (o player e a bandeja
             // também escrevem avisos).
             i18n::set_current(settings.locale());
@@ -197,34 +210,64 @@ fn main() {
                 settings.ui_scale,
             );
             let minimized = arg_minimized || settings.start_minimized;
-            let build = move |window: &mut Window, cx: &mut App| {
-                // O zoom gravado vale na janela nova (o `rem` padrão é 16).
-                window.set_rem_size(px(16.0 * ui_scale));
-                // `--minimized` ou o "iniciar minimizado": o GPUI não esconde
-                // janelas, só minimiza — com a bandeja à vista é o "iniciar
-                // escondido" (o ícone a traz de volta); sem ela, o painel de
-                // tarefas ainda a alcança. Nos dois casos o gesto é o mesmo.
-                if minimized {
-                    window.minimize_window();
+            // A abertura numa fábrica: se a janela não abrir com a dedicada
+            // (o `DRI_PRIME=1` pode esconder a integrada no Mesa e a
+            // superfície da discreta falhar no Wayland híbrido), tenta de
+            // novo sem ele — a ordem do wgpu cai na integrada — e avisa uma
+            // vez. As entidades são baratas de clonar; o guarda da instância
+            // vai na primeira tentativa.
+            let open = |cx: &mut App,
+                        taken: Option<desktop_platform::instance::Guard>,
+                        fell_back: bool| {
+                let session = session.clone();
+                let player = player.clone();
+                let settings_entity = settings_entity.clone();
+                let dirs = dirs.clone();
+                let startup_link = startup_link.clone();
+                let mut taken = taken;
+                let build = move |window: &mut Window, cx: &mut App| {
+                    // O zoom gravado vale na janela nova (o `rem` padrão é 16).
+                    window.set_rem_size(px(16.0 * ui_scale));
+                    // `--minimized` ou o "iniciar minimizado": o GPUI não esconde
+                    // janelas, só minimiza — com a bandeja à vista é o "iniciar
+                    // escondido" (o ícone a traz de volta); sem ela, o painel de
+                    // tarefas ainda a alcança. Nos dois casos o gesto é o mesmo.
+                    if minimized {
+                        window.minimize_window();
+                    }
+                    let shell =
+                        cx.new(|cx| Shell::new(session, player, settings_entity, dirs, window, cx));
+                    #[cfg(target_os = "linux")]
+                    shell.update(cx, |shell, cx| shell.attach_mpris(cx));
+                    #[cfg(target_os = "linux")]
+                    shell.update(cx, |shell, cx| shell.attach_tray(window, cx));
+                    if let Some(guard) = taken.take() {
+                        shell.update(cx, |shell, cx| {
+                            shell.attach_handoff(guard, startup_link, cx);
+                        });
+                    }
+                    if fell_back {
+                        shell::toast::error(messages::GPU_FALLBACK.text(), cx);
+                    }
+                    shell
+                };
+                if compact {
+                    shell::open_compact_window(cx, compact_size, custom_titlebar, build)
+                } else {
+                    shell::open_main_window(cx, None, custom_titlebar, build)
                 }
-                let shell =
-                    cx.new(|cx| Shell::new(session, player, settings_entity, dirs, window, cx));
-                #[cfg(target_os = "linux")]
-                shell.update(cx, |shell, cx| shell.attach_mpris(cx));
-                #[cfg(target_os = "linux")]
-                shell.update(cx, |shell, cx| shell.attach_tray(window, cx));
-                if let Some(guard) = guard.take() {
-                    shell.update(cx, |shell, cx| {
-                        shell.attach_handoff(guard, startup_link, cx);
-                    });
+            };
+            match open(cx, guard.take(), false) {
+                Ok(_) => {}
+                Err(first) if gpu_applied => {
+                    log::warn!(
+                        "a janela não abriu com a GPU dedicada ({first}); tentando a GPU padrão"
+                    );
+                    // SAFETY: corre no início, sem threads do app no ar.
+                    unsafe { std::env::remove_var(gpu::DRI_PRIME_VAR) };
+                    open(cx, None, true).expect("falha ao abrir a janela do TidalGPUI");
                 }
-                shell
-            };
-            let opened = if compact {
-                shell::open_compact_window(cx, compact_size, custom_titlebar, build)
-            } else {
-                shell::open_main_window(cx, None, custom_titlebar, build)
-            };
-            opened.expect("falha ao abrir a janela do TidalGPUI");
+                Err(first) => panic!("falha ao abrir a janela do TidalGPUI: {first}"),
+            }
         });
 }
