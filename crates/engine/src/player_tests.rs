@@ -31,7 +31,7 @@ use crate::crossfade::{MAX_CROSSFADE_MS, gains};
 use crate::dash::DashManifest;
 use crate::decode::{Container, decode};
 use crate::queue::{BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
-use crate::source::{Fetch, FetchError, ManifestSpec, Resolver};
+use crate::source::{Fetch, FetchError, ManifestSpec, RangeDone, Resolver};
 
 /// Prazo padrão de espera por eventos do motor.
 const WAIT: Duration = Duration::from_secs(5);
@@ -576,18 +576,18 @@ struct Harness {
 
 impl Harness {
     /// Motor sobre o `FakeOutput` de `audio-out` com passinho por write.
-    fn on_fake(fetch: Arc<FakeFetch>, resolver: FakeResolver) -> (Self, FakeStats) {
+    fn on_fake(fetch: Arc<dyn Fetch>, resolver: FakeResolver) -> (Self, FakeStats) {
         Self::on_paced(fetch, resolver, WRITE_PACE)
     }
 
     /// Motor com passinho generoso: os comandos do teste não correm
     /// contra o fim natural da faixa.
-    fn on_slow_fake(fetch: Arc<FakeFetch>, resolver: FakeResolver) -> (Self, FakeStats) {
+    fn on_slow_fake(fetch: Arc<dyn Fetch>, resolver: FakeResolver) -> (Self, FakeStats) {
         Self::on_paced(fetch, resolver, SLOW_PACE)
     }
 
     fn on_paced(
-        fetch: Arc<FakeFetch>,
+        fetch: Arc<dyn Fetch>,
         resolver: FakeResolver,
         pace: Duration,
     ) -> (Self, FakeStats) {
@@ -604,7 +604,7 @@ impl Harness {
     /// Motor com dir de state: a memória de recentes vira arquivo no fim
     /// da sessão (queue.md §71-73).
     fn on_fake_with_state(
-        fetch: Arc<FakeFetch>,
+        fetch: Arc<dyn Fetch>,
         resolver: FakeResolver,
         state_dir: std::path::PathBuf,
     ) -> Self {
@@ -616,7 +616,7 @@ impl Harness {
     }
 
     /// Motor sobre a saída que grava bytes (sem passinho).
-    fn on_recording(fetch: Arc<FakeFetch>, resolver: FakeResolver) -> (Self, Arc<Mutex<Record>>) {
+    fn on_recording(fetch: Arc<dyn Fetch>, resolver: FakeResolver) -> (Self, Arc<Mutex<Record>>) {
         Self::on_recording_with_crossfade(fetch, resolver, 0)
     }
 
@@ -624,7 +624,7 @@ impl Harness {
     /// o `SetCrossfade` e o `Load`, a pré-carga da `Seek(0)` da largada
     /// pode abrir a janela do load cedo — não aqui).
     fn on_recording_with_crossfade(
-        fetch: Arc<FakeFetch>,
+        fetch: Arc<dyn Fetch>,
         resolver: FakeResolver,
         crossfade_secs: u32,
     ) -> (Self, Arc<Mutex<Record>>) {
@@ -635,7 +635,7 @@ impl Harness {
     /// (`pace_us` µs): o consumo acompanha o som, e o decodificador da
     /// antiga tem tempo de continuar enchendo o anel durante o fade.
     fn on_recording_paced(
-        fetch: Arc<FakeFetch>,
+        fetch: Arc<dyn Fetch>,
         resolver: FakeResolver,
         crossfade_secs: u32,
         pace_us: u64,
@@ -656,7 +656,7 @@ impl Harness {
 
     fn build(
         factory: Box<dyn OutputFactory>,
-        fetch: Arc<FakeFetch>,
+        fetch: Arc<dyn Fetch>,
         resolver: FakeResolver,
         state_dir: Option<std::path::PathBuf>,
     ) -> Self {
@@ -668,7 +668,7 @@ impl Harness {
     /// qualquer `Load`).
     fn build_with_crossfade(
         factory: Box<dyn OutputFactory>,
-        fetch: Arc<FakeFetch>,
+        fetch: Arc<dyn Fetch>,
         resolver: FakeResolver,
         crossfade_secs: u32,
     ) -> Self {
@@ -677,7 +677,7 @@ impl Harness {
 
     fn assemble(
         factory: Box<dyn OutputFactory>,
-        fetch: Arc<FakeFetch>,
+        fetch: Arc<dyn Fetch>,
         resolver: FakeResolver,
         state_dir: Option<std::path::PathBuf>,
         crossfade_secs: u32,
@@ -1239,6 +1239,18 @@ fn next_answers_before_a_slow_resolve_finishes() {
     let log = resolver.call_log();
     let (harness, _stats) = Harness::on_fake(fetch, resolver);
     harness.send(load(&[1, 2]));
+    // A 1 em voo, já no sono: espera o registro no diário antes do Next
+    // (sem isso o Next chega antes e o `vec![1, 2]` depende da ordem).
+    let limite = Instant::now() + WAIT;
+    loop {
+        if *log.lock().expect("mutex") == vec![1] {
+            break;
+        }
+        if Instant::now() >= limite {
+            panic!("o resolve da 1 não entrou em voo em {WAIT:?}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
     harness.send(Command::Next);
     wait_for(&harness.events, started(2));
     assert!(
@@ -1256,6 +1268,156 @@ fn next_answers_before_a_slow_resolve_finishes() {
         "a 1 em voo + a 2 da troca"
     );
     wait_for(&harness.events, queue_ended);
+}
+
+/// A pré-carga de um clipe HLS resolve uma vez só: sem o marcador, cada
+/// bomba nos últimos 15 s despacharia outro `resolve` (a enxurrada de
+/// 429 que o B6 proíbe).
+#[test]
+fn preload_hls_resolve_uma_vez() {
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, fixture("fade.mp4")));
+    let resolver = FakeResolver::new().mp4s(&[1], URL_A).with(
+        2,
+        ManifestSpec::Video {
+            mpd: None,
+            hls_master: Some("https://video-teste/master.m3u8".to_string()),
+            quality: crate::video::VideoQuality::P360,
+        },
+    );
+    let log = resolver.call_log();
+    let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
+    harness.send(load(&[1, 2]));
+    // A pré-carga despacha na janela de 15 s do fim (a faixa tem 1 s):
+    // espera o id do clipe no diário…
+    let limite = Instant::now() + WAIT;
+    loop {
+        if log.lock().expect("mutex").contains(&2) {
+            break;
+        }
+        if Instant::now() >= limite {
+            panic!("a pré-carga do clipe não despachou em {WAIT:?}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    // …e deixa a bomba girar: sem o marcador seriam dezenas de resolves.
+    thread::sleep(Duration::from_millis(500));
+    let vezes = log
+        .lock()
+        .expect("mutex")
+        .iter()
+        .filter(|id| **id == 2)
+        .count();
+    assert_eq!(vezes, 1, "o clipe HLS pré-carrega uma vez só");
+}
+
+/// A pré-carga que falha não repete: um 429 na pré-carga vira UMA chamada
+/// (a próxima só no avanço real), nunca uma rajada a cada bomba.
+#[test]
+fn preload_falha_nao_repete() {
+    let fetch = Arc::new(FakeFetch::new().with_file(URL_A, fixture("fade.mp4")));
+    let resolver =
+        FakeResolver::new()
+            .mp4s(&[1], URL_A)
+            .with_error(2, FetchError::RateLimited(None), 1000);
+    let log = resolver.call_log();
+    let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
+    harness.send(load(&[1, 2]));
+    let limite = Instant::now() + WAIT;
+    loop {
+        if log.lock().expect("mutex").contains(&2) {
+            break;
+        }
+        if Instant::now() >= limite {
+            panic!("a pré-carga da 2 não despachou em {WAIT:?}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let vezes = log
+        .lock()
+        .expect("mutex")
+        .iter()
+        .filter(|id| **id == 2)
+        .count();
+    assert_eq!(vezes, 1, "a pré-carga que falha não repete");
+}
+
+/// Dois `begin_video_stream` seguidos: a geração sobe e o receptor velho
+/// desconecta (a página troca de canal sem esperar a thread velha).
+#[test]
+fn begin_video_stream_publica_geracao_nova() {
+    let (output, _stats) = FakeOutput::shared();
+    let factory = FakeFactory {
+        slot: Mutex::new(Some(output)),
+    };
+    let fetch: Arc<dyn Fetch> = Arc::new(FakeFetch::new());
+    let resolver: Arc<dyn Resolver> = Arc::new(FakeResolver::new());
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let position = Arc::new(PositionShared::default());
+    let video_slot = Arc::new(Mutex::new(super::VideoSlot::default()));
+    let clock = MockClock::new();
+    let mut engine = super::Engine::new(
+        Box::new(factory),
+        fetch,
+        resolver,
+        Box::new(|_| {}),
+        clock,
+        None,
+        tx,
+        Arc::clone(&position),
+        Arc::clone(&video_slot),
+    );
+    let hls = ManifestSpec::Video {
+        mpd: None,
+        hls_master: Some("https://video-teste/master.m3u8".to_string()),
+        quality: crate::video::VideoQuality::P360,
+    };
+    assert_eq!(
+        video_slot.lock().expect("mutex").generation,
+        0,
+        "a geração nasce zerada"
+    );
+    let coletor_velho = engine.begin_video_stream(&hls).expect("coletor do clipe");
+    assert_eq!(
+        video_slot.lock().expect("mutex").generation,
+        1,
+        "o 1.º clipe sobe a geração"
+    );
+    let rx_velho = video_slot
+        .lock()
+        .expect("mutex")
+        .rx
+        .take()
+        .expect("canal novo");
+    // A thread velha morre com o coletor: o receptor dela desconecta.
+    drop(coletor_velho);
+    let _coletor_novo = engine.begin_video_stream(&hls).expect("coletor novo");
+    assert_eq!(
+        video_slot.lock().expect("mutex").generation,
+        2,
+        "o 2.º clipe sobe de novo"
+    );
+    assert!(
+        matches!(
+            rx_velho.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ),
+        "o canal velho desconecta sem esperar a thread"
+    );
+    // O canal novo nasce vazio: a página o toma na geração nova.
+    let rx_novo = video_slot
+        .lock()
+        .expect("mutex")
+        .rx
+        .take()
+        .expect("canal novo");
+    assert!(
+        matches!(
+            rx_novo.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ),
+        "o canal novo nasce vazio"
+    );
 }
 
 /// O link expirou no meio da carga: o hold volta SEM o manifesto
@@ -1419,7 +1581,7 @@ fn restore_resumes_paused_with_exact_order() {
     let bytes = fixture("long.mp4");
     let fetch = Arc::new(FakeFetch::new().with_file(URL_LONG, bytes));
     let make_resolver = || FakeResolver::new().mp4s(&[1, 2, 3, 4, 5, 6, 9], URL_LONG);
-    let (a, _stats) = Harness::on_slow_fake(Arc::clone(&fetch), make_resolver());
+    let (a, _stats) = Harness::on_slow_fake(Arc::clone(&fetch) as Arc<dyn Fetch>, make_resolver());
     // a sessão viva: embaralhada, andou duas, com a 9 enfileirada duas vezes
     a.send(Command::Shuffle(true));
     a.send(load(&[1, 2, 3, 4, 5, 6]));
@@ -1920,7 +2082,7 @@ fn restore_brings_back_a_queued_bar_song() {
     let bytes = fixture("long.mp4");
     let fetch = Arc::new(FakeFetch::new().with_file(URL_LONG, bytes));
     let make_resolver = || FakeResolver::new().mp4s(&[1, 2, 3, 9], URL_LONG);
-    let (a, _stats) = Harness::on_slow_fake(Arc::clone(&fetch), make_resolver());
+    let (a, _stats) = Harness::on_slow_fake(Arc::clone(&fetch) as Arc<dyn Fetch>, make_resolver());
     a.send(load(&[1, 2, 3]));
     wait_for(&a.events, started(1));
     a.send(Command::Next);
@@ -3396,4 +3558,233 @@ fn hold_desiste_apos_teto_de_tentativas() {
         wait_for(&harness.events, started(id + 1));
         wait_for(&harness.events, queue_ended);
     }
+}
+
+/// 429 persistente na CARGA segura com o teto do expirado: `Held` até o
+/// 5.º e depois o skip (antes, o 429 virava `Transient` sem teto e
+/// segurava a faixa para sempre).
+#[test]
+fn carga_429_desiste_apos_teto() {
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_A, fixture("gapless.mp4"))
+            .with_error(URL_A, FetchError::RateLimited(None), 6),
+    );
+    let resolver = FakeResolver::new().mp4s(&[5, 6], URL_A);
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[5, 6]));
+    for attempt in 1u32..=MAX_HOLD_RETRIES {
+        wait_for(
+            &harness.events,
+            |event| matches!(event, Event::Held { id: 5, attempt: got } if *got == attempt),
+        );
+        harness.clock.advance(hold_backoff(attempt));
+    }
+    let skipped = wait_for(&harness.events, |event| {
+        matches!(event, Event::Skipped { id: 5, .. })
+    });
+    match skipped {
+        Event::Skipped { reason, .. } => assert!(
+            reason.contains("limitando"),
+            "o aviso diz que o TIDAL segue limitando: {reason}"
+        ),
+        _ => unreachable!("já conferido no wait_for"),
+    }
+    wait_for(&harness.events, started(6));
+    wait_for(&harness.events, queue_ended);
+}
+
+/// Expirado persistente na CARGA: o mesmo teto do 429 — `Held` até o 5.º
+/// e depois o skip (cobre o ramo já existente).
+#[test]
+fn carga_expired_desiste_apos_teto() {
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_A, fixture("gapless.mp4"))
+            .with_error(URL_A, FetchError::Expired, 6),
+    );
+    let resolver = FakeResolver::new().mp4s(&[5, 6], URL_A);
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[5, 6]));
+    for attempt in 1u32..=MAX_HOLD_RETRIES {
+        wait_for(
+            &harness.events,
+            |event| matches!(event, Event::Held { id: 5, attempt: got } if *got == attempt),
+        );
+        harness.clock.advance(hold_backoff(attempt));
+    }
+    let skipped = wait_for(&harness.events, |event| {
+        matches!(event, Event::Skipped { id: 5, .. })
+    });
+    match skipped {
+        Event::Skipped { reason, .. } => assert!(
+            reason.contains("expirado"),
+            "o aviso diz que o link segue expirado: {reason}"
+        ),
+        _ => unreachable!("já conferido no wait_for"),
+    }
+    wait_for(&harness.events, started(6));
+    wait_for(&harness.events, queue_ended);
+}
+
+/// O hold honra o `Retry-After` do servidor quando ele passa do recuo:
+/// com 30 s pedidos, avançar só o backoff (2 s) não retenta.
+#[test]
+fn hold_respeita_retry_after() {
+    let fetch = Arc::new(
+        FakeFetch::new()
+            .with_file(URL_A, fixture("gapless.mp4"))
+            .with_error(
+                URL_A,
+                FetchError::RateLimited(Some(Duration::from_secs(30))),
+                10,
+            ),
+    );
+    let resolver = FakeResolver::new().mp4s(&[5], URL_A);
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[5]));
+    wait_for(&harness.events, |event| {
+        matches!(event, Event::Held { id: 5, attempt: 1 })
+    });
+    // Só o backoff andou: nada retenta antes dos 30 s pedidos.
+    harness.clock.advance(hold_backoff(1));
+    thread::sleep(Duration::from_secs(3));
+    let adiantado = harness
+        .events
+        .try_iter()
+        .any(|event| matches!(event, Event::Held { attempt: 2, .. }));
+    assert!(
+        !adiantado,
+        "o retry respeita o Retry-After de 30 s, não o backoff de 2 s"
+    );
+    // Com os 30 s cumpridos, a retentativa parte.
+    harness.clock.advance(Duration::from_secs(30));
+    wait_for(&harness.events, |event| {
+        matches!(event, Event::Held { id: 5, attempt: 2 })
+    });
+}
+
+/// Soluços com recuperação não contam para o teto: 4 transitórios (cada
+/// um depois do primeiro PCM, que zera as tentativas) e 1 expirado
+/// seguram com `attempt: 1`, sem pular.
+#[test]
+fn attempts_zera_apos_voltar_a_tocar() {
+    use std::collections::VecDeque;
+
+    /// Janelas de 32 KiB do zero (o decode abre e o primeiro PCM zera as
+    /// tentativas) e erro scriptado no resto: cada carga consome um.
+    struct Janelado {
+        bytes: Vec<u8>,
+        erros: Mutex<VecDeque<FetchError>>,
+    }
+
+    impl Fetch for Janelado {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            panic!("o fluxo usa janelas, não o corpo inteiro");
+        }
+
+        fn get_range(
+            &self,
+            _url: &str,
+            offset: u64,
+            sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+        ) -> Result<RangeDone, FetchError> {
+            let total = Some(self.bytes.len() as u64);
+            if offset == 0 {
+                // Prefixo curto em pedaços (cobre o moov + 1.º áudio: o
+                // decode abre e o primeiro PCM zera as tentativas); o
+                // resto vem nas buscas, uma por carga.
+                let teto = self.bytes.len().min(8192);
+                let mut at = 0;
+                while at < teto {
+                    let fim = (at + 4096).min(teto);
+                    if !sink(&self.bytes[at..fim], total) {
+                        break;
+                    }
+                    at = fim;
+                }
+                return Ok(RangeDone {
+                    resumed: true,
+                    complete: false,
+                    total,
+                });
+            }
+            if self.erros.lock().expect("mutex").front().is_some() {
+                // Dá tempo de o PCM da janela sair para a saída (o
+                // `written` prova a recuperação): sem a pausa, a falha
+                // instantânea correria contra os writes.
+                thread::sleep(Duration::from_millis(300));
+            }
+            if let Some(error) = self.erros.lock().expect("mutex").pop_front() {
+                return Err(error);
+            }
+            let mut at = offset as usize;
+            let mut completo = true;
+            while at < self.bytes.len() {
+                let fim = (at + 8192).min(self.bytes.len());
+                if !sink(&self.bytes[at..fim], total) {
+                    completo = false;
+                    break;
+                }
+                at = fim;
+            }
+            Ok(RangeDone {
+                resumed: true,
+                complete: completo,
+                total,
+            })
+        }
+    }
+
+    // Cada soluço transitório consome 3 erros (a busca retenta duas
+    // vezes antes de entregar a carga ao hold); o expirado, um só.
+    let mut solucoes = Vec::new();
+    for _ in 0..4 {
+        solucoes.extend([
+            FetchError::Transient,
+            FetchError::Transient,
+            FetchError::Transient,
+        ]);
+    }
+    solucoes.push(FetchError::Expired);
+    let fetch = Arc::new(Janelado {
+        bytes: fixture("gapless.mp4"),
+        erros: Mutex::new(solucoes.into()),
+    });
+    let resolver = FakeResolver::new().mp4s(&[5], URL_A);
+    let (harness, _stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load(&[5]));
+    // O primeiro PCM sai na 1.ª carga; os soluços vêm depois, um por
+    // carga, cada um com attempt 1 (o PCM zerou o contador).
+    wait_for(&harness.events, started(5));
+    for _ in 0..5 {
+        let got = wait_for(&harness.events, |event| {
+            matches!(
+                event,
+                Event::Held { id: 5, .. } | Event::Skipped { id: 5, .. }
+            )
+        });
+        assert!(
+            matches!(got, Event::Held { attempt: 1, .. }),
+            "esperava Held attempt 1, veio {got:?}"
+        );
+        harness.clock.advance(hold_backoff(1));
+    }
+    // A recuperação final toca até o fim, sem pular.
+    wait_for(&harness.events, queue_ended);
+    let seen = harness.seen();
+    let held: Vec<u32> = seen
+        .iter()
+        .filter_map(|event| match event {
+            Event::Held { attempt, .. } => Some(*attempt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, vec![1, 1, 1, 1, 1], "todo soluço reteve attempt 1");
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, Event::Skipped { .. })),
+        "soluços com recuperação nunca pulam"
+    );
 }
