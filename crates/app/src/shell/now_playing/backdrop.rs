@@ -104,15 +104,33 @@ fn blurred_small(bytes: &[u8]) -> Option<RgbaImage> {
 /// Decodifica, desfoca, satura e monta a tira de rotação. Roda numa thread
 /// de bloqueio do runtime (nunca na UI); bytes inválidos devolvem `None`.
 pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
-    let small = blurred_small(bytes)?;
-    let tint = brightened_average(&small);
+    blurred_small(bytes).map(assemble)
+}
+
+/// Monta a tira de rotação a partir da desfocada de 128 px — fresca ou
+/// lida do cache de disco (o jpeg guardado decodifica para os mesmos
+/// 128 px).
+pub(super) fn assemble(pequena: RgbaImage) -> Backdrop {
+    let tint = brightened_average(&pequena);
     let frames = (0..FRAME_COUNT)
         .map(|index| {
-            let rotated = rotate_cover(&small, index as f32 * FRAME_STEP_DEGREES);
+            let rotated = rotate_cover(&pequena, index as f32 * FRAME_STEP_DEGREES);
             rgba_to_render_image(rotated)
         })
         .collect();
-    Some(Backdrop { frames, tint })
+    Backdrop { frames, tint }
+}
+
+/// O jpeg da desfocada de 128 px (o que o cache de disco guarda): o
+/// próximo fundo sai do disco sem rede nem blur. Roda numa thread de
+/// bloqueio; bytes inválidos devolvem `None`.
+pub(super) fn desfocada_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    let pequena = blurred_small(bytes)?;
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode_image(&image::DynamicImage::ImageRgba8(pequena))
+        .ok()?;
+    Some(jpeg)
 }
 
 /// O mesmo desfoque num quadro só, para a barra do player. Roda numa

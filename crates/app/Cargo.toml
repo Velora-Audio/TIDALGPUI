@@ -32,6 +32,7 @@ image = { workspace = true } # decode/blur da capa do backdrop do now playing (o
 anyhow = { workspace = true } # erros do cliente HTTP do GPUI
 zbus = { workspace = true } # MPRIS (D-Bus puro Rust, thread própria; sem libdbus)
 sha1 = { workspace = true } # chave sha1 do cache de letras LRCLIB
+sha2 = { workspace = true } # sha256 da chave do cache de capas (já no lock via tidal)
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

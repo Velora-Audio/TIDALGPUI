@@ -2819,6 +2819,34 @@ msgctxt "settings.storage.audio-cache.512mb"
 msgid "512 MB"
 msgstr "512 MB"
 
+msgctxt "settings.storage.cover-cache"
+msgid "Cover cache"
+msgstr "Cover cache"
+
+msgctxt "settings.storage.cover-cache.help"
+msgid "Album covers and animated cover clips are saved on disk and reused instead of downloading again."
+msgstr "Album covers and animated cover clips are saved on disk and reused instead of downloading again."
+
+msgctxt "settings.storage.cover-cache.size"
+msgid "Cover cache size"
+msgstr "Cover cache size"
+
+msgctxt "settings.storage.cover-cache.size.help"
+msgid "Older saved covers are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+msgstr "Older saved covers are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+
+msgctxt "settings.storage.cover-cache.1gb"
+msgid "1 GB"
+msgstr "1 GB"
+
+msgctxt "settings.storage.cover-cache.512mb"
+msgid "512 MB"
+msgstr "512 MB"
+
+msgctxt "settings.storage.cover-cache.256mb"
+msgid "256 MB"
+msgstr "256 MB"
+
 msgctxt "settings.updates"
 msgid "Updates"
 msgstr "Updates"
@@ -2898,6 +2926,18 @@ msgstr "Custom secret"
 msgctxt "settings.advanced.secret.empty"
 msgid "Leave empty to keep the saved secret."
 msgstr "Leave empty to keep the saved secret."
+
+msgctxt "settings.advanced.gpu-discrete"
+msgid "Dedicated GPU acceleration"
+msgstr "Dedicated GPU acceleration"
+
+msgctxt "settings.advanced.gpu-discrete.help"
+msgid "Prefers the dedicated GPU when available. Applies on restart."
+msgstr "Prefers the dedicated GPU when available. Applies on restart."
+
+msgctxt "settings.advanced.gpu-discrete.fallback"
+msgid "Dedicated GPU unavailable; using the default GPU."
+msgstr "Dedicated GPU unavailable; using the default GPU."
 
 msgctxt "account.profile"
 msgid "Profile"

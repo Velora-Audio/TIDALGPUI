@@ -31,7 +31,7 @@ use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, Focusable,
     InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, Render,
     RenderOnce, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Task, Window, deferred, div, img, px,
+    Subscription, Task, Window, deferred, div, px,
 };
 use tidalgpui_library::{LibraryHandle, RECENT_SEARCHES_CAP, RecentKind, RecentSearch};
 use tidalgpui_model as model;
@@ -1105,7 +1105,7 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
 /// foto.
 fn avatar_visual(user: &model::User, tidal: &Palette) -> impl IntoElement {
     match &user.picture {
-        Some(picture) => img(picture.url(80, 80))
+        Some(picture) => crate::image_cache::cover_img(&picture.url(80, 80))
             .w(px(32.0))
             .h(px(32.0))
             .rounded_full()

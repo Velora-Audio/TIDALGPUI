@@ -29,7 +29,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled,
-    StyledImage, Subscription, Window, div, img, px,
+    StyledImage, Subscription, Window, div, px,
 };
 use tidalgpui_engine::{QueueView, Track as EngineTrack};
 use tidalgpui_model as model;
@@ -258,7 +258,7 @@ impl Render for QueueDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
         let ghost_cover: AnyElement = match self.cover_url.clone() {
-            Some(url) => img(url)
+            Some(url) => crate::image_cache::cover_img(&url)
                 .id("queue-drag-cover")
                 .w(px(32.0))
                 .h(px(32.0))
@@ -476,7 +476,7 @@ impl QueuePanel {
                 .rounded(px(radius::COVER))
                 .bg(tidal.image_placeholder)
                 .child(
-                    img(url)
+                    crate::image_cache::cover_img(&url)
                         .id(cover_id.to_owned())
                         .size_full()
                         .object_fit(ObjectFit::Cover)

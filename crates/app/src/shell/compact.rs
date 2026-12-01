@@ -12,8 +12,8 @@ use gpui_kit::component::{Disableable, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
-    Styled, StyledImage, Window, WindowControlArea, div, img, linear_color_stop, linear_gradient,
-    px, relative,
+    Styled, StyledImage, Window, WindowControlArea, div, linear_color_stop, linear_gradient, px,
+    relative,
 };
 
 use crate::messages;
@@ -224,7 +224,7 @@ impl Shell {
             .when_some(cover, |root, url| {
                 root.child(
                     div().absolute().inset_0().child(
-                        img(url)
+                        crate::image_cache::cover_img(&url)
                             .size_full()
                             .object_fit(ObjectFit::Cover)
                             .id("compact-cover")

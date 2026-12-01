@@ -230,6 +230,13 @@ messages! {
     AUDIO_CACHE_4GB = "settings.storage.audio-cache.4gb" => "4 GB";
     AUDIO_CACHE_1GB = "settings.storage.audio-cache.1gb" => "1 GB";
     AUDIO_CACHE_512MB = "settings.storage.audio-cache.512mb" => "512 MB";
+    COVER_CACHE = "settings.storage.cover-cache" => "Cover cache";
+    COVER_CACHE_HELP = "settings.storage.cover-cache.help" => "Album covers and animated cover clips are saved on disk and reused instead of downloading again.";
+    COVER_CACHE_SIZE = "settings.storage.cover-cache.size" => "Cover cache size";
+    COVER_CACHE_SIZE_HELP = "settings.storage.cover-cache.size.help" => "Older saved covers are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved.";
+    COVER_CACHE_1GB = "settings.storage.cover-cache.1gb" => "1 GB";
+    COVER_CACHE_512MB = "settings.storage.cover-cache.512mb" => "512 MB";
+    COVER_CACHE_256MB = "settings.storage.cover-cache.256mb" => "256 MB";
     UPDATES = "settings.updates" => "Updates";
     UPDATE_SOURCE = "settings.updates.source" => "Update source";
     UPDATE_SOURCE_NONE = "settings.updates.source.none" => "Not configured";
@@ -250,6 +257,9 @@ messages! {
     ADVANCED_EDIT_HELP = "settings.advanced.edit.help" => "Apply to save: the secret goes to the system keyring, never to settings.json.";
     ADVANCED_SECRET_CHANGED = "settings.advanced.secret.changed" => "Custom secret";
     ADVANCED_SECRET_EMPTY = "settings.advanced.secret.empty" => "Leave empty to keep the saved secret.";
+    GPU_DISCRETE = "settings.advanced.gpu-discrete" => "Dedicated GPU acceleration";
+    GPU_DISCRETE_HELP = "settings.advanced.gpu-discrete.help" => "Prefers the dedicated GPU when available. Applies on restart.";
+    GPU_FALLBACK = "settings.advanced.gpu-discrete.fallback" => "Dedicated GPU unavailable; using the default GPU.";
     PROFILE = "account.profile" => "Profile";
     MANAGE_SUBSCRIPTION = "account.subscription" => "Manage subscription";
     HELP = "account.help" => "Help";

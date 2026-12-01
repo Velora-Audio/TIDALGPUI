@@ -267,6 +267,18 @@ pub struct Settings {
     /// carregam com ele.
     #[serde(default = "default_audio_cache_max_bytes")]
     pub audio_cache_max_bytes: u64,
+    /// O teto do cache de capas em bytes (um de
+    /// [`crate::image_cache::COVER_CACHE_SIZES`] pelos Ajustes). Padrão
+    /// 1 GiB; arquivos antigos, sem o campo, carregam com ele.
+    #[serde(default = "default_cover_cache_max_bytes")]
+    pub cover_cache_max_bytes: u64,
+    /// Preferir a GPU dedicada (discreta): ligada, o app a pede antes de
+    /// abrir a janela (no Linux, `DRI_PRIME=1`, salvo o do usuário) e a
+    /// ordem do wgpu já a tenta antes da integrada. Vale no próximo
+    /// início. Padrão LIGADO; arquivos antigos, sem o campo, carregam
+    /// com `true`.
+    #[serde(default = "default_true")]
+    pub prefer_discrete_gpu: bool,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -330,6 +342,11 @@ fn default_audio_cache_max_bytes() -> u64 {
     AUDIO_CACHE_DEFAULT_BYTES
 }
 
+/// O teto padrão do cache de capas: 1 GiB.
+fn default_cover_cache_max_bytes() -> u64 {
+    crate::image_cache::COVER_CACHE_DEFAULT_BYTES
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -381,6 +398,8 @@ impl Default for Settings {
             start_minimized: false,
             audio_cache_enabled: true,
             audio_cache_max_bytes: AUDIO_CACHE_DEFAULT_BYTES,
+            cover_cache_max_bytes: crate::image_cache::COVER_CACHE_DEFAULT_BYTES,
+            prefer_discrete_gpu: true,
         }
     }
 }
@@ -446,6 +465,8 @@ impl fmt::Debug for Settings {
             .field("start_minimized", &self.start_minimized)
             .field("audio_cache_enabled", &self.audio_cache_enabled)
             .field("audio_cache_max_bytes", &self.audio_cache_max_bytes)
+            .field("cover_cache_max_bytes", &self.cover_cache_max_bytes)
+            .field("prefer_discrete_gpu", &self.prefer_discrete_gpu)
             .finish()
     }
 }
@@ -875,6 +896,29 @@ impl Settings {
         Ok(())
     }
 
+    /// O dir das capas guardadas dentro do cache do app.
+    pub fn cover_cache_dir(dirs: &AppDirs) -> PathBuf {
+        dirs.cache.join(crate::image_cache::COVER_CACHE_DIR)
+    }
+
+    /// O teto do cache de capas em bytes e grava o arquivo: baixar o
+    /// teto apaga o excedente do disco na hora (e o global passa a
+    /// respeitar o teto novo sem recriar). Sem diretórios, só a memória
+    /// muda (sem poda).
+    pub fn set_cover_cache_max_bytes(
+        &mut self,
+        max: u64,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.cover_cache_max_bytes = max;
+        if let Some(dirs) = dirs {
+            crate::image_cache::ImageCache::new(Self::cover_cache_dir(dirs), max).prune();
+            crate::image_cache::apply_budget(max);
+            return self.save(dirs);
+        }
+        Ok(())
+    }
+
     /// Liga/desliga o início com o sistema e grava o arquivo. Quem chama
     /// aplica na entrada XDG (`autostart::sync`).
     pub fn set_autostart(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
@@ -889,6 +933,20 @@ impl Settings {
     pub fn set_audio_buffer_ms(&mut self, ms: u32, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.audio_buffer_ms =
             ms.clamp(*AUDIO_BUFFER_MS_RANGE.start(), *AUDIO_BUFFER_MS_RANGE.end());
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Preferir a GPU dedicada e grava o arquivo (vale no próximo início,
+    /// quando o app aplica o ambiente antes do init do GPUI).
+    pub fn set_prefer_discrete_gpu(
+        &mut self,
+        prefer: bool,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.prefer_discrete_gpu = prefer;
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -1886,5 +1944,71 @@ mod tests {
             .set_audio_cache_enabled(false, Some(&dirs))
             .unwrap();
         assert!(!Settings::load(&dirs).audio_cache_enabled);
+    }
+
+    /// O cache de capas nasce com 1 GiB, e baixar o teto apaga o
+    /// excedente do disco na hora (o Limpar dos Ajustes leva o resto).
+    #[test]
+    fn limpar_cache_nas_configuracoes() {
+        use crate::image_cache::{COVER_CACHE_DEFAULT_BYTES, ImageCache};
+
+        let defaults = Settings::default();
+        assert_eq!(
+            defaults.cover_cache_max_bytes, COVER_CACHE_DEFAULT_BYTES,
+            "o teto nasce em 1 GiB"
+        );
+        // Arquivos antigos, sem o campo, carregam o padrão.
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), br#"{"audio_buffer_ms":100}"#).unwrap();
+        let loaded = Settings::load(&dirs);
+        assert_eq!(loaded.cover_cache_max_bytes, COVER_CACHE_DEFAULT_BYTES);
+
+        // Três capas de 40 bytes no dir do cache (o teto de 300 cabe
+        // duas: o orçamento das fixas é 100).
+        let covers = Settings::cover_cache_dir(&dirs);
+        let seed = ImageCache::new(covers.clone(), 300);
+        for id in ["a", "b", "c"] {
+            seed.store(
+                &format!("https://resources.tidal.com/images/{id}/{id}/80x80.jpg"),
+                &[7u8; 40],
+                "image/jpeg",
+            )
+            .unwrap();
+        }
+
+        // Baixar o teto para 300 grava e apaga o excedente na hora.
+        let mut settings = Settings::default();
+        settings
+            .set_cover_cache_max_bytes(300, Some(&dirs))
+            .unwrap();
+        assert_eq!(Settings::load(&dirs).cover_cache_max_bytes, 300);
+        assert!(
+            ImageCache::new(covers, 300).usage().still_bytes <= 100,
+            "o excedente saiu do disco"
+        );
+    }
+
+    /// A dedicada nasce LIGADA, um arquivo antigo (sem o campo) usa o
+    /// padrão e desligar grava.
+    #[test]
+    fn gpu_dedicada_ligada_por_padrao() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert!(Settings::default().prefer_discrete_gpu, "padrão ligado");
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        assert!(
+            Settings::load(&dirs).prefer_discrete_gpu,
+            "arquivo antigo (sem o campo) usa o padrão ligado"
+        );
+        let mut settings = Settings::load(&dirs);
+        settings
+            .set_prefer_discrete_gpu(false, Some(&dirs))
+            .unwrap();
+        assert!(!Settings::load(&dirs).prefer_discrete_gpu, "desligar grava");
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"prefer_discrete_gpu\": false"), "{json}");
     }
 }

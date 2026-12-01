@@ -257,11 +257,21 @@ impl SettingsView {
                     .iter()
                     .map(|name| folder_bytes(&dirs.cache.join(name)))
                     .sum();
+                // As capas vêm do próprio cache (bytes completos por
+                // tipo); sem o global, mede a pasta como as outras.
+                let covers = crate::image_cache::global()
+                    .map(|cache| cache.usage().total_bytes())
+                    .or_else(|| {
+                        Some(folder_bytes(
+                            &dirs.cache.join(crate::image_cache::COVER_CACHE_DIR),
+                        ))
+                    });
                 Sizes {
                     config: Some(folder_bytes(&dirs.config)),
                     state: Some(folder_bytes(&dirs.state)),
                     cache: Some(folder_bytes(&dirs.cache)),
                     clearable: Some(clearable),
+                    covers,
                 }
             })
             .await
@@ -283,10 +293,18 @@ impl SettingsView {
     }
 
     /// Apaga as pastas limpáveis do cache e mede de novo (fora da UI: os
-    /// lugares esvaziam até a conta terminar).
+    /// lugares esvaziam até a conta terminar). As capas saem pelo cache
+    /// (que leva os `.part` órfãos junto); sem o global, a pasta cai como
+    /// as outras.
     fn clear_cache(&mut self, cx: &mut Context<Self>) {
         if let Some(dirs) = &self.dirs {
             for name in CLEARABLE_CACHE {
+                if name == crate::image_cache::COVER_CACHE_DIR
+                    && let Some(cache) = crate::image_cache::global()
+                {
+                    cache.clear();
+                    continue;
+                }
                 let folder = dirs.cache.join(name);
                 if let Err(error) = std::fs::remove_dir_all(&folder)
                     && error.kind() != std::io::ErrorKind::NotFound
@@ -452,6 +470,8 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::PKCE_ID,
             messages::VALUE_CUSTOM,
             messages::VALUE_BUILT_IN,
+            messages::GPU_DISCRETE,
+            messages::GPU_DISCRETE_HELP,
         ],
         (SettingsTab::Playback, "quality") => &[
             messages::QUALITY,
