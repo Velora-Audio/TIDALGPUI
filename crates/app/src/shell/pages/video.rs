@@ -932,9 +932,10 @@ fn format_duration(total_secs: u32) -> String {
     format!("{}:{:02}", total_secs / 60, total_secs % 60)
 }
 
-/// Vira um quadro decodificado em imagem pronta para o `img`: RGB vira
-/// RGBA opaco; dimensão zerada ou tamanho que não fecha cai fora (em vez
-/// de derrubar a página).
+/// Vira um quadro decodificado em imagem pronta para o `img`: o RGB do
+/// clipe vira BGRA opaco (o GPUI lê o [`RenderImage`] como BGRA);
+/// dimensão zerada ou tamanho que não fecha cai fora (em vez de derrubar
+/// a página).
 fn frame_image(quadro: &TimedFrame) -> Option<Arc<RenderImage>> {
     let largura = quadro.frame.width as usize;
     let altura = quadro.frame.height as usize;
@@ -944,12 +945,12 @@ fn frame_image(quadro: &TimedFrame) -> Option<Arc<RenderImage>> {
     if quadro.frame.rgb.len() != largura * altura * 3 {
         return None;
     }
-    let mut rgba = image::RgbaImage::new(quadro.frame.width, quadro.frame.height);
+    let mut bgra = image::RgbaImage::new(quadro.frame.width, quadro.frame.height);
     let (trios, _) = quadro.frame.rgb.as_chunks::<3>();
-    for (pixel, rgb) in rgba.pixels_mut().zip(trios) {
-        pixel.0 = [rgb[0], rgb[1], rgb[2], 255];
+    for (pixel, rgb) in bgra.pixels_mut().zip(trios) {
+        pixel.0 = [rgb[2], rgb[1], rgb[0], 255];
     }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(bgra)])))
 }
 
 #[cfg(test)]
@@ -1701,6 +1702,26 @@ mod tests {
                 "o antigo segue no player, não na tela"
             );
         });
+    }
+
+    /// O quadro sai em BGRA: RGB (255,0,0) vira bytes `[0,0,255,255]`,
+    /// como o GPUI lê o `RenderImage`.
+    #[test]
+    fn frame_image_is_bgra() {
+        let quadro = tidalgpui_engine::video::TimedFrame {
+            pts_ms: 0,
+            frame: tidalgpui_engine::h264::Frame {
+                width: 1,
+                height: 1,
+                rgb: vec![255, 0, 0],
+            },
+        };
+        let image = frame_image(&quadro).expect("a imagem do quadro");
+        assert_eq!(
+            image.as_bytes(0).expect("os bytes"),
+            &[0, 0, 255, 255],
+            "o vermelho foi para o canal azul"
+        );
     }
 
     /// A página pinta o quadro que chega no canal: com o receptor falso

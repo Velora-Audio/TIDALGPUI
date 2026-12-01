@@ -73,6 +73,15 @@ impl BlurredCover {
     }
 }
 
+/// Troca R↔B de cada pixel: o GPUI lê o [`RenderImage`] como BGRA (ver
+/// F2.4 do now playing), então o RGBA do crate `image` sairia com o
+/// vermelho e o azul trocados.
+fn rgba_to_bgra(image: &mut image::RgbaImage) {
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+}
+
 /// Desfoca a capa (raio 50) fora da thread da UI: o chamador baixa os bytes
 /// e roda isto num `spawn_blocking` (como o now playing faz), guardando o
 /// [`BlurredCover`] na página; bytes inválidos devolvem `None`.
@@ -85,7 +94,8 @@ pub fn prepare_blurred(url: String, bytes: &[u8]) -> Option<BlurredCover> {
         BLUR_SOURCE,
         image::imageops::FilterType::Triangle,
     );
-    let blurred = image::imageops::blur(&cover, BLUR_RADIUS);
+    let mut blurred = image::imageops::blur(&cover, BLUR_RADIUS);
+    rgba_to_bgra(&mut blurred);
     let image = Arc::new(RenderImage::new(vec![image::Frame::new(blurred)]));
     Some(BlurredCover { url, image })
 }
@@ -390,6 +400,25 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    /// O borrado sai em BGRA: PNG vermelho puro vira pixel com o azul
+    /// na frente (`data[2] > data[0]`), como o GPUI lê o `RenderImage`.
+    #[test]
+    fn prepare_blurred_is_bgra() {
+        let red = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(red)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png vermelho");
+        let blurred = prepare_blurred("url".to_string(), &png.into_inner()).expect("o borrado");
+        let bytes = blurred.image().as_bytes(0).expect("os bytes do borrado");
+        assert!(
+            bytes.len() >= 4 && bytes[2] > bytes[0],
+            "o vermelho foi para o canal azul: {:?}",
+            &bytes[..4]
+        );
+        assert_eq!(bytes[3], 255, "o alfa segue opaco");
     }
 
     /// Sem capa, não há fundo (nem rede para buscar).
