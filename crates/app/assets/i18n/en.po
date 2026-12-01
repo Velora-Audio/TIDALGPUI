@@ -40,6 +40,10 @@ msgctxt "settings.playback.offline.help"
 msgid "Play only your downloads and make no requests to TIDAL until you turn it off."
 msgstr "Play only your downloads and make no requests to TIDAL until you turn it off."
 
+msgctxt "settings.playback.content"
+msgid "Content"
+msgstr "Content"
+
 msgctxt "settings.playback.explicit"
 msgid "Allow explicit content"
 msgstr "Allow explicit content"
@@ -59,6 +63,10 @@ msgstr "When off, songs labeled as AI-made are greyed out and left out of playba
 msgctxt "settings.playback.blocked.open"
 msgid "View"
 msgstr "View"
+
+msgctxt "settings.playback.quality.section"
+msgid "Audio quality"
+msgstr "Audio quality"
 
 msgctxt "settings.playback.quality"
 msgid "Streaming quality"

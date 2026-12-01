@@ -1,6 +1,7 @@
-//! A seção Reprodução dos Ajustes: o modo offline, o conteúdo, a
-//! qualidade, o play report, o crossfade e o bloqueado (o início com o
-//! sistema mora na seção Janela).
+//! As seções de Reprodução dos Ajustes: a qualidade, o conteúdo
+//! (explícito, IA e bloqueados) e a reprodução neste computador (o modo
+//! offline, o play report e o crossfade; o início com o sistema mora na
+//! seção Janela).
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
@@ -245,30 +246,13 @@ impl SettingsView {
         )
     }
 
-    pub(super) fn playback(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let switch = self.offline.clone();
+    /// O conteúdo: o explícito, a IA e a entrada dos bloqueados.
+    pub(super) fn content(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let content = ContentFilter::from_settings(self.offline.settings.read(cx));
-        let report = self.offline.settings.read(cx).report_plays;
-        let adaptive = self.offline.settings.read(cx).adaptive_streaming;
-        let normalize = self.offline.settings.read(cx).normalize_volume;
-        let autoplay = self.offline.settings.read(cx).autoplay;
-        let gapless = self.offline.settings.read(cx).gapless;
         let router = self.router.clone();
         v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))
-            .child(setting(
-                messages::OFFLINE_MODE.text(),
-                Some(messages::OFFLINE_MODE_HELP),
-                setting_frame(
-                    "settings-offline",
-                    setting_switch("settings-offline-track")
-                        .accessibility_label(messages::OFFLINE_MODE.text())
-                        .checked(self.offline.manual(cx))
-                        .on_click(move |on, _, cx| switch.set(*on, cx)),
-                ),
-                tidal,
-            ))
             .child(setting(
                 messages::ALLOW_EXPLICIT.text(),
                 Some(messages::ALLOW_EXPLICIT_HELP),
@@ -303,7 +287,43 @@ impl SettingsView {
                 ),
                 tidal,
             ))
-            .child(self.quality(tidal, cx))
+            .child(setting(
+                messages::BLOCKED.text(),
+                Some(messages::BLOCKED_HELP),
+                Button::new("settings-open-blocked")
+                    .label(messages::BLOCKED_OPEN.text())
+                    .on_click(move |_, _, cx| {
+                        router.update(cx, |router, cx| router.open(Route::Blocked, cx))
+                    }),
+                tidal,
+            ))
+            .into_any_element()
+    }
+
+    /// A reprodução neste computador: o modo offline, o adaptável, o
+    /// normalizar, o autoplay, o gapless, o play report e o crossfade.
+    pub(super) fn playback(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let switch = self.offline.clone();
+        let report = self.offline.settings.read(cx).report_plays;
+        let adaptive = self.offline.settings.read(cx).adaptive_streaming;
+        let normalize = self.offline.settings.read(cx).normalize_volume;
+        let autoplay = self.offline.settings.read(cx).autoplay;
+        let gapless = self.offline.settings.read(cx).gapless;
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(setting(
+                messages::OFFLINE_MODE.text(),
+                Some(messages::OFFLINE_MODE_HELP),
+                setting_frame(
+                    "settings-offline",
+                    setting_switch("settings-offline-track")
+                        .accessibility_label(messages::OFFLINE_MODE.text())
+                        .checked(self.offline.manual(cx))
+                        .on_click(move |on, _, cx| switch.set(*on, cx)),
+                ),
+                tidal,
+            ))
             .child(setting(
                 messages::ADAPTIVE_STREAMING.text(),
                 Some(messages::ADAPTIVE_STREAMING_HELP),
@@ -375,16 +395,6 @@ impl SettingsView {
                 tidal,
             ))
             .child(self.crossfade(tidal, cx))
-            .child(setting(
-                messages::BLOCKED.text(),
-                Some(messages::BLOCKED_HELP),
-                Button::new("settings-open-blocked")
-                    .label(messages::BLOCKED_OPEN.text())
-                    .on_click(move |_, _, cx| {
-                        router.update(cx, |router, cx| router.open(Route::Blocked, cx))
-                    }),
-                tidal,
-            ))
             .into_any_element()
     }
 }

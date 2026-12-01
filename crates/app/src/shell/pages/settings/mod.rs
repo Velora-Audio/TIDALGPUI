@@ -27,7 +27,6 @@ pub(crate) mod audio;
 pub(crate) mod common;
 pub(crate) mod downloads;
 pub(crate) mod equalizer;
-pub(crate) mod language;
 pub(crate) mod playback;
 pub(crate) mod storage;
 pub(crate) mod updates;
@@ -208,6 +207,16 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Abre os Ajustes na aba pedida (a pílula de qualidade da barra usa
+    /// a Reprodução); a busca aberta segue valendo.
+    #[allow(dead_code)] // só a pílula e os testes usam, por enquanto
+    pub(crate) fn open_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        self.router
+            .update(cx, |router, cx| router.open(Route::Settings, cx));
+        self.tab = tab;
+        cx.notify();
+    }
+
     /// O campo de busca (o texto de ajuda segue o idioma).
     fn filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let hint = messages::SETTINGS_SEARCH.text();
@@ -300,7 +309,6 @@ impl SettingsView {
                     messages::APPEARANCE,
                     self.appearance_full(tidal, cx),
                 ),
-                ("language", messages::LANGUAGE, self.language(tidal, cx)),
                 ("window", messages::WINDOW, self.window(tidal, cx)),
                 (
                     "advanced",
@@ -309,13 +317,19 @@ impl SettingsView {
                 ),
             ],
             SettingsTab::Playback => vec![
-                ("audio", messages::AUDIO, self.audio(tidal, cx)),
+                (
+                    "quality",
+                    messages::QUALITY_SECTION,
+                    self.quality(tidal, cx),
+                ),
+                ("content", messages::CONTENT, self.content(tidal, cx)),
                 ("video", messages::VIDEO_QUALITY, self.video(tidal, cx)),
                 (
                     "playback",
                     messages::PLAYBACK_COMPUTER,
                     self.playback(tidal, cx),
                 ),
+                ("audio", messages::AUDIO, self.audio(tidal, cx)),
             ],
             SettingsTab::Downloads => vec![
                 ("downloads", messages::DOWNLOADS, self.downloads(tidal, cx)),
@@ -393,6 +407,8 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::BACKGROUND_HELP,
             messages::ZOOM,
             messages::ZOOM_HELP,
+            messages::LANGUAGE,
+            messages::LANGUAGE_HELP,
             messages::CUSTOM_TITLEBAR,
             messages::CUSTOM_TITLEBAR_HELP,
             messages::ANIMATED_COVERS,
@@ -404,7 +420,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::SHOW_COLLECTION,
             messages::SHOW_COLLECTION_HELP,
         ],
-        (SettingsTab::General, "language") => &[messages::LANGUAGE, messages::LANGUAGE_HELP],
         (SettingsTab::General, "window") => &[
             messages::KEEP_PLAYING,
             messages::KEEP_PLAYING_HELP,
@@ -435,19 +450,25 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::VALUE_CUSTOM,
             messages::VALUE_BUILT_IN,
         ],
-        (SettingsTab::Playback, "playback") => &[
-            messages::OFFLINE_MODE,
-            messages::OFFLINE_MODE_HELP,
-            messages::ALLOW_EXPLICIT,
-            messages::ALLOW_EXPLICIT_HELP,
-            messages::ALLOW_AI,
-            messages::ALLOW_AI_HELP,
+        (SettingsTab::Playback, "quality") => &[
             messages::QUALITY,
             messages::QUALITY_HELP,
             messages::QUALITY_LOW_DETAIL,
             messages::QUALITY_HIGH_DETAIL,
             messages::QUALITY_LOSSLESS_DETAIL,
             messages::QUALITY_MAX_DETAIL,
+        ],
+        (SettingsTab::Playback, "content") => &[
+            messages::ALLOW_EXPLICIT,
+            messages::ALLOW_EXPLICIT_HELP,
+            messages::ALLOW_AI,
+            messages::ALLOW_AI_HELP,
+            messages::BLOCKED,
+            messages::BLOCKED_HELP,
+        ],
+        (SettingsTab::Playback, "playback") => &[
+            messages::OFFLINE_MODE,
+            messages::OFFLINE_MODE_HELP,
             messages::ADAPTIVE_STREAMING,
             messages::ADAPTIVE_STREAMING_HELP,
             messages::NORMALIZE_VOLUME,
@@ -460,8 +481,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::REPORT_PLAYS_HELP,
             messages::CROSSFADE,
             messages::CROSSFADE_HELP,
-            messages::BLOCKED,
-            messages::BLOCKED_HELP,
         ],
         (SettingsTab::Playback, "audio") => &[
             messages::OUTPUT_DEVICE,

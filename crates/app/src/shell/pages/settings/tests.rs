@@ -124,6 +124,8 @@ async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
     assert_eq!(messages::APPEARANCE.text(), "Appearance");
     assert_eq!(messages::LANGUAGE.text(), "Language");
     assert_eq!(messages::ADVANCED.text(), "Advanced");
+    assert_eq!(messages::QUALITY_SECTION.text(), "Audio quality");
+    assert_eq!(messages::CONTENT.text(), "Content");
     assert_eq!(messages::AUDIO.text(), "Audio");
     assert_eq!(messages::VIDEO_QUALITY.text(), "Video quality");
     assert_eq!(
@@ -135,10 +137,14 @@ async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
     assert_eq!(messages::ABOUT.text(), "About");
     assert_eq!(messages::UPDATES.text(), "Updates");
 
-    // A ordem, aba por aba, como a página desenha.
+    // A ordem, aba por aba, como a página desenha: a qualidade abre a
+    // Reprodução e o idioma mora dentro da Aparência.
     let expected: [(&str, &[&str]); 5] = [
-        ("general", &["appearance", "language", "window", "advanced"]),
-        ("playback", &["audio", "video", "playback"]),
+        ("general", &["appearance", "window", "advanced"]),
+        (
+            "playback",
+            &["quality", "content", "video", "playback", "audio"],
+        ),
         ("downloads", &["downloads", "storage"]),
         ("account", &["account"]),
         ("about", &["about", "updates"]),
@@ -160,6 +166,194 @@ async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
             above = top;
         }
     }
+}
+
+/// O topo de uma seção dos Ajustes, em pontos (`None` = fora da tela).
+fn top_of(cx: &mut TestAppContext, window: AnyWindowHandle, slug: &str) -> Option<f32> {
+    let slug = slug.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(format!("settings-section-{slug}"))
+            .map(|found| f32::from(found.bounds().top()))
+    })
+    .unwrap()
+}
+
+/// A qualidade de áudio abre a aba Reprodução: primeira seção, com
+/// os quatro rádios à vista.
+#[gpui_kit::test]
+async fn playback_quality_is_first_section(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    click(cx, window, "settings-tab-playback");
+    let mut above = 0.0;
+    for slug in ["quality", "content", "video", "playback", "audio"] {
+        let top = top_of(cx, window, slug).unwrap_or_else(|| panic!("falta a seção {slug}"));
+        assert!(top > above, "{slug} fora de ordem");
+        above = top;
+    }
+    for id in [
+        "settings-quality-low",
+        "settings-quality-high",
+        "settings-quality-lossless",
+        "settings-quality-max",
+    ] {
+        assert!(shown(cx, window, id), "falta o rádio {id}");
+    }
+}
+
+/// O explícito aparece na aba Reprodução sem precisar da busca: na
+/// seção de conteúdo, acima da Reprodução neste computador.
+#[gpui_kit::test]
+async fn explicit_toggle_visible_on_playback_tab_without_search(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    click(cx, window, "settings-tab-playback");
+    assert!(
+        shown(cx, window, "settings-explicit"),
+        "falta o explícito sem busca"
+    );
+    let content = top_of(cx, window, "content").expect("falta a seção content");
+    let computer = top_of(cx, window, "playback").expect("falta a seção playback");
+    assert!(content < computer, "o conteúdo vem antes da reprodução");
+}
+
+/// O idioma mora dentro da Aparência: sem seção própria, com os
+/// rádios à vista na aba Geral.
+#[gpui_kit::test]
+async fn language_lives_inside_appearance(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    assert!(
+        !shown(cx, window, "settings-section-language"),
+        "o idioma não tem seção própria"
+    );
+    for id in [
+        "settings-language-system",
+        "settings-language-en",
+        "settings-language-pt-BR",
+    ] {
+        assert!(shown(cx, window, id), "falta o rádio {id}");
+    }
+    let appearance = top_of(cx, window, "appearance").expect("falta a aparência");
+    let window_top = top_of(cx, window, "window").expect("falta a janela");
+    let language = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("settings-language-en".to_string())
+                .map(|found| f32::from(found.bounds().top()))
+        })
+        .unwrap()
+        .expect("falta o rádio do idioma");
+    assert!(
+        language > appearance && language < window_top,
+        "o idioma mora dentro da aparência"
+    );
+}
+
+/// A pílula de qualidade abre os Ajustes direto na Reprodução, com a
+/// qualidade no topo.
+#[gpui_kit::test]
+async fn quality_pill_opens_settings_on_playback(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    shell.update(cx, |shell, cx| {
+        shell.settings_page_for_test().update(cx, |view, cx| {
+            view.open_settings_tab(super::SettingsTab::Playback, cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::Settings)
+    });
+    assert!(
+        shown(cx, window, "settings-section-quality"),
+        "a qualidade abre no topo"
+    );
 }
 
 fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
@@ -220,7 +414,7 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-section-appearance"));
     click(cx, window, "settings-tab-playback");
     let mut above = 0.0;
-    for section in ["audio", "video", "playback"] {
+    for section in ["quality", "content", "video", "playback", "audio"] {
         let id = format!("settings-section-{section}");
         let top = cx
             .update_window(window, |_, window, cx| {
@@ -591,8 +785,11 @@ async fn settings_tabs_switch_content(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-filter"), "falta a busca");
 
     let expected: [(&str, &[&str]); 5] = [
-        ("general", &["appearance", "language", "window", "advanced"]),
-        ("playback", &["audio", "video", "playback"]),
+        ("general", &["appearance", "window", "advanced"]),
+        (
+            "playback",
+            &["quality", "content", "video", "playback", "audio"],
+        ),
         ("downloads", &["downloads", "storage"]),
         ("account", &["account"]),
         ("about", &["about", "updates"]),
@@ -663,29 +860,40 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-section-appearance"));
     assert!(!shown(cx, window, "settings-section-playback"));
 
-    // O nome da linha acha a seção dela, mesmo fora da aba aberta.
+    // O nome da linha acha a seção dela, mesmo fora da aba aberta: o
+    // explícito mora na seção de conteúdo.
     search(cx, window, "explicit");
     assert!(
         shown(cx, window, "settings-explicit"),
         "o explícito aparece"
     );
-    assert!(shown(cx, window, "settings-section-playback"));
+    assert!(shown(cx, window, "settings-section-content"));
     assert!(
         !shown(cx, window, "settings-section-audio"),
         "só a seção que casa"
     );
+    assert!(!shown(cx, window, "settings-section-playback"));
     assert!(!shown(cx, window, "settings-section-appearance"));
 
     // A ajuda também casa, e junta seções de abas diferentes: com a
     // General aberta, o conteúdo mistura a Janela (`window`: o autostart)
-    // e a Aparência (a barra de título) com o Idioma (`language`) — nenhuma
-    // aba é dona do resultado — e a barra segue com as cinco abas à vista.
+    // e a Aparência (a barra de título e o idioma, sem seção própria) —
+    // nenhuma aba é dona do resultado — e a barra segue com as cinco abas
+    // à vista.
     click(cx, window, "settings-tab-general");
     search(cx, window, "system");
     assert!(shown(cx, window, "settings-section-window"));
     assert!(shown(cx, window, "settings-section-appearance"));
-    assert!(shown(cx, window, "settings-section-language"));
+    assert!(
+        !shown(cx, window, "settings-section-language"),
+        "o idioma não tem seção própria"
+    );
+    assert!(
+        shown(cx, window, "settings-language-system"),
+        "o idioma segue achável na aparência"
+    );
     assert!(!shown(cx, window, "settings-section-audio"));
+    assert!(!shown(cx, window, "settings-section-content"));
     assert!(!shown(cx, window, "settings-section-playback"));
     for tab in TABS {
         assert!(
@@ -699,16 +907,18 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
     search(cx, window, "xyz");
     for slug in [
         "appearance",
-        "language",
         "window",
         "advanced",
+        "quality",
+        "content",
+        "video",
         "playback",
         "audio",
-        "video",
+        "downloads",
         "storage",
         "account",
-        "updates",
         "about",
+        "updates",
     ] {
         assert!(
             !shown(cx, window, &format!("settings-section-{slug}")),

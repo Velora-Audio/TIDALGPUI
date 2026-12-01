@@ -823,6 +823,12 @@ impl Shell {
         &self.player_bar
     }
 
+    /// Os Ajustes (o teste da pílula abre a aba Reprodução por ela).
+    #[cfg(test)]
+    pub fn settings_page_for_test(&self) -> &Entity<SettingsView> {
+        &self.settings_page
+    }
+
     /// O armazenamento de páginas da shell (os testes conferem por ele).
     #[cfg(test)]
     pub fn pages(&self) -> &Entity<Pages> {
