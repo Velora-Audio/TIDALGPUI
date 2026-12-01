@@ -304,7 +304,7 @@ async fn uploads_page_shows_progress(cx: &mut TestAppContext) {
     assert!(run.shows(cx, "uploads-add"));
 
     run.add(cx, &[&file]);
-    run.until_label(cx, "upload-row-1-status", "Uploading (100%)...")
+    run.until_label(cx, "upload-row-1-status", "Uploading (100%)…")
         .await;
     assert_eq!(run.label(cx, "upload-row-1").as_deref(), Some("Song"));
     assert!(run.shows(cx, "upload-1-pause"));
@@ -458,7 +458,7 @@ async fn cancelled_upload_leaves_nothing_queued(cx: &mut TestAppContext) {
     run.open_page(cx);
     run.add(cx, &[&file, &other]);
     run.until_label(cx, "upload-row-2-status", "Waiting").await;
-    run.until_label(cx, "upload-row-1-status", "Uploading (100%)...")
+    run.until_label(cx, "upload-row-1-status", "Uploading (100%)…")
         .await;
 
     run.click(cx, "upload-2-cancel");
@@ -498,7 +498,7 @@ async fn pause_stops_the_send_and_resume_does_not_duplicate(cx: &mut TestAppCont
     let run = start(cx, &server, &dirs).await;
     run.open_page(cx);
     run.add(cx, &[&file]);
-    run.until_label(cx, "upload-row-1-status", "Uploading (100%)...")
+    run.until_label(cx, "upload-row-1-status", "Uploading (100%)…")
         .await;
 
     run.click(cx, "upload-1-pause");

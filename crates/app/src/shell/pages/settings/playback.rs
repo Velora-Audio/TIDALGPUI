@@ -1,7 +1,7 @@
-//! As seções de Reprodução dos Ajustes: a qualidade, o conteúdo
-//! (explícito, IA e bloqueados) e a reprodução neste computador (o modo
-//! offline, o play report e o crossfade; o início com o sistema mora na
-//! seção Janela).
+//! As seções de Reprodução dos Ajustes: a qualidade (com o adaptável),
+//! o conteúdo (explícito, IA e bloqueados) e a reprodução neste
+//! computador (o play report e o crossfade; o início com o sistema mora
+//! na seção Janela).
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
@@ -143,9 +143,11 @@ impl SettingsView {
     }
 
     /// A qualidade do streaming: um rádio por opção, cada um com o
-    /// detalhe do formato.
+    /// detalhe do formato, e o adaptável logo abaixo (o teto dele é a
+    /// qualidade escolhida aqui).
     pub(super) fn quality(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let current = self.offline.settings.read(cx).tidal_quality;
+        let adaptive = self.offline.settings.read(cx).adaptive_streaming;
         let options = [
             (
                 "settings-quality-low",
@@ -197,6 +199,20 @@ impl SettingsView {
                 tidal,
             ))
             .children(options)
+            .child(setting(
+                messages::ADAPTIVE_STREAMING.text(),
+                Some(messages::ADAPTIVE_STREAMING_HELP),
+                setting_frame(
+                    "settings-adaptive",
+                    setting_switch("settings-adaptive-track")
+                        .accessibility_label(messages::ADAPTIVE_STREAMING.text())
+                        .checked(adaptive)
+                        .on_click(
+                            cx.listener(move |this, on: &bool, _, cx| this.set_adaptive(*on, cx)),
+                        ),
+                ),
+                tidal,
+            ))
             .into_any_element()
     }
 
@@ -303,44 +319,17 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// A reprodução neste computador: o modo offline, o adaptável, o
-    /// normalizar, o autoplay, o gapless, o play report e o crossfade.
+    /// A reprodução neste computador: o normalizar, o autoplay, o
+    /// gapless, o play report e o crossfade (o offline mora só nos
+    /// Downloads; o adaptável, na qualidade acima).
     pub(super) fn playback(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let switch = self.offline.clone();
         let report = self.offline.settings.read(cx).report_plays;
-        let adaptive = self.offline.settings.read(cx).adaptive_streaming;
         let normalize = self.offline.settings.read(cx).normalize_volume;
         let autoplay = self.offline.settings.read(cx).autoplay;
         let gapless = self.offline.settings.read(cx).gapless;
         v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))
-            .child(setting(
-                messages::OFFLINE_MODE.text(),
-                Some(messages::OFFLINE_MODE_HELP),
-                setting_frame(
-                    "settings-offline",
-                    setting_switch("settings-offline-track")
-                        .accessibility_label(messages::OFFLINE_MODE.text())
-                        .checked(self.offline.manual(cx))
-                        .on_click(move |on, _, cx| switch.set(*on, cx)),
-                ),
-                tidal,
-            ))
-            .child(setting(
-                messages::ADAPTIVE_STREAMING.text(),
-                Some(messages::ADAPTIVE_STREAMING_HELP),
-                setting_frame(
-                    "settings-adaptive",
-                    setting_switch("settings-adaptive-track")
-                        .accessibility_label(messages::ADAPTIVE_STREAMING.text())
-                        .checked(adaptive)
-                        .on_click(
-                            cx.listener(move |this, on: &bool, _, cx| this.set_adaptive(*on, cx)),
-                        ),
-                ),
-                tidal,
-            ))
             .child(setting(
                 messages::NORMALIZE_VOLUME.text(),
                 Some(messages::NORMALIZE_VOLUME_HELP),

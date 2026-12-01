@@ -1116,11 +1116,19 @@ msgstr "Compilações"
 
 msgctxt "artist.fans-also-like"
 msgid "Fans also like"
-msgstr "Os fãs também gostam de"
+msgstr "Os fãs também gostam"
 
 msgctxt "artist.about"
+msgid "Biography"
+msgstr "Biografia"
+
+msgctxt "artist.overview"
+msgid "Overview"
+msgstr "Visão geral"
+
+msgctxt "artist.about-tab"
 msgid "About"
-msgstr "Acerca de"
+msgstr "Sobre"
 
 msgctxt "shelf.view-all"
 msgid "View all"
@@ -1216,7 +1224,11 @@ msgstr "Para si"
 
 msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
-msgstr "Escolhas da equipa"
+msgstr "Seleções dos Editores"
+
+msgctxt "feed.older"
+msgid "Older"
+msgstr "Antes"
 
 msgctxt "playlist.filter"
 msgid "Filter playlist on title, artist or album"

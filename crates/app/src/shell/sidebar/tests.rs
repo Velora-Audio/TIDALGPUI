@@ -1630,11 +1630,12 @@ async fn sidebar_nav_follows_tidal_order(cx: &mut TestAppContext) {
             "nav-music".into(),
             "nav-feed".into(),
             "nav-explore".into(),
+            "nav-upload".into(),
             "nav-collection".into(),
         ],
     )
     .await;
-    for missing in ["nav-search", "nav-liked-songs", "nav-upload"] {
+    for missing in ["nav-search", "nav-liked-songs"] {
         assert!(!visible(cx, app.window, missing), "fora da nav: {missing}");
     }
     // O flyout tem as 7 linhas, e Salvar para mais tarde abre a página.
@@ -1644,8 +1645,8 @@ async fn sidebar_nav_follows_tidal_order(cx: &mut TestAppContext) {
     assert_eq!(route(cx, &app), Route::SaveForLater);
 }
 
-/// Sem `hide_uploads_tab`, a linha Upload volta e abre a página; o
-/// padrão a esconde.
+/// Sem `hide_uploads_tab`, a linha Upload já vem à mostra e abre a
+/// página; ligado, ela some da barra.
 #[gpui_kit::test]
 async fn upload_row_shows_when_hide_uploads_is_off(cx: &mut TestAppContext) {
     let server = local_server();
@@ -1653,33 +1654,22 @@ async fn upload_row_shows_when_hide_uploads_is_off(cx: &mut TestAppContext) {
     let app = start(cx, server).await;
     until_visible(cx, app.window, "nav-collection").await;
     assert!(
-        !visible(cx, app.window, "nav-upload"),
-        "o padrão esconde o Upload"
+        visible(cx, app.window, "nav-upload"),
+        "o padrão mostra o Upload"
     );
-    let mut saved = Settings::load(&app.dirs);
-    saved.hide_uploads_tab = false;
-    saved.save(&app.dirs).expect("grava a preferência");
-    let (again, shell) = open_window(cx, &app.session, &app.dirs);
-    until_order(
-        cx,
-        again,
-        &[
-            "nav-music".into(),
-            "nav-feed".into(),
-            "nav-explore".into(),
-            "nav-upload".into(),
-            "nav-collection".into(),
-        ],
-    )
-    .await;
-    cx.update_window(again, |_, window, cx| {
+    cx.update_window(app.window, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-upload", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    let current = shell.read_with(cx, |shell, cx| shell.router().read(cx).current().clone());
-    assert_eq!(current, Route::Uploads);
+    assert_eq!(route(cx, &app), Route::Uploads);
+    let mut saved = Settings::load(&app.dirs);
+    saved.hide_uploads_tab = true;
+    saved.save(&app.dirs).expect("grava a preferência");
+    let (again, _) = open_window(cx, &app.session, &app.dirs);
+    until_visible(cx, again, "nav-collection").await;
+    assert!(!visible(cx, again, "nav-upload"), "esconder tira a linha");
 }
 
 /// O play do card é o botão redondo de 40 no canto da capa: toca sem abrir

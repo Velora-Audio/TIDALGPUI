@@ -1119,7 +1119,7 @@ msgid "Fans also like"
 msgstr "ファンの間で人気"
 
 msgctxt "artist.about"
-msgid "About"
+msgid "Biography"
 msgstr "このアプリについて"
 
 msgctxt "shelf.view-all"
