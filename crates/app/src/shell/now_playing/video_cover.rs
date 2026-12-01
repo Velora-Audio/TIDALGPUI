@@ -434,10 +434,11 @@ fn fatiar(fluxo: &[u8]) -> Vec<&[u8]> {
 /// B cru, agrupa os NALs por access unit (não fatiado + fatias até a
 /// primeira fatia, com os códigos de início reemitidos) e alimenta o
 /// `decode` uma vez por unidade — o objeto do decodificador junta as
-/// referências dos P-frames entre as chamadas. Sai antes da hora com o
-/// cancelamento pedido (a troca de faixa aposenta a baixa em voo).
+/// referências dos P-frames entre as chamadas. Atalho de teste sobre o
+/// [`decode_loop_frames_cancelavel`] sem cancelamento.
 /// Qualquer erro pede a fixa (`use_still_cover`), então a resposta é vazia;
 /// o teto é o [`MAX_LOOP_FRAMES`].
+#[cfg(test)]
 pub(super) fn decode_loop_frames(
     decode: impl FnMut(&[u8]) -> Result<Option<Frame>, H264Error>,
     bytes: &[u8],
@@ -590,6 +591,47 @@ mod tests {
             &bytes,
         );
         assert!(quadros.is_empty());
+    }
+
+    #[test]
+    fn decode_cancelado_para_antes_do_fim() {
+        use std::sync::atomic::Ordering;
+        // Três fatias: o falso conta e se aposenta na segunda — o decode
+        // para ali (a troca de faixa aposenta a baixa em voo).
+        let bytes = [
+            [0u8, 0, 0, 1, 0x65, 0xaa].as_slice(),
+            [0, 0, 0, 1, 0x61, 0xbb].as_slice(),
+            [0, 0, 1, 0x65, 0xcc].as_slice(),
+        ]
+        .concat();
+        let cancel = AtomicBool::new(false);
+        let mut chamadas = 0;
+        let quadros = decode_loop_frames_cancelavel(
+            |_: &[u8]| {
+                chamadas += 1;
+                if chamadas >= 2 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                Ok::<Option<Frame>, H264Error>(Some(solid_frame([1, 2, 3])))
+            },
+            &bytes,
+            &cancel,
+        );
+        assert!(quadros.is_empty());
+        assert_eq!(chamadas, 2, "o decode passou do cancelamento");
+        // Já cancelado de saída: nem chama o decode.
+        cancel.store(true, Ordering::Relaxed);
+        let mut chamadas = 0;
+        let quadros = decode_loop_frames_cancelavel(
+            |_: &[u8]| {
+                chamadas += 1;
+                Ok::<Option<Frame>, H264Error>(Some(solid_frame([1, 2, 3])))
+            },
+            &bytes,
+            &cancel,
+        );
+        assert!(quadros.is_empty());
+        assert_eq!(chamadas, 0);
     }
 
     #[test]

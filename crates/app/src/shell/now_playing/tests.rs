@@ -801,6 +801,111 @@ async fn loop_nao_notifica_fechado(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn loop_mantido_no_mesmo_album(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (_window, now) = open_now_playing(cx, session, router, player);
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+        now.album = Some(album_with_video());
+    });
+    let url = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do loop");
+    let imagens =
+        super::video_cover::loop_images(vec![solid_frame(255, 0, 0), solid_frame(0, 255, 0)]);
+    now.update(cx, |now, cx| now.apply_cover_loop(url.clone(), imagens, cx));
+    let primeira = now.read_with(cx, |now, _| {
+        now.cover_loop.as_ref().map(|tira| tira.frames()[0].clone())
+    });
+    // Outra faixa do mesmo álbum: a tira fica (mesma URL, sem `release`)
+    // e nada baixa de novo.
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(WORDS + 100, "Next", Some(album_ref())), cx);
+        now.album = Some(album_with_video());
+        now.resolver_loop_do_album(cx);
+    });
+    now.read_with(cx, |now, _| {
+        let tira = now.cover_loop.as_ref().expect("a tira ficou");
+        assert_eq!(tira.url(), url.as_str());
+        assert!(
+            primeira.is_some_and(|quadro| std::sync::Arc::ptr_eq(&quadro, &tira.frames()[0])),
+            "a tira trocou no mesmo álbum"
+        );
+        assert!(now.cover_loop_loading.is_none(), "baixou de novo");
+        assert!(now.cover_loop_task.is_none(), "baixa nova em voo");
+    });
+}
+
+#[gpui_kit::test]
+async fn loop_cancelado_na_troca(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (_window, now) = open_now_playing(cx, session, router, player);
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+        now.album = Some(album_with_video());
+    });
+    let url_a = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do álbum A");
+    // A baixa do álbum A em voo: trocar para um álbum sem vídeo aposenta
+    // a baixa (sem rede no teste: o gate novo é `None`).
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    now.update(cx, |now, cx| {
+        now.cover_loop_loading = Some(url_a.clone());
+        now.cover_loop_cancel = Some(cancel.clone());
+        now.album = Some(model::Album {
+            video_cover: None,
+            ..album_with_video()
+        });
+        now.resolver_loop_do_album(cx);
+    });
+    assert!(
+        cancel.load(std::sync::atomic::Ordering::Relaxed),
+        "a troca não aposentou a baixa em voo"
+    );
+    now.read_with(cx, |now, _| {
+        assert!(now.cover_loop_loading.is_none());
+        assert!(now.cover_loop_task.is_none());
+    });
+    // A resposta tardia do álbum A não aplica nem marca falha no gate novo.
+    now.update(cx, |now, cx| {
+        now.apply_cover_loop(
+            url_a,
+            vec![super::video_cover::loop_images(vec![solid_frame(1, 2, 3)]).remove(0)],
+            cx,
+        );
+    });
+    now.read_with(cx, |now, _| {
+        assert!(now.cover_loop.is_none(), "a tira tardia aplicou");
+        assert!(now.cover_loop_failed.is_none());
+    });
+}
+
+#[gpui_kit::test]
 async fn capa_animada_falha_nao_repete(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let session = signed_out_session(cx);

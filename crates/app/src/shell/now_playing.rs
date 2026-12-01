@@ -31,7 +31,10 @@ mod video_cover;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use desktop_platform::paths::AppDirs;
@@ -344,6 +347,11 @@ pub struct NowPlaying {
     /// O último gate visto (`None` sem URL): mudou, a falha sai e a URL
     /// nova pode tentar de novo.
     cover_loop_gate: Option<String>,
+    /// A baixa em voo do loop (task própria: soltar cancela o `await`; o
+    /// `cancel` aposenta o decode no `spawn_blocking` entre um NAL e
+    /// outro, em vez de decodificar 60 quadros à toa na troca de faixa).
+    cover_loop_task: Option<Task<()>>,
+    cover_loop_cancel: Option<Arc<AtomicBool>>,
     /// O dono do timer do loop: cada `apply` gera um token novo e só o
     /// timer com o token atual avança; o antigo sai sem tocar na tira nova
     /// (sem isso, dois timers dobrariam a cadência a cada reaplicação).
@@ -483,6 +491,8 @@ impl NowPlaying {
             cover_loop_loading: None,
             cover_loop_failed: None,
             cover_loop_gate: None,
+            cover_loop_task: None,
+            cover_loop_cancel: None,
             cover_loop_timer: 0,
             cover_loop_timer_task: None,
             tab_lyrics: LyricsFollower::new(),
@@ -539,7 +549,9 @@ impl NowPlaying {
             self.angle = 0.0;
             self.coast = None;
             self.cover_tilt = (0.0, 0.0);
-            self.clear_cover_loop(cx);
+            // A tira e a baixa em voo ficam: no mesmo álbum, o gate novo é
+            // o mesmo e nada pisca nem baixa de novo; com álbum novo, a
+            // resolução do álbum decide (mantém ou solta).
             self.tab_lyrics.reset();
             self.panel_lyrics.reset();
             if let Some(id) = id {
@@ -590,6 +602,11 @@ impl NowPlaying {
         }
         match result {
             Ok(track) => {
+                // Sem álbum na faixa, nenhum `videoCover` virá: solta a
+                // tira velha aqui; com álbum, a resolução dele decide.
+                if track.album.is_none() {
+                    self.clear_cover_loop(cx);
+                }
                 self.track = Some(track);
                 self.load_extras(cx);
             }
@@ -698,8 +715,9 @@ impl NowPlaying {
                     }
                     if let Ok(Ok(album)) = result {
                         now.album = Some(album);
-                        // O uuid do `videoCover` chegou: o loop pode baixar.
-                        now.maybe_load_cover_loop(cx);
+                        // O uuid do `videoCover` chegou: mantém a tira do
+                        // mesmo álbum ou baixa a do novo.
+                        now.resolver_loop_do_album(cx);
                         cx.notify();
                     }
                 });
@@ -779,9 +797,39 @@ impl NowPlaying {
         )
     }
 
-    /// Baixa o mp4 do loop e decodifica fora da thread da UI; a resposta de
-    /// uma geração velha ou com o gate mudado é descartada no `apply`. A URL
-    /// que já falhou não tenta de novo enquanto o gate pedir a mesma.
+    /// Aposenta a baixa em voo: a task sai daqui (o `await` pendente é
+    /// cancelado) e o decode para no próximo NAL (o `spawn_blocking`
+    /// solto seguiria decodificando à toa).
+    fn aposentar_baixa(&mut self) {
+        if let Some(cancel) = self.cover_loop_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.cover_loop_task = None;
+        self.cover_loop_loading = None;
+    }
+
+    /// O álbum resolveu (ou sumiu): com a mesma URL da tira, mantém tudo
+    /// (sem piscar nem baixar de novo); senão, solta a tira e a baixa
+    /// velha e pede a URL nova.
+    fn resolver_loop_do_album(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.cover_loop_url(cx);
+        let mesma = match (&self.cover_loop, &wanted) {
+            (Some(tira), Some(url)) => tira.url() == url,
+            _ => false,
+        };
+        if !mesma {
+            self.clear_cover_loop(cx);
+        }
+        if wanted.is_some() {
+            self.maybe_load_cover_loop(cx);
+        }
+        self.refresh_cover_loop_timer(cx);
+    }
+
+    /// Baixa o mp4 do loop e decodifica fora da thread da UI; a resposta
+    /// com o gate mudado é descartada no `apply` (a validade é a URL, não
+    /// a geração: no mesmo álbum, a baixa atravessa a troca de faixa). A
+    /// URL que já falhou não tenta de novo enquanto o gate pedir a mesma.
     fn maybe_load_cover_loop(&mut self, cx: &mut Context<Self>) {
         let gate = self.cover_loop_url(cx);
         if gate != self.cover_loop_gate {
@@ -804,16 +852,29 @@ impl NowPlaying {
         if self.cover_loop_loading.as_deref() == Some(url.as_str()) {
             return;
         }
+        // URL nova: a baixa velha sai (a task e o decode param) e outra
+        // começa no lugar.
+        self.aposentar_baixa();
         self.cover_loop_loading = Some(url.clone());
-        let generation = self.generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cover_loop_cancel = Some(cancel.clone());
+        let cancel_update = cancel.clone();
         let download_url = url.clone();
         let task = cx.spawn(async move |this, cx| {
             let images = runtime::spawn(async move {
                 let bytes = reqwest::get(download_url).await.ok()?.bytes().await.ok()?;
                 tokio::task::spawn_blocking(move || {
                     let mut decoder = tidalgpui_engine::h264::Decoder::load()?;
-                    let frames =
-                        video_cover::decode_loop_frames(|chunk| decoder.decode(chunk), &bytes);
+                    let frames = video_cover::decode_loop_frames_cancelavel(
+                        |chunk| {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(tidalgpui_engine::h264::H264Error::Unsupported);
+                            }
+                            decoder.decode(chunk)
+                        },
+                        &bytes,
+                        &cancel,
+                    );
                     Some(video_cover::loop_images(frames))
                 })
                 .await
@@ -824,13 +885,13 @@ impl NowPlaying {
             .flatten()
             .unwrap_or_default();
             let _ = this.update(cx, |now, cx| {
-                if now.generation != generation {
+                if cancel_update.load(Ordering::Relaxed) {
                     return;
                 }
                 now.apply_cover_loop_inner(url, images, cx);
             });
         });
-        self._tasks.push(task);
+        self.cover_loop_task = Some(task);
     }
 
     /// Guarda a tira do loop se o gate ainda pede esta URL (senão, a
@@ -944,13 +1005,13 @@ impl NowPlaying {
         self.cover_loop_timer_task = Some(task);
     }
 
-    /// Solta a tira do loop (as texturas saem do atlas como no backdrop) e
-    /// aposenta o timer.
+    /// Solta a tira do loop (as texturas saem do atlas como no backdrop),
+    /// aposenta a baixa em voo e o timer.
     fn clear_cover_loop(&mut self, cx: &mut Context<Self>) {
         if let Some(loop_) = self.cover_loop.take() {
             release_cover_loop(loop_, cx);
         }
-        self.cover_loop_loading = None;
+        self.aposentar_baixa();
         self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
         self.cover_loop_timer_task = None;
     }
@@ -2208,7 +2269,11 @@ impl NowPlaying {
     pub(crate) fn show_track_for_test(&mut self, track: model::Track, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         self.track_id = Some(track.id);
-        self.clear_cover_loop(cx);
+        // Sem álbum na faixa, como no `apply_track`: solta a tira velha;
+        // com álbum, a tira fica até a resolução dele.
+        if track.album.is_none() {
+            self.clear_cover_loop(cx);
+        }
         self.track = Some(track);
         self.track_error = None;
         self.album = None;
