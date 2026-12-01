@@ -58,7 +58,9 @@ async fn open_equalizer(
         player,
         Settings::default(),
         dirs.clone(),
-        (1200., 2400.),
+        // Alta para a entrada do equalizador aparecer: ela mora na seção
+        // de áudio, a última da aba Reprodução.
+        (1200., 3600.),
     );
     let router = shell.read_with(cx, |shell, _| shell.router().clone());
     router.update(cx, |router, cx| router.open(Route::Equalizer, cx));

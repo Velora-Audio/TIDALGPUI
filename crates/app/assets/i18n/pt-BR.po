@@ -42,6 +42,10 @@ msgctxt "settings.playback.offline.help"
 msgid "Play only your downloads and make no requests to TIDAL until you turn it off."
 msgstr "Reproduzir apenas seus downloads e não fazer solicitações ao TIDAL até você desativar."
 
+msgctxt "settings.playback.content"
+msgid "Content"
+msgstr "Conteúdo"
+
 msgctxt "settings.playback.explicit"
 msgid "Allow explicit content"
 msgstr "Permitir conteúdo explícito"
@@ -61,6 +65,10 @@ msgstr "Desativado, as músicas marcadas como feitas por IA ficam esmaecidas e f
 msgctxt "settings.playback.blocked.open"
 msgid "View"
 msgstr "Exibir"
+
+msgctxt "settings.playback.quality.section"
+msgid "Audio quality"
+msgstr "Qualidade de áudio"
 
 msgctxt "settings.playback.quality"
 msgid "Streaming quality"

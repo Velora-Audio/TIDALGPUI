@@ -116,11 +116,13 @@ messages! {
     PLAYBACK_COMPUTER = "settings.playback.computer" => "Playback on this computer";
     OFFLINE_MODE = "settings.playback.offline" => "Offline mode";
     OFFLINE_MODE_HELP = "settings.playback.offline.help" => "Play only your downloads and make no requests to TIDAL until you turn it off.";
+    CONTENT = "settings.playback.content" => "Content";
     ALLOW_EXPLICIT = "settings.playback.explicit" => "Allow explicit content";
     ALLOW_EXPLICIT_HELP = "settings.playback.explicit.help" => "When off, explicit songs are greyed out and left out of playback and the queue.";
     ALLOW_AI = "settings.playback.ai" => "Allow AI content";
     ALLOW_AI_HELP = "settings.playback.ai.help" => "When off, songs labeled as AI-made are greyed out and left out of playback and the queue.";
     BLOCKED_OPEN = "settings.playback.blocked.open" => "View";
+    QUALITY_SECTION = "settings.playback.quality.section" => "Audio quality";
     QUALITY = "settings.playback.quality" => "Streaming quality";
     QUALITY_HELP = "settings.playback.quality.help" => "The quality TIDAL sends. Lower uses less data.";
     QUALITY_LOW = "settings.playback.quality.low" => "Low";

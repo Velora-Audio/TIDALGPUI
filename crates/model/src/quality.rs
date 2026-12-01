@@ -10,6 +10,29 @@ pub enum AudioQuality {
 }
 
 impl AudioQuality {
+    /// Todas as qualidades, da menor para a maior.
+    pub const ALL: [Self; 4] = [Self::Low, Self::High, Self::Lossless, Self::HiResLossless];
+
+    /// O rótulo curto da barra de reprodução (contrato com a pílula da barra).
+    pub fn label(self) -> &'static str {
+        match self {
+            AudioQuality::Low => "LOW",
+            AudioQuality::High => "HIGH",
+            AudioQuality::Lossless => "LOSSLESS",
+            AudioQuality::HiResLossless => "MAX",
+        }
+    }
+
+    /// A chave minúscula gravada no `settings.json`.
+    pub fn settings_key(self) -> &'static str {
+        match self {
+            AudioQuality::Low => "low",
+            AudioQuality::High => "high",
+            AudioQuality::Lossless => "lossless",
+            AudioQuality::HiResLossless => "hireslossless",
+        }
+    }
+
     pub fn as_api(self) -> &'static str {
         match self {
             AudioQuality::Low => "LOW",
@@ -58,5 +81,24 @@ mod tests {
             Some(AudioQuality::HiResLossless)
         );
         assert_eq!(AudioQuality::from_api("x"), None);
+    }
+
+    #[test]
+    fn label_settings_key_and_all_follow_order() {
+        assert_eq!(AudioQuality::ALL.len(), 4);
+        assert_eq!(AudioQuality::Low.label(), "LOW");
+        assert_eq!(AudioQuality::HiResLossless.label(), "MAX");
+        assert_eq!(AudioQuality::HiResLossless.settings_key(), "hireslossless");
+        for (i, q) in AudioQuality::ALL.iter().enumerate() {
+            assert_eq!(
+                *q,
+                [
+                    AudioQuality::Low,
+                    AudioQuality::High,
+                    AudioQuality::Lossless,
+                    AudioQuality::HiResLossless
+                ][i]
+            );
+        }
     }
 }
