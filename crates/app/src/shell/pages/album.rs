@@ -455,6 +455,7 @@ impl Render for AlbumView {
                             )
                             .child(
                                 Button::new("album-retry")
+                                    .rounded(px(radius::PILL))
                                     .ghost()
                                     .label(messages::TRY_AGAIN.text())
                                     .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

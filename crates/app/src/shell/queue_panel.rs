@@ -914,6 +914,7 @@ impl Render for QueuePanel {
                     .child(div().flex_1())
                     .child(
                         Button::new("queue-trash")
+                            .rounded(px(radius::PILL))
                             .ghost()
                             .tooltip(messages::CLEAR_QUEUE.text())
                             .icon(

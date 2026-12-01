@@ -686,6 +686,7 @@ impl CollectionView {
         let current = self.page_sort(shelf, cx);
         let view = cx.entity();
         Button::new("collection-options")
+            .rounded(px(radius::PILL))
             .ghost()
             .tooltip(messages::MORE.text())
             .icon(
@@ -794,6 +795,7 @@ impl CollectionView {
                     failed_blank(
                         "collection-failed",
                         Button::new("collection-retry")
+                            .rounded(px(radius::PILL))
                             .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         notice,
                         tidal,
@@ -1023,6 +1025,7 @@ impl CollectionView {
                 failed_blank(
                     format!("{id}-failed"),
                     Button::new(format!("{id}-retry"))
+                        .rounded(px(radius::PILL))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_grids(cx))),
                     failure.notice.clone(),
                     tidal,
@@ -1285,6 +1288,7 @@ impl Render for LikedSongsView {
                         )
                         .child(
                             Button::new("liked-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

@@ -2124,6 +2124,7 @@ impl NowPlaying {
             stack = stack.child(
                 div().absolute().bottom(px(32.0)).right(px(16.0)).child(
                     Button::new(SharedString::from(format!("{prefix}-sync")))
+                        .rounded(px(radius::PILL))
                         .custom(
                             ButtonCustomVariant::new(cx)
                                 .color(media::ink())

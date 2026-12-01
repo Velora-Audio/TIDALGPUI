@@ -184,6 +184,7 @@ impl Refs {
         let enabled = eq.enabled();
         rows.push(
             Button::new("eq-reset")
+                .rounded(px(radius::PILL))
                 .label(messages::EQ_RESET.text())
                 .on_click(move |_, _, cx| {
                     this.commit(cx, &account, |eq| {
@@ -254,6 +255,7 @@ impl Refs {
                     .gap(px(space::SCALE[2]))
                     .child(
                         Button::new(down_id)
+                            .rounded(px(radius::PILL))
                             .label("-")
                             .accessibility_label(
                                 messages::EQ_DECREASE_NAMED.fill(&[("name", &name)]),
@@ -287,6 +289,7 @@ impl Refs {
                     )
                     .child(
                         Button::new(up_id)
+                            .rounded(px(radius::PILL))
                             .label("+")
                             .accessibility_label(
                                 messages::EQ_INCREASE_NAMED.fill(&[("name", &name)]),
@@ -321,6 +324,7 @@ impl Refs {
                 let account = account.to_string();
                 let preset = *preset;
                 Button::new(format!("eq-preset-{}", preset.slug))
+                    .rounded(px(radius::PILL))
                     .label(preset_name(preset.slug).text())
                     .on_click(move |_, _, cx| {
                         this.commit(cx, &account, |eq| {
@@ -361,6 +365,7 @@ impl Refs {
                 let account = account.to_string();
                 let model = *model;
                 Button::new(format!("eq-autoeq-{}", model.slug))
+                    .rounded(px(radius::PILL))
                     .label(model.name)
                     .on_click(move |_, _, cx| {
                         this.commit(cx, &account, |eq| {

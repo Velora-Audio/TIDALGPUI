@@ -25,7 +25,7 @@ use crate::session::{AuthState, Session};
 use crate::settings::{ProxyMode, Settings};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 use super::with_text_style;
 
@@ -208,6 +208,7 @@ fn proxy_expander(
     cx: &mut Context<LoginView>,
 ) -> impl IntoElement {
     let toggle = Button::new("login-proxy-toggle")
+        .rounded(px(radius::PILL))
         .link()
         .label(messages::LOGIN_PROXY.text())
         .on_click(cx.listener(|this, _, _, cx| {
@@ -421,6 +422,7 @@ fn redirect_paste(
         .child(cancel_button(view))
         .child(
             Button::new("login-reopen")
+                .rounded(px(radius::PILL))
                 .link()
                 .label(messages::LOGIN_REOPEN.text())
                 .on_click({

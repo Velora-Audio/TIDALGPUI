@@ -528,6 +528,7 @@ impl ArtistView {
                     )
                     .child(
                         Button::new("artist-top-show-all")
+                            .rounded(px(radius::PILL))
                             .ghost()
                             .label(messages::SHOW_ALL.text())
                             .on_click(move |_, _, cx| {
@@ -672,6 +673,7 @@ impl ArtistView {
                     .gap(px(space::SCALE[3]))
                     .child(
                         Button::new("toptracks-play")
+                            .rounded(px(radius::PILL))
                             .primary()
                             .label(messages::PLAY.text())
                             .icon(icon("play-filled", 14.0))
@@ -681,6 +683,7 @@ impl ArtistView {
                     )
                     .child(
                         Button::new("toptracks-shuffle")
+                            .rounded(px(radius::PILL))
                             .label(messages::SHUFFLE.text())
                             .icon(icon("shuffle", 14.0))
                             .on_click(move |_, _, cx| {
@@ -719,6 +722,7 @@ impl Render for ArtistView {
                         )
                         .child(
                             Button::new("artist-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

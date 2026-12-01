@@ -248,6 +248,7 @@ impl DownloadsView {
                         .test_support()
                         .child(
                             Button::new("downloads-remove-all-button")
+                                .rounded(px(radius::PILL))
                                 .label(messages::REMOVE_ALL.text())
                                 .on_click(move |_, window, cx| {
                                     Self::ask_to_remove_all(view.clone(), window, cx)
@@ -298,6 +299,7 @@ impl DownloadsView {
             let downloads = downloads.clone();
             div().id(id).test_support().child(
                 Button::new(format!("{id}-button"))
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(label)
                     .on_click(move |_, _, cx| downloads.update(cx, act)),
@@ -803,6 +805,7 @@ fn control(
         .test_support()
         .child(
             Button::new(format!("{id}-button"))
+                .rounded(px(radius::PILL))
                 .ghost()
                 .tooltip(hint)
                 .icon(glyph.with_size(px(16.0)))

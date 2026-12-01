@@ -23,6 +23,7 @@ use crate::shell::{icon, offline, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 use crate::uploads::{UploadStatus, Uploads};
 
 /// Teto da coluna da página.
@@ -66,7 +67,7 @@ const META: typography::TextStyle = typography::TextStyle {
     line_height: 16.0,
     weight: 600,
     uppercase: true,
-    letter_spacing: 1.2,
+    letter_spacing: 1.5,
 };
 
 /// O texto de uma falha.
@@ -227,6 +228,7 @@ impl UploadsView {
         let button =
             |name: &str, label: &'static str, act: fn(&mut Uploads, i64, &mut Context<Uploads>)| {
                 Button::new(format!("upload-{id}-{name}"))
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -313,7 +315,7 @@ impl UploadsView {
                 .into_any_element(),
         };
         // As caixas altas são o desenho do TIDAL (o texto do catálogo não é).
-        let meta = card.meta.to_uppercase();
+        let meta = tracked_caps(&card.meta);
         let router = self.router.clone();
         let album = card.release.parse().ok().map(model::AlbumId);
         v_flex()
@@ -439,6 +441,7 @@ impl Render for UploadsView {
                         )
                         .child(
                             Button::new("uploads-reload")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| {

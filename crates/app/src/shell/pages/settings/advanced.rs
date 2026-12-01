@@ -18,7 +18,7 @@ use crate::messages::{self, Message};
 use crate::settings::{ProxyMode, Settings};
 use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 use super::SettingsView;
 use super::common::{note, value_row};
@@ -214,6 +214,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let toggle = Button::new("settings-advanced-toggle")
+            .rounded(px(radius::PILL))
             .label(if self.advanced_open {
                 messages::ADVANCED_DONE.text()
             } else {
@@ -340,9 +341,12 @@ impl SettingsView {
                     ))
                     .child(h_flex().gap(px(space::SCALE[2])).children(modes.map(
                         |(id, choice, label)| {
-                            let button = Button::new(id).label(label.text()).on_click(cx.listener(
-                                move |this, _, _, cx| this.choose_advanced_proxy(choice, cx),
-                            ));
+                            let button = Button::new(id)
+                                .rounded(px(radius::PILL))
+                                .label(label.text())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_advanced_proxy(choice, cx)
+                                }));
                             if choice == mode {
                                 button.secondary()
                             } else {
@@ -369,6 +373,7 @@ impl SettingsView {
                     })
                     .child(
                         Button::new("settings-advanced-apply")
+                            .rounded(px(radius::PILL))
                             .primary()
                             .label(messages::PROXY_APPLY.text())
                             .on_click(cx.listener(|this, _, _, cx| this.apply_advanced(cx))),

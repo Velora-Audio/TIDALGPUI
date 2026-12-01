@@ -442,18 +442,19 @@ async fn compact_window_keeps_player_keys(cx: &mut TestAppContext) {
 #[test]
 fn shortcut_keys_become_keycaps_joined_by_their_words() {
     use super::KeyPart::{Between, Key};
-    let key = |text: &str| Key(text.to_string());
+    use crate::theme::tracked_caps;
+    let key = |text: &str| Key(tracked_caps(text));
     assert_eq!(
         super::key_parts("Ctrl+←  /  Ctrl+→"),
-        [key("CTRL"), key("←"), Between("/"), key("CTRL"), key("→")]
+        [key("Ctrl"), key("←"), Between("/"), key("Ctrl"), key("→")]
     );
     assert_eq!(
         super::key_parts("Ctrl+F  or  /"),
-        [key("CTRL"), key("F"), Between("or"), key("/")]
+        [key("Ctrl"), key("F"), Between("or"), key("/")]
     );
     assert_eq!(
         super::key_parts("Cmd+/ or ?"),
-        [key("CMD"), key("/"), Between("or"), key("?")]
+        [key("Cmd"), key("/"), Between("or"), key("?")]
     );
 }
 

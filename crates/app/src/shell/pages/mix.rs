@@ -135,6 +135,7 @@ fn mix_hero(mix: Option<&model::Mix>, tracks: &model::WindowedList<model::Track>
 fn reload_button(id: &'static str, pages: &Entity<Pages>, route: Route) -> Button {
     let pages = pages.clone();
     Button::new(id)
+        .rounded(px(radius::PILL))
         .ghost()
         .label(messages::RELOAD.text())
         .icon(icon("refresh", 14.0))
@@ -355,6 +356,7 @@ impl Render for MixView {
                         )
                         .child(
                             Button::new("mix-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

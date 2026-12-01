@@ -13,7 +13,7 @@ use super::{icon, toast, with_text_style};
 use crate::messages;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::typography;
+use crate::theme::tokens::{radius, typography};
 
 /// A largura do modal, a mesma do submenu Compartilhar da faixa.
 const SHEET_WIDTH: f32 = 345.0;
@@ -66,6 +66,7 @@ fn sheet(link: &str, tidal: &Palette) -> impl IntoElement {
                 .child(icon("link", 16.0).text_color(tidal.text_30))
                 .child(
                     Button::new("share-sheet-copy")
+                        .rounded(px(radius::PILL))
                         .primary()
                         .label(messages::COPY.text())
                         .on_click(move |_, _, cx| {

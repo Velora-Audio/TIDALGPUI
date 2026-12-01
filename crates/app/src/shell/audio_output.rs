@@ -27,7 +27,7 @@ use crate::messages;
 use crate::player::{OutputState, Player};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 use super::with_text_style;
 
@@ -349,6 +349,7 @@ pub fn device_list(menu: &Entity<AudioOutputMenu>, prefix: &str, cx: &App) -> Di
         };
         list = list.child(
             Button::new(format!("{prefix}-{}", row.id))
+                .rounded(px(radius::PILL))
                 .ghost()
                 .label(label)
                 .w_full()

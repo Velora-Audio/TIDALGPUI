@@ -266,6 +266,7 @@ pub(super) fn arrow(
         })
         .child(
             Button::new(format!("{id}-{name}"))
+                .rounded(px(radius::PILL))
                 .ghost()
                 .disabled(!enabled)
                 .icon(

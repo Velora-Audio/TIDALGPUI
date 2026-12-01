@@ -17,6 +17,7 @@ use crate::session::tests::{USER_JSON, local_server};
 use crate::settings::Settings;
 use crate::shared_library;
 use crate::shell::Shell;
+use crate::theme::tracked_caps;
 use crate::uploads::{self, Uploads};
 
 const ARTISTS: &str = "/openapi/artists";
@@ -314,7 +315,7 @@ async fn uploads_page_shows_progress(cx: &mut TestAppContext) {
     wait(cx, "a linha sair", |cx| !run.shows(cx, "upload-row-1")).await;
     assert_eq!(
         run.label(cx, "upload-card-500-meta").as_deref(),
-        Some("· 1 TRACK")
+        Some(tracked_caps("· 1 track").as_str())
     );
     assert_eq!(
         writes(&server),

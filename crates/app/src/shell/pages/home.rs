@@ -690,6 +690,7 @@ impl Render for HomeView {
                         )
                         .child(
                             Button::new("home-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

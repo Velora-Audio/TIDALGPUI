@@ -26,7 +26,7 @@ use crate::session::{AuthState, Session};
 use crate::shell::with_text_style;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 #[cfg(test)]
 mod tests;
@@ -205,6 +205,7 @@ impl BlockedView {
             )
             .child(
                 Button::new(format!("{element}-unblock"))
+                    .rounded(px(radius::PILL))
                     .label(messages::UNBLOCK.text())
                     .accessibility_label(messages::UNBLOCK_NAMED.fill(&[("name", &spoken)]))
                     .on_click(move |_, _, cx| {
@@ -255,6 +256,7 @@ impl BlockedView {
                 messages::BLOCKED_FAILED.text(),
                 None,
                 Button::new("blocked-retry-button")
+                    .rounded(px(radius::PILL))
                     .label(messages::BLOCKED_RETRY.text())
                     .on_click(move |_, _, cx| {
                         player.update(cx, |player, cx| player.refresh_block_lists(cx))

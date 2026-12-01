@@ -42,6 +42,7 @@ use crate::shell::{content_width, icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 
 /// Teto da coluna da página (como a Home e o álbum).
 const PAGE_CAP: f32 = 1500.0;
@@ -438,7 +439,7 @@ impl PlaylistView {
                 .id("playlist-kind")
                 .aria_label(kind.text())
                 .test_support()
-                .child(kind.text().to_uppercase()),
+                .child(tracked_caps(kind.text())),
             typography::PARAGRAPH_10,
         )
         .text_color(tidal.text_20);
@@ -563,6 +564,7 @@ impl Render for PlaylistView {
                         )
                         .child(
                             Button::new("playlist-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

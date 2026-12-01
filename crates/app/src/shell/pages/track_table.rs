@@ -72,6 +72,7 @@ use crate::shell::{icon, like, playlist_picker, toast, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 
 /// O contexto de teclado da lista: só vale com o foco nela (um campo de
 /// texto fora dela não a atravessa).
@@ -131,7 +132,7 @@ const HEAD_CELL: typography::TextStyle = typography::TextStyle {
     line_height: 16.0,
     weight: 600,
     uppercase: true,
-    letter_spacing: 0.6,
+    letter_spacing: 0.8,
 };
 /// Abaixo desta largura a tabela fica só com a coluna do título, e os
 /// artistas passam para baixo dele.
@@ -1918,7 +1919,7 @@ impl TrackTable {
                 .items_center()
                 .justify_end()
                 .child(
-                    with_text_style(div().child(label.to_uppercase()), HEAD_CELL)
+                    with_text_style(div().child(tracked_caps(label)), HEAD_CELL)
                         .text_color(tidal.text_20),
                 )
         };
@@ -1939,7 +1940,7 @@ impl TrackTable {
                 .gap(px(space::SCALE[1]))
                 .cursor_pointer()
                 .child(
-                    with_text_style(div().child(label.to_uppercase()), HEAD_CELL)
+                    with_text_style(div().child(tracked_caps(label)), HEAD_CELL)
                         .text_color(if lit { tidal.text_10 } else { tidal.text_20 }),
                 );
             if let Some(dir) = arrow {

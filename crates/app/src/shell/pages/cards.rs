@@ -45,6 +45,7 @@ use crate::shell::{icon, with_text_style};
 use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 
 pub(crate) const CARD_WIDTH: f32 = 204.0;
 pub(crate) const CARD_GAP: f32 = 16.0;
@@ -189,7 +190,7 @@ pub(crate) fn promo_element(
     let mut gap = 16.0;
     if let Some(kicker) = promo.kicker.as_deref().filter(|kicker| !kicker.is_empty()) {
         el = el.child(
-            with_text_style(div().child(kicker.to_string()), COLLECTION_META)
+            with_text_style(div().child(tracked_caps(kicker)), COLLECTION_META)
                 .id(format!("{id}-kicker"))
                 .aria_label(kicker.to_string())
                 .test_support()
@@ -430,7 +431,7 @@ const COLLECTION_META: typography::TextStyle = typography::TextStyle {
     line_height: 16.0,
     weight: 600,
     uppercase: true,
-    letter_spacing: 1.2,
+    letter_spacing: 1.5,
 };
 
 /// Um card da Coleção.
@@ -662,7 +663,7 @@ pub(crate) fn collection_card(
         })
         .when(!card.meta.is_empty(), |el| {
             el.child(
-                with_text_style(div().child(card.meta.to_uppercase()), COLLECTION_META)
+                with_text_style(div().child(tracked_caps(&card.meta)), COLLECTION_META)
                     .mt(px(2.0))
                     .text_color(secondary),
             )
@@ -1127,6 +1128,7 @@ fn card_menu(
             let player = player.clone();
             column = column.child(
                 Button::new(format!("{menu_id}-play"))
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(messages::PLAY.text())
                     .w_full()
@@ -1140,6 +1142,7 @@ fn card_menu(
             let router = router.clone();
             column = column.child(
                 Button::new(format!("{menu_id}-play-video"))
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(messages::PLAY.text())
                     .w_full()
@@ -1154,6 +1157,7 @@ fn card_menu(
             let route = route.clone();
             column = column.child(
                 Button::new(format!("{menu_id}-go-to"))
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(messages::GO_TO.text())
                     .w_full()
@@ -1393,6 +1397,7 @@ pub(crate) fn shelf(
 fn view_all_button(index: usize, slug: &str, route: Route, router: &Entity<Router>) -> AnyElement {
     let router = router.clone();
     Button::new(format!("view-all-{index}-{slug}"))
+        .rounded(px(radius::PILL))
         .ghost()
         .label(messages::VIEW_ALL.text())
         .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))

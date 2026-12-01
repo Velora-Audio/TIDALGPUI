@@ -38,7 +38,7 @@ use crate::session::Session;
 use crate::shell::{content_width, dialogs, icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 /// Teto da coluna da página (como a Home e o álbum).
 const PAGE_CAP: f32 = 1500.0;
@@ -169,6 +169,7 @@ fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
         .gap(px(space::SCALE[3]))
         .child(
             Button::new(ids.play)
+                .rounded(px(radius::PILL))
                 .primary()
                 .label(messages::PLAY.text())
                 .icon(icon("play-filled", 14.0))
@@ -177,6 +178,7 @@ fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
         )
         .child(
             Button::new(ids.reload)
+                .rounded(px(radius::PILL))
                 .ghost()
                 .label(messages::RELOAD.text())
                 .icon(icon("refresh", 14.0))
@@ -185,6 +187,7 @@ fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
         .when(loaded, |actions| {
             actions.child(
                 Button::new(ids.save)
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(messages::SAVE_AS_PLAYLIST.text())
                     .icon(icon("circle-plus", 14.0))
@@ -587,6 +590,7 @@ impl Render for RadioView {
                         )
                         .child(
                             Button::new("radio-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

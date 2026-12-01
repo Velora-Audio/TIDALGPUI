@@ -31,7 +31,7 @@ use crate::shell::item_menu::ItemMenu;
 use crate::shell::{icon, toast, with_text_style};
 use crate::theme::media;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 /// Os ids dos botões de uma linha de ações: a do cabeçalho e a da barra
 /// fixa moram na mesma janela e não repetem ids.
@@ -81,6 +81,7 @@ pub fn is_narrow(content_width: f32) -> bool {
 pub fn captioned_button(id: &'static str, icon: Icon, label: impl Into<SharedString>) -> Button {
     let label: SharedString = label.into();
     Button::new(id)
+        .rounded(px(radius::PILL))
         .ghost()
         .w(px(ACTION_BUTTON_WIDTH))
         .h(px(ACTION_BUTTON_HEIGHT))
@@ -111,6 +112,7 @@ pub fn round_button(
 ) -> Button {
     let label: SharedString = label.into();
     Button::new(id)
+        .rounded(px(radius::PILL))
         .ghost()
         .w(px(ROUND_BUTTON))
         .h(px(ROUND_BUTTON))
@@ -256,6 +258,7 @@ pub fn play_button(id: &'static str, table: &Entity<TrackTable>, cx: &App) -> Bu
     let enabled = table.read(cx).can_play(cx);
     let table = table.clone();
     let mut button = Button::new(id)
+        .rounded(px(radius::PILL))
         .primary()
         .w(px(PILL_WIDTH))
         .h(px(PILL_HEIGHT))
@@ -318,6 +321,7 @@ pub fn shuffle_button(id: &'static str, table: &Entity<TrackTable>, cx: &App) ->
     let enabled = table.read(cx).can_play(cx);
     let table = table.clone();
     let mut button = Button::new(id)
+        .rounded(px(radius::PILL))
         .w(px(PILL_WIDTH))
         .h(px(PILL_HEIGHT))
         .label(messages::SHUFFLE.text())

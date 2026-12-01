@@ -27,7 +27,7 @@ use crate::shell::track_menu::{self, TrackMenu};
 use crate::shell::{offline, toast, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 /// Quantas escutas cada leitura traz.
 const PAGE: usize = 100;
@@ -341,6 +341,7 @@ impl Render for HistoryView {
                 header.child(
                     div().id("history-clear").test_support().child(
                         Button::new("history-clear-button")
+                            .rounded(px(radius::PILL))
                             .label(messages::CLEAR_HISTORY.text())
                             .on_click(move |_, window, cx| {
                                 Self::ask_to_clear(view.clone(), window, cx)

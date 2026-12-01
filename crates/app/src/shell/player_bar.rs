@@ -1233,6 +1233,7 @@ impl PlayerBar {
         }
         modal.child(
             Button::new("quality-modal-settings")
+                .rounded(px(radius::PILL))
                 .ghost()
                 .label(messages::SETTINGS.text())
                 .on_click(cx.listener(|this, _, _, cx| {

@@ -46,6 +46,7 @@ use crate::shared_library;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
+use crate::theme::tracked_caps;
 
 use super::item_menu::{ItemMenu, Subject};
 use super::pages::cards::{cover_image, cover_url};
@@ -999,17 +1000,21 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                     let menu = cx.entity();
                     let link = |id: &'static str, name: &'static str, url: &'static str| {
                         let menu = menu.clone();
-                        Button::new(id).ghost().label(name).w_full().on_click(
-                            move |_, window, cx| {
+                        Button::new(id)
+                            .rounded(px(radius::PILL))
+                            .ghost()
+                            .label(name)
+                            .w_full()
+                            .on_click(move |_, window, cx| {
                                 menu.update(cx, |menu, cx| menu.dismiss(window, cx));
                                 cx.open_url(url);
-                            },
-                        )
+                            })
                     };
                     v_flex()
                         .w(px(200.0))
                         .child(
                             Button::new("account-profile")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::PROFILE.text())
                                 .w_full()
@@ -1027,6 +1032,7 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                         .child(
                             div().id("account-my-activity").test_support().child(
                                 Button::new("account-my-activity-button")
+                                    .rounded(px(radius::PILL))
                                     .ghost()
                                     .label(messages::MY_ACTIVITY.text())
                                     .w_full()
@@ -1044,6 +1050,7 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                         )
                         .child(
                             Button::new("account-settings")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::SETTINGS.text())
                                 .w_full()
@@ -1067,6 +1074,7 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                         .child(link("account-legal", messages::LEGAL.text(), LEGAL_URL))
                         .child(
                             Button::new("log-out")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::LOG_OUT.text())
                                 .w_full()
@@ -1116,7 +1124,7 @@ fn avatar_visual(user: &model::User, tidal: &Palette) -> impl IntoElement {
 fn initial(name: &str) -> String {
     name.chars()
         .next()
-        .map(|c| c.to_uppercase().to_string())
+        .map(|c| tracked_caps(&c.to_string()))
         .unwrap_or_default()
 }
 

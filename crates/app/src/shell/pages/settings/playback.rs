@@ -17,7 +17,7 @@ use crate::router::Route;
 use crate::settings::{CROSSFADE_STEP_SECS, MAX_CROSSFADE_SECS};
 use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 use tidalgpui_model::AudioQuality;
 
 use super::SettingsView;
@@ -216,6 +216,7 @@ impl SettingsView {
                 .gap(px(space::SCALE[2]))
                 .child(
                     Button::new("settings-crossfade-down")
+                        .rounded(px(radius::PILL))
                         .label("-")
                         .accessibility_label(down_name)
                         .disabled(secs <= 0.0)
@@ -235,6 +236,7 @@ impl SettingsView {
                 )
                 .child(
                     Button::new("settings-crossfade-up")
+                        .rounded(px(radius::PILL))
                         .label("+")
                         .accessibility_label(Self::crossfade_text(MAX_CROSSFADE_SECS))
                         .disabled(secs >= MAX_CROSSFADE_SECS)
@@ -291,6 +293,7 @@ impl SettingsView {
                 messages::BLOCKED.text(),
                 Some(messages::BLOCKED_HELP),
                 Button::new("settings-open-blocked")
+                    .rounded(px(radius::PILL))
                     .label(messages::BLOCKED_OPEN.text())
                     .on_click(move |_, _, cx| {
                         router.update(cx, |router, cx| router.open(Route::Blocked, cx))

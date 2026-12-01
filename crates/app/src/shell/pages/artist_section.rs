@@ -300,6 +300,7 @@ impl Render for ArtistSectionView {
                         )
                         .child(
                             Button::new("artist-section-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

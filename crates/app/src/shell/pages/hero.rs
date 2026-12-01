@@ -23,6 +23,7 @@ use crate::shell::with_text_style;
 use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 
 /// A capa do herói lado a lado (o 240 do TIDAL).
 pub const HERO_COVER: f32 = 240.0;
@@ -77,7 +78,7 @@ pub fn hero_title_size(title: &str, available: f32) -> f32 {
 /// A meta em maiúsculas (o `with_text_style` não aplica o `uppercase` do
 /// token, então o texto já sai alto).
 pub fn hero_meta_text(meta: &str) -> String {
-    meta.to_uppercase()
+    tracked_caps(meta)
 }
 
 /// A cor do título: a que o TIDAL manda (`#rrggbb`, o mix), senão a do
@@ -113,7 +114,7 @@ const META: typography::TextStyle = typography::TextStyle {
     line_height: 16.0,
     weight: 600,
     uppercase: true,
-    letter_spacing: 1.2,
+    letter_spacing: 1.5,
 };
 
 /// O título com o tamanho pedido (o 32 do [`typography::PAGE_TITLE`]
@@ -564,9 +565,13 @@ mod tests {
         assert_eq!(hero_title_size(&"M".repeat(200), 300.0), TITLE_MIN);
     }
 
-    /// As metas saem em maiúsculas.
+    /// As metas saem em maiúsculas com respiro.
     #[test]
     fn hero_meta_is_uppercase() {
-        assert_eq!(hero_meta_text("9 músicas · 56:13"), "9 MÚSICAS · 56:13");
+        use crate::theme::tracked_caps;
+        assert_eq!(
+            hero_meta_text("9 músicas · 56:13"),
+            tracked_caps("9 músicas · 56:13")
+        );
     }
 }

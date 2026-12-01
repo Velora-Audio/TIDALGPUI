@@ -250,6 +250,7 @@ impl SearchView {
                     )
                     .child(
                         Button::new("search-did-you-mean")
+                            .rounded(px(radius::PILL))
                             .ghost()
                             .label(corrected.clone())
                             .on_click(move |_, _, cx| {
@@ -562,6 +563,7 @@ impl Render for SearchView {
                                 )
                                 .child(
                                     Button::new("search-retry")
+                                        .rounded(px(radius::PILL))
                                         .ghost()
                                         .label(messages::TRY_AGAIN.text())
                                         .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

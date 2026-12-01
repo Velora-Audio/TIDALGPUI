@@ -24,6 +24,8 @@ use crate::messages;
 use crate::router::Route;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
+use crate::theme::tokens::radius;
+use crate::theme::tracked_caps;
 
 use super::Shell;
 
@@ -337,7 +339,7 @@ fn key_parts(keys: &str) -> Vec<KeyPart> {
         } else if separates {
             parts.push(KeyPart::Between("/"));
         } else {
-            parts.extend(token.split('+').map(|key| KeyPart::Key(key.to_uppercase())));
+            parts.extend(token.split('+').map(|key| KeyPart::Key(tracked_caps(key))));
         }
         previous = Some(token);
     }
@@ -439,6 +441,7 @@ impl Shell {
                     .child(div().flex_1())
                     .child(
                         Button::new("shortcuts-close")
+                            .rounded(px(radius::PILL))
                             .ghost()
                             .tooltip(messages::CLOSE.text())
                             .icon(Icon::new(IconName::Close).with_size(px(18.0)))

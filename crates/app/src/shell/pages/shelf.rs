@@ -33,7 +33,7 @@ use crate::shell::offline;
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 /// Teto da coluna da página (como a Home, recon §2).
 const PAGE_CAP: f32 = 1500.0;
@@ -307,6 +307,7 @@ impl Render for ShelfView {
                         )
                         .child(
                             Button::new("shelf-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

@@ -5,7 +5,7 @@
 //!
 //! Cores da paleta do tema ativo: MAX dourada (`quality_max`), LOSSLESS
 //! teal (`accent`), HIGH/LOW cinza (`text_20` sobre `fill_30`). Geometria do badge de qualidade do spec §6: 22 de altura,
-//! padding 0 8, raio 8, texto 8/12 w700 em maiúsculas com tracking .96.
+//! padding 0 8, raio pill, texto 8/12 w700 em maiúsculas com tracking 1.1.
 //!
 //! O selo mostra `MAX`/`LOSSLESS`/`HIGH`/`LOW` conforme o tier; a geometria
 //! é a do spec §6.
@@ -45,7 +45,7 @@ const PILL_LABEL: typography::TextStyle = typography::TextStyle {
     line_height: 12.0,
     weight: 700,
     uppercase: true,
-    letter_spacing: 0.96,
+    letter_spacing: 1.1,
 };
 
 /// Cores da pílula por tier: texto na cor do tier, fundo no mesmo tom a 10%
@@ -103,7 +103,7 @@ fn pill(id: impl Into<ElementId>, q: AudioQuality, tidal: &Palette) -> Stateful<
         .aria_label(label.clone())
         .h(px(PILL_HEIGHT))
         .px(px(PILL_PADDING_X))
-        .rounded(px(radius::SMALL))
+        .rounded(px(radius::PILL))
         .bg(background)
         .flex()
         .items_center()
