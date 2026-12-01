@@ -9,7 +9,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use tidalgpui_model::FavoriteItem;
 use tidalgpui_tidal::save_later::SaveKind;
@@ -19,6 +19,7 @@ use crate::favorites;
 use crate::messages;
 use crate::save_later::{self, SaveKey};
 use crate::theme::ActiveTidalTheme;
+use crate::theme::tokens::radius;
 
 #[cfg(test)]
 mod tests;
@@ -114,6 +115,7 @@ pub(super) fn header_heart(id: &'static str, item: FavoriteItem, cx: &App) -> An
         icon = icon.text_color(cx.tidal().accent);
     }
     let button = Button::new(id)
+        .rounded(px(radius::PILL))
         .ghost()
         .icon(icon)
         .label(if liked {

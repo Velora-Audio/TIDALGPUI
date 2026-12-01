@@ -1,7 +1,7 @@
 //! A ordem de tocar: um contexto (álbum, playlist, mix…) na ordem dele,
 //! as faixas que o ouvinte enfileirou à mão na frente, e o que toca
-//! agora. Puro e sem threads — testável sozinho (porta da estrutura do
-//! `TidalFast/tidal_engine/queue.rs`, egui-free, para os nossos tipos).
+//! agora. Puro e sem threads — testável sozinho (estrutura sem egui,
+//! para os nossos tipos).
 //!
 //! A lei é a das 14 regras numeradas de `queue.md` (cada método cita a
 //! sua): as enfileiradas tocam antes de o contexto seguir, um contexto
@@ -105,6 +105,10 @@ pub struct QueueView {
     pub queued: Vec<Track>,
     /// A continuação do contexto, na ordem de tocar (*Next up*).
     pub next_up: Vec<Track>,
+    /// Quantas das primeiras linhas de `next_up` são da rodada atual:
+    /// com Repeat all, as linhas da volta vêm depois delas e não se
+    /// reordenam (o motor as recusa) — o painel só arrasta estas.
+    pub next_up_current: usize,
 }
 
 /// As listas de bloqueio do TIDAL (regra 13): uma faixa ou artista
@@ -196,8 +200,8 @@ impl Default for Queue {
 
 /// (regra 9) Um índice da lista salva que a ordem ainda segura: tirar é
 /// uma vez só (o mapa entrega a posição e a esvazia); o que a ordem não
-/// tem (o contexto mudou) ou já foi tomado fica fora — como um uri que
-/// a fila do TidalFast não conhecia.
+/// tem (o contexto mudou) ou já foi tomado fica fora — como um uri
+/// desconhecido.
 fn take_saved(
     indices: &[usize],
     slot_of: &mut HashMap<usize, usize>,
@@ -341,8 +345,8 @@ impl Queue {
     /// toca, para não replayarem (a rodada de Repeat all continua
     /// segurando todos), os por vir seguem atrás dela na ordem salva e o
     /// que nenhuma lista nomeia entra no fim. Nada sem shuffle, sem
-    /// salvação ou sem a que toca liderando a ordem (porta do
-    /// `follow_order` do TidalFast, índices no lugar das uris: uma
+    /// salvação ou sem a que toca liderando a ordem (`follow_order` com
+    /// índices no lugar das uris: uma
     /// duplicata é o seu índice — a ocorrência certa; um índice que o
     /// contexto novo não tem mais cai fora, como um uri desconhecido).
     pub fn follow_order(&mut self, order: &[usize], played: &[usize]) {
@@ -754,7 +758,8 @@ impl Queue {
     }
 
     /// Move uma linha de *Playing next* (regra 10: só a fila manual se
-    /// reordena; *Next up* nunca é alvo). `from` e `to` contam só as
+    /// reordena por este caminho; *Next up* usa
+    /// [`Queue::reorder_upcoming`]). `from` e `to` contam só as
     /// linhas visíveis (as bloqueadas ficam de fora, regra 13), na
     /// semântica do painel: `to` é o espaço ANTES da linha `to` depois
     /// de a arrastada sair; `to == from` e `to == from + 1` são o
@@ -786,6 +791,43 @@ impl Queue {
             remaining[to]
         };
         self.queued.insert(insert_at, track);
+        true
+    }
+
+    /// Move uma linha de *Next up* (C5: as duas listas reordenam dentro
+    /// da própria seção). `from` e `to` contam só as linhas visíveis do
+    /// contexto (as bloqueadas ficam de fora, regra 13), na mesma
+    /// semântica do painel que [`Queue::reorder_queued`]: `to` é o
+    /// espaço ANTES da linha `to` depois de a arrastada sair; `to ==
+    /// from` e `to == from + 1` são o próprio lugar (não move). Com
+    /// shuffle, a ordem embaralhada é a que o painel mostra — é ela que
+    /// se reordena. `false` fora desses limites.
+    pub fn reorder_upcoming(&mut self, from: usize, to: usize, blocked: &BlockedSet) -> bool {
+        let after = self.pos.map_or(0, |pos| pos + 1);
+        let visible: Vec<usize> = (after..self.order.len())
+            .filter(|at| !is_blocked(&self.context[self.order[*at]], blocked))
+            .collect();
+        if from >= visible.len() || to > visible.len() || to == from || to == from + 1 {
+            return false;
+        }
+        let moved = self.order.remove(visible[from]);
+        if visible[from] < self.recent_from {
+            self.recent_from -= 1;
+        }
+        let end = self.order.len();
+        let remaining: Vec<usize> = (after.min(end)..end)
+            .filter(|at| !is_blocked(&self.context[self.order[*at]], blocked))
+            .collect();
+        let insert_at = if to >= remaining.len() {
+            remaining.last().map_or(end, |at| at + 1)
+        } else {
+            remaining[to]
+        };
+        self.order.insert(insert_at, moved);
+        if insert_at <= self.recent_from {
+            self.recent_from = (self.recent_from + 1).min(self.order.len());
+        }
+        self.prepare_round();
         true
     }
 
@@ -1037,6 +1079,7 @@ impl Queue {
             .take(limit)
             .cloned()
             .collect();
+        let next_up_current = next_up.len();
         // Repeat all: as linhas da volta vêm depois, no espaço que sobra
         // — com shuffle, a rodada preparada (é ela que toca)
         if self.repeat == RepeatMode::Context {
@@ -1063,6 +1106,7 @@ impl Queue {
                 .cloned()
                 .collect(),
             next_up,
+            next_up_current,
         }
     }
 
@@ -1985,8 +2029,8 @@ mod tests {
 
     /// O shuffle é uniforme: toda faixa igualmente provável na PRIMEIRA
     /// e na ÚLTIMA posição, e a página que chega depois mistura sem
-    /// favorecer velhas nem novas (versão enxuta dos testes
-    /// chi-quadrado do TidalFast: 20 posições → limiar 60; 19 → 50).
+    /// favorecer velhas nem novas (versão enxuta dos testes chi-quadrado:
+    /// 20 posições → limiar 60; 19 → 50).
     #[test]
     fn shuffle_uniformity() {
         // primeira e última posição, 20 faixas, 3000 sementes
@@ -2403,6 +2447,64 @@ mod tests {
         );
         assert!(!queue.reorder_queued(0, 1, &unblocked()), "o próprio lugar");
         assert!(!queue.reorder_queued(0, 4, &unblocked()), "fora da seção");
+    }
+
+    /// (C5) *Next up* também reordena: mover a linha visível `from` para o
+    /// espaço antes da linha `to` (depois da saída) muda a ordem tocada; a
+    /// tocando e a fila manual seguem intactas.
+    #[test]
+    fn reorder_upcoming_moves_visible_next_up_rows() {
+        let mut queue = Queue::seeded(60);
+        queue.load(
+            "tidal:album:9".into(),
+            album(4),
+            Start::Beginning,
+            &unblocked(),
+        );
+        for id in [7, 8] {
+            queue.add(track(id));
+        }
+        // tocando 1, Next up [2, 3, 4]: o item 3 (índice 1) vai para a
+        // posição 1 (índice 0)
+        assert!(queue.reorder_upcoming(1, 0, &unblocked()));
+        assert_eq!(ids(&queue.view(100, &unblocked()).next_up), [3, 2, 4]);
+        assert!(
+            !queue.reorder_upcoming(0, 1, &unblocked()),
+            "o próprio lugar"
+        );
+        assert!(
+            !queue.reorder_upcoming(1, 1, &unblocked()),
+            "o próprio lugar"
+        );
+        assert!(!queue.reorder_upcoming(0, 4, &unblocked()), "fora da seção");
+        let view = queue.view(100, &unblocked());
+        assert_eq!(view.current.expect("tocando").id, 1);
+        assert_eq!(ids(&view.queued), [7, 8], "a fila manual não se mexe");
+    }
+
+    /// (C5) Com shuffle a reordenação respeita a ordem embaralhada: o que
+    /// se move é a linha VISÍVEL do painel, não o índice do contexto.
+    #[test]
+    fn reorder_upcoming_follows_shuffled_order() {
+        let mut queue = Queue::seeded(61);
+        queue.load(
+            "tidal:album:9".into(),
+            album(6),
+            Start::Beginning,
+            &unblocked(),
+        );
+        queue.set_shuffle(true);
+        let before = ids(&queue.view(100, &unblocked()).next_up);
+        assert!(queue.reorder_upcoming(2, 0, &unblocked()));
+        let after = ids(&queue.view(100, &unblocked()).next_up);
+        let mut expected = before.clone();
+        let moved = expected.remove(2);
+        expected.insert(0, moved);
+        assert_eq!(after, expected);
+        assert!(
+            !queue.reorder_upcoming(0, 1, &unblocked()),
+            "o próprio lugar"
+        );
     }
 
     /// (regra 5 + History) Voltar a uma faixa que já tocou recua a

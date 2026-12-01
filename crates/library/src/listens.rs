@@ -16,8 +16,23 @@ use crate::{LibraryError, LibraryHandle};
 /// curta (a regra do TIDAL, a mesma do play report).
 pub const STREAM_AFTER_MS: u64 = 30_000;
 /// Dois registros da mesma faixa de fontes diferentes, com início a essa
-/// distância um do outro, são o mesmo play (`SAME_PLAY` do TidalFast).
+/// distância um do outro, são o mesmo play (`SAME_PLAY`).
 pub const SAME_PLAY_MS: i64 = 60_000;
+
+/// Teto do histórico (como o `HISTORY_LIMIT = 5000` do Talune): o banco
+/// da conta não cresce para sempre; o que passa disso sai (o mais antigo).
+pub const HISTORY_LIMIT: i64 = 5000;
+
+/// Apaga o que passa do teto (as mais antigas primeiro), na transação
+/// vigente.
+fn prune_over_limit(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM listens WHERE id NOT IN \
+         (SELECT id FROM listens ORDER BY started_ms DESC, id DESC LIMIT ?1)",
+        [HISTORY_LIMIT],
+    )?;
+    Ok(())
+}
 
 /// A regra de stream: `listened_ms` de uma faixa de `duration_ms`.
 pub fn is_stream(listened_ms: u64, duration_ms: u32) -> bool {
@@ -233,7 +248,11 @@ fn record(
         )
         .optional()?;
     let outcome = match partner {
-        None => ListenOutcome::Inserted(insert_row(&tx, account, new, own)?),
+        None => {
+            let id = insert_row(&tx, account, new, own)?;
+            prune_over_limit(&tx)?;
+            ListenOutcome::Inserted(id)
+        }
         Some(existing) => {
             // O local é quem sabe o que foi ouvido de fato; o TIDAL, não.
             let local_wins = new.source == ListenSource::Local;
@@ -369,6 +388,7 @@ fn import(
         insert_row(&tx, account, &new, ListenOrigin::Local)?;
         count += 1;
     }
+    prune_over_limit(&tx)?;
     tx.execute(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)",
         params![IMPORT_MARK, count.to_string()],
@@ -758,5 +778,25 @@ mod tests {
             ListenOutcome::Inserted(_)
         ));
         assert_eq!(all(&lib).len(), 7);
+    }
+
+    /// R7-2: o histórico tem teto (como o `HISTORY_LIMIT = 5000` do
+    /// Talune): passou disso, os mais antigos saem e os mais novos ficam.
+    #[test]
+    fn listens_podados_no_teto() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = open(dir.path());
+        for i in 0..5_002 {
+            let track = format!("faixa-{i:05}");
+            block_on(lib.record_listen(new_listen(&track, T0 + i * 1000, 60, ListenSource::Local)))
+                .unwrap();
+        }
+        let page = block_on(lib.history(None, 6_000)).unwrap();
+        assert_eq!(page.items.len(), 5_000, "o histórico respeita o teto");
+        assert_eq!(page.items[0].track_id, "faixa-05001", "a mais nova fica");
+        assert_eq!(
+            page.items[4_999].track_id, "faixa-00002",
+            "as duas mais antigas saíram"
+        );
     }
 }

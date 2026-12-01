@@ -40,7 +40,7 @@ use crate::shell::WindowSlot;
 const BUS_NAME: &str = "org.mpris.MediaPlayer2.tidalgpui";
 const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
-/// O `.desktop` do app (o da T2).
+/// O `.desktop` do app.
 const DESKTOP_ENTRY: &str = "tidalgpui";
 /// O prefixo do object path de cada faixa (`/com/tidalgpui/track/<id>`): o
 /// `tidal:track:<id>` não é um object path válido, e vai em `xesam:url`.

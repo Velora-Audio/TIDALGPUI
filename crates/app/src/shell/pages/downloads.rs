@@ -2,7 +2,7 @@
 //! usado e o livre, o modo offline, "Remove all downloads", a fila com o
 //! avanço de cada faixa, as coleções mantidas e as faixas guardadas.
 //!
-//! O modo offline e o "remover tudo" moram aqui até a tela de ajustes (F7).
+//! O modo offline e o "remover tudo" moram aqui até a tela de ajustes.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -248,6 +248,7 @@ impl DownloadsView {
                         .test_support()
                         .child(
                             Button::new("downloads-remove-all-button")
+                                .rounded(px(radius::PILL))
                                 .label(messages::REMOVE_ALL.text())
                                 .on_click(move |_, window, cx| {
                                     Self::ask_to_remove_all(view.clone(), window, cx)
@@ -298,6 +299,7 @@ impl DownloadsView {
             let downloads = downloads.clone();
             div().id(id).test_support().child(
                 Button::new(format!("{id}-button"))
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(label)
                     .on_click(move |_, _, cx| downloads.update(cx, act)),
@@ -613,6 +615,7 @@ impl DownloadsView {
                     .child(cards::collection_grid(
                         &format!("downloads-kept-{slug}"),
                         cards,
+                        cards::COLLECTION_CARD_WIDTH,
                         &self.router,
                         &self.player,
                         tidal,
@@ -650,6 +653,7 @@ fn card(
     Some(CollectionCard {
         cover: cover.map(|cover| cards::cover_url(&model::Image(cover))),
         round: false,
+        wide: false,
         title: title.to_string(),
         subtitle,
         subtitle_lines: 1,
@@ -802,6 +806,7 @@ fn control(
         .test_support()
         .child(
             Button::new(format!("{id}-button"))
+                .rounded(px(radius::PILL))
                 .ghost()
                 .tooltip(hint)
                 .icon(glyph.with_size(px(16.0)))

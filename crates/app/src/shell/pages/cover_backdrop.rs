@@ -1,4 +1,4 @@
-//! O fundo de capa das páginas de coleção (T11): a capa em caixa cheia de
+//! O fundo de capa das páginas de coleção: a capa em caixa cheia de
 //! 450 px no topo da página, com véu e degradê até o fundo, só no tema
 //! escuro.
 //!
@@ -22,15 +22,18 @@ use tidalgpui_model as model;
 
 use crate::theme::ActiveTidalTheme;
 use crate::theme::media;
+use crate::theme::tokens::layout;
 
 /// A altura da caixa do fundo de capa.
 pub const BACKDROP_HEIGHT: f32 = 450.0;
-// O borrado pré-renderizado ainda não tem tela que o prepare: a estreia
-// do `Blurred` (T29, o herói da playlist) usa a capa direta com o véu
-// dele, e o cache chega com o `prepare_blurred` quando uma tela o pedir.
+// A playlist prepara o borrado ao carregar (a capa do 1.º disco); sem
+// ele pronto, o `Blurred` usa a capa direta com o véu dele.
 // O lado da capa que o Blurred desfoca (tamanho válido do TIDAL).
 #[allow(dead_code)]
 const BLUR_SOURCE: u32 = 320;
+/// O lado da capa nítida do fundo (a maior servida: o fundo estica até
+/// ~1500 px de largura, e a de 320 px sai borrada).
+const SHARP_SOURCE: u32 = 1280;
 /// O `blur(50px)` da referência, aplicado na capa de 320 px.
 #[allow(dead_code)]
 const BLUR_RADIUS: f32 = 50.0;
@@ -44,8 +47,7 @@ const BLURRED_VEIL: f32 = 0.4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackdropStyle {
     Sharp,
-    /// A estreia produtiva é a T29 (o herói da playlist); sem o borrado
-    /// em cache, vale a capa direta com o véu do Blurred.
+    /// Sem o borrado em cache, vale a capa direta com o véu do Blurred.
     Blurred,
 }
 
@@ -74,10 +76,18 @@ impl BlurredCover {
     }
 }
 
+/// Troca R↔B de cada pixel: o GPUI lê o [`RenderImage`] como BGRA (ver
+/// F2.4 do now playing), então o RGBA do crate `image` sairia com o
+/// vermelho e o azul trocados.
+fn rgba_to_bgra(image: &mut image::RgbaImage) {
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+}
+
 /// Desfoca a capa (raio 50) fora da thread da UI: o chamador baixa os bytes
 /// e roda isto num `spawn_blocking` (como o now playing faz), guardando o
-/// [`BlurredCover`] na página; bytes inválidos devolvem `None`. Guardado
-/// para a Onda 4 (T29/T31: herói da playlist, mix/rádio).
+/// [`BlurredCover`] na página; bytes inválidos devolvem `None`.
 #[allow(dead_code)]
 pub fn prepare_blurred(url: String, bytes: &[u8]) -> Option<BlurredCover> {
     let decoded = image::load_from_memory(bytes).ok()?.to_rgba8();
@@ -87,16 +97,19 @@ pub fn prepare_blurred(url: String, bytes: &[u8]) -> Option<BlurredCover> {
         BLUR_SOURCE,
         image::imageops::FilterType::Triangle,
     );
-    let blurred = image::imageops::blur(&cover, BLUR_RADIUS);
+    let mut blurred = image::imageops::blur(&cover, BLUR_RADIUS);
+    rgba_to_bgra(&mut blurred);
     let image = Arc::new(RenderImage::new(vec![image::Frame::new(blurred)]));
     Some(BlurredCover { url, image })
 }
 
-/// O fundo de capa no topo da página: caixa de 450 px com a capa
-/// centralizada (`ObjectFit::Cover`), o véu do estilo e o degradê até o
-/// fundo. Rola com a página (filha normal, sem `absolute`). `None` sem capa
-/// ou no tema claro. No `Blurred`, usa o borrado do cache quando ele é da
-/// capa; sem ele, a capa direta com o véu do Blurred.
+/// O fundo de capa no topo da página: enche o contêiner do
+/// [`over_backdrop`] (a altura fica nele) com a capa centralizada
+/// (`ObjectFit::Cover`), o véu do estilo e o degradê até o fundo. Rola
+/// com a página (filha normal, sem `absolute`). `None` sem capa ou no
+/// tema claro. O nítido puxa a maior capa servida; o `Blurred` usa o
+/// borrado do cache quando ele é da capa, e sem ele pinta só o fundo
+/// (sem a capa nítida, que piscaria a cada abertura).
 pub fn cover_backdrop(
     cover: Option<&model::Image>,
     style: BackdropStyle,
@@ -104,7 +117,38 @@ pub fn cover_backdrop(
     cx: &App,
 ) -> Option<AnyElement> {
     let cover = cover?;
-    cover_backdrop_url(Some(&cover.url(320, 320)), style, blurred, cx)
+    let url = match style {
+        BackdropStyle::Sharp => sharp_cover_url(cover),
+        BackdropStyle::Blurred => cover.url(BLUR_SOURCE, BLUR_SOURCE),
+    };
+    cover_backdrop_url(Some(&url), style, blurred, cx)
+}
+
+/// A URL da capa nítida do fundo (a maior servida, não a de 320 px do
+/// borrado).
+fn sharp_cover_url(cover: &model::Image) -> String {
+    cover.url(SHARP_SOURCE, SHARP_SOURCE)
+}
+
+/// O corpo sobre o fundo: o contêiner relativo com o fundo em absoluto
+/// no topo e o conteúdo por cima — o fundo não ocupa altura de layout e
+/// não empurra a página para baixo. O fundo sobe `HEADER_HEIGHT` acima
+/// do corpo, até o topo da coluna, para ficar atrás do overlay da barra;
+/// a altura soma o recuo para manter a cobertura. Sem fundo, só o conteúdo.
+pub fn over_backdrop(backdrop: Option<AnyElement>, content: AnyElement) -> AnyElement {
+    let mut stack = div().relative().w_full();
+    if let Some(backdrop) = backdrop {
+        stack = stack.child(
+            div()
+                .absolute()
+                .top(px(-layout::HEADER_HEIGHT))
+                .left_0()
+                .right_0()
+                .h(px(BACKDROP_HEIGHT + layout::HEADER_HEIGHT))
+                .child(backdrop),
+        );
+    }
+    stack.child(content).into_any_element()
 }
 
 /// O fundo de capa a partir de um URL pronto (mix e rádio: a capa do
@@ -130,17 +174,20 @@ pub fn cover_backdrop_url(
                 .object_fit(ObjectFit::Cover)
                 .into_any_element()
         }
-        _ => img(url.to_string())
+        // Sem o borrado pronto, só o fundo (sem a capa nítida).
+        BackdropStyle::Blurred => div().size_full().bg(tidal.window_bg).into_any_element(),
+        BackdropStyle::Sharp => crate::image_cache::cover_img(url)
             .size_full()
             .object_fit(ObjectFit::Cover)
+            .id("cover-backdrop-sharp")
+            .test_support()
             .into_any_element(),
     };
     Some(
         div()
             .id("cover-backdrop")
             .test_support()
-            .w_full()
-            .h(px(BACKDROP_HEIGHT))
+            .size_full()
             .relative()
             .overflow_hidden()
             .child(div().absolute().inset_0().child(art))
@@ -156,7 +203,7 @@ pub fn cover_backdrop_url(
 
 #[cfg(test)]
 mod tests {
-    //! O aceite da T11: `cover-backdrop` com altura 450; ausente sem capa e
+    //! O aceite do fundo: `cover-backdrop` com altura 450; ausente sem capa e
     //! no tema claro. O borrado sai do `prepare_blurred` (raio 50, 320 px).
 
     use super::*;
@@ -164,6 +211,55 @@ mod tests {
     use gpui_kit::{
         AppContext, Context, IntoElement, Render, TestAppContext, Window, WindowOptions, div,
     };
+
+    /// A vista mínima que desenha o corpo sobre o fundo (o teste lê os
+    /// dois ids e compara as alturas).
+    struct OverProbe {
+        cover: Option<model::Image>,
+    }
+
+    impl Render for OverProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let backdrop = cover_backdrop(self.cover.as_ref(), BackdropStyle::Sharp, None, cx);
+            over_backdrop(
+                backdrop,
+                div()
+                    .id("over-body")
+                    .test_support()
+                    .w_full()
+                    .h(px(100.0))
+                    .into_any_element(),
+            )
+        }
+    }
+
+    /// A vista mínima que desenha o corpo sobre o fundo dentro de uma
+    /// coluna com o recuo da barra (como a `page-column` do shell).
+    struct ColumnProbe {
+        cover: Option<model::Image>,
+        style: BackdropStyle,
+    }
+
+    impl Render for ColumnProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let backdrop = cover_backdrop(self.cover.as_ref(), self.style, None, cx);
+            div()
+                .id("probe-column")
+                .test_support()
+                .w_full()
+                .pt(px(layout::HEADER_HEIGHT))
+                .child(over_backdrop(
+                    backdrop,
+                    div()
+                        .id("probe-body")
+                        .test_support()
+                        .w_full()
+                        .h(px(100.0))
+                        .into_any_element(),
+                ))
+                .into_any_element()
+        }
+    }
 
     /// A vista mínima que desenha o fundo de capa (o teste lê o id).
     struct Probe {
@@ -179,6 +275,26 @@ mod tests {
                 div().into_any_element()
             }
         }
+    }
+
+    /// A janela de teste com o fundo de capa dentro da coluna com o recuo
+    /// da barra (como a `page-column` do shell).
+    fn column_window(
+        cx: &mut TestAppContext,
+        cover: Option<model::Image>,
+        style: BackdropStyle,
+    ) -> gpui_kit::AnyWindowHandle {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| ColumnProbe { cover, style })
+            })
+            .expect("janela de teste")
+        });
+        window
     }
 
     /// A janela de teste com o fundo de capa, no tema pedido.
@@ -204,29 +320,190 @@ mod tests {
         window
     }
 
-    /// Com capa no tema escuro, o fundo existe com 450 px de altura.
+    /// O corpo começa um recuo abaixo do topo do fundo (o fundo sobe
+    /// atrás da barra), não 450 px abaixo dele.
     #[gpui_kit::test]
-    fn backdrop_covers_the_top_with_450px_in_dark(cx: &mut TestAppContext) {
-        for style in [BackdropStyle::Sharp, BackdropStyle::Blurred] {
-            let window = probe_window(
-                cx,
-                Some(model::Image("aaaaaaaa-1111-4222-8333-444444444444".into())),
-                style,
-                false,
+    fn content_renders_over_backdrop(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| OverProbe {
+                    cover: Some(model::Image("aaaaaaaa-1111-4222-8333-444444444444".into())),
+                })
+            })
+            .expect("janela de teste")
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let top = window
+                .try_find("cover-backdrop")
+                .expect("o fundo existe")
+                .bounds()
+                .origin
+                .y;
+            let body = window
+                .try_find("over-body")
+                .expect("o corpo existe")
+                .bounds()
+                .origin
+                .y;
+            assert!(
+                (f32::from(body) - f32::from(top) - layout::HEADER_HEIGHT).abs() < 1.0,
+                "o corpo começa um recuo abaixo do topo do fundo, não 450 px: fundo {top:?}, corpo {body:?}"
             );
+        })
+        .unwrap();
+    }
+
+    /// O fundo sobe até o topo da coluna, atrás do overlay da barra; o
+    /// corpo segue abaixo do recuo e o fundo não sai da coluna.
+    #[gpui_kit::test]
+    fn backdrop_extends_under_top_bar(cx: &mut TestAppContext) {
+        // O álbum usa `Sharp`, a playlist usa `Blurred`: o empilhamento
+        // é o mesmo `over_backdrop` nos dois.
+        for style in [BackdropStyle::Sharp, BackdropStyle::Blurred] {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::theme::init(cx);
+            });
+            let (window, _) = cx.update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                    cx.new(|_| ColumnProbe {
+                        cover: Some(model::Image("aaaaaaaa-1112-4222-8333-444444444444".into())),
+                        style,
+                    })
+                })
+                .expect("janela de teste")
+            });
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);
-                let found = window
+                let column = window
+                    .try_find("probe-column")
+                    .expect("a coluna existe")
+                    .bounds();
+                let backdrop = window
                     .try_find("cover-backdrop")
-                    .expect("o fundo existe com capa no escuro");
-                let height = f32::from(found.bounds().size.height);
+                    .expect("o fundo existe")
+                    .bounds();
+                let body = window
+                    .try_find("probe-body")
+                    .expect("o corpo existe")
+                    .bounds();
                 assert!(
-                    (height - BACKDROP_HEIGHT).abs() < 1.0,
-                    "altura {height:?} com {style:?}, esperada {BACKDROP_HEIGHT}"
+                    (f32::from(backdrop.origin.y) - f32::from(column.origin.y)).abs() < 1.0,
+                    "o topo do fundo coincide com o da coluna com {style:?}: fundo {backdrop:?}, coluna {column:?}"
+                );
+                assert!(
+                    (f32::from(body.origin.y)
+                        - f32::from(column.origin.y)
+                        - layout::HEADER_HEIGHT)
+                        .abs()
+                        < 1.0,
+                    "o corpo segue abaixo do recuo com {style:?}: corpo {body:?}, coluna {column:?}"
+                );
+                assert!(
+                    f32::from(backdrop.origin.x) >= f32::from(column.origin.x) - 1.0
+                        && f32::from(backdrop.origin.x) + f32::from(backdrop.size.width)
+                            <= f32::from(column.origin.x) + f32::from(column.size.width) + 1.0,
+                    "o fundo não sai da coluna com {style:?}: fundo {backdrop:?}, coluna {column:?}"
                 );
             })
             .unwrap();
         }
+    }
+
+    /// O fundo enche o contêiner: a altura é `BACKDROP_HEIGHT +
+    /// HEADER_HEIGHT` e a largura é a da coluna, nos dois estilos.
+    #[gpui_kit::test]
+    fn cover_backdrop_fills_container(cx: &mut TestAppContext) {
+        for style in [BackdropStyle::Sharp, BackdropStyle::Blurred] {
+            let window = column_window(
+                cx,
+                Some(model::Image("aaaaaaaa-1111-4222-8333-444444444444".into())),
+                style,
+            );
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let column = window
+                    .try_find("probe-column")
+                    .expect("a coluna existe")
+                    .bounds();
+                let backdrop = window
+                    .try_find("cover-backdrop")
+                    .expect("o fundo existe com capa no escuro")
+                    .bounds();
+                assert!(
+                    (f32::from(backdrop.size.height) - (BACKDROP_HEIGHT + layout::HEADER_HEIGHT))
+                        .abs()
+                        < 1.0,
+                    "o fundo tem a altura do contêiner com {style:?}: {backdrop:?}"
+                );
+                assert!(
+                    (f32::from(backdrop.size.width) - f32::from(column.size.width)).abs() < 1.0,
+                    "o fundo enche a largura da coluna com {style:?}: {backdrop:?}"
+                );
+            })
+            .unwrap();
+        }
+    }
+
+    /// Sem o borrado pronto, o `Blurred` não mostra a capa nítida (só o
+    /// fundo); o `Sharp` segue com a capa.
+    #[gpui_kit::test]
+    fn blurred_style_without_cache_has_no_sharp_cover(cx: &mut TestAppContext) {
+        let cover = Some(model::Image("aaaaaaaa-1111-4222-8333-444444444444".into()));
+        let blurred = probe_window(cx, cover.clone(), BackdropStyle::Blurred, false);
+        cx.update_window(blurred, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("cover-backdrop").is_some(),
+                "o fundo existe sem o borrado pronto"
+            );
+            assert!(
+                window.try_find("cover-backdrop-sharp").is_none(),
+                "sem borrado, nenhuma capa nítida no Blurred"
+            );
+        })
+        .unwrap();
+        let sharp = probe_window(cx, cover, BackdropStyle::Sharp, false);
+        cx.update_window(sharp, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("cover-backdrop-sharp").is_some(),
+                "o Sharp segue com a capa"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A capa nítida do fundo puxa a maior servida (1280), não a de 320
+    /// px do borrado.
+    #[test]
+    fn sharp_backdrop_requests_large_cover() {
+        let url = sharp_cover_url(&model::Image("aaaaaaaa-1111-4222-8333-444444444444".into()));
+        assert!(url.contains("1280x1280"), "o fundo nítido puxa 1280: {url}");
+    }
+
+    /// O borrado sai em BGRA: PNG vermelho puro vira pixel com o azul
+    /// na frente (`data[2] > data[0]`), como o GPUI lê o `RenderImage`.
+    #[test]
+    fn prepare_blurred_is_bgra() {
+        let red = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(red)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png vermelho");
+        let blurred = prepare_blurred("url".to_string(), &png.into_inner()).expect("o borrado");
+        let bytes = blurred.image().as_bytes(0).expect("os bytes do borrado");
+        assert!(
+            bytes.len() >= 4 && bytes[2] > bytes[0],
+            "o vermelho foi para o canal azul: {:?}",
+            &bytes[..4]
+        );
+        assert_eq!(bytes[3], 255, "o alfa segue opaco");
     }
 
     /// Sem capa, não há fundo (nem rede para buscar).

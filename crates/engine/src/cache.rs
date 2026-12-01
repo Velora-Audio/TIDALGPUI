@@ -14,7 +14,7 @@
 //! (`"HIGH"`, `"HI_RES_LOSSLESS"`…), higienizado para o nome do arquivo.
 //! Sem o lado dos metadados o áudio nem é guardado nem servido: sem eles
 //! o filtro de conteúdo (regra 14) não pode ser conferido — o filtro
-//! continua valendo no cache (T45).
+//! continua valendo no cache.
 
 use std::fs;
 use std::io;
@@ -62,7 +62,7 @@ pub struct CacheHit {
     pub container: Container,
 }
 
-/// O estado móvel do cache (T46): o liga/desliga e o teto que os
+/// O estado móvel do cache: o liga/desliga e o teto que os
 /// Ajustes movem. Vive num `Arc` para que o app, o resolver e o fetch —
 /// que guardam cada um o seu clone — passem a respeitar o novo valor na
 /// hora, sem recriar o motor.
@@ -276,6 +276,83 @@ impl AudioCache {
     /// Expulsa os mais velhos até o teto (o LRU do T45).
     pub fn prune(&self) {
         self.prune_except(None);
+    }
+
+    /// O caminho de staging de um fluxo (`{base}.{ext}.part`, oculto com
+    /// ponto: a poda, o `total_bytes` e o `find` nunca o tocam).
+    pub fn stage_path(&self, track: u64, quality: &str, container: Container) -> PathBuf {
+        self.dir.join(format!(
+            ".{}.{}.part",
+            file_base(track, quality),
+            ext_of(container)
+        ))
+    }
+
+    /// Anexa `chunk` ao staging do fluxo (cria o dir e o arquivo se
+    /// preciso); devolve o total já em staging. O fluxo em voo nunca
+    /// retém o arquivo inteiro em RAM: cada janela vai direto ao disco.
+    pub fn stage_append(
+        &self,
+        track: u64,
+        quality: &str,
+        container: Container,
+        chunk: &[u8],
+    ) -> io::Result<u64> {
+        if !self.is_enabled() {
+            return Err(disabled_error());
+        }
+        fs::create_dir_all(&self.dir)?;
+        let path = self.stage_path(track, quality, container);
+        {
+            use std::io::Write as _;
+            let mut staging = fs::File::options().create(true).append(true).open(&path)?;
+            staging.write_all(chunk)?;
+        }
+        Ok(fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0))
+    }
+
+    /// Promove o staging a áudio completo: exige o lado dos metadados
+    /// (sem ele o filtro não pode ser conferido) e o tamanho anunciado;
+    /// renomeia, encosta e poda como o `store`. Divergência de tamanho
+    /// descarta o staging em vez de guardar parcial.
+    pub fn stage_promote(
+        &self,
+        track: u64,
+        quality: &str,
+        container: Container,
+        total: u64,
+    ) -> io::Result<PathBuf> {
+        if !self.is_enabled() {
+            self.stage_discard(track, quality, container);
+            return Err(disabled_error());
+        }
+        if self.read_meta(track).is_none() {
+            self.stage_discard(track, quality, container);
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "sem metadados: o filtro não pode ser conferido",
+            ));
+        }
+        let staging = self.stage_path(track, quality, container);
+        let staged = fs::metadata(&staging).map(|meta| meta.len()).unwrap_or(0);
+        if staged == 0 || staged != total {
+            self.stage_discard(track, quality, container);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "o staging não tem o arquivo inteiro",
+            ));
+        }
+        let name = format!("{}.{}", file_base(track, quality), ext_of(container));
+        let path = self.dir.join(&name);
+        fs::rename(&staging, &path)?;
+        touch(&path);
+        self.prune_except(Some(&path));
+        Ok(path)
+    }
+
+    /// Descarta o staging de um fluxo abandonado (melhor esforço).
+    pub fn stage_discard(&self, track: u64, quality: &str, container: Container) {
+        let _ = fs::remove_file(self.stage_path(track, quality, container));
     }
 
     /// O total de bytes em áudios guardados (para os testes conferirem o
@@ -646,7 +723,7 @@ mod tests {
         assert!(cache.find(7, "../../etc").is_some(), "acha pelo sujo");
     }
 
-    /// (T46) O teto novo vale para todos os clones na hora e a poda
+    /// O teto novo vale para todos os clones na hora e a poda
     /// apaga o excedente: baixar o teto nunca deixa o disco acima dele.
     #[test]
     fn teto_novo_apaga_o_excedente_em_todos_os_clones() {
@@ -667,7 +744,7 @@ mod tests {
         assert!(clone.total_bytes() <= 800, "o clone vê o mesmo disco");
     }
 
-    /// (T46) Desligado, o cache nem guarda nem serve: o disco fica
+    /// Desligado, o cache nem guarda nem serve: o disco fica
     /// intacto e a fila volta a pagar rede. Religar reativa o guardado.
     #[test]
     fn desligado_nem_guarda_nem_serve() {

@@ -31,6 +31,26 @@ pub fn hsla(c: u32) -> Hsla {
     gpui_kit::rgba(c).into()
 }
 
+/// Maiúsculas com respiro: o GPUI não expõe tracking (`TextStyle` só tem
+/// tamanho, altura e peso), então o espaçamento entra como hair space
+/// (U+200A) entre letras vizinhas, nunca ao redor de espaços.
+pub fn tracked_caps(text: &str) -> String {
+    let upper = text.to_uppercase();
+    let mut out = String::with_capacity(upper.len());
+    let mut previous: Option<char> = None;
+    for current in upper.chars() {
+        if let Some(before) = previous
+            && before != ' '
+            && current != ' '
+        {
+            out.push('\u{200a}');
+        }
+        out.push(current);
+        previous = Some(current);
+    }
+    out
+}
+
 /// O tema do kit para um módulo de tokens, igual nos dois temas.
 macro_rules! theme_config {
     ($theme:ident, $name:literal, $mode:expr) => {{

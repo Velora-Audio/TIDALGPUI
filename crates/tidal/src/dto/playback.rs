@@ -117,9 +117,10 @@ impl VideoPlaybackInfoDto {
                 }
                 let codec = emu.codecs.filter(|codec| !codec.trim().is_empty());
                 Ok(model::VideoStream {
-                    urls,
+                    urls: Vec::new(),
                     container: "hls".to_string(),
                     codec: codec.unwrap_or_else(|| "hls".to_string()),
+                    hls_master: urls.into_iter().next(),
                     mpd: None,
                 })
             }
@@ -130,6 +131,7 @@ impl VideoPlaybackInfoDto {
                     urls: Vec::new(),
                     container: "mp4".to_string(),
                     codec,
+                    hls_master: None,
                     mpd: Some(xml),
                 })
             }

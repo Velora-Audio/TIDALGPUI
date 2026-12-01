@@ -1,4 +1,4 @@
-//! A grade cheia de uma seção do artista (T24): o "Ver tudo" de um
+//! A grade cheia de uma seção do artista: o "Ver tudo" de um
 //! carrossel da página abre a sua variante aqui — a mesma fileira de
 //! cards, agora numa grade virtualizada que quebra linha e monta só o que
 //! está à vista ([`super::grid::page_grid`], como a Coleção). O fim da
@@ -167,7 +167,7 @@ impl ArtistSectionView {
         column.into_any_element()
     }
 
-    /// A grade virtualizada da seção (T24): o fim dela pede a janela
+    /// A grade virtualizada da seção: o fim dela pede a janela
     /// seguinte; `None` quando a seção não tem item.
     fn section_grid(
         &mut self,
@@ -237,7 +237,7 @@ impl ArtistSectionView {
             total,
             size(px(cards::CARD_WIDTH), px(SECTION_CARD_HEIGHT)),
             px(cards::CARD_GAP),
-            move |index, _, cx: &mut App| {
+            move |index, cell, _, cx: &mut App| {
                 if index + 1 >= known && known < total {
                     let route = route.clone();
                     let pages = pages.clone();
@@ -245,6 +245,7 @@ impl ArtistSectionView {
                         pages.request_window(&route, known as u32, SECTION_WINDOW, cx);
                     });
                 }
+                let width = f32::from(cell);
                 match cards.get(index) {
                     Some(card) => cards::card_element(
                         &format!("{prefix}-card-{index}"),
@@ -252,11 +253,11 @@ impl ArtistSectionView {
                         &router,
                         &player,
                         &palette,
-                        cards::CARD_WIDTH,
+                        width,
                     ),
                     None => div()
-                        .w(px(cards::CARD_WIDTH))
-                        .h(px(SECTION_CARD_HEIGHT))
+                        .w(px(width))
+                        .h(px(SECTION_CARD_HEIGHT + (width - cards::CARD_WIDTH)))
                         .rounded(px(radius::EXTRA_SMALL))
                         .bg(palette.image_placeholder)
                         .into_any_element(),
@@ -300,6 +301,7 @@ impl Render for ArtistSectionView {
                         )
                         .child(
                             Button::new("artist-section-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

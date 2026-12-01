@@ -1,6 +1,4 @@
-# Tradução completa para o português do Brasil. Onde o TidalFast (MIT, do
-# mesmo autor) tem o mesmo msgid vale a frase de assets/i18n/pt-BR.po dele,
-# salvo downloads.toast.done.
+# Tradução completa para o português do Brasil.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"
@@ -42,6 +40,10 @@ msgctxt "settings.playback.offline.help"
 msgid "Play only your downloads and make no requests to TIDAL until you turn it off."
 msgstr "Reproduzir apenas seus downloads e não fazer solicitações ao TIDAL até você desativar."
 
+msgctxt "settings.playback.content"
+msgid "Content"
+msgstr "Conteúdo"
+
 msgctxt "settings.playback.explicit"
 msgid "Allow explicit content"
 msgstr "Permitir conteúdo explícito"
@@ -61,6 +63,10 @@ msgstr "Desativado, as músicas marcadas como feitas por IA ficam esmaecidas e f
 msgctxt "settings.playback.blocked.open"
 msgid "View"
 msgstr "Exibir"
+
+msgctxt "settings.playback.quality.section"
+msgid "Audio quality"
+msgstr "Qualidade de áudio"
 
 msgctxt "settings.playback.quality"
 msgid "Streaming quality"
@@ -108,8 +114,8 @@ msgid "Adaptive streaming"
 msgstr "Streaming adaptável"
 
 msgctxt "settings.playback.adaptive.help"
-msgid "Steps quality down on a slow connection and back up when it recovers, never above the quality above."
-msgstr "Baixa a qualidade numa conexão lenta e volta a subir quando ela recupera, nunca acima da qualidade acima."
+msgid "Steps quality down on a slow connection and back up when it recovers, never above the streaming quality you picked."
+msgstr "Baixa a qualidade numa conexão lenta e volta a subir quando ela recupera, nunca acima da qualidade de streaming escolhida."
 
 msgctxt "settings.playback.normalize"
 msgid "Normalize volume"
@@ -121,7 +127,7 @@ msgstr "Segura os picos das faixas altas com o limitador sempre ligado. Sem dado
 
 msgctxt "settings.playback.autoplay"
 msgid "Autoplay"
-msgstr "Autoplay"
+msgstr "Reprodução automática"
 
 msgctxt "settings.playback.autoplay.help"
 msgid "When the queue runs out, keeps playing with a radio seeded from the last track. Off stops at the end."
@@ -148,8 +154,8 @@ msgid "Crossfade"
 msgstr "Crossfade"
 
 msgctxt "settings.playback.crossfade.help"
-msgid "Seconds of overlap between tracks. 0 is off. Full volume skips the mix to stay bit-perfect."
-msgstr "Segundos de sobreposição entre faixas. 0 desliga. No volume máximo a mistura é pulada para manter bit-perfect."
+msgid "Seconds of overlap between tracks. 0 is off. At full volume there is no crossfade, so the audio stays bit-perfect."
+msgstr "Segundos de sobreposição entre faixas. 0 desliga. Com o volume no máximo não há crossfade, para o áudio sair bit-perfect."
 
 msgctxt "settings.playback.crossfade.off"
 msgid "Off"
@@ -193,7 +199,7 @@ msgstr "Buffer de áudio"
 
 msgctxt "settings.audio.buffer.help"
 msgid "Milliseconds of audio kept ready. Raise it on crackles; lower it for tighter seeking."
-msgstr "Milissegundos de áudio prontos. Aumente em estalos; diminua para uma busca mais rápida."
+msgstr "Milissegundos de áudio prontos. Aumente em estalos; diminua para avançar e voltar com mais precisão."
 
 msgctxt "settings.audio.buffer.value"
 msgid "{ms} ms"
@@ -241,20 +247,20 @@ msgid "Light"
 msgstr "Claro"
 
 msgctxt "settings.appearance.background"
-msgid "Now playing background"
-msgstr "Fundo do tocando agora"
+msgid "Player background"
+msgstr "Fundo do player"
 
 msgctxt "settings.appearance.background.help"
-msgid "Blurred cover or a flat color behind now playing."
-msgstr "Capa desfocada ou cor chapada atrás do tocando agora."
+msgid "Blurred cover or a flat color behind the player bar and Now playing."
+msgstr "Capa desfocada ou cor sólida atrás da barra de reprodução e do Tocando agora."
 
 msgctxt "settings.appearance.hide-uploads"
 msgid "Hide Uploads tab"
 msgstr "Ocultar Uploads"
 
 msgctxt "settings.appearance.hide-uploads.help"
-msgid "Hide the Upload row from the sidebar."
-msgstr "Esconde a linha de Upload da barra lateral."
+msgid "Hides Upload from the sidebar and the Uploads tab from Home."
+msgstr "Esconde Upload da barra lateral e a aba Uploads do Início."
 
 msgctxt "settings.appearance.zoom"
 msgid "Zoom"
@@ -281,8 +287,8 @@ msgid "Animated covers"
 msgstr "Capas animadas"
 
 msgctxt "settings.appearance.animated-covers.help"
-msgid "Spin the cover behind now playing. Off keeps it still."
-msgstr "Gira a capa no fundo do now playing. Desligado, ela fica parada."
+msgid "Spins the cover and plays video covers in Now playing. Off keeps it still."
+msgstr "Gira a capa e toca as capas em vídeo no Tocando agora. Desligado, fica parada."
 
 msgctxt "settings.appearance.metadata"
 msgid "Track metadata"
@@ -294,7 +300,7 @@ msgstr "Mostra o artista sob o título na barra do player."
 
 msgctxt "settings.appearance.collection"
 msgid "Collection in sidebar"
-msgstr "Coleção na sidebar"
+msgstr "Coleção na barra lateral"
 
 msgctxt "settings.appearance.collection.help"
 msgid "Show your Collection in the sidebar."
@@ -438,7 +444,7 @@ msgstr "Não foi possível carregar o conteúdo bloqueado."
 
 msgctxt "blocked.retry"
 msgid "Retry"
-msgstr "Tentar novamente"
+msgstr "Tentar de novo"
 
 msgctxt "blocked.artists.unknown"
 msgid "Unknown artist"
@@ -502,7 +508,7 @@ msgstr "Pré-amplificador"
 
 msgctxt "equalizer.presets"
 msgid "Presets"
-msgstr "Presets"
+msgstr "Predefinições"
 
 msgctxt "equalizer.preset.flat"
 msgid "Flat"
@@ -574,7 +580,7 @@ msgstr "Carregando…"
 
 msgctxt "common.try-again"
 msgid "Try again"
-msgstr "Tentar novamente"
+msgstr "Tentar de novo"
 
 msgctxt "common.refresh"
 msgid "Refresh"
@@ -616,9 +622,9 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "Créditos"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "Copiar link"
+msgctxt "common.copy"
+msgid "Copy"
+msgstr "Copiar"
 
 msgctxt "common.link-copied"
 msgid "Link copied"
@@ -646,7 +652,7 @@ msgstr "Não baixada"
 
 msgctxt "common.filter-tracks"
 msgid "Filter tracks"
-msgstr "Filtrar faixas"
+msgstr "Filtrar músicas"
 
 msgctxt "common.this-list"
 msgid "this list"
@@ -654,7 +660,7 @@ msgstr "esta lista"
 
 msgctxt "kind.track"
 msgid "Track"
-msgstr "Faixa"
+msgstr "Música"
 
 msgctxt "kind.album"
 msgid "Album"
@@ -689,8 +695,8 @@ msgid "Folder"
 msgstr "Pasta"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
-msgstr "Faixas"
+msgid "Songs"
+msgstr "Músicas"
 
 msgctxt "kind.albums"
 msgid "Albums"
@@ -774,7 +780,7 @@ msgstr "Ir para a rádio do artista"
 
 msgctxt "menu.go-to-track-radio"
 msgid "Go to track radio"
-msgstr "Ir para a rádio da faixa"
+msgstr "Ir para a rádio da música"
 
 msgctxt "menu.follow"
 msgid "Follow"
@@ -834,11 +840,11 @@ msgstr "Adicionado"
 
 msgctxt "save-later.title"
 msgid "Save for Later"
-msgstr "Salvar para depois"
+msgstr "Salvar para mais tarde"
 
 msgctxt "save-later.remove"
 msgid "Remove from Save for Later"
-msgstr "Remover de Salvar para depois"
+msgstr "Remover de Salvar para mais tarde"
 
 msgctxt "downloads.download"
 msgid "Download"
@@ -1086,7 +1092,7 @@ msgstr "Conectando ao TIDAL…"
 
 msgctxt "session.proxy-invalid"
 msgid "The proxy in the settings can't be used. Check it."
-msgstr "O proxy das configurações não pôde ser usado. Confira-o."
+msgstr "O proxy das configurações não pôde ser usado. Verifique o proxy nas configurações."
 
 msgctxt "session.no-connection"
 msgid "Can't reach TIDAL"
@@ -1162,7 +1168,7 @@ msgstr "A autorização ainda está pendente"
 
 msgctxt "error.auth.slow"
 msgid "Slow down and try again in a moment"
-msgstr "Vá mais devagar e tente de novo em instantes"
+msgstr "Muitas tentativas seguidas. Tente de novo em instantes."
 
 msgctxt "error.auth.expired"
 msgid "The login code expired. Start again."
@@ -1186,7 +1192,7 @@ msgstr "Esse endereço não tem código de login. Cole o endereço inteiro que o
 
 msgctxt "now-playing.tab.similar"
 msgid "Similar tracks"
-msgstr "Faixas semelhantes"
+msgstr "Músicas semelhantes"
 
 msgctxt "now-playing.tab.lyrics"
 msgid "Lyrics"
@@ -1222,7 +1228,7 @@ msgstr "Cor"
 
 msgctxt "now-playing.close"
 msgid "Close now playing"
-msgstr "Fechar a tela de reprodução"
+msgstr "Fechar o Tocando agora"
 
 msgctxt "now-playing.leave-full-screen"
 msgid "Leave full screen (Esc)"
@@ -1242,11 +1248,11 @@ msgstr "Rádio do artista"
 
 msgctxt "now-playing.track-radio"
 msgid "Track Radio"
-msgstr "Rádio da faixa"
+msgstr "Rádio da música"
 
 msgctxt "now-playing.suggested"
 msgid "Suggested tracks"
-msgstr "Faixas sugeridas"
+msgstr "Músicas sugeridas"
 
 msgctxt "now-playing.suggested.loading"
 msgid "Loading suggested tracks…"
@@ -1402,19 +1408,19 @@ msgstr "Aparece em"
 
 msgctxt "artist.fans-also-like"
 msgid "Fans also like"
-msgstr "Os fãs também curtem"
+msgstr "Os fãs também gostam"
 
 msgctxt "artist.about"
+msgid "Biography"
+msgstr "Biografia"
+
+msgctxt "artist.overview"
+msgid "Overview"
+msgstr "Visão geral"
+
+msgctxt "artist.about-tab"
 msgid "About"
 msgstr "Sobre"
-
-msgctxt "artist.show-less"
-msgid "Show less"
-msgstr "Mostrar menos"
-
-msgctxt "artist.read-more"
-msgid "Read more"
-msgstr "Ler mais"
 
 msgctxt "shelf.view-all"
 msgid "View all"
@@ -1453,8 +1459,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "Mixes e rádios que você adicionar à sua coleção aparecem aqui."
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "Os vídeos ainda não estão disponíveis aqui"
+msgid "No saved videos"
+msgstr "Nenhum vídeo salvo"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "Os vídeos salvos aparecem aqui."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1468,6 +1478,10 @@ msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "Filtrar playlists"
 
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "Filtrar vídeos"
+
 msgctxt "collection.create-folder"
 msgid "Create folder"
 msgstr "Criar pasta"
@@ -1479,6 +1493,16 @@ msgstr "Ordenação"
 msgctxt "collection.playlists.no-match"
 msgid "No matching playlists"
 msgstr "Nenhuma playlist encontrada"
+
+msgctxt "collection.offline"
+msgid "Offline"
+msgstr "Offline"
+
+msgctxt "collection.offline-count"
+msgid "{count} offline"
+msgid_plural "{count} offline"
+msgstr[0] "{count} offline"
+msgstr[1] "{count} offline"
 
 msgctxt "header.play.disabled"
 msgid "No playable tracks in this view"
@@ -1498,7 +1522,7 @@ msgstr "Compartilhe com quem quiser"
 
 msgctxt "share.note"
 msgid "Music shared from TIDAL can be opened on other services"
-msgstr "Músicas compartilhadas do TIDAL podem ser abertas em outros serviços"
+msgstr "Músicas compartilhadas no TIDAL podem ser abertas em outros serviços"
 
 msgctxt "share.copy-embed"
 msgid "Copy embed code"
@@ -1518,7 +1542,11 @@ msgstr "Para você"
 
 msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
-msgstr "Escolhas da equipe"
+msgstr "Seleções dos Editores"
+
+msgctxt "home.tab.uploads"
+msgid "Uploads"
+msgstr "Uploads"
 
 msgctxt "home.my-music"
 msgid "My music"
@@ -1590,7 +1618,7 @@ msgstr "Nenhum resultado para “{query}”"
 
 msgctxt "table.only-loaded"
 msgid "Only the songs loaded so far are playing"
-msgstr "Só as músicas já carregadas estão tocando"
+msgstr "Só as músicas já carregadas vão tocar"
 
 msgctxt "table.volume"
 msgid "Volume {number}"
@@ -1614,39 +1642,43 @@ msgstr "Nenhuma música corresponde ao filtro"
 
 msgctxt "save-later.empty.all"
 msgid "You haven't saved anything for later yet. Choose Save for Later on an album, song, artist, playlist or video."
-msgstr "Você ainda não salvou nada para depois. Escolha Salvar para depois em um álbum, música, artista, playlist ou vídeo."
+msgstr "Você ainda não salvou nada para mais tarde. Escolha Salvar para mais tarde em um álbum, música, artista, playlist ou vídeo."
 
 msgctxt "save-later.empty.albums"
 msgid "You haven't saved any albums for later yet. Choose Save for Later on an album."
-msgstr "Você ainda não salvou nenhum álbum para depois. Escolha Salvar para depois em um álbum."
+msgstr "Você ainda não salvou nenhum álbum para mais tarde. Escolha Salvar para mais tarde em um álbum."
 
 msgctxt "save-later.empty.tracks"
 msgid "You haven't saved any tracks for later yet. Choose Save for Later on a song."
-msgstr "Você ainda não salvou nenhuma música para depois. Escolha Salvar para depois em uma música."
+msgstr "Você ainda não salvou nenhuma música para mais tarde. Escolha Salvar para mais tarde em uma música."
 
 msgctxt "save-later.empty.artists"
 msgid "You haven't saved any artists for later yet. Choose Save for Later on an artist."
-msgstr "Você ainda não salvou nenhum artista para depois. Escolha Salvar para depois em um artista."
+msgstr "Você ainda não salvou nenhum artista para mais tarde. Escolha Salvar para mais tarde em um artista."
 
 msgctxt "save-later.empty.playlists"
 msgid "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
-msgstr "Você ainda não salvou nenhuma playlist para depois. Escolha Salvar para depois em uma playlist."
+msgstr "Você ainda não salvou nenhuma playlist para mais tarde. Escolha Salvar para mais tarde em uma playlist."
+
+msgctxt "save-later.empty.videos"
+msgid "You haven't saved any videos for later yet. Choose Save for Later on a video."
+msgstr "Você ainda não salvou nenhum vídeo para mais tarde. Escolha Salvar para mais tarde em um vídeo."
 
 msgctxt "save-later.empty.title"
 msgid "Nothing saved for later"
-msgstr "Nada salvo para depois"
+msgstr "Nada salvo para mais tarde"
 
 msgctxt "save-later.load-failed"
 msgid "Couldn't load Save for Later"
-msgstr "Não foi possível carregar Salvar para depois"
+msgstr "Não foi possível carregar Salvar para mais tarde"
 
 msgctxt "save-later.save-failed"
 msgid "Couldn't save for later"
-msgstr "Não foi possível salvar para depois"
+msgstr "Não foi possível salvar para mais tarde"
 
 msgctxt "save-later.remove-failed"
 msgid "Couldn't remove from Save for Later"
-msgstr "Não foi possível remover de Salvar para depois"
+msgstr "Não foi possível remover de Salvar para mais tarde"
 
 msgctxt "history.title"
 msgid "History"
@@ -1726,7 +1758,7 @@ msgstr "Pausar tudo"
 
 msgctxt "downloads.retry-failed"
 msgid "Retry failed"
-msgstr "Tentar novamente as que falharam"
+msgstr "Tentar de novo as que falharam"
 
 msgctxt "downloads.cancel-all"
 msgid "Cancel all"
@@ -1862,7 +1894,7 @@ msgstr "Tocando de: "
 
 msgctxt "queue.playing-from"
 msgid "Playing from"
-msgstr "Reproduzindo de"
+msgstr "Tocando de"
 
 msgctxt "queue.clear"
 msgid "Clear"
@@ -1882,11 +1914,11 @@ msgstr "Limpar fila"
 
 msgctxt "queue.next-up.from"
 msgid "Next up from {name}"
-msgstr "Depois, de {name}"
+msgstr "Próximas de {name}"
 
 msgctxt "queue.next-up"
 msgid "Next up"
-msgstr "Depois"
+msgstr "Próximas"
 
 msgctxt "queue.empty"
 msgid "Nothing queued"
@@ -1947,6 +1979,14 @@ msgstr "Ativar som"
 msgctxt "player.volume"
 msgid "Volume"
 msgstr "Volume"
+
+msgctxt "player.quality.now"
+msgid "Now playing in {quality}"
+msgstr "Tocando em {quality}"
+
+msgctxt "player.quality.stream-format"
+msgid "{bits}-bit {rate}kHz"
+msgstr "{bits}-bit {rate}kHz"
 
 msgctxt "player.pip-back"
 msgid "Back to app"
@@ -2052,17 +2092,21 @@ msgctxt "feed.empty"
 msgid "New releases from artists you follow will show up here."
 msgstr "Os lançamentos dos artistas que você segue aparecerão aqui."
 
+msgctxt "feed.this-week"
+msgid "This week"
+msgstr "Esta semana"
+
+msgctxt "feed.last-week"
+msgid "Last week"
+msgstr "Semana passada"
+
 msgctxt "feed.this-month"
 msgid "This month"
 msgstr "Este mês"
 
-msgctxt "feed.last-month"
-msgid "Last month"
-msgstr "Mês passado"
-
 msgctxt "feed.older"
 msgid "Older"
-msgstr "Mais antigos"
+msgstr "Antes"
 
 msgctxt "feed.single-by"
 msgid "Single by {artists}"
@@ -2405,12 +2449,12 @@ msgid "Waiting"
 msgstr "Aguardando"
 
 msgctxt "uploads.status.preparing"
-msgid "Preparing..."
-msgstr "Preparando..."
+msgid "Preparing…"
+msgstr "Preparando…"
 
 msgctxt "uploads.status.sending"
-msgid "Uploading ({percent}%)..."
-msgstr "Enviando ({percent}%)..."
+msgid "Uploading ({percent}%)…"
+msgstr "Enviando ({percent}%)…"
 
 msgctxt "uploads.status.paused"
 msgid "Paused"
@@ -2425,8 +2469,8 @@ msgid "Uploaded"
 msgstr "Enviado"
 
 msgctxt "uploads.card.uploading"
-msgid "Uploading..."
-msgstr "Enviando..."
+msgid "Uploading…"
+msgstr "Enviando…"
 
 msgctxt "uploads.resume"
 msgid "Resume"
@@ -2486,7 +2530,7 @@ msgstr "Minha atividade"
 
 msgctxt "activity.top-artists"
 msgid "Your Top Artists"
-msgstr "Seus artistas favoritos"
+msgstr "Seus artistas mais ouvidos"
 
 msgctxt "activity.previous-month"
 msgid "Previous Month"
@@ -2506,7 +2550,7 @@ msgstr "{day} de {month} de {year}"
 
 msgctxt "album.info-tab"
 msgid "Info"
-msgstr "Info"
+msgstr "Informação"
 
 msgctxt "album.review.title"
 msgid "Album Review"
@@ -2574,7 +2618,7 @@ msgstr "Sua assinatura ajuda a financiar o TIDAL RISING, um programa criado para
 
 msgctxt "activity.local.title"
 msgid "Listening in TidalGPUI"
-msgstr "Ouvido no TidalGPUI"
+msgstr "Sua audição no TidalGPUI"
 
 msgctxt "activity.local.note"
 msgid "Counted on this computer by TidalGPUI only. TIDAL's numbers above include every app you listen with."
@@ -2720,8 +2764,12 @@ msgid "Video quality"
 msgstr "Qualidade de vídeo"
 
 msgctxt "settings.video.quality.help"
-msgid "Videos play at the best quality that fits the window."
-msgstr "Os vídeos tocam na melhor qualidade que cabe na janela."
+msgid "Music videos play at this resolution or the closest below. Auto picks the best that fits the window."
+msgstr "Os clipes tocam nesta resolução ou na mais próxima abaixo. Automática escolhe a melhor que cabe na janela."
+
+msgctxt "settings.video.quality.auto"
+msgid "Auto"
+msgstr "Automática"
 
 msgctxt "settings.storage.cache-size"
 msgid "Cache size"
@@ -2741,7 +2789,7 @@ msgstr "Limpar cache"
 
 msgctxt "settings.storage.clear.help"
 msgid "Removes saved audio, lyrics and the offline copies of Home and your collection. They come back as you browse and play."
-msgstr "Apaga o áudio guardado, as letras e as cópias offline da Home e da sua coleção. Elas voltam conforme você navega e toca."
+msgstr "Apaga o áudio guardado, as letras e as cópias offline do Início e da sua coleção. Elas voltam conforme você navega e toca."
 
 msgctxt "settings.storage.audio-cache"
 msgid "Audio cache"
@@ -2757,7 +2805,7 @@ msgstr "Tamanho do cache de áudio"
 
 msgctxt "settings.storage.audio-cache.size.help"
 msgid "Older saved tracks are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
-msgstr "As faixas guardadas mais antigas são apagadas a partir deste limite. Baixar o teto apaga o excedente na hora. O Limpar cache abaixo remove tudo o que foi guardado."
+msgstr "As faixas guardadas mais antigas são apagadas a partir deste limite. Reduzir o limite apaga o excedente na hora. Limpar cache, abaixo, remove tudo o que foi guardado."
 
 msgctxt "settings.storage.audio-cache.4gb"
 msgid "4 GB"
@@ -2770,6 +2818,34 @@ msgstr "1 GB"
 msgctxt "settings.storage.audio-cache.512mb"
 msgid "512 MB"
 msgstr "512 MB"
+
+msgctxt "settings.storage.cover-cache"
+msgid "Cover cache"
+msgstr "Cache de capas"
+
+msgctxt "settings.storage.cover-cache.help"
+msgid "Album covers and animated cover clips are saved on disk and reused instead of downloading again."
+msgstr "Capas dos álbuns e trechos animados ficam guardados no disco e são reaproveitados em vez de baixar de novo."
+
+msgctxt "settings.storage.cover-cache.size"
+msgid "Cover cache size"
+msgstr "Tamanho do cache de capas"
+
+msgctxt "settings.storage.cover-cache.size.help"
+msgid "Older saved covers are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+msgstr "Capas guardadas além deste limite são apagadas. Baixar o limite apaga o excedente na hora. Limpar o cache abaixo apaga tudo o que foi guardado."
+
+msgctxt "settings.storage.cover-cache.1gb"
+msgid "1 GB"
+msgstr "1 GB"
+
+msgctxt "settings.storage.cover-cache.512mb"
+msgid "512 MB"
+msgstr "512 MB"
+
+msgctxt "settings.storage.cover-cache.256mb"
+msgid "256 MB"
+msgstr "256 MB"
 
 msgctxt "settings.updates"
 msgid "Updates"
@@ -2790,10 +2866,6 @@ msgstr "O TidalGPUI só verifica quando você pede."
 msgctxt "settings.advanced"
 msgid "Advanced"
 msgstr "Avançado"
-
-msgctxt "settings.advanced.help"
-msgid "Change these in settings.json; they apply on the next start."
-msgstr "Altere estes valores no settings.json; eles valem na próxima abertura."
 
 msgctxt "settings.advanced.proxy"
 msgid "Proxy"
@@ -2817,15 +2889,15 @@ msgstr "SOCKS5 {host}:{port}"
 
 msgctxt "settings.advanced.client-id"
 msgid "TIDAL client ID"
-msgstr "Client ID do TIDAL"
+msgstr "ID do cliente do TIDAL"
 
 msgctxt "settings.advanced.client-secret"
 msgid "Client secret"
-msgstr "Client secret"
+msgstr "Segredo do cliente"
 
 msgctxt "settings.advanced.pkce-id"
 msgid "PKCE client ID"
-msgstr "Client ID do PKCE"
+msgstr "ID do cliente PKCE"
 
 msgctxt "settings.advanced.built-in"
 msgid "Built-in"
@@ -2854,6 +2926,18 @@ msgstr "Segredo personalizado"
 msgctxt "settings.advanced.secret.empty"
 msgid "Leave empty to keep the saved secret."
 msgstr "Vazio mantém o segredo guardado."
+
+msgctxt "settings.advanced.gpu-discrete"
+msgid "Dedicated GPU acceleration"
+msgstr "Aceleração por GPU dedicada"
+
+msgctxt "settings.advanced.gpu-discrete.help"
+msgid "Prefers the dedicated GPU when available. Applies on restart."
+msgstr "Prefere a GPU dedicada quando há uma. Vale ao reiniciar."
+
+msgctxt "settings.advanced.gpu-discrete.fallback"
+msgid "Dedicated GPU unavailable; using the default GPU."
+msgstr "GPU dedicada indisponível; usando a GPU padrão."
 
 msgctxt "account.profile"
 msgid "Profile"
@@ -2900,12 +2984,12 @@ msgid "Same as streaming"
 msgstr "Igual ao streaming"
 
 msgctxt "settings.downloads.metered"
-msgid "Download over metered connections"
-msgstr "Baixar em conexões limitadas"
+msgid "Save data on metered connections"
+msgstr "Economizar dados em conexões limitadas"
 
 msgctxt "settings.downloads.metered.help"
-msgid "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
-msgstr "Ligado: os downloads automáticos esperam em segundo plano; só os que você mesmo iniciar partem."
+msgid "On: automatic downloads wait while the connection is metered; the ones you start yourself still go ahead."
+msgstr "Ligado: em conexão limitada, os downloads automáticos esperam; os que você iniciar seguem normalmente."
 
 msgctxt "settings.downloads.concurrency"
 msgid "Downloads at once"
@@ -2934,10 +3018,6 @@ msgstr "TIDAL Free, a reprodução precisa de assinatura"
 msgctxt "settings.account.plan.other"
 msgid "TIDAL {plan}"
 msgstr "TIDAL {plan}"
-
-msgctxt "settings.about.credit"
-msgid "Behavior based on TidalFast"
-msgstr "Comportamento baseado no TidalFast"
 
 msgctxt "settings.about.source"
 msgid "Source code"

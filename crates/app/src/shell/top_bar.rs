@@ -31,7 +31,7 @@ use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, Focusable,
     InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, Render,
     RenderOnce, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Task, Window, deferred, div, img, px,
+    Subscription, Task, Window, deferred, div, px,
 };
 use tidalgpui_library::{LibraryHandle, RECENT_SEARCHES_CAP, RecentKind, RecentSearch};
 use tidalgpui_model as model;
@@ -46,6 +46,7 @@ use crate::shared_library;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
+use crate::theme::tracked_caps;
 
 use super::item_menu::{ItemMenu, Subject};
 use super::pages::cards::{cover_image, cover_url};
@@ -61,7 +62,7 @@ const SUGGEST_DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// Largura do campo de busca (spec §4).
 const SEARCH_WIDTH: f32 = 280.0;
-/// A largura do campo com o foco, e o tempo de crescer (TidalFast).
+/// A largura do campo com o foco, e o tempo de crescer.
 const SEARCH_FOCUSED_WIDTH: f32 = 400.0;
 const SEARCH_GROW: Duration = Duration::from_millis(100);
 
@@ -71,8 +72,14 @@ const SUGGESTION_ROW_HEIGHT: f32 = 40.0;
 /// A linha de um resultado: capa, título e a linha do tipo.
 const HIT_ROW_HEIGHT: f32 = 64.0;
 const HIT_COVER: f32 = 48.0;
+/// A linha de uma busca recente: duas linhas de texto cabem sem
+/// transbordar, com a capa 40.
+const RECENT_ROW_HEIGHT: f32 = 56.0;
+const RECENT_COVER: f32 = 40.0;
 
-/// A top bar, conteúdo da barra de título da coluna principal.
+/// A top bar, conteúdo do overlay da coluna principal (`top-bar-overlay`):
+/// flutua sobre a página (a coluna recebe o recuo do header e o conteúdo
+/// rola por baixo da barra).
 #[derive(IntoElement)]
 pub struct TopBar {
     session: Entity<Session>,
@@ -113,8 +120,7 @@ impl RenderOnce for TopBar {
     }
 }
 
-/// O indicador offline (F6/T9, mínimo): aparece quando a sessão está
-/// guardada. A faixa completa e o "Go online" chegam na Task 10.
+/// O indicador offline: aparece quando a sessão está guardada.
 fn offline_indicator(session: &Entity<Session>, cx: &mut App) -> AnyElement {
     if !session.read(cx).is_offline() {
         return div().into_any_element();
@@ -265,7 +271,7 @@ impl SearchBar {
     }
 
     /// Mudou o texto: agenda o `suggest` com debounce. Consulta em branco
-    /// nem agenda (regra F1 — sem requisição); cada tecla nova cancela o
+    /// nem agenda (sem requisição); cada tecla nova cancela o
     /// pedido anterior pela geração.
     fn on_change(&mut self, cx: &mut Context<Self>) {
         self.era = self.era.wrapping_add(1);
@@ -544,7 +550,7 @@ impl SearchBar {
                             .id(format!("recent-{index}"))
                             .test_support()
                             .w_full()
-                            .h(px(SUGGESTION_ROW_HEIGHT))
+                            .h(px(RECENT_ROW_HEIGHT))
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(space::SCALE[3]))
@@ -559,7 +565,17 @@ impl SearchBar {
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.open_recent(index, cx)),
                             )
-                            .child(recent_icon(item.kind, tidal))
+                            .child(
+                                div()
+                                    .id(format!("recent-{index}-cover"))
+                                    .child(cover_image(
+                                        &item.cover,
+                                        RECENT_COVER,
+                                        item.kind == RecentKind::Artist,
+                                        tidal,
+                                    ))
+                                    .test_support(),
+                            )
                             .child(
                                 v_flex()
                                     .overflow_hidden()
@@ -899,8 +915,12 @@ fn recent_of(hit: &SearchTopHit) -> RecentSearch {
             kind: RecentKind::Playlist,
             id: playlist.id.0.clone(),
             title: playlist.title.clone(),
-            subtitle: String::new(),
-            cover: playlist.image.as_ref().map(cover_url),
+            subtitle: playlist.creator_name.clone().unwrap_or_default(),
+            cover: playlist
+                .square_image
+                .as_ref()
+                .or(playlist.image.as_ref())
+                .map(cover_url),
         },
         SearchTopHit::Video(video) => RecentSearch {
             kind: RecentKind::Video,
@@ -940,18 +960,6 @@ fn recent_detail(item: &RecentSearch) -> String {
     } else {
         format!("{label} · {}", item.subtitle)
     }
-}
-
-/// O ícone de uma busca recente, pelo tipo.
-fn recent_icon(kind: RecentKind, tidal: &Palette) -> Icon {
-    let icon = match kind {
-        RecentKind::Track => icon("music", 16.0),
-        RecentKind::Album => icon("disc-3", 16.0),
-        RecentKind::Artist => Icon::new(IconName::User).with_size(px(16.0)),
-        RecentKind::Playlist => icon("list-music", 16.0),
-        RecentKind::Video => icon("videos", 16.0),
-    };
-    icon.text_color(tidal.text_30)
 }
 
 fn artist_names(artists: &[model::ArtistRef]) -> String {
@@ -1000,17 +1008,21 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                     let menu = cx.entity();
                     let link = |id: &'static str, name: &'static str, url: &'static str| {
                         let menu = menu.clone();
-                        Button::new(id).ghost().label(name).w_full().on_click(
-                            move |_, window, cx| {
+                        Button::new(id)
+                            .rounded(px(radius::PILL))
+                            .ghost()
+                            .label(name)
+                            .w_full()
+                            .on_click(move |_, window, cx| {
                                 menu.update(cx, |menu, cx| menu.dismiss(window, cx));
                                 cx.open_url(url);
-                            },
-                        )
+                            })
                     };
                     v_flex()
                         .w(px(200.0))
                         .child(
                             Button::new("account-profile")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::PROFILE.text())
                                 .w_full()
@@ -1028,6 +1040,7 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                         .child(
                             div().id("account-my-activity").test_support().child(
                                 Button::new("account-my-activity-button")
+                                    .rounded(px(radius::PILL))
                                     .ghost()
                                     .label(messages::MY_ACTIVITY.text())
                                     .w_full()
@@ -1045,6 +1058,7 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                         )
                         .child(
                             Button::new("account-settings")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::SETTINGS.text())
                                 .w_full()
@@ -1068,6 +1082,7 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
                         .child(link("account-legal", messages::LEGAL.text(), LEGAL_URL))
                         .child(
                             Button::new("log-out")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::LOG_OUT.text())
                                 .w_full()
@@ -1090,7 +1105,7 @@ fn account(session: &Entity<Session>, router: &Entity<Router>, cx: &mut App) -> 
 /// foto.
 fn avatar_visual(user: &model::User, tidal: &Palette) -> impl IntoElement {
     match &user.picture {
-        Some(picture) => img(picture.url(80, 80))
+        Some(picture) => crate::image_cache::cover_img(&picture.url(80, 80))
             .w(px(32.0))
             .h(px(32.0))
             .rounded_full()
@@ -1117,7 +1132,7 @@ fn avatar_visual(user: &model::User, tidal: &Palette) -> impl IntoElement {
 fn initial(name: &str) -> String {
     name.chars()
         .next()
-        .map(|c| c.to_uppercase().to_string())
+        .map(|c| tracked_caps(&c.to_string()))
         .unwrap_or_default()
 }
 

@@ -1,7 +1,7 @@
 //! A edição de playlists com ETag (adicionar, remover, reordenar) e a
 //! capa custom enviada pelo upload assinado.
 //!
-//! Regras portadas do TidalFast (`labs/TidalFast/src/api/tidal/mod.rs`
+//! Regras da API (`api/tidal/mod.rs`
 //! `playlist_version`/`playlist_edit`/`add_playlist_items`/
 //! `remove_playlist_indices`/`reorder_playlist`, `src/playlist_cover.rs` e
 //! `api/tidal/uploads.rs`): toda mutação de itens lê um **ETag fresco**

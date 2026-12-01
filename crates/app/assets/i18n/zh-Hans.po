@@ -1,7 +1,6 @@
-# Semeado de assets/i18n/zh-Hans.po do TidalFast (MIT, do mesmo autor) por
-# msgid exato; o que ele não tem fica com msgstr vazio e mostra o inglês.
-# Antes de oferecer o idioma (OFFERED em src/i18n.rs), completar o catálogo
-# e pôr a regra de plural dele em src/i18n.rs.
+# Catálogo parcial por msgid exato; o que falta fica com msgstr vazio e
+# mostra o inglês. Antes de oferecer o idioma (OFFERED em src/i18n.rs),
+# completar o catálogo e pôr a regra de plural do idioma em src/i18n.rs.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"
@@ -351,10 +350,6 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "制作人员"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "复制链接"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "链接已复制"
@@ -420,7 +415,7 @@ msgid "Folder"
 msgstr "文件夹"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "曲目"
 
 msgctxt "kind.albums"
@@ -1120,16 +1115,8 @@ msgid "Fans also like"
 msgstr "粉丝也喜欢"
 
 msgctxt "artist.about"
-msgid "About"
+msgid "Biography"
 msgstr "关于"
-
-msgctxt "artist.show-less"
-msgid "Show less"
-msgstr ""
-
-msgctxt "artist.read-more"
-msgid "Read more"
-msgstr "阅读更多"
 
 msgctxt "shelf.view-all"
 msgid "View all"
@@ -1168,8 +1155,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "你添加到收藏的合辑和电台会显示在这里。"
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "这里暂时无法查看视频"
+msgid "No saved videos"
+msgstr "没有已保存的视频"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "已保存的视频会显示在这里。"
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1182,6 +1173,10 @@ msgstr "筛选个人资料"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "筛选歌单"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "筛选视频"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"

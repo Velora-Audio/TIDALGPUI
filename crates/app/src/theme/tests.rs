@@ -8,7 +8,8 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::{AssetSource, SharedString};
 
 use super::tokens::color;
-use super::{ActiveTidalTheme, AppAssets, Palette, apply, hex, hsla, init};
+use super::tokens::typography;
+use super::{ActiveTidalTheme, AppAssets, Palette, apply, hex, hsla, init, tracked_caps};
 use crate::settings::ThemeChoice;
 
 #[test]
@@ -109,6 +110,35 @@ fn palette_follows_init(cx: &mut TestAppContext) {
         assert_eq!(cx.tidal().window_bg, hsla(color::dark::WINDOW_BG));
         assert_eq!(cx.tidal().accent, hsla(color::dark::ACCENT));
     });
+}
+
+/// O espaçamento das maiúsculas cresce com o tamanho do estilo (o desenho
+/// do TIDAL): o miúdo corrido (`HEADING_5`) respira menos que o kicker
+/// (`CAPITAL_DEMI`), e o título grande aperta (`PAGE_TITLE` negativo).
+#[test]
+fn caps_tracking_orders_with_size() {
+    let demi = typography::CAPITAL_DEMI.letter_spacing;
+    let head = typography::HEADING_5.letter_spacing;
+    let title = typography::PAGE_TITLE.letter_spacing;
+    assert_eq!(demi, 1.5);
+    assert_eq!(head, 0.8);
+    assert!(demi > head);
+    assert!(head > 0.0);
+    assert!(title < 0.0);
+}
+
+/// O GPUI não expõe tracking: o substituto intercala o hair space (U+200A)
+/// entre letras vizinhas (nunca ao redor de espaços) e já sai em maiúsculas.
+#[test]
+fn tracked_caps_inserts_hair_space_between_letters() {
+    assert_eq!(tracked_caps("ab"), "A\u{200a}B");
+    assert_eq!(tracked_caps("a b"), "A B");
+    assert_eq!(
+        tracked_caps("fresh picks"),
+        "F\u{200a}R\u{200a}E\u{200a}S\u{200a}H P\u{200a}I\u{200a}C\u{200a}K\u{200a}S"
+    );
+    assert_eq!(tracked_caps(""), "");
+    assert_eq!(tracked_caps("x"), "X");
 }
 
 /// A cor `top` composta sobre `base` (opaca), em RGB linear de 0 a 1.

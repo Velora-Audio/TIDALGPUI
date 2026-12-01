@@ -1002,7 +1002,7 @@ async fn the_listen_ended_by_logout_still_reaches_the_library() {
 
 /// Aposentado o log antigo, sem biblioteca a listen não o ressuscita: um
 /// `listens.jsonl` novo só poderia ser resto de outra conta e a próxima
-/// conta o importaria como seu (I4). O envio ao TIDAL segue normal.
+/// conta o importaria como seu. O envio ao TIDAL segue normal.
 #[tokio::test]
 async fn no_library_after_retirement_does_not_resurrect_the_log() {
     let server = TestServer::start().await;
@@ -1020,4 +1020,32 @@ async fn no_library_after_retirement_does_not_resurrect_the_log() {
         "log aposentado não ressuscita"
     );
     assert_eq!(r.queue.len(), 1, "o envio ao TIDAL segue normal");
+}
+
+/// R7-5: o relato offline vai para o outbox com backoff: sem rede, a
+/// listen fica na fila em disco segurada por 30 s e tenta de novo depois.
+#[tokio::test]
+async fn scrobble_offline_vai_para_outbox_com_backoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Reporter {
+        queue: EventQueue::load(&dir.path().join(QUEUE_FILE)),
+        log: ListenLog::new(dir.path().join(LISTENS_FILE)),
+        library: None,
+        enabled: true,
+        api: Some(dead_api()),
+        network_hold_until: 0,
+        network_failures: 0,
+    };
+    r.on_listen(&listen(1, "tidal:track:1"), 1_000);
+    r.flush(2_000).await;
+    assert_eq!(r.queue.len(), 1, "sem rede, o relato fica no outbox");
+    assert_eq!(r.network_hold_until, 2_000 + 30_000, "o lote segura 30 s");
+    // A fila sobrevive em disco: reabrir acha o evento com o backoff.
+    let again = EventQueue::load(&dir.path().join(QUEUE_FILE));
+    assert_eq!(again.len(), 1, "o outbox persiste");
+    assert_eq!(
+        again.events()[0].next_ms,
+        2_000 + 30_000,
+        "o backoff persiste"
+    );
 }

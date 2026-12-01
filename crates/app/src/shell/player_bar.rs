@@ -1,6 +1,7 @@
 //! Player bar funcional do app desktop do TIDAL (spec §11 + §15): sobreposta
-//! na base da janela, largura total, fundo opaco `PLAYER_BAR_BG`, hairline
-//! superior. A barra renderiza só do estado do [`Player`] (Task 6):
+//! na base da janela, largura total, fundo chapado `PLAYER_BAR_BG` (ou a
+//! capa desfocada sob o véu, na preferência Blur), hairline superior. A
+//! barra renderiza só do estado do [`Player`]:
 //!
 //! - `Idle`: controles desabilitados, sem tempo, sem pílula;
 //! - `Loading`: spinner no lugar do play;
@@ -12,8 +13,8 @@
 //! - `Notice`: a linha de aviso na área da faixa (estática — o próximo
 //!   evento do player a substitui; sem timer de fade nesta fase).
 //!
-//! Estrutura portada de `labs/TidalFast/src/ui/player_bar.rs` (egui): as três
-//! regiões (info da faixa, transporte com a linha de progresso, utilitários
+//! Estrutura da barra em três regiões (info da faixa, transporte com a
+//! linha de progresso, utilitários
 //! com a pílula), o preview do seek (`SliderEvent::Dragging` lá) e o commit no
 //! soltar (`SliderEvent::Committed`). O slider do kit não serve à barra fina
 //! de 4px, então seek e volume são `div`s com `on_drag`/`on_drag_move` e
@@ -30,8 +31,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Bounds, Context, DragMoveEvent, Empty, Entity, FocusHandle,
     FontFeatures, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ObjectFit, ParentElement, Pixels, Point, Render, ScrollEvent, StatefulInteractiveElement,
-    Styled, StyledImage, Subscription, Window, div, img, px, relative,
+    ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, ScrollEvent,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, px, relative,
 };
 
 use tidalgpui_engine::RepeatMode;
@@ -43,15 +44,19 @@ use desktop_platform::paths::AppDirs;
 use crate::favorites;
 use crate::messages;
 use crate::player::{Player, PlayerState};
-use crate::router::Router;
-use crate::settings::Settings;
+use crate::router::{Route, Router};
+use crate::runtime;
+use crate::settings::{PlayerBackground, Settings};
 use crate::theme::ActiveTidalTheme;
+use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 
 use super::ToggleCompact;
 use super::audio_output::{AudioOutputMenu, output_button};
-use super::quality_pill::quality_pill;
+use super::now_playing::backdrop::{self, BlurredImage};
+use super::pages::settings::{SettingsTab, SettingsView};
+use super::quality_pill::{quality_options, quality_pill_button, quality_pill_label};
 use super::queue_panel::{QueueDrag, QueuePanel};
 use super::track_menu::{self, TrackMenu};
 use super::volume_popup;
@@ -81,12 +86,40 @@ const PROGRESS_MAX_WIDTH: f32 = 704.0;
 const PROGRESS_WINDOW_SHARE: f32 = 0.37;
 
 /// Espessura da barra de progresso (spec §11: 4px, raio 2) e a altura da
-/// área de hit dos sliders (16px, como o `railed_slider` do TidalFast).
+/// área de hit dos sliders (16px).
 const PROGRESS_BAR_HEIGHT: f32 = 4.0;
 const SLIDER_HIT_HEIGHT: f32 = 16.0;
 
 /// Quanto da barra o bloco da faixa pode tomar; o título trunca.
 const TRACK_MAX_SHARE: f32 = 0.28;
+
+/// Quanto o modal da qualidade flutua acima da pílula (a linha tem 32px:
+/// 40px o põe acima dela sem encostar).
+const QUALITY_MODAL_GAP: f32 = 40.0;
+/// Largura do modal da qualidade pedida.
+const QUALITY_MODAL_WIDTH: f32 = 240.0;
+
+/// O véu sobre a capa desfocada da barra (o texto segue legível).
+const BLUR_SCRIM: f32 = 0.65;
+
+/// O fundo da barra: a capa desfocada sob o véu (Blur com imagem pronta)
+/// ou o chapado opaco.
+pub(crate) enum BarBackground {
+    Blur(Arc<RenderImage>),
+    Solid,
+}
+
+/// O fundo que o render pinta: Blur com a capa preparada vira o desfoque
+/// sob o véu; sem imagem (ou com Color) cai no chapado opaco.
+pub(crate) fn bar_background(
+    preference: PlayerBackground,
+    blurred: Option<&BlurredImage>,
+) -> BarBackground {
+    match (preference, blurred) {
+        (PlayerBackground::Blur, Some(blurred)) => BarBackground::Blur(blurred.image().clone()),
+        _ => BarBackground::Solid,
+    }
+}
 
 /// A barra do player, sobreposta na base da janela. Vive como entidade para
 /// guardar o preview do arraste e os bounds dos sliders entre os eventos.
@@ -97,7 +130,7 @@ pub struct PlayerBar {
     settings: Entity<Settings>,
     dirs: Option<AppDirs>,
     /// O painel da fila: o botão Queue o alterna e recebe o drop quando
-    /// *Playing next* está vazio (regra 10).
+    /// *Playing next* está vazio.
     queue_panel: Entity<QueuePanel>,
     /// O seletor de saída de áudio (popover do botão `output`).
     output_menu: Entity<AudioOutputMenu>,
@@ -115,11 +148,41 @@ pub struct PlayerBar {
     volume_close_gen: u64,
     /// O foco do controle de volume (o popup abre com o teclado junto).
     volume_focus: FocusHandle,
+    /// O modal da qualidade pedida está aberto; o foco dele (só testes
+    /// usam o atalho que o foca).
+    quality_open: bool,
+    quality_focus: FocusHandle,
+    /// O foco da pílula: o Enter/Espaço nela abrem o modal (teclado).
+    quality_pill_focus: FocusHandle,
+    /// Os Ajustes, para o rodapé do modal abrir direto na Reprodução; a
+    /// shell o entrega depois de criar a página (sem ele, o rodapé só
+    /// abre a rota).
+    settings_page: Option<Entity<SettingsView>>,
     /// O painel abriu/fechou: o ícone Queue (accent quando aberto)
     /// re-renderiza junto.
     _queue_panel: Subscription,
+    /// Os bounds da âncora da pílula (o clique nela com o modal aberto
+    /// fecha pelo toggle: o `mouse_down_out` do modal o ignora).
+    quality_anchor_bounds: Option<Bounds<Pixels>>,
     /// O coração segue os favoritos.
     _favorites: Option<Subscription>,
+    /// A preferência Blur/Color (o preparo segue ela).
+    _settings: Subscription,
+    /// A capa atual desfocada (preparada fora da UI quando a faixa muda).
+    blur: Option<BlurredImage>,
+    /// A capa para a qual o preparo vale (a troca dispara o próximo).
+    blur_url: Option<String>,
+    /// A geração do preparo em voo: resposta velha é descartada.
+    blur_generation: u64,
+    /// Quantas texturas o teste viu soltas (só testes: o `drop_image`).
+    #[cfg(test)]
+    released_for_test: usize,
+    /// Quantos preparos o teste viu começar (só testes: o gate da
+    /// preferência).
+    #[cfg(test)]
+    prepares_for_test: usize,
+    /// A faixa troca: o desfoque acompanha.
+    _player: Subscription,
 }
 
 /// Os campos do `PlayerState::Playing` que o transporte usa.
@@ -166,9 +229,13 @@ impl PlayerBar {
         cx: &mut Context<Self>,
     ) -> Self {
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
+        let player_subscription = cx.observe(&player, |this, _, cx| this.sync_blur(cx));
+        // A preferência (Blur/Color) também rege o preparo: trocar
+        // Color→Blur prepara a capa atual; Blur→Color solta.
+        let settings_subscription = cx.observe(&settings, |this, _, cx| this.sync_blur(cx));
         let output_menu =
             cx.new(|_| AudioOutputMenu::new(player.clone(), settings.clone(), dirs.clone()));
-        Self {
+        let mut this = Self {
             player,
             router,
             settings,
@@ -181,9 +248,25 @@ impl PlayerBar {
             volume_open: false,
             volume_close_gen: 0,
             volume_focus: cx.focus_handle(),
+            quality_open: false,
+            quality_focus: cx.focus_handle(),
+            quality_pill_focus: cx.focus_handle(),
+            quality_anchor_bounds: None,
+            settings_page: None,
             _queue_panel: queue_panel_subscription,
             _favorites: favorites::observe(cx),
-        }
+            blur: None,
+            blur_url: None,
+            blur_generation: 0,
+            #[cfg(test)]
+            released_for_test: 0,
+            #[cfg(test)]
+            prepares_for_test: 0,
+            _settings: settings_subscription,
+            _player: player_subscription,
+        };
+        this.sync_blur(cx);
+        this
     }
 
     /// O commit do seek acontece só no soltar: manda `Player::seek` com a
@@ -200,7 +283,7 @@ impl PlayerBar {
     }
 
     /// O volume commita ao vivo (no pressionar e no arraste): `SetVolume`
-    /// contínuo, como o TidalFast faz no volume local.
+    /// contínuo.
     fn set_volume_fraction(&mut self, frac: f32, cx: &mut Context<Self>) {
         self.player
             .update(cx, |player, cx| player.volume(frac.clamp(0.0, 1.0), cx));
@@ -230,6 +313,107 @@ impl PlayerBar {
                     bar.volume_open = false;
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// A capa mudou: prepara o desfoque da atual fora da UI (o mesmo
+    /// desfoque do now playing) e pinta quando chegar; a resposta de uma
+    /// geração velha é descartada. A troca solta a anterior na hora (sem o
+    /// desfoque da faixa velha sob a nova) e só prepara com a preferência
+    /// Blur — com Color, nada sai para a rede.
+    fn sync_blur(&mut self, cx: &mut Context<Self>) {
+        let preference = self.settings.read(cx).player_background;
+        let url = self
+            .player
+            .read(cx)
+            .current_catalog_track()
+            .and_then(|track| track.album)
+            .and_then(|album| album.cover)
+            .map(|cover| cover.url(256, 256));
+        if url == self.blur_url {
+            // Mesma capa: só garante o invariante da preferência (Color
+            // solta; voltar a Blur com a mesma capa prepara de novo).
+            if preference != PlayerBackground::Blur {
+                self.drop_blur(cx);
+            } else if self.blur.is_none() && url.is_some() {
+                self.prepare_blur(url, cx);
+            }
+            return;
+        }
+        self.blur_url = url.clone();
+        self.drop_blur(cx);
+        if preference == PlayerBackground::Blur {
+            self.prepare_blur(url, cx);
+        }
+    }
+
+    /// Solta a capa desfocada do atlas e zera (na troca de capa e na
+    /// preferência Color): a textura velha não vaza.
+    fn drop_blur(&mut self, cx: &mut Context<Self>) {
+        if let Some(old) = self.blur.take() {
+            cx.drop_image(old.image().clone(), None);
+            #[cfg(test)]
+            {
+                self.released_for_test += 1;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Começa o preparo da capa `url` fora da UI; a resposta de uma
+    /// geração velha é descartada e a falha não ressuscita o desfoque
+    /// velho (ele já caiu na troca).
+    fn prepare_blur(&mut self, url: Option<String>, cx: &mut Context<Self>) {
+        self.blur_generation = self.blur_generation.wrapping_add(1);
+        let Some(url) = url else {
+            return;
+        };
+        #[cfg(test)]
+        {
+            self.prepares_for_test += 1;
+        }
+        let generation = self.blur_generation;
+        cx.spawn(async move |this, cx| {
+            let prepared = runtime::spawn(async move {
+                // A capa sai do cache (na máxima) ou baixa uma vez e guarda.
+                let bytes = match crate::image_cache::global().cloned() {
+                    Some(cache) => cache
+                        .fetch(&url)
+                        .await
+                        .and_then(|caminho| std::fs::read(caminho).ok()),
+                    None => reqwest::get(url)
+                        .await
+                        .ok()?
+                        .bytes()
+                        .await
+                        .ok()
+                        .map(|corpo| corpo.to_vec()),
+                }?;
+                tokio::task::spawn_blocking(move || backdrop::prepare_blur(&bytes))
+                    .await
+                    .ok()?
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = this.update(cx, |bar: &mut Self, cx| {
+                if bar.blur_generation != generation {
+                    return;
+                }
+                let Some(prepared) = prepared else {
+                    cx.notify();
+                    return;
+                };
+                if let Some(old) = bar.blur.replace(prepared) {
+                    cx.drop_image(old.image().clone(), None);
+                    #[cfg(test)]
+                    {
+                        bar.released_for_test += 1;
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -310,7 +494,12 @@ impl Render for PlayerBar {
         // caberem sem se sobrepor.
         let compact = window.viewport_size().width < px(layout::COMPACT_PLAYER_WIDTH);
 
-        h_flex()
+        // O fundo: a capa desfocada sob o véu (Blur com imagem pronta) ou
+        // o chapado opaco (Color, ou Blur sem imagem ainda).
+        let preference = self.settings.read(cx).player_background;
+        let background = bar_background(preference, self.blur.as_ref());
+
+        let mut bar = h_flex()
             .id("player-bar")
             .test_support()
             .absolute()
@@ -330,20 +519,32 @@ impl Render for PlayerBar {
             }))
             .bg(tidal.player_bar_bg)
             .border_t_1()
-            .border_color(tidal.divider_20)
-            .child(self.track_info(
-                &tidal,
-                TrackText {
-                    title: &title,
-                    artist: &artist,
-                    enabled: playing.is_some(),
-                    show_metadata: self.settings.read(cx).show_metadata,
-                },
-                CurrentTrack { id: current, liked },
-                self.player.read(cx).current_catalog_track(),
-            ))
-            .child(self.transport(window, cx, &tidal, view))
-            .child(self.utilities(window, cx, &tidal, view, volume, compact))
+            .border_color(tidal.divider_20);
+        if let BarBackground::Blur(image) = &background {
+            bar = bar.child(
+                div()
+                    .id("player-bar-blur")
+                    .test_support()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
+                    .child(div().absolute().inset_0().bg(media::scrim(BLUR_SCRIM))),
+            );
+        }
+        bar.child(self.track_info(
+            &tidal,
+            TrackText {
+                title: &title,
+                artist: &artist,
+                enabled: playing.is_some(),
+                show_metadata: self.settings.read(cx).show_metadata,
+            },
+            CurrentTrack { id: current, liked },
+            self.player.read(cx).current_catalog_track(),
+        ))
+        .child(self.transport(window, cx, &tidal, view))
+        .child(self.utilities(window, cx, &tidal, view, volume, compact))
     }
 }
 
@@ -352,7 +553,7 @@ impl PlayerBar {
     /// depois `heart` e "..." 20px `TEXT_20` (spec §11). No `Notice` a linha
     /// de aviso toma o lugar do título.
     ///
-    /// (regra 13) O menu `...` é o menu de contexto da faixa
+    /// O menu `...` é o menu de contexto da faixa
     /// ([`super::track_menu`]) com **Don't play this** (bloqueia e passa
     /// na hora) — ou **Allow this track**, quando ela já está bloqueada. O
     /// que está bloqueado se vê e se levanta em Settings > Blocked.
@@ -391,7 +592,7 @@ impl PlayerBar {
                     .bg(tidal.image_placeholder)
                     .when_some(cover, |div, url| {
                         div.child(
-                            img(url)
+                            crate::image_cache::cover_img(&url)
                                 .object_fit(ObjectFit::Cover)
                                 .size_full()
                                 .rounded(px(radius::COVER))
@@ -464,8 +665,7 @@ impl PlayerBar {
 
 impl PlayerBar {
     /// O `…` da faixa: o menu de contexto compartilhado, com "Don't play
-    /// this" / "Allow this track" (regra 13). Sem faixa o botão fica
-    /// desabilitado.
+    /// this" / "Allow this track". Sem faixa o botão fica desabilitado.
     fn more_menu(&self, tidal: &Palette, enabled: bool, track: Option<model::Track>) -> AnyElement {
         let trigger = player_button(
             "track-menu",
@@ -509,7 +709,7 @@ impl PlayerBar {
         let enabled = playing.is_some();
         let shuffle = self.player.read(cx).shuffle();
         let repeat = self.player.read(cx).repeat();
-        // A dica diz o que o próximo clique faz (TidalFast).
+        // A dica diz o que o próximo clique faz.
         let repeat_label = match repeat {
             RepeatMode::Off => messages::REPEAT.text(),
             RepeatMode::Context => messages::REPEAT_ONE.text(),
@@ -770,13 +970,16 @@ impl PlayerBar {
                 div()
                     .id("queue-drop")
                     .test_support()
-                    // (regra 10) Com *Playing next* vazio, o botão Queue é
-                    // o alvo do drop de uma faixa vinda de fora; uma linha
-                    // da própria fila só se move dentro da seção.
+                    // Com *Playing next* vazio, o botão Queue é o alvo do
+                    // drop de uma faixa vinda de fora; uma linha da própria
+                    // fila só se move dentro da seção.
                     .on_drop(cx.listener(|this, drag: &QueueDrag, _, cx| {
-                        // Com *Playing next* vazio, é aqui que a faixa cai
-                        // (regra 10); cheia, o alvo é a seção do painel.
+                        // Com *Playing next* vazio, é aqui que a faixa cai;
+                        // cheia, o alvo é a seção do painel. Uma linha de
+                        // seção (qualquer uma) só se move dentro da própria
+                        // seção.
                         if drag.from.is_none()
+                            && drag.next_up_from.is_none()
                             && this.player.read(cx).queue_view().queued.is_empty()
                         {
                             let track = drag.track.clone();
@@ -823,8 +1026,8 @@ impl PlayerBar {
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleCompact), cx)),
             )
             // O PiP vive só em `Route::Video`: sem botão morto na barra.
-            .when_some(quality, |row, q| {
-                row.child(quality_pill("quality-pill", q, tidal))
+            .when_some(quality, |row, actual| {
+                row.child(self.quality_control(window, cx, tidal, actual))
             })
     }
 
@@ -996,11 +1199,253 @@ impl PlayerBar {
         popup.child(track)
     }
 
+    /// A pílula clicável e o modal da qualidade pedida (C4): a pílula
+    /// mostra a qualidade REAL que o TIDAL entrega; o clique abre o modal
+    /// ancorado acima dela com os quatro tiers (a pedida vem marcada) e o
+    /// rodapé dos Ajustes.
+    fn quality_control(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        actual: AudioQuality,
+    ) -> impl IntoElement {
+        let format = self.player.read(cx).stream_format();
+        let requested = self.settings.read(cx).tidal_quality;
+        let this = cx.entity();
+        let weak = this.downgrade();
+        div()
+            .id("quality-anchor")
+            .test_support()
+            .relative()
+            .on_prepaint(move |bounds, _, cx| {
+                let _ = weak.update(cx, |bar, _| bar.quality_anchor_bounds = Some(bounds));
+            })
+            .child(
+                quality_pill_button("quality-pill-hit", actual, format, tidal)
+                    .track_focus(&self.quality_pill_focus)
+                    .on_key_down(window.listener_for(
+                        &this,
+                        |this, event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                                this.open_quality(window, cx);
+                            }
+                        },
+                    ))
+                    .on_click(window.listener_for(&this, |this, _, window, cx| {
+                        this.quality_open = !this.quality_open;
+                        // Abrindo com o mouse, o foco cai no modal para o
+                        // Escape alcançar o `on_key_down` dele.
+                        if this.quality_open {
+                            window.focus(&this.quality_focus, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(self.quality_open, |anchor| {
+                anchor.child(self.quality_modal(window, cx, tidal, actual, requested))
+            })
+    }
+
+    /// O modal da qualidade: título com a REAL em reprodução, um item por
+    /// tier (id `quality-option-*`, a pedida marcada com `✓`), rodapé
+    /// `quality-modal-settings` para a rota dos Ajustes. Fecha no clique
+    /// fora (`on_mouse_down_out`, como o dropdown da busca) e no Escape.
+    fn quality_modal(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        actual: AudioQuality,
+        requested: AudioQuality,
+    ) -> impl IntoElement {
+        let this = cx.entity();
+        let title = messages::QUALITY_NOW.fill(&[("quality", &quality_pill_label(actual))]);
+        let mut modal = div()
+            .id("quality-modal")
+            .test_support()
+            .absolute()
+            .bottom(px(QUALITY_MODAL_GAP))
+            .right_0()
+            .w(px(QUALITY_MODAL_WIDTH))
+            .rounded(px(radius::REGULAR))
+            .bg(tidal.floating_surface)
+            .border_1()
+            .border_color(tidal.divider_20)
+            .occlude()
+            .track_focus(&self.quality_focus)
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                // O aperto na pílula não fecha aqui: o toggle do clique
+                // decide (senão o fechar do mouse-down e o abrir do
+                // clique se alternam e o modal pisca).
+                let inside = this.quality_anchor_bounds.is_some_and(|bounds| {
+                    event.position.x >= bounds.origin.x
+                        && event.position.x <= bounds.origin.x + bounds.size.width
+                        && event.position.y >= bounds.origin.y
+                        && event.position.y <= bounds.origin.y + bounds.size.height
+                });
+                if !inside {
+                    this.close_quality(cx);
+                }
+            }))
+            .on_key_down(
+                window.listener_for(&this, |bar, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        bar.close_quality(cx);
+                    }
+                }),
+            )
+            .child(
+                with_text_style(
+                    div()
+                        .id("quality-modal-title")
+                        .aria_label(title.clone())
+                        .test_support()
+                        .child(title),
+                    typography::PARAGRAPH_10,
+                )
+                .text_color(tidal.text_20),
+            );
+        for quality in quality_options() {
+            let (id, name) = match quality {
+                AudioQuality::Low => ("quality-option-low", messages::QUALITY_LOW),
+                AudioQuality::High => ("quality-option-high", messages::QUALITY_HIGH),
+                AudioQuality::Lossless => ("quality-option-lossless", messages::QUALITY_LOSSLESS),
+                AudioQuality::HiResLossless => ("quality-option-max", messages::QUALITY_MAX),
+            };
+            let label = if quality == requested {
+                format!("✓ {}", name.text())
+            } else {
+                name.text().to_string()
+            };
+            modal = modal.child(
+                with_text_style(
+                    div()
+                        .id(id)
+                        .aria_label(label.clone())
+                        .test_support()
+                        .cursor_pointer()
+                        .px(px(space::SCALE[3]))
+                        .py(px(space::SCALE[2]))
+                        .rounded(px(radius::SMALL))
+                        .hover(|style| style.bg(tidal.fill_30))
+                        .child(label),
+                    typography::PARAGRAPH_20,
+                )
+                .text_color(if quality == requested {
+                    tidal.accent
+                } else {
+                    tidal.text_10
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_quality(quality, cx);
+                })),
+            );
+        }
+        modal.child(
+            Button::new("quality-modal-settings")
+                .rounded(px(radius::PILL))
+                .ghost()
+                .label(messages::SETTINGS.text())
+                .on_click(window.listener_for(&this, |this, _, window, cx| {
+                    this.close_quality(cx);
+                    if let Some(page) = this.settings_page.clone() {
+                        page.update(cx, |page, cx| {
+                            page.open_settings_tab(SettingsTab::Playback, window, cx)
+                        });
+                    } else {
+                        this.router
+                            .update(cx, |router, cx| router.open(Route::Settings, cx));
+                    }
+                })),
+        )
+    }
+
+    /// A qualidade pedida nova: grava nos Ajustes e resolve no player (o
+    /// mesmo caminho dos rádios da seção Reprodução), fechando o modal.
+    fn apply_quality(&mut self, quality: AudioQuality, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_tidal_quality(quality, dirs.as_ref()) {
+                log::warn!("não foi possível gravar a qualidade: {error}");
+            }
+            cx.notify();
+        });
+        self.player
+            .update(cx, |player, cx| player.set_quality(quality, cx));
+        self.close_quality(cx);
+    }
+
+    /// Guarda os Ajustes para o rodapé do modal (a shell chama depois de
+    /// criar a página, que nasce depois da barra).
+    pub(crate) fn set_settings_page(&mut self, page: Entity<SettingsView>, cx: &mut Context<Self>) {
+        self.settings_page = Some(page);
+        cx.notify();
+    }
+
+    /// Abre o modal da qualidade (o Enter/Espaço na pílula); o foco cai
+    /// no modal para o Escape alcançar o `on_key_down` dele.
+    fn open_quality(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.quality_open {
+            self.quality_open = true;
+            window.focus(&self.quality_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Fecha o modal da qualidade (clique fora, Escape, escolha, Ajustes).
+    fn close_quality(&mut self, cx: &mut Context<Self>) {
+        if self.quality_open {
+            self.quality_open = false;
+            cx.notify();
+        }
+    }
+
     /// Foca o controle de volume (o teste das setas): com o popup aberto
     /// pelo hover, o foco cai nele e o `on_key_down` recebe as setas.
     #[cfg(test)]
     pub(crate) fn focus_volume(&self, window: &mut Window, cx: &mut gpui_kit::App) {
         window.focus(&self.volume_focus, cx);
+    }
+
+    /// Foca o modal da qualidade (o teste do Escape): com ele aberto, o
+    /// foco cai nele e o `on_key_down` recebe o Escape.
+    #[cfg(test)]
+    pub(crate) fn focus_quality(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        window.focus(&self.quality_focus, cx);
+    }
+
+    /// Foca a pílula (o teste do teclado): o Enter/Espaço nela abrem o
+    /// modal.
+    #[cfg(test)]
+    pub(crate) fn focus_pill(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        window.focus(&self.quality_pill_focus, cx);
+    }
+
+    /// A capa desfocada vinda de fora (só testes): injeta o preparo sem
+    /// rede, para a UI provar a camada de desfoque.
+    #[cfg(test)]
+    pub(crate) fn set_blur_for_test(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.blur = backdrop::prepare_blur(bytes);
+        cx.notify();
+    }
+
+    /// Há desfoque pintável agora (só testes).
+    #[cfg(test)]
+    pub(crate) fn has_blur_for_test(&self) -> bool {
+        self.blur.is_some()
+    }
+
+    /// Quantos preparos começaram (só testes: o gate da preferência).
+    #[cfg(test)]
+    pub(crate) fn prepares_for_test(&self) -> usize {
+        self.prepares_for_test
+    }
+
+    /// Quantas texturas foram soltas (só testes: o `drop_image`).
+    #[cfg(test)]
+    pub(crate) fn released_for_test(&self) -> usize {
+        self.released_for_test
     }
 }
 

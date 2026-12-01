@@ -1,14 +1,14 @@
-//! A página de rádio (Task 12): a estação do TIDAL para uma faixa ou um
+//! A página de rádio: a estação do TIDAL para uma faixa ou um
 //! artista (`Route::Radio`).
 //!
-//! Como no TidalFast, a rádio é a mistura que o TIDAL faz na hora: a página
+//! A rádio é a mistura que o TIDAL faz na hora: a página
 //! guarda as faixas que recebeu e o Play toca exatamente elas, com a estação
 //! (`tidal:station:<seed>`) como contexto — a fila passa a nomear a rádio e
 //! o fim natural continua nela (o motor já emenda estações). Recarregar pede
 //! uma mistura nova, mas a página mostra as antigas até a nova chegar (uma
 //! falha no refresh mantém as antigas e avisa em linha).
 //!
-//! Herói (`hero()` com fundo `Blurred`, como o TidalFast): kind "Radio",
+//! Herói (`hero()` com fundo `Blurred`): kind "Radio",
 //! nome "{nome da semente} Radio", descrição = o "Com…" das faixas, byline
 //! "Based on this track/artist" ligando a página da semente (faixa não tem
 //! página: o texto fica sem link), capa da semente, contagem + duração.
@@ -38,7 +38,7 @@ use crate::session::Session;
 use crate::shell::{content_width, dialogs, icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 /// Teto da coluna da página (como a Home e o álbum).
 const PAGE_CAP: f32 = 1500.0;
@@ -169,6 +169,7 @@ fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
         .gap(px(space::SCALE[3]))
         .child(
             Button::new(ids.play)
+                .rounded(px(radius::PILL))
                 .primary()
                 .label(messages::PLAY.text())
                 .icon(icon("play-filled", 14.0))
@@ -177,6 +178,7 @@ fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
         )
         .child(
             Button::new(ids.reload)
+                .rounded(px(radius::PILL))
                 .ghost()
                 .label(messages::RELOAD.text())
                 .icon(icon("refresh", 14.0))
@@ -185,6 +187,7 @@ fn action_row(view: Entity<RadioView>, loaded: bool, ids: RadioIds) -> Div {
         .when(loaded, |actions| {
             actions.child(
                 Button::new(ids.save)
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(messages::SAVE_AS_PLAYLIST.text())
                     .icon(icon("circle-plus", 14.0))
@@ -464,7 +467,7 @@ impl RadioView {
         }
     }
 
-    /// O herói da estação (fundo `Blurred` + `hero()`, como o TidalFast):
+    /// O herói da estação (fundo `Blurred` + `hero()`):
     /// nome, o "Com…" das faixas da estação, o "Baseado em…" ligando a
     /// página da semente (faixa não tem página: o texto fica sem link) e a
     /// contagem com a duração.
@@ -587,6 +590,7 @@ impl Render for RadioView {
                         )
                         .child(
                             Button::new("radio-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

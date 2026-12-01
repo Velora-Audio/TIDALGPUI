@@ -18,8 +18,8 @@
 //! ser obedecido.
 //!
 //! O lock e o socket usam só a biblioteca padrão. O Windows (porta de loopback
-//! com token, como na referência TidalFast) fica como roteiro: fora do Unix a
-//! execução roda sem guarda, sem duplicar a API.
+//! com token) fica como roteiro: fora do Unix a execução roda sem guarda,
+//! sem duplicar a API.
 
 #[cfg(unix)]
 use std::fs::{File, OpenOptions};

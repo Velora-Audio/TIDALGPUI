@@ -4,7 +4,7 @@
 //! está cheia e o dispositivo toca; a thread de render os toma um período por
 //! vez e toca silêncio onde a fila seca.
 //!
-//! Portado verbatim do TidalFast (ruling da F5). Nesta fase a saída exclusiva
+//! Portado verbatim (ruling da F5). Nesta fase a saída exclusiva
 //! escreve no PCM de forma síncrona (o contrato [`crate::Output`] é push com
 //! entrega imediata), então o anel não está fiado ainda — fica aqui como a
 //! primitiva da fila, com seus testes verdes, para o caminho com thread.

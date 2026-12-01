@@ -1,5 +1,5 @@
-//! A página de mix (T31): fundo `Blurred` + `hero()` como no TidalFast
-//! (`radio.rs:mix`) — o título na cor do mix, a descrição = subtítulo ou o
+//! A página de mix: fundo `Blurred` + `hero()` — o título na cor do mix,
+//! a descrição = subtítulo ou o
 //! "Com…" (no máximo 4 nomes), sem contagem de faixa — com o pill Play, o
 //! Recarregar e a tabela de faixas janelada ([`TrackTable`]). O cabeçalho
 //! é esforço melhor: se só ele falhar, a página segue com as faixas (o
@@ -10,7 +10,7 @@
 //! do carregado) — uma faixa morta pula com aviso no player (Review
 //! Focus 1) e a página segue viva.
 //!
-//! Estados como na Home (T10): `Loading` → esqueleto; `Failed` → aviso
+//! Estados como na Home: `Loading` → esqueleto; `Failed` → aviso
 //! legível + "Try again" (falha de rede → estado vazio offline).
 
 use gpui_kit::base::TestSupportExt;
@@ -65,9 +65,9 @@ const STICKY_IDS: header::ActionIds = header::ActionIds {
 const MIX_RELOAD: &str = "mix-reload";
 const MIX_STICKY_RELOAD: &str = "mix-sticky-reload";
 
-/// O "Com…" do cabeçalho do mix e da rádio (o `featuring` do TidalFast,
-/// `radio.rs:353`): os primeiros artistas distintos, no máximo 4 — o
-/// quinto em diante vira "and more". `None` sem artista.
+/// O "Com…" do cabeçalho do mix e da rádio: os primeiros artistas
+/// distintos, no máximo 4 — o quinto em diante vira "and more". `None`
+/// sem artista.
 pub(super) fn featuring<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let mut unique: Vec<&str> = Vec::new();
     for name in names {
@@ -95,7 +95,7 @@ pub(super) fn featuring<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<
     }
 }
 
-/// O herói do mix (o `hero` do TidalFast em `radio.rs:mix`): o título na
+/// O herói do mix: o título na
 /// cor do mix, a descrição = subtítulo ou o "Com…", sem metas nem
 /// contagem (o cabeçalho do TIDAL não conta faixa).
 fn mix_hero(mix: Option<&model::Mix>, tracks: &model::WindowedList<model::Track>) -> Hero {
@@ -135,6 +135,7 @@ fn mix_hero(mix: Option<&model::Mix>, tracks: &model::WindowedList<model::Track>
 fn reload_button(id: &'static str, pages: &Entity<Pages>, route: Route) -> Button {
     let pages = pages.clone();
     Button::new(id)
+        .rounded(px(radius::PILL))
         .ghost()
         .label(messages::RELOAD.text())
         .icon(icon("refresh", 14.0))
@@ -237,6 +238,7 @@ impl MixView {
                 id: id.clone(),
                 title: title.to_string(),
                 subtitle: None,
+                cover: None,
             }),
             _ => None,
         };
@@ -355,6 +357,7 @@ impl Render for MixView {
                         )
                         .child(
                             Button::new("mix-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

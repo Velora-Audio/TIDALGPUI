@@ -12,12 +12,10 @@
 //! O que a fila deve deixar de fora é um [`BlockedSet`] (listas + desejos +
 //! confirmações) sincronizado no motor a cada mudança. Nada é removido da
 //! fila: levantar um bloqueio devolve as faixas. Vídeos NUNCA são
-//! bloqueados (o TIDAL não os lista; a fila desta fase só toca faixas).
+//! bloqueados (o TIDAL não os lista; a fila só toca faixas).
 //!
-//! A porta é a do TidalFast (`src/artist_blocks.rs` e
-//! `src/content_filter.rs`), adaptada aos ids numéricos do `model`. As
-//! listas se veem e se editam em Settings > Blocked
-//! ([`crate::shell::BlockedView`]).
+//! Os bloqueios valem para os ids numéricos do `model`. As listas se veem
+//! e se editam em Settings > Blocked ([`crate::shell::BlockedView`]).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};

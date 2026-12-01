@@ -38,20 +38,22 @@ fn account_server() -> TestServer {
     server
 }
 
-/// Três atividades (um single, um álbum e um mix), de hoje para trás; as
-/// duas primeiras sem ver quando `unseen`.
+/// Três atividades (um single, um álbum e um mix), desta semana, da
+/// passada e de 2001; as duas primeiras sem ver quando `unseen`.
 fn activities(unseen: bool) -> String {
     let today = jiff::Timestamp::now()
         .to_zoned_datetime(jiff::tz::TimeZone::system())
         .date();
-    let last_month = today.first_of_month().yesterday().expect("mês passado");
+    let last_week = today
+        .checked_sub(jiff::Span::new().days(7))
+        .expect("semana passada");
     let (seen, count) = if unseen { (false, 2) } else { (true, 0) };
     format!(
         r#"{{"activities":[
             {{"followableActivity":{{"occurredAt":"{today}T00:00:00.000Z",
                 "album":{{"id":501,"title":"Mad","type":"SINGLE","explicit":true,
                     "artists":[{{"id":9,"name":"Pip Millett"}}]}}}},"seen":{seen}}},
-            {{"followableActivity":{{"occurredAt":"{last_month}T00:00:00.000Z",
+            {{"followableActivity":{{"occurredAt":"{last_week}T00:00:00.000Z",
                 "album":{{"id":502,"title":"Longo","type":"ALBUM",
                     "artists":[{{"id":9,"name":"Pip Millett"}}]}}}},"seen":{seen}}},
             {{"followableActivity":{{"occurredAt":"2001-01-01T00:00:00.000Z",
@@ -117,6 +119,16 @@ fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<S
         window
             .try_find(id)
             .and_then(|found| found.label().map(str::to_string))
+    })
+    .unwrap()
+}
+
+/// Se o elemento `id` está desligado.
+fn disabled(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<bool> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).and_then(|found| found.disabled())
     })
     .unwrap()
 }
@@ -299,7 +311,12 @@ async fn explore_pills_page_when_they_overflow(cx: &mut TestAppContext) {
     go(cx, &shell, Route::Explore);
 
     until_shows(cx, window, "explore-pills-0-next").await;
-    assert!(!shows(cx, window, "explore-pills-0-previous"));
+    until_shows(cx, window, "explore-pills-0-previous").await;
+    assert_eq!(
+        disabled(cx, window, "explore-pills-0-previous"),
+        Some(true),
+        "sem para onde voltar"
+    );
     click(cx, window, "explore-pills-0-next");
     assert_eq!(
         current(cx, &shell),
@@ -352,8 +369,14 @@ async fn shelf_arrows_page_without_wheel_steal(cx: &mut TestAppContext) {
     go(cx, &shell, Route::Explore);
 
     let row = "explore-shelf-cards-0-wide";
+    let previous = format!("{row}-previous");
     until_shows(cx, window, &format!("{row}-next")).await;
-    assert!(!shows(cx, window, &format!("{row}-previous")));
+    until_shows(cx, window, &previous).await;
+    assert_eq!(
+        disabled(cx, window, &previous),
+        Some(true),
+        "sem para onde voltar"
+    );
     let start = left(cx, window, "card-wide-0");
     let at = cx
         .update_window(window, |_, window, cx| {
@@ -419,9 +442,9 @@ async fn feed_badge_clears_on_open(cx: &mut TestAppContext) {
     assert!(shows(cx, window, "feed-row-0-explicit"));
     assert_eq!(label(cx, window, "feed-title").as_deref(), Some("Feed"));
     for (id, expected) in [
-        ("feed-group-0", "This month"),
-        ("feed-group-1", "Last month"),
-        ("feed-group-2", "Older"),
+        ("feed-group-0", "This week"),
+        ("feed-group-1", "Last week"),
+        ("feed-group-3", "Older"),
         ("feed-row-0", "Mad, Single by Pip Millett"),
         ("feed-row-1", "Longo, Album · Pip Millett"),
         ("feed-row-2", "January 2001, Pip Millett and more"),
@@ -546,7 +569,7 @@ async fn feed_seen_offline_is_told_when_back_online(cx: &mut TestAppContext) {
     .await;
 }
 
-/// `card_columns`: quantas colunas cabem e a largura de cada card (T20).
+/// `card_columns`: quantas colunas cabem e a largura de cada card.
 #[test]
 fn card_columns_sizes_five_widths() {
     use super::pages::cards::card_columns;
@@ -563,10 +586,10 @@ fn card_columns_sizes_five_widths() {
     }
 }
 
-/// Três cards numa janela larga não mostram setas nem "Ver tudo" (só
-/// quando a fileira passa da coluna — T20).
+/// Três cards numa janela larga mostram as setas desligadas e escondem o
+/// "Ver tudo" (só quando a fileira passa da coluna).
 #[gpui_kit::test]
-async fn shelf_fits_hides_arrows_and_view_all(cx: &mut TestAppContext) {
+async fn shelf_fits_disables_arrows_and_hides_view_all(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = account_server();
     let albums: Vec<String> = (0..3)
@@ -591,15 +614,24 @@ async fn shelf_fits_hides_arrows_and_view_all(cx: &mut TestAppContext) {
     go(cx, &shell, Route::Explore);
 
     until_shows(cx, window, "card-trio-0").await;
-    // A fileira cabe: nem setas nem "Ver tudo", mesmo com `more`.
+    // A fileira cabe: as setas aparecem desligadas e o "Ver tudo" some,
+    // mesmo com `more`.
     cx.run_until_parked();
     for id in [
         "explore-shelf-cards-0-trio-next",
         "explore-shelf-cards-0-trio-previous",
-        "view-all-0-trio",
     ] {
-        assert!(!shows(cx, window, id), "{id} sem passar da coluna");
+        until_shows(cx, window, id).await;
+        assert_eq!(
+            disabled(cx, window, id),
+            Some(true),
+            "{id} sem passar da coluna"
+        );
     }
+    assert!(
+        !shows(cx, window, "view-all-0-trio"),
+        "sem 'Ver tudo' sem passar da coluna"
+    );
     assert!(shows(cx, window, "explore-shelf-0-trio"));
     assert!(shows(cx, window, "card-trio-2"));
 }
@@ -677,7 +709,7 @@ fn top(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> f32 {
 }
 
 /// Os cards da fileira medem o que `card_columns` manda para a largura
-/// medida da fileira — e enchem as colunas dela (T20 ligado no layout).
+/// medida da fileira — e enchem as colunas dela.
 #[gpui_kit::test]
 async fn shelf_cards_fit_measured_columns(cx: &mut TestAppContext) {
     use super::pages::cards::card_columns;
@@ -821,7 +853,7 @@ async fn pill_arrows_are_keyboard_buttons(cx: &mut TestAppContext) {
 }
 
 /// `compact_columns`: 3→2→1 colunas — 1085 px dão 3 por coluna, 500 px
-/// dão 1 (T25).
+/// dão 1.
 #[test]
 fn compact_columns_follow_the_width() {
     use super::pages::cards::compact_columns;
@@ -868,7 +900,7 @@ fn home_server(feed: &str) -> TestServer {
 }
 
 /// A grade compacta da Home: 9 faixas em 3 colunas preenchidas por coluna
-/// — a posição desce e a coluna anda (T25).
+/// — a posição desce e a coluna anda.
 #[gpui_kit::test]
 async fn home_compact_grid_fills_down_each_column(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -944,7 +976,7 @@ fn because_feed_json() -> String {
 }
 
 /// O "Porque você ouviu/gostou" com capa: kicker + título do disco + capa;
-/// sem capa, só o texto (T26).
+/// sem capa, só o texto.
 #[gpui_kit::test]
 async fn home_because_header_shows_kicker_title_and_cover(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -981,7 +1013,7 @@ async fn home_because_header_shows_kicker_title_and_cover(cx: &mut TestAppContex
 }
 
 /// `promo_columns`: 1300 px dão 4 colunas de ~300, 700 px dão 2 e 500 px
-/// dá 1 (T28: colunas fluidas de ~300, como o TidalFast).
+/// dá 1 (colunas fluidas de ~300).
 #[test]
 fn promo_columns_follow_the_width() {
     use super::pages::cards::{promo_columns, promo_image_height};
@@ -996,7 +1028,7 @@ fn promo_columns_follow_the_width() {
 }
 
 /// Os 5 atalhos do feed mais o tile "Minhas músicas", que abre as
-/// curtidas (T27).
+/// curtidas.
 fn shortcuts_feed_json() -> String {
     let tiles: Vec<String> = (1..=5)
         .map(|n| {
@@ -1011,7 +1043,7 @@ fn shortcuts_feed_json() -> String {
     )
 }
 
-/// Os atalhos da Home: 6 tiles e o último abre `Route::LikedSongs` (T27).
+/// Os atalhos da Home: 6 tiles e o último abre `Route::LikedSongs`.
 #[gpui_kit::test]
 async fn home_shortcuts_end_with_liked_tile(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1052,7 +1084,7 @@ fn magazine_feed_json() -> String {
 }
 
 /// Os destaques da Home: kicker, título (≤2) e texto (≤2) sob a imagem
-/// 550:400 (T28).
+/// 550:400.
 #[gpui_kit::test]
 async fn home_promo_cards_keep_550_by_400(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

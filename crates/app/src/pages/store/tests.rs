@@ -303,6 +303,61 @@ async fn back_forward_reuses_page_without_refetch(cx: &mut TestAppContext) {
     );
 }
 
+/// O álbum sem foto do artista cai para a foto do artista buscado: o
+/// `v1/albums/{id}` a omite em vários discos, e o herói precisa dela
+/// (`Hero.avatar` é `Some`, vindo da foto completada).
+#[gpui_kit::test]
+async fn album_byline_falls_back_to_artist_picture(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // O álbum traz o artista SEM foto, como o v1 faz em vários discos.
+    script_album(&server, 1, "Album Um");
+    server.on(
+        "GET",
+        "/v1/artists/8847",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":8847,"name":"Daft Punk","picture":"aaaaaaaa-1111-4222-8333-444444444444"}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let router = cx.new(|cx| Router::new(Route::Home, cx));
+
+    let route = Route::Album(model::AlbumId(1));
+    router.update(cx, |router, cx| router.open(route.clone(), cx));
+    ensure_current(cx, &router, &pages);
+    wait_ready(cx, &pages, &route).await;
+
+    assert!(
+        !gets_to(&server, "/v1/artists/8847").is_empty(),
+        "o artista foi buscado para completar a foto"
+    );
+    pages.read_with(cx, |pages, _| {
+        let Some(Loadable::Ready {
+            data: PageData::Album(data),
+            ..
+        }) = pages.page(&route)
+        else {
+            panic!("o álbum ficou pronto");
+        };
+        assert!(
+            data.album
+                .artists
+                .first()
+                .expect("o álbum tem artista")
+                .picture
+                .is_some(),
+            "a foto do artista completada alimenta o Hero.avatar"
+        );
+    });
+}
+
 /// A troca de idioma refaz as páginas em cache já no idioma novo: a
 /// pronta fica até a nova chegar, e o pedido leva o `locale` novo.
 #[gpui_kit::test]
@@ -691,7 +746,7 @@ async fn each_route_kind_loads_its_page(cx: &mut TestAppContext) {
         other => panic!("a página de top tracks não ficou pronta: {other:?}"),
     });
 
-    // Mix: o cabeçalho (`pages/mix`, T4) e as faixas de `mix_items`.
+    // Mix: o cabeçalho (`pages/mix`) e as faixas de `mix_items`.
     let mix = Route::Mix(model::MixId("mix-0001".into()));
     pages.update(cx, |pages, cx| pages.ensure_loaded(&mix, cx));
     wait_ready(cx, &pages, &mix).await;
@@ -811,11 +866,11 @@ async fn home_cache_renders_offline(cx: &mut TestAppContext) {
     drop(dir);
 }
 
-/// `artist_page_sections_render` (T12): a página do artista carrega o
+/// `artist_page_sections_render`: a página do artista carrega o
 /// herói (artista, seguidores, bio) e as seções — a discografia pelos
-/// TRÊS filtros que o v1 tem (ruling da revisão do T3: `ALBUMS`,
-/// `EPSANDSINGLES` e `COMPILATIONS` — o v1 NÃO tem `APPEARS_ON`; o
-/// `COMPILATIONS` é a lista "Appears On"), os similares e os vídeos.
+/// TRÊS filtros que o v1 tem (`ALBUMS`, `EPSANDSINGLES` e `COMPILATIONS`;
+/// o v1 NÃO tem `APPEARS_ON` e o `COMPILATIONS` é a lista "Appears On"),
+/// os similares e os vídeos.
 #[gpui_kit::test]
 async fn artist_page_sections_render(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -950,8 +1005,8 @@ async fn artist_page_sections_render(cx: &mut TestAppContext) {
 }
 
 /// Os módulos da página do artista (`pages/artist`) que alimentam as
-/// seções de tipo (T23): ao vivo, coletâneas, aparece-em e playlists —
-/// cada tipo no seu módulo (`ARTIST_*` no `more`), como no TidalFast.
+/// seções de tipo: ao vivo, coletâneas, aparece-em e playlists —
+/// cada tipo no seu módulo (`ARTIST_*` no `more`).
 fn artist_modules_json() -> String {
     let live = r#"{"type":"ALBUM_LIST","title":"Live albums","showMore":{"title":"View all","apiPath":"v2/artist/ARTIST_LIVE_ALBUMS/view-all?artistId=5&limit=50&offset=0"},"pagedList":{"limit":10,"offset":0,"totalNumberOfItems":1,"items":[{"id":20,"title":"Alive 2007","artists":[{"id":5,"name":"Daft Punk"}]}]}}"#;
     let compilations = r#"{"type":"ALBUM_LIST","title":"Compilations","showMore":{"title":"View all","apiPath":"v2/artist/ARTIST_COMPILATIONS/view-all?artistId=5&limit=50&offset=0"},"pagedList":{"limit":10,"offset":0,"totalNumberOfItems":1,"items":[{"id":21,"title":"Musique Vol. 1","artists":[{"id":5,"name":"Daft Punk"}]}]}}"#;
@@ -1017,7 +1072,7 @@ fn script_artist_core(server: &TestServer) {
     );
 }
 
-/// `artist_page_modules_feed_sections` (T23): as playlists vêm dos módulos
+/// `artist_page_modules_feed_sections`: as playlists vêm dos módulos
 /// da página do artista (`artist_page()`), e o ao vivo, as coletâneas e o
 /// aparece-em saem cada um do seu módulo (`ARTIST_*` no `more`) — a seção
 /// sem módulo some (lista vazia).
@@ -1067,10 +1122,9 @@ async fn artist_page_modules_feed_sections(cx: &mut TestAppContext) {
     });
 }
 
-/// Sem os módulos (o `pages/artist` falha), a página segue só com o v1
-/// (T23, esforço melhor): sem playlists, sem ao vivo e sem coletâneas de
-/// módulo — e o aparece-em cai para o grupo COMPILATIONS do v1 (o ruling
-/// do T3: o v1 não tem `APPEARS_ON`).
+/// Sem os módulos (o `pages/artist` falha), a página segue só com o v1:
+/// sem playlists, sem ao vivo e sem coletâneas de módulo — e o aparece-em
+/// cai para o grupo COMPILATIONS do v1 (o v1 não tem `APPEARS_ON`).
 #[gpui_kit::test]
 async fn artist_page_without_modules_falls_back(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1108,7 +1162,7 @@ async fn artist_page_without_modules_falls_back(cx: &mut TestAppContext) {
     });
 }
 
-/// A página de uma seção do artista (T24): cada variante renderiza os seus
+/// A página de uma seção do artista: cada variante renderiza os seus
 /// itens, e o fim da grade pede a janela seguinte (álbuns e vídeos).
 #[gpui_kit::test]
 async fn artist_section_pages_paginate(cx: &mut TestAppContext) {
@@ -1285,6 +1339,8 @@ fn visit(
         Loadable::Ready {
             data: PageData::Home(HomeData {
                 shelves: Vec::new(),
+                editorial: None,
+                uploads: None,
             }),
             generation: 1,
         },
@@ -1457,7 +1513,7 @@ fn script_credits_album(server: &TestServer, review: ScriptedResponse) {
     );
 }
 
-/// A T17: o rodapé do álbum traz as shelves de `pages/album`.
+/// O rodapé do álbum traz as shelves de `pages/album`.
 #[gpui_kit::test]
 async fn album_footer_shelves_come_from_album_page(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1495,7 +1551,7 @@ async fn album_footer_shelves_come_from_album_page(cx: &mut TestAppContext) {
     assert_eq!(gets_to(&server, "/v1/pages/album").len(), 1);
 }
 
-/// A T17: a `album_page` que falha não derruba a página do álbum.
+/// A `album_page` que falha não derruba a página do álbum.
 #[gpui_kit::test]
 async fn album_page_error_keeps_album_page(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1524,7 +1580,7 @@ async fn album_page_error_keeps_album_page(cx: &mut TestAppContext) {
     });
 }
 
-/// A T19: a página de créditos junta a resenha, os créditos gerais e um
+/// A página de créditos junta a resenha, os créditos gerais e um
 /// card por faixa (três na fixture).
 #[gpui_kit::test]
 async fn album_credits_loads_review_and_track_cards(cx: &mut TestAppContext) {
@@ -1559,7 +1615,7 @@ async fn album_credits_loads_review_and_track_cards(cx: &mut TestAppContext) {
     });
 }
 
-/// A T19: a resenha que falta (404) deixa a Info só com os créditos gerais.
+/// A resenha que falta (404) deixa a Info só com os créditos gerais.
 #[gpui_kit::test]
 async fn album_credits_review_404_keeps_general_credits(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1587,7 +1643,7 @@ async fn album_credits_review_404_keeps_general_credits(cx: &mut TestAppContext)
     });
 }
 
-/// O "Show all" das top tracks completa em 300 (T22): além do teto, o
+/// O "Show all" das top tracks completa em 300: além do teto, o
 /// total é cortado e os itens fora dele caem; abaixo dele, nada muda.
 #[test]
 fn artist_top_tracks_window_stops_at_three_hundred() {
@@ -1620,5 +1676,137 @@ fn search_variant_stays_boxed() {
         "PageData {} deveria caber sem o SearchData {} inline",
         std::mem::size_of::<PageData>(),
         std::mem::size_of::<SearchData>(),
+    );
+}
+
+/// As linhas `tidalgpui::perf` capturadas pelo registrador de teste: o
+/// `log` aceita um registrador global por processo, então ele é instalado
+/// uma vez e guarda tudo — cada teste filtra o que é seu.
+static PERF_LINES: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+
+/// O registrador de teste: só guarda o que mira `tidalgpui::perf`.
+struct PerfCapture;
+
+impl log::Log for PerfCapture {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.target() == "tidalgpui::perf"
+    }
+
+    fn log(&self, record: &log::Record) {
+        if record.target() == "tidalgpui::perf"
+            && let Some(lines) = PERF_LINES.get()
+        {
+            lines
+                .lock()
+                .expect("linhas de perf")
+                .push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Instala o capturador (uma vez por processo) e limpa as linhas: cada
+/// teste parte do zero (o `let _` evita o pânico quando outro teste já
+/// instalou o registrador global).
+fn install_perf_capture() {
+    PERF_LINES.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let _ = log::set_boxed_logger(Box::new(PerfCapture));
+    log::set_max_level(log::LevelFilter::Info);
+    PERF_LINES
+        .get()
+        .expect("o capturador existe")
+        .lock()
+        .expect("limpa as linhas")
+        .clear();
+}
+
+/// As linhas `tidalgpui::perf` capturadas até aqui.
+fn perf_lines() -> Vec<String> {
+    PERF_LINES
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .expect("lê as linhas")
+        .clone()
+}
+
+/// A carga da página deixa linhas `tidalgpui::perf` com a rota, o estágio
+/// e os milissegundos: o total no ponto de entrada de `load_page` e os
+/// estágios (`header-join`, `artist-photo` no álbum, `home-tab` nas abas
+/// da Home) — medir antes de otimizar.
+#[gpui_kit::test]
+async fn load_page_logs_elapsed_under_perf_target(cx: &mut TestAppContext) {
+    install_perf_capture();
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_album(&server, 1, "Album One");
+    server.on(
+        "GET",
+        "/v2/home/feed/static",
+        ScriptedResponse::json(
+            200,
+            r#"{"page":{"cursor":null},"items":[{"type":"HORIZONTAL_LIST","title":"Live shelf","items":[{"type":"PLAYLIST","data":{"uuid":"bbbbbbbb-0000-4000-8000-000000000004","title":"Sample Pick","squareImage":"cccc1111-2222-3333-4444-555566667780","numberOfTracks":30,"duration":1800}}]}]}"#,
+        ),
+    );
+    server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+    server.on(
+        "GET",
+        "/v2/home/feed/editorial",
+        ScriptedResponse::json(200, r#"{"page":{"cursor":null},"items":[]}"#),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+
+    let route = Route::Album(model::AlbumId(1));
+    let key = super::log_key(&route);
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+
+    let lines = perf_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(&key) && line.contains("ms")),
+        "a carga logou a rota com os ms em tidalgpui::perf: {lines:?}"
+    );
+    for stage in ["header-join", "artist-photo"] {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(&key) && line.contains(stage)),
+            "a carga do álbum logou o estágio {stage}: {lines:?}"
+        );
+    }
+
+    // A aba Seleções loga a sua linha de estágio.
+    let home = Route::Home;
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&home, cx));
+    wait_ready(cx, &pages, &home).await;
+    pages.update(cx, |pages, cx| {
+        pages.ensure_home_tab(tidalgpui_tidal::pages::HomeFeed::Editorial, cx);
+    });
+    until(cx, std::time::Duration::from_secs(3), || {
+        pages.read_with(cx, |pages, _| {
+            matches!(
+                pages.page(&home),
+                Some(Loadable::Ready {
+                    data: PageData::Home(home),
+                    ..
+                }) if home.editorial.is_some()
+            )
+        })
+    })
+    .await;
+    let lines = perf_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("home-tab") && line.contains("editorial")),
+        "a aba Seleções logou a sua linha de estágio: {lines:?}"
     );
 }

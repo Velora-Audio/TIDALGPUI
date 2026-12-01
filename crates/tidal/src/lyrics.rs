@@ -1,7 +1,7 @@
 //! As letras de uma faixa (openapi `tracks/{id}/relationships/lyrics`) e
 //! o parser do LRC que o TIDAL manda no `lrcText`.
 //!
-//! Dois comportamentos que vêm do TidalFast e um ruling: 401/403/404
+//! Dois comportamentos da API e um ruling: 401/403/404
 //! (sem direito à letra ou faixa desconhecida) devolvem `Ok(None)` — a
 //! aba some, não é erro; o LRC manda sobre o texto corrido; e recurso
 //! presente sem palavra nenhuma é instrumental (`model::Lyrics::
@@ -100,7 +100,7 @@ mod tests {
     use crate::api::testing;
     use crate::test_server::{ScriptedResponse, TestServer};
 
-    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/lyrics.json`
+    /// Captura da API do TIDAL (`fixtures/lyrics.json`
     /// (dados): o documento JSON:API de `relationships/lyrics`, com LRC
     /// multi-carimbo, provedora e `LEFT_TO_RIGHT`.
     const LYRICS: &str = include_str!("../tests/fixtures/lyrics.json");

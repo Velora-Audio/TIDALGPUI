@@ -34,12 +34,11 @@ fn size_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option
     .unwrap()
 }
 
-/// (T33) A moldura dos Ajustes segue o TidalFast (`ui/settings.rs` e
-/// `ui/widgets.rs`): coluna 816, cartão raio 16, linha 14/20 + 12/18,
+/// A moldura dos Ajustes: coluna 816, cartão raio 16, linha 14/20 + 12/18,
 /// faixa de controle 260 (desce abaixo de 140 de texto), interruptor
 /// 42x26 e 48 entre as seções.
 #[gpui_kit::test]
-async fn settings_frame_matches_tidalfast(cx: &mut TestAppContext) {
+async fn settings_frame_layout(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = local_server();
     server.on(
@@ -64,7 +63,7 @@ async fn settings_frame_matches_tidalfast(cx: &mut TestAppContext) {
 
     // O interruptor ocupa a faixa 42x26 do TIDAL.
     click(cx, window, "settings-tab-playback");
-    let (w, h) = size_of(cx, window, "settings-offline").expect("falta o offline");
+    let (w, h) = size_of(cx, window, "settings-adaptive").expect("falta o adaptável");
     assert!((w - 42.0).abs() < 0.6, "o switch tem 42 de largura: {w}");
     assert!((h - 26.0).abs() < 0.6, "o switch tem 26 de altura: {h}");
 
@@ -93,10 +92,10 @@ async fn settings_frame_matches_tidalfast(cx: &mut TestAppContext) {
     assert_eq!((help.size, help.line_height), (12.0, 18.0));
 }
 
-/// (T33) As seções seguem a ordem e os nomes do TidalFast
-/// (`ui/settings.rs`, na ordem em que a página desenha cada aba).
+/// As seções seguem a ordem e os nomes, na ordem em que a página
+/// desenha cada aba.
 #[gpui_kit::test]
-async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
+async fn settings_sections_order(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     i18n::set_current(Locale::English);
     let server = local_server();
@@ -120,10 +119,12 @@ async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
     cx.run_until_parked();
 
-    // Os nomes, como o TidalFast os desenha.
+    // Os nomes das seções.
     assert_eq!(messages::APPEARANCE.text(), "Appearance");
     assert_eq!(messages::LANGUAGE.text(), "Language");
     assert_eq!(messages::ADVANCED.text(), "Advanced");
+    assert_eq!(messages::QUALITY_SECTION.text(), "Audio quality");
+    assert_eq!(messages::CONTENT.text(), "Content");
     assert_eq!(messages::AUDIO.text(), "Audio");
     assert_eq!(messages::VIDEO_QUALITY.text(), "Video quality");
     assert_eq!(
@@ -135,10 +136,14 @@ async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
     assert_eq!(messages::ABOUT.text(), "About");
     assert_eq!(messages::UPDATES.text(), "Updates");
 
-    // A ordem, aba por aba, como a página desenha.
+    // A ordem, aba por aba, como a página desenha: a qualidade abre a
+    // Reprodução e o idioma mora dentro da Aparência.
     let expected: [(&str, &[&str]); 5] = [
-        ("general", &["appearance", "language", "window", "advanced"]),
-        ("playback", &["audio", "video", "playback"]),
+        ("general", &["appearance", "window", "advanced"]),
+        (
+            "playback",
+            &["quality", "content", "video", "playback", "audio"],
+        ),
         ("downloads", &["downloads", "storage"]),
         ("account", &["account"]),
         ("about", &["about", "updates"]),
@@ -160,6 +165,154 @@ async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
             above = top;
         }
     }
+}
+
+/// O topo de uma seção dos Ajustes, em pontos (`None` = fora da tela).
+fn top_of(cx: &mut TestAppContext, window: AnyWindowHandle, slug: &str) -> Option<f32> {
+    let slug = slug.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(format!("settings-section-{slug}"))
+            .map(|found| f32::from(found.bounds().top()))
+    })
+    .unwrap()
+}
+
+/// A qualidade de áudio abre a aba Reprodução: primeira seção, com
+/// os quatro rádios à vista.
+#[gpui_kit::test]
+async fn playback_quality_is_first_section(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    click(cx, window, "settings-tab-playback");
+    let mut above = 0.0;
+    for slug in ["quality", "content", "video", "playback", "audio"] {
+        let top = top_of(cx, window, slug).unwrap_or_else(|| panic!("falta a seção {slug}"));
+        assert!(top > above, "{slug} fora de ordem");
+        above = top;
+    }
+    for id in [
+        "settings-quality-low",
+        "settings-quality-high",
+        "settings-quality-lossless",
+        "settings-quality-max",
+    ] {
+        assert!(shown(cx, window, id), "falta o rádio {id}");
+    }
+}
+
+/// O explícito aparece na aba Reprodução sem precisar da busca: na
+/// seção de conteúdo, acima da Reprodução neste computador.
+#[gpui_kit::test]
+async fn explicit_toggle_visible_on_playback_tab_without_search(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    click(cx, window, "settings-tab-playback");
+    assert!(
+        shown(cx, window, "settings-explicit"),
+        "falta o explícito sem busca"
+    );
+    let content = top_of(cx, window, "content").expect("falta a seção content");
+    let computer = top_of(cx, window, "playback").expect("falta a seção playback");
+    assert!(content < computer, "o conteúdo vem antes da reprodução");
+}
+
+/// O idioma mora dentro da Aparência: sem seção própria, com os
+/// rádios à vista na aba Geral.
+#[gpui_kit::test]
+async fn language_lives_inside_appearance(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    assert!(
+        !shown(cx, window, "settings-section-language"),
+        "o idioma não tem seção própria"
+    );
+    for id in [
+        "settings-language-system",
+        "settings-language-en",
+        "settings-language-pt-BR",
+    ] {
+        assert!(shown(cx, window, id), "falta o rádio {id}");
+    }
+    let appearance = top_of(cx, window, "appearance").expect("falta a aparência");
+    let window_top = top_of(cx, window, "window").expect("falta a janela");
+    let language = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("settings-language-en".to_string())
+                .map(|found| f32::from(found.bounds().top()))
+        })
+        .unwrap()
+        .expect("falta o rádio do idioma");
+    assert!(
+        language > appearance && language < window_top,
+        "o idioma mora dentro da aparência"
+    );
 }
 
 fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
@@ -220,7 +373,7 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-section-appearance"));
     click(cx, window, "settings-tab-playback");
     let mut above = 0.0;
-    for section in ["audio", "video", "playback"] {
+    for section in ["quality", "content", "video", "playback", "audio"] {
         let id = format!("settings-section-{section}");
         let top = cx
             .update_window(window, |_, window, cx| {
@@ -239,11 +392,13 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-output-default"));
     assert!(shown(cx, window, "settings-output-status"));
 
-    // O modo offline liga e desliga a sessão, e grava.
-    click(cx, window, "settings-offline");
+    // O modo offline mora só nos Downloads: liga e desliga a sessão, e
+    // grava.
+    click(cx, window, "settings-tab-downloads");
+    click(cx, window, "settings-downloads-offline");
     session.read_with(cx, |session, _| assert!(session.is_offline()));
     assert!(Settings::load(&dirs).offline_mode, "gravado");
-    click(cx, window, "settings-offline");
+    click(cx, window, "settings-downloads-offline");
     assert!(!Settings::load(&dirs).offline_mode);
     // Voltar sonda a rede antes.
     cx.condition(&session, |session, _| !session.is_offline())
@@ -307,7 +462,7 @@ async fn saved_theme_applies_on_open(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(!gpui_kit::component::ActiveTheme::theme(cx).mode.is_dark()));
 }
 
-/// (regra 14) Os filtros de conteúdo valem no instante do clique: gravam e
+/// Os filtros de conteúdo valem no instante do clique: gravam e
 /// chegam ao player.
 #[gpui_kit::test]
 async fn content_switches_apply_at_once(cx: &mut TestAppContext) {
@@ -371,7 +526,7 @@ fn search_hint(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<Strin
     .unwrap()
 }
 
-/// (F7-fix) As fileiras dos ajustes persistidos: cada uma renderiza e o
+/// As fileiras dos ajustes persistidos: cada uma renderiza e o
 /// clique grava no `settings.json` (qualidade, report, crossfade, buffer,
 /// liberação da placa, autostart, fundo).
 #[gpui_kit::test]
@@ -591,8 +746,11 @@ async fn settings_tabs_switch_content(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-filter"), "falta a busca");
 
     let expected: [(&str, &[&str]); 5] = [
-        ("general", &["appearance", "language", "window", "advanced"]),
-        ("playback", &["audio", "video", "playback"]),
+        ("general", &["appearance", "window", "advanced"]),
+        (
+            "playback",
+            &["quality", "content", "video", "playback", "audio"],
+        ),
         ("downloads", &["downloads", "storage"]),
         ("account", &["account"]),
         ("about", &["about", "updates"]),
@@ -663,29 +821,40 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-section-appearance"));
     assert!(!shown(cx, window, "settings-section-playback"));
 
-    // O nome da linha acha a seção dela, mesmo fora da aba aberta.
+    // O nome da linha acha a seção dela, mesmo fora da aba aberta: o
+    // explícito mora na seção de conteúdo.
     search(cx, window, "explicit");
     assert!(
         shown(cx, window, "settings-explicit"),
         "o explícito aparece"
     );
-    assert!(shown(cx, window, "settings-section-playback"));
+    assert!(shown(cx, window, "settings-section-content"));
     assert!(
         !shown(cx, window, "settings-section-audio"),
         "só a seção que casa"
     );
+    assert!(!shown(cx, window, "settings-section-playback"));
     assert!(!shown(cx, window, "settings-section-appearance"));
 
     // A ajuda também casa, e junta seções de abas diferentes: com a
     // General aberta, o conteúdo mistura a Janela (`window`: o autostart)
-    // e a Aparência (a barra de título) com o Idioma (`language`) — nenhuma
-    // aba é dona do resultado — e a barra segue com as cinco abas à vista.
+    // e a Aparência (a barra de título e o idioma, sem seção própria) —
+    // nenhuma aba é dona do resultado — e a barra segue com as cinco abas
+    // à vista.
     click(cx, window, "settings-tab-general");
     search(cx, window, "system");
     assert!(shown(cx, window, "settings-section-window"));
     assert!(shown(cx, window, "settings-section-appearance"));
-    assert!(shown(cx, window, "settings-section-language"));
+    assert!(
+        !shown(cx, window, "settings-section-language"),
+        "o idioma não tem seção própria"
+    );
+    assert!(
+        shown(cx, window, "settings-language-system"),
+        "o idioma segue achável na aparência"
+    );
     assert!(!shown(cx, window, "settings-section-audio"));
+    assert!(!shown(cx, window, "settings-section-content"));
     assert!(!shown(cx, window, "settings-section-playback"));
     for tab in TABS {
         assert!(
@@ -699,16 +868,18 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
     search(cx, window, "xyz");
     for slug in [
         "appearance",
-        "language",
         "window",
         "advanced",
+        "quality",
+        "content",
+        "video",
         "playback",
         "audio",
-        "video",
+        "downloads",
         "storage",
         "account",
-        "updates",
         "about",
+        "updates",
     ] {
         assert!(
             !shown(cx, window, &format!("settings-section-{slug}")),
@@ -740,7 +911,7 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
     assert_eq!(i18n::current(), Locale::English);
 }
 
-/// (T34/T35) Os controles de qualidade e reprodução: cada um grava no
+/// Os controles de qualidade e reprodução: cada um grava no
 /// `settings.json` e chega ao player (o motor recebe o comando).
 #[gpui_kit::test]
 async fn playback_controls_persist_and_reach_player(cx: &mut TestAppContext) {
@@ -867,7 +1038,7 @@ fn cleared(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     }
 }
 
-/// (T36) Aparência/Janela: as fileiras novas renderizam, gravam e valem —
+/// Aparência/Janela: as fileiras novas renderizam, gravam e valem —
 /// o zoom muda o `rem` da janela na hora, os metadados somem da barra e a
 /// Coleção sai da sidebar.
 #[gpui_kit::test]
@@ -957,7 +1128,7 @@ async fn appearance_and_window_prefs_persist_and_apply(cx: &mut TestAppContext) 
     assert!(shown(cx, window, "nav-collection"));
 }
 
-/// (T37) Avançado: o bloco nasce recolhido; aberto, ids e proxy editáveis
+/// Avançado: o bloco nasce recolhido; aberto, ids e proxy editáveis
 /// com Aplicar — o segredo vai ao cofre (nunca ao JSON/Debug) e a sessão
 /// aplica ids e proxy.
 #[gpui_kit::test]
@@ -1108,10 +1279,10 @@ async fn until_label_suffix(
     panic!("{id} não terminou com {suffix:?}");
 }
 
-/// (T38) As seções de Downloads e Sobre seguem a ordem do TidalFast: os
+/// As seções de Downloads e Sobre seguem a ordem: os
 /// Downloads antes do Armazenamento, o Sobre antes das Atualizações.
 #[gpui_kit::test]
-async fn downloads_and_about_sections_follow_tidalfast(cx: &mut TestAppContext) {
+async fn downloads_and_about_sections_order(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     i18n::set_current(Locale::English);
     let server = local_server();
@@ -1155,7 +1326,7 @@ async fn downloads_and_about_sections_follow_tidalfast(cx: &mut TestAppContext) 
     assert!(about < updates, "o sobre vem antes das atualizações");
 }
 
-/// (T38) Os tamanhos do Armazenamento caem fora da thread da UI: cada pasta
+/// Os tamanhos do Armazenamento caem fora da thread da UI: cada pasta
 /// mostra o seu tamanho e o cache soma o que a limpeza apaga.
 #[gpui_kit::test]
 async fn storage_sizes_appear_after_background_measure(cx: &mut TestAppContext) {
@@ -1204,7 +1375,7 @@ async fn storage_sizes_appear_after_background_measure(cx: &mut TestAppContext) 
     until_label(cx, window, "settings-cache-size", "0.0 MB").await;
 }
 
-/// (T38) As preferências de Downloads gravam no `settings.json`: qualidade,
+/// As preferências de Downloads gravam no `settings.json`: qualidade,
 /// simultâneos (1 a 6, segurados na faixa) e rede limitada.
 #[gpui_kit::test]
 async fn download_prefs_persist_and_stay_in_range(cx: &mut TestAppContext) {
@@ -1258,11 +1429,15 @@ async fn download_prefs_persist_and_stay_in_range(cx: &mut TestAppContext) {
     click(cx, window, "settings-download-metered");
     assert!(!Settings::load(&dirs).download_metered);
 
-    // A ajuda é honesta: sem detecção do sistema — ligada, o fundo
-    // espera e só o pedido manual parte.
+    // A ajuda é honesta: ligada, o fundo espera e só o pedido manual
+    // parte.
+    assert_eq!(
+        messages::DOWNLOAD_METERED.text(),
+        "Save data on metered connections"
+    );
     assert_eq!(
         messages::DOWNLOAD_METERED_HELP.text(),
-        "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
+        "On: automatic downloads wait while the connection is metered; the ones you start yourself still go ahead."
     );
 
     // O modo offline daqui vale como o da página de Downloads.
@@ -1273,7 +1448,7 @@ async fn download_prefs_persist_and_stay_in_range(cx: &mut TestAppContext) {
         .await;
 }
 
-/// (T38) Remover tudo pede confirmação: o aviso cita o título e o corpo, o
+/// Remover tudo pede confirmação: o aviso cita o título e o corpo, o
 /// Cancelar desiste e o confirmar fecha o aviso.
 #[gpui_kit::test]
 async fn remove_all_downloads_requires_confirm(cx: &mut TestAppContext) {
@@ -1329,7 +1504,7 @@ async fn remove_all_downloads_requires_confirm(cx: &mut TestAppContext) {
     assert!(!shown(cx, window, "dialog-card"), "o confirmar fecha");
 }
 
-/// (T39) A Conta mostra o avatar 56, o nome e o plano da assinatura (lido
+/// A Conta mostra o avatar 56, o nome e o plano da assinatura (lido
 /// fora da thread da UI), com a saída à direita.
 #[gpui_kit::test]
 async fn account_shows_avatar_name_and_plan(cx: &mut TestAppContext) {
@@ -1381,9 +1556,9 @@ async fn account_shows_avatar_name_and_plan(cx: &mut TestAppContext) {
     });
 }
 
-/// (T39) O Sobre mostra o logo, a versão com o crédito e os botões.
+/// O Sobre mostra o logo, a versão e os botões.
 #[gpui_kit::test]
-async fn about_shows_logo_version_credit_and_buttons(cx: &mut TestAppContext) {
+async fn about_shows_logo_version_and_buttons(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     i18n::set_current(Locale::English);
     let server = local_server();
@@ -1420,7 +1595,7 @@ async fn about_shows_logo_version_credit_and_buttons(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "whats-new-card"), "o novidades abre");
 }
 
-/// (T40) O equalizador embutido na seção Áudio: o interruptor e o conteúdo
+/// O equalizador embutido na seção Áudio: o interruptor e o conteúdo
 /// da página moram nos Ajustes; mexer numa banda muda o EQ do player e
 /// grava na conta. A rota do equalizador segue abrindo a página própria.
 #[gpui_kit::test]
@@ -1500,7 +1675,7 @@ async fn embedded_equalizer_drives_player(cx: &mut TestAppContext) {
     );
 }
 
-/// (T46) Os controles do cache de áudio: o liga/desliga e os três tetos
+/// Os controles do cache de áudio: o liga/desliga e os três tetos
 /// (4 GiB, 1 GiB, 512 MiB) gravam no `settings.json`; a busca acha a
 /// seção pelo nome e pela ajuda.
 #[gpui_kit::test]
@@ -1584,4 +1759,224 @@ async fn audio_cache_controls_persist(cx: &mut TestAppContext) {
         "a busca acha o storage"
     );
     assert!(shown(cx, window, "settings-audio-cache"));
+}
+
+/// O topo e o rodapé de um elemento com o id, em pontos (`None` = fora
+/// da tela).
+fn vertical_span(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<(f32, f32)> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).map(|found| {
+            let bounds = found.bounds();
+            let top = f32::from(bounds.top());
+            (top, top + f32::from(bounds.size.height))
+        })
+    })
+    .unwrap()
+}
+
+/// O rótulo da rede limitada diz o efeito real: ligado, os automáticos
+/// esperam e os manuais seguem. Em pt-BR, a aba Downloads mostra o
+/// texto novo.
+#[gpui_kit::test]
+async fn settings_downloads_metered_label(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let before = i18n::current();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    i18n::set_current(Locale::PortugueseBrazil);
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-downloads");
+    assert!(
+        shown(cx, window, "settings-download-metered"),
+        "falta a limitada nos Downloads"
+    );
+    assert_eq!(
+        messages::DOWNLOAD_METERED.text(),
+        "Economizar dados em conexões limitadas"
+    );
+    assert_eq!(
+        messages::DOWNLOAD_METERED_HELP.text(),
+        "Ligado: em conexão limitada, os downloads automáticos esperam; os que você iniciar seguem normalmente."
+    );
+    i18n::set_current(before);
+}
+
+/// O Auto do vídeo é traduzido: em pt-BR a aba Reprodução mostra
+/// "Automática" no rádio.
+#[gpui_kit::test]
+async fn video_quality_auto_is_translated(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let before = i18n::current();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    i18n::set_current(Locale::PortugueseBrazil);
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-playback");
+    assert!(
+        shown(cx, window, "settings-video-auto"),
+        "falta o rádio Auto"
+    );
+    assert_eq!(messages::VIDEO_QUALITY_AUTO.text(), "Automática");
+    i18n::set_current(before);
+}
+
+/// O adaptável mora na seção de qualidade, logo após os rádios (o teto
+/// dele é a qualidade escolhida ali).
+#[gpui_kit::test]
+async fn adaptive_streaming_in_quality_section(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    click(cx, window, "settings-tab-playback");
+    let (quality_top, quality_bottom) =
+        vertical_span(cx, window, "settings-section-quality").expect("falta a qualidade");
+    let (adaptive_top, adaptive_bottom) =
+        vertical_span(cx, window, "settings-adaptive").expect("falta o adaptável");
+    assert!(
+        adaptive_top >= quality_top && adaptive_bottom <= quality_bottom,
+        "o adaptável sai da qualidade: [{adaptive_top}, {adaptive_bottom}] fora de [{quality_top}, {quality_bottom}]"
+    );
+    let (content_top, _) =
+        vertical_span(cx, window, "settings-section-content").expect("falta o conteúdo");
+    assert!(
+        adaptive_bottom <= content_top,
+        "o adaptável passa do conteúdo"
+    );
+}
+
+/// O offline mora só nos Downloads: a busca "offline" mostra os
+/// Downloads, esconde a Reprodução e só há um interruptor.
+#[gpui_kit::test]
+async fn offline_mode_only_in_downloads(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    search(cx, window, "offline");
+    assert!(
+        shown(cx, window, "settings-section-downloads"),
+        "a busca acha os Downloads"
+    );
+    assert!(
+        !shown(cx, window, "settings-section-playback"),
+        "a Reprodução não tem mais o offline"
+    );
+    assert!(shown(cx, window, "settings-downloads-offline"));
+    assert!(
+        !shown(cx, window, "settings-offline"),
+        "só há um interruptor de offline"
+    );
+}
+
+/// A busca ainda acha o Avançado pelo título (a ajuda fantasma saiu do
+/// índice junto com a constante).
+#[gpui_kit::test]
+async fn settings_search_finds_advanced(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    search(cx, window, "advanced");
+    assert!(
+        shown(cx, window, "settings-section-advanced"),
+        "o Avançado aparece pelo título"
+    );
 }

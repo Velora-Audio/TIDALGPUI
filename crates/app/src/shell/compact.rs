@@ -9,9 +9,11 @@ use std::time::Duration;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon, IconName, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    Window, WindowControlArea, div, linear_color_stop, linear_gradient, px, relative,
+    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
+    Styled, StyledImage, Window, WindowControlArea, div, linear_color_stop, linear_gradient, px,
+    relative,
 };
 
 use crate::messages;
@@ -157,9 +159,9 @@ impl Shell {
         }
     }
 
-    /// A vista compacta: a capa de fundo (o `image_placeholder` do tema, como
-    /// a player bar sem capa), o véu de gradiente, o Expand no canto e, no pé,
-    /// título, artista, transporte e a barra de progresso.
+    /// A vista compacta: a capa da faixa de fundo (o `image_placeholder` do
+    /// tema sem faixa ou sem capa), o véu de gradiente, o Expand no canto e,
+    /// no pé, título, artista, transporte e a barra de progresso.
     pub(super) fn compact_view(
         &mut self,
         window: &mut Window,
@@ -196,6 +198,13 @@ impl Shell {
         } else {
             "player-pause"
         };
+        // A capa da faixa corrente (320×320, como o tamanho padrão da
+        // janela); sem faixa ou sem capa, fica o placeholder do fundo.
+        let cover = player
+            .current_catalog_track()
+            .and_then(|track| track.album)
+            .and_then(|album| album.cover)
+            .map(|cover| cover.url(320, 320));
 
         let root = v_flex()
             .id("compact-view")
@@ -210,6 +219,19 @@ impl Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleCompact, window, cx| this.toggle_compact(window, cx)),
             )
+            // A capa atrás do véu (o fundo chapado segue como placeholder
+            // sem faixa ou sem capa).
+            .when_some(cover, |root, url| {
+                root.child(
+                    div().absolute().inset_0().child(
+                        crate::image_cache::cover_img(&url)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .id("compact-cover")
+                            .test_support(),
+                    ),
+                )
+            })
             // O véu também é a alça: sem barra de título, arrastar o fundo
             // move a janela (os botões o ocluem).
             .child(
@@ -347,33 +369,4 @@ fn circle_button(id: &'static str, icon: Icon, disabled: bool) -> Button {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// As constantes medidas do CSS do TIDAL e as regras de tamanho: o padrão
-    /// 320×320, o mínimo 200×200, o tamanho salvo acima de 900 é desconfiado
-    /// e a faixa estreita (≤ 280) encolhe o título para 14.
-    #[test]
-    fn compact_geometry_matches_constants() {
-        assert_eq!(COMPACT_SIZE, 320.0);
-        assert_eq!(COMPACT_MIN_SIZE, 200.0);
-        assert_eq!(SAVED_SIZE_LIMIT, 900.0);
-        assert_eq!(compact_size(None), [320.0, 320.0]);
-        assert_eq!(compact_size(Some([400.0, 360.0])), [400.0, 360.0]);
-        assert_eq!(compact_size(Some([100.0, 150.0])), [200.0, 200.0]);
-        assert_eq!(
-            compact_size(Some([1200.0, 300.0])),
-            [320.0, 320.0],
-            "acima de 900 o tamanho salvo é desconfiado"
-        );
-        assert_eq!(compact_size(Some([900.0, 900.0])), [900.0, 900.0]);
-        assert_eq!(title_size(320.0), 16.0);
-        assert_eq!(title_size(281.0), 16.0);
-        assert_eq!(title_size(280.0), 14.0);
-        assert_eq!(title_size(200.0), 14.0);
-        assert_eq!(BUTTON_SIZE, 32.0);
-        assert_eq!(BUTTON_INSET, 12.0);
-        assert_eq!(BUTTON_GAP, 8.0);
-        assert_eq!(PROGRESS_HEIGHT, 4.0);
-    }
-}
+mod tests;

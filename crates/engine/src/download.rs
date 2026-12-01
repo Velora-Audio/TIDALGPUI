@@ -36,11 +36,9 @@ use crate::dash::{DashError, DashManifest};
 use crate::decode::Container;
 use crate::source::{Fetch, FetchError, ManifestSpec};
 
-/// Tentativas transitórias seguidas antes de desistir como `Network`
-/// (porta do `ATTEMPTS = 4` do TidalFast).
+/// Tentativas transitórias seguidas antes de desistir como `Network`.
 const MAX_TRANSIENTS: u32 = 4;
-/// Manifestos frescos pedidos por execução antes de devolver `Expired`
-/// (porta do `REFRESHES = 3` do TidalFast).
+/// Manifestos frescos pedidos por execução antes de devolver `Expired`.
 const MAX_REFRESHES: u32 = 3;
 
 /// Falha de um download. Nenhuma variante carrega URL, caminho ou byte:
@@ -54,8 +52,9 @@ pub enum DownloadError {
     #[error("a faixa não está disponível")]
     Unavailable,
     /// O TIDAL está limitando as requisições.
+    /// O recuo que o servidor pediu (`Retry-After`), quando ele o disse.
     #[error("o TIDAL está limitando as requisições; aguarde um pouco")]
-    RateLimited,
+    RateLimited(Option<std::time::Duration>),
     /// O manifesto é protegido (DRM): recusado, nada baixado.
     #[error("a faixa é protegida e não pode ser baixada")]
     Protected,
@@ -201,7 +200,7 @@ fn download_single(
                     return Err(DownloadError::Network);
                 }
             }
-            Err(FetchError::RateLimited) => return Err(DownloadError::RateLimited),
+            Err(FetchError::RateLimited(wait)) => return Err(DownloadError::RateLimited(wait)),
             Err(FetchError::Expired) => {
                 transients = 0;
                 match renew_single_url(hooks, &mut url, &mut refreshes) {
@@ -243,7 +242,7 @@ fn download_single(
                         }
                     }
                 } else if is_rate_status(&reason) {
-                    return Err(DownloadError::RateLimited);
+                    return Err(DownloadError::RateLimited(None));
                 } else if is_protected_reason(&reason) {
                     drop(file);
                     remove_quiet(part_path);
@@ -351,7 +350,7 @@ fn download_dash(
                     return Err(DownloadError::Network);
                 }
             }
-            Err(FetchError::RateLimited) => return Err(DownloadError::RateLimited),
+            Err(FetchError::RateLimited(wait)) => return Err(DownloadError::RateLimited(wait)),
             Err(FetchError::Expired) => {
                 transients = 0;
                 match renew_dash_urls(hooks, &mut urls, &mut refreshes) {
@@ -391,7 +390,7 @@ fn download_dash(
                         }
                     }
                 } else if is_rate_status(&reason) {
-                    return Err(DownloadError::RateLimited);
+                    return Err(DownloadError::RateLimited(None));
                 } else if is_protected_reason(&reason) {
                     drop(file);
                     remove_quiet(part_path);
@@ -1414,7 +1413,7 @@ mod tests {
         for error in [
             DownloadError::StorageFull,
             DownloadError::Unavailable,
-            DownloadError::RateLimited,
+            DownloadError::RateLimited(None),
             DownloadError::Protected,
             DownloadError::Network,
             DownloadError::Expired,

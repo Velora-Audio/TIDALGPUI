@@ -8,16 +8,15 @@
 //! (a soma de um crossfade) é segurado. Um master que pica em 0 dBFS toca
 //! como foi feito, como o app do TIDAL toca.
 //!
-//! Porta do `labs/TidalFast/src/limiter.rs` (mesmo autor), com a mesma
-//! aritmética — as constantes, o mesmo ganho nos dois canais e o degrau
+//! Aritmética com as constantes, o mesmo ganho nos dois canais e o degrau
 //! final que chega em `1.0` exato (para os samples voltarem a passar
 //! bit-exatos depois de um over).
 
 use std::collections::VecDeque;
 
 /// Limiar do limitador, abaixo do fundo de escala para os picos
-/// inter-amostra (porta do TidalFast; com o `KNEE_DB`, o ganho unitário
-/// começa em −2 dBFS). O `catch_overs` não usa nem ele nem o knee.
+/// inter-amostra (com o `KNEE_DB`, o ganho unitário começa em −2 dBFS).
+/// O `catch_overs` não usa nem ele nem o knee.
 pub const THRESHOLD_DB: f64 = -1.0;
 /// Largura do knee suave abaixo do limiar.
 pub const KNEE_DB: f64 = 2.0;

@@ -91,6 +91,25 @@ impl Locale {
         Self::ALL.iter().copied().find(|locale| locale.tag() == tag)
     }
 
+    /// O separador de milhar do idioma (o `format_followers` da página do
+    /// artista agrupa por ele): ponto em português e nos idiomas que usam
+    /// ponto, vírgula no inglês e nos demais.
+    pub fn thousands_separator(self) -> char {
+        match self {
+            Self::PortugueseBrazil
+            | Self::PortuguesePortugal
+            | Self::German
+            | Self::Spanish
+            | Self::Italian
+            | Self::Dutch
+            | Self::Polish
+            | Self::Russian
+            | Self::Turkish
+            | Self::Ukrainian => '.',
+            _ => ',',
+        }
+    }
+
     /// A etiqueta de idioma que o TIDAL espera no parâmetro `locale`
     /// (`ll_CC`): o inglês e o português do Brasil, os dois idiomas com
     /// tradução; qualquer outro cai no inglês, que é o que a interface

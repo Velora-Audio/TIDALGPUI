@@ -211,7 +211,7 @@ fn plural_forms_follow_the_language_shown() {
     );
     super::set_current(Locale::German);
     assert_eq!([tracks(0), tracks(1)], ["0 Songs", "1 Song"]);
-    // Uma chave que o TidalFast não tem segue vazia no alemão.
+    // Uma chave sem tradução segue vazia no alemão.
     let removed = |count| messages::REMOVED_TRACKS.fill(count, &[]);
     assert_eq!(
         [removed(0), removed(1)],
@@ -227,6 +227,33 @@ fn plural_forms_follow_the_language_shown() {
         messages::ADDED_TO.fill(&[("name", &"{count}")]),
         "Added to {count}"
     );
+    super::set_current(before);
+}
+
+/// A aba da Início chama-se "Seleções dos Editores" em português e
+/// segue "Staff Picks" em inglês.
+#[test]
+fn home_tab_labels_pt_br() {
+    let before = super::current();
+    super::set_current(Locale::PortugueseBrazil);
+    assert_eq!(messages::STAFF_PICKS.text(), "Seleções dos Editores");
+    super::set_current(Locale::PortuguesePortugal);
+    assert_eq!(messages::STAFF_PICKS.text(), "Seleções dos Editores");
+    super::set_current(Locale::English);
+    assert_eq!(messages::STAFF_PICKS.text(), "Staff Picks");
+    super::set_current(before);
+}
+
+/// A aba Info chama-se Informação em português e segue Info em inglês.
+#[test]
+fn album_info_tab_is_informacao_em_pt_br() {
+    let before = super::current();
+    super::set_current(Locale::PortugueseBrazil);
+    assert_eq!(messages::ALBUM_INFO_TAB.text(), "Informação");
+    super::set_current(Locale::PortuguesePortugal);
+    assert_eq!(messages::ALBUM_INFO_TAB.text(), "Informação");
+    super::set_current(Locale::English);
+    assert_eq!(messages::ALBUM_INFO_TAB.text(), "Info");
     super::set_current(before);
 }
 

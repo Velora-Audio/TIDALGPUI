@@ -136,6 +136,11 @@ fn migrations() -> Migrations<'static> {
                 track_id TEXT
             ) STRICT;",
         ),
+        // O carimbo de cada linha de favoritos: a sincronização só apaga o
+        // mais velho que o seu início — uma escrita confirmada no meio do
+        // voo sobrevive. Linha antiga lê `0` (o comportamento de antes:
+        // sai no primeiro commit).
+        M::up("ALTER TABLE favorites ADD COLUMN synced_at INTEGER NOT NULL DEFAULT 0;"),
     ])
 }
 
@@ -143,7 +148,7 @@ fn supported_version() -> u32 {
     // `Migrations` não expõe a contagem; o teste de idempotência confere que bate.
     MIGRATION_COUNT
 }
-const MIGRATION_COUNT: u32 = 10;
+const MIGRATION_COUNT: u32 = 11;
 
 /// Ponto de entrada: abre (e migra) o banco de uma conta.
 pub struct Library;

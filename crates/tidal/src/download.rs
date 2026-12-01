@@ -17,8 +17,8 @@ use std::time::Duration;
 use crate::api::TidalApi;
 use crate::error::ApiError;
 
-/// Ociosidade máxima sem progresso numa busca de download (o TidalFast
-/// usa 20 s de `OUTAGE`): sem nenhum byte novo nesse prazo, a busca morre
+/// Ociosidade máxima sem progresso numa busca de download (20 s):
+/// sem nenhum byte novo nesse prazo, a busca morre
 /// como [`ApiError::Network`]. Nunca há timeout total no download.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -82,7 +82,21 @@ impl TidalApi {
         // Só método, status e ms no log: nunca a URL (assinatura na query).
         log::debug!("TIDAL download respondeu {status}");
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(ApiError::RateLimited);
+            // O recuo que o servidor pediu viaja no erro, como no
+            // `get_json` — a fila de downloads o honra.
+            return Err(ApiError::RateLimited(crate::api::retry_after(
+                response.headers(),
+            )));
+        }
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
+            // O pedido passou do fim (sem `Content-Length` a leitura no
+            // fim pede `bytes=N-` com N == tamanho): não é erro — o
+            // recurso acaba aqui.
+            return Ok(RangeDone {
+                resumed: true,
+                complete: true,
+                total: Some(offset),
+            });
         }
         if !status.is_success() {
             return Err(ApiError::Status {
@@ -285,6 +299,37 @@ mod tests {
         assert_eq!(requests[1].header("range"), None);
     }
 
+    /// 416 com offset no tamanho é fim, não erro: o `RangeReader`
+    /// termina sem pulo.
+    #[tokio::test]
+    async fn range_416_no_fim_e_eof() {
+        let body = body();
+        let server = TestServer::start().await;
+        server.on_range("GET", "/audio", body.clone());
+        let (_tokens, api) = testing::api(&server);
+        let url = format!("{}/audio?token=segredo-do-stream", server.base_url());
+
+        let mut calls = 0u32;
+        let mut sink = |_: &[u8], _: Option<u64>| -> bool {
+            calls += 1;
+            true
+        };
+        let fim = api
+            .download_range(&url, body.len() as u64, IDLE_TIMEOUT, &mut sink)
+            .await
+            .expect("416 no fim não é erro");
+        assert!(fim.resumed, "o pedido cobriu o que havia");
+        assert!(fim.complete, "nada mais a buscar");
+        assert_eq!(fim.total, Some(body.len() as u64));
+        assert_eq!(calls, 0, "nada a entregar no fim");
+        let pedidos = audio_requests(&server);
+        assert_eq!(pedidos.len(), 1);
+        assert_eq!(
+            pedidos[0].header("range"),
+            Some(format!("bytes={}-", body.len()).as_str())
+        );
+    }
+
     #[tokio::test]
     async fn rate_limit_is_typed() {
         let server = TestServer::start().await;
@@ -300,7 +345,7 @@ mod tests {
             .download_range(&url, 0, IDLE_TIMEOUT, &mut sink)
             .await
             .expect_err("429 é RateLimited");
-        assert_eq!(error, ApiError::RateLimited);
+        assert_eq!(error, ApiError::RateLimited(Some(Duration::from_secs(1))));
         let text = format!("{error} {error:?}");
         assert!(!text.contains("segredo-do-stream"), "{text}");
     }

@@ -61,8 +61,8 @@ fn liked_songs_lead_the_sidebar_without_a_pin() {
     assert_eq!(shape(&entries)[1], "a");
 }
 
-/// O menu da prateleira de playlists do TidalFast: "Library order" fica
-/// fora dela e "Recently added" não a suporta (o modelo também não traz a
+/// O menu da prateleira de playlists: "Library order" fica fora dela
+/// e "Recently added" não a suporta (o modelo também não traz a
 /// data em que a playlist entrou na biblioteca).
 #[test]
 fn sidebar_sort_lists_all_supported_orders() {
@@ -177,8 +177,65 @@ fn pages_sort_as_tidals_menu_names_them() {
     );
     assert_eq!(labels(Shelf::Artists), ["Date added", "A-Z"]);
     assert_eq!(labels(Shelf::Mixes), ["Date added", "Mix type", "A-Z"]);
+    assert_eq!(labels(Shelf::Videos), ["Date added", "A-Z"]);
     assert_eq!(
         labels(Shelf::Playlists),
         ["Created date", "Updated date", "Alphabetical"]
+    );
+}
+
+/// O filtro "Offline" guarda só os baixados, na ordem em que estavam.
+#[test]
+fn offline_view_keeps_only_downloaded_items() {
+    let items = [1, 2, 3, 4];
+    let even = |item: &i32| *item % 2 == 0;
+    let kept: Vec<i32> = offline_view(&items, even).into_iter().copied().collect();
+    assert_eq!(kept, [2, 4]);
+    let none: Vec<&i32> = offline_view(&items, |_| false);
+    assert!(none.is_empty());
+    let all: Vec<&i32> = offline_view(&items, |_| true);
+    assert_eq!(all.len(), items.len());
+}
+
+/// O filtro de vídeos casa título e artista; a ordem A-Z é por título e a
+/// padrão mantém a do TIDAL.
+#[test]
+fn video_view_matches_title_and_artist() {
+    let video = |id: u64, title: &str, artist: &str| model::Video {
+        id: model::VideoId(id),
+        title: title.into(),
+        artists: vec![model::ArtistRef {
+            id: model::ArtistId(8847),
+            name: artist.into(),
+            picture: None,
+        }],
+        cover: None,
+        duration_secs: 200,
+        release_date: None,
+    };
+    let items = [
+        video(1, "Around the World", "Daft Punk"),
+        video(2, "Starboy", "The Weeknd"),
+        video(3, "Get Lucky", "Daft Punk"),
+    ];
+
+    let titles = |needle: &str, sort: PageSort| -> Vec<&str> {
+        video_view(&items, needle, sort)
+            .into_iter()
+            .map(|item| item.title.as_str())
+            .collect()
+    };
+    assert_eq!(
+        titles("daft", PageSort::Added),
+        ["Around the World", "Get Lucky"]
+    );
+    assert_eq!(titles("star", PageSort::Added), ["Starboy"]);
+    assert_eq!(
+        titles("", PageSort::Name),
+        ["Around the World", "Get Lucky", "Starboy"]
+    );
+    assert_eq!(
+        titles("", PageSort::Added),
+        ["Around the World", "Starboy", "Get Lucky"]
     );
 }

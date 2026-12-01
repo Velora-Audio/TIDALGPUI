@@ -11,6 +11,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::i18n::{self, Locale};
 use crate::messages;
 use crate::settings::{ThemeChoice, UI_SCALE_RANGE, UI_SCALE_STEP};
 use crate::shell::with_text_style;
@@ -55,6 +56,51 @@ impl SettingsView {
             }
             cx.notify();
         });
+    }
+
+    /// Grava o idioma; a shell o aplica a todas as janelas.
+    pub(super) fn set_language(&mut self, language: Option<Locale>, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_language(language, dirs.as_ref()) {
+                log::warn!("não foi possível gravar o idioma: {error}");
+            }
+            cx.notify();
+        });
+    }
+
+    /// O idioma: um rádio por idioma com tradução (o nome no próprio
+    /// idioma) e o do sistema.
+    pub(super) fn language(
+        &self,
+        tidal: &crate::theme::palette::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = self.offline.settings.read(cx).language.clone();
+        let current = current.as_deref().and_then(Locale::from_tag);
+        let options = std::iter::once(None)
+            .chain(i18n::OFFERED.iter().copied().map(Some))
+            .map(|choice| {
+                let (tag, name) = match choice {
+                    Some(locale) => (locale.tag(), locale.native_name()),
+                    None => ("system", messages::LANGUAGE_SYSTEM.text()),
+                };
+                Radio::new(format!("settings-language-{tag}"))
+                    .label(name)
+                    .checked(current == choice)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_language(choice, cx)))
+            });
+        v_flex()
+            .w_full()
+            .items_start()
+            .gap(px(space::SCALE[3]))
+            .child(label(
+                messages::LANGUAGE.text(),
+                Some(messages::LANGUAGE_HELP),
+                tidal,
+            ))
+            .children(options)
+            .into_any_element()
     }
 
     /// O zoom: grava e aplica na janela na hora (o `rem` padrão é 16).
@@ -129,6 +175,7 @@ impl SettingsView {
                 .gap(px(space::SCALE[2]))
                 .child(
                     Button::new("settings-zoom-down")
+                        .rounded(px(radius::PILL))
                         .label("-")
                         .accessibility_label(
                             messages::ZOOM_VALUE
@@ -151,6 +198,7 @@ impl SettingsView {
                 )
                 .child(
                     Button::new("settings-zoom-up")
+                        .rounded(px(radius::PILL))
                         .label("+")
                         .accessibility_label(
                             messages::ZOOM_VALUE
@@ -292,8 +340,9 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// A aparência: o tema, o fundo do now playing, o zoom, a barra de
-    /// título, as capas animadas, os metadados e o que a sidebar mostra.
+    /// A aparência: o tema, o fundo do now playing, o zoom, o idioma, a
+    /// barra de título, as capas animadas, os metadados e o que a sidebar
+    /// mostra.
     pub(super) fn appearance_full(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let settings = self.offline.settings.read(cx);
         let hidden = settings.hide_uploads_tab;
@@ -307,6 +356,7 @@ impl SettingsView {
             .child(self.appearance(tidal, cx))
             .child(self.background(tidal, cx))
             .child(self.zoom(tidal, cx))
+            .child(self.language(tidal, cx))
             .child(self.appearance_switch(
                 AppearanceToggle {
                     id: "settings-titlebar",

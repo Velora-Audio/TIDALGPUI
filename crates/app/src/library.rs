@@ -31,8 +31,8 @@ pub enum SidebarSort {
 }
 
 impl SidebarSort {
-    /// O que o menu oferece, na ordem do menu de playlists do TidalFast. Lá,
-    /// "Library order" não aparece na prateleira de playlists e "Recently
+    /// O que o menu oferece, nesta ordem. "Library order" não aparece
+    /// na prateleira de playlists e "Recently
     /// added" não a suporta (nem o `model::Playlist` traz a data de entrada).
     pub const CHOICES: [Self; 4] = [Self::RecentlyPlayed, Self::Name, Self::Custom, Self::Tidal];
 
@@ -54,6 +54,7 @@ pub enum Shelf {
     Artists,
     Playlists,
     Mixes,
+    Videos,
 }
 
 /// A ordem de uma página da Coleção.
@@ -78,6 +79,7 @@ impl PageSort {
             Shelf::Artists => &[Self::Added, Self::Name],
             Shelf::Mixes => &[Self::Added, Self::MixType, Self::Name],
             Shelf::Playlists => &[Self::Added, Self::Updated, Self::Name],
+            Shelf::Videos => &[Self::Added, Self::Name],
         }
     }
 
@@ -114,8 +116,7 @@ pub struct LibraryPrefs {
 }
 
 impl LibraryPrefs {
-    /// A escolhida; sem escolha, a arrumada à mão quando existe, como o
-    /// TidalFast.
+    /// A escolhida; sem escolha, a arrumada à mão quando existe.
     pub fn sort(&self) -> SidebarSort {
         match self.sidebar_sort {
             Some(sort) => sort,
@@ -283,7 +284,7 @@ pub fn sidebar_entries<'a>(
     prefs: &LibraryPrefs,
 ) -> Vec<Entry<'a>> {
     let mut rest = sorted(playlists, history, prefs);
-    // As curtidas abrem a lista, como no TidalFast, fixadas ou não.
+    // As curtidas abrem a lista, fixadas ou não.
     let mut entries = vec![Entry::Liked {
         pinned: prefs.is_pinned(LIKED_KEY),
     }];
@@ -418,6 +419,29 @@ pub fn artist_view<'a>(
     view
 }
 
+/// Os vídeos que casam com `needle` (título ou artista, em minúsculas),
+/// na ordem pedida.
+pub fn video_view<'a>(
+    items: &'a [model::Video],
+    needle: &str,
+    sort: PageSort,
+) -> Vec<&'a model::Video> {
+    let mut view: Vec<&model::Video> = items
+        .iter()
+        .filter(|video| {
+            matches(&video.title, needle)
+                || video
+                    .artists
+                    .iter()
+                    .any(|artist| matches(&artist.name, needle))
+        })
+        .collect();
+    if sort == PageSort::Name {
+        view.sort_by_cached_key(|video| video.title.to_lowercase());
+    }
+    view
+}
+
 pub fn playlist_view<'a>(
     items: &'a [model::Playlist],
     needle: &str,
@@ -444,6 +468,13 @@ pub fn playlist_view<'a>(
         _ => {}
     }
     view
+}
+
+/// Os baixados, na ordem em que estavam: o predicado diz o que está no
+/// disco (faixa com cópia, coleção espelhada). Compõe com os filtros de
+/// texto (`*_view`) e com a contagem do chip "Offline".
+pub fn offline_view<T>(items: &[T], downloaded: impl Fn(&T) -> bool) -> Vec<&T> {
+    items.iter().filter(|item| downloaded(item)).collect()
 }
 
 /// Os mixes na ordem pedida; por tipo, a ordem do TIDAL vale dentro de cada

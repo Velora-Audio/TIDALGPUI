@@ -94,7 +94,7 @@ pub struct Album {
 pub enum CopyrightKind {
     P,
     /// O padrão: o `copyright` solto do v1 é o da arte (como o
-    /// TidalFast o lê).
+    /// a API o lê).
     #[default]
     C,
 }
@@ -113,7 +113,7 @@ pub struct Copyright {
 /// mandam — hi-res é MAX, lossless é HIGH e só perda (o `HIGH` de um
 /// upload sem lossless) é LOW. Sem tag que dê selo, vale a qualidade
 /// declarada; sem ela, nenhum selo (nem `DOLBY_ATMOS` sozinho dá um —
-/// como no TidalFast).
+/// na resposta da API).
 pub fn quality_badge_of(tags: &[String], quality: Option<AudioQuality>) -> Option<AudioQuality> {
     let has = |name: &str| tags.iter().any(|tag| tag == name);
     if has("HIRES_LOSSLESS") {
@@ -243,7 +243,7 @@ impl ReleaseFilter {
     /// três valores — `ALBUMS`, `EPSANDSINGLES` e `COMPILATIONS` — e o
     /// `COMPILATIONS` é a lista "Appears On" do TIDAL (o endpoint não tem
     /// um filtro próprio para ela: `EPSINGLES`, um palpite parecido, dá
-    /// 404; TidalFast manda `COMPILATIONS` no seu grupo AppearsOn). A
+    /// 404; `COMPILATIONS` é o valor do grupo AppearsOn). A
     /// separação fina entre "Compilations" e "Appears On" fica nos
     /// módulos da página do artista, não neste filtro.
     pub fn as_query(self) -> &'static str {

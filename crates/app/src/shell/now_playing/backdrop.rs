@@ -18,7 +18,7 @@ use std::sync::Arc;
 use gpui_kit::RenderImage;
 use image::{Rgba, RgbaImage};
 
-/// O lado da capa que o TidalFast usa para o backdrop (`images::LyricsBackdrop`).
+/// O lado da capa usado para o backdrop.
 pub(super) const COVER_SIZE: u32 = 256;
 /// O raio do `blur(28px)` da referência, aplicado na capa de 256 px.
 pub(super) const BLUR_RADIUS: f32 = 28.0;
@@ -30,6 +30,20 @@ pub(super) const FRAME_SIZE: u32 = 128;
 pub(super) const FRAME_STEP_DEGREES: f32 = 3.0;
 /// Quantos quadros fecham a volta (360° / 3°).
 pub(super) const FRAME_COUNT: usize = (360.0 / FRAME_STEP_DEGREES) as usize;
+
+/// A capa desfocada num quadro só, para a barra do player: o mesmo
+/// desfoque do fundo do now playing, sem a tira de rotação (a barra não
+/// gira).
+pub(crate) struct BlurredImage {
+    image: Arc<RenderImage>,
+}
+
+impl BlurredImage {
+    /// O quadro pronto para pintar com `img`.
+    pub(crate) fn image(&self) -> &Arc<RenderImage> {
+        &self.image
+    }
+}
 
 /// O fundo pronto: a tira de rotação e a cor média clareada para a opção
 /// COLOR. Os quadros são `RenderImage`s independentes (o GPUI não cacheia
@@ -55,9 +69,21 @@ impl Backdrop {
     }
 }
 
-/// Decodifica, desfoca, satura e monta a tira de rotação. Roda numa thread
-/// de bloqueio do runtime (nunca na UI); bytes inválidos devolvem `None`.
-pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
+/// Vira RGBA em `RenderImage`: o GPUI lê os dados como BGRA (o `loader`
+/// em `platform.rs` troca R↔B), então a troca acontece aqui, antes de
+/// guardar. A tinta (`brightened_average`) sai do RGBA original, antes.
+pub(crate) fn rgba_to_render_image(mut img: RgbaImage) -> Arc<RenderImage> {
+    for pixel in img.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(img)]))
+}
+
+/// O miolo compartilhado do desfoque: decodifica, reduz para a capa,
+/// desfoca no raio da referência, satura e reduz para o quadro. Roda numa
+/// thread de bloqueio do runtime (nunca na UI); bytes inválidos devolvem
+/// `None`.
+fn blurred_small(bytes: &[u8]) -> Option<RgbaImage> {
     let decoded = image::load_from_memory(bytes).ok()?.to_rgba8();
     let cover = image::imageops::resize(
         &decoded,
@@ -67,20 +93,53 @@ pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
     );
     let blurred = image::imageops::blur(&cover, BLUR_RADIUS);
     let saturated = saturate(&blurred, SATURATION);
-    let small = image::imageops::resize(
+    Some(image::imageops::resize(
         &saturated,
         FRAME_SIZE,
         FRAME_SIZE,
         image::imageops::FilterType::Triangle,
-    );
-    let tint = brightened_average(&small);
+    ))
+}
+
+/// Decodifica, desfoca, satura e monta a tira de rotação. Roda numa thread
+/// de bloqueio do runtime (nunca na UI); bytes inválidos devolvem `None`.
+pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
+    blurred_small(bytes).map(assemble)
+}
+
+/// Monta a tira de rotação a partir da desfocada de 128 px — fresca ou
+/// lida do cache de disco (o jpeg guardado decodifica para os mesmos
+/// 128 px).
+pub(super) fn assemble(pequena: RgbaImage) -> Backdrop {
+    let tint = brightened_average(&pequena);
     let frames = (0..FRAME_COUNT)
         .map(|index| {
-            let rotated = rotate_cover(&small, index as f32 * FRAME_STEP_DEGREES);
-            Arc::new(RenderImage::new(vec![image::Frame::new(rotated)]))
+            let rotated = rotate_cover(&pequena, index as f32 * FRAME_STEP_DEGREES);
+            rgba_to_render_image(rotated)
         })
         .collect();
-    Some(Backdrop { frames, tint })
+    Backdrop { frames, tint }
+}
+
+/// O jpeg da desfocada de 128 px (o que o cache de disco guarda): o
+/// próximo fundo sai do disco sem rede nem blur. Roda numa thread de
+/// bloqueio; bytes inválidos devolvem `None`.
+pub(super) fn desfocada_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    let pequena = blurred_small(bytes)?;
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode_image(&image::DynamicImage::ImageRgba8(pequena))
+        .ok()?;
+    Some(jpeg)
+}
+
+/// O mesmo desfoque num quadro só, para a barra do player. Roda numa
+/// thread de bloqueio do runtime (nunca na UI); bytes inválidos devolvem
+/// `None`.
+pub(crate) fn prepare_blur(bytes: &[u8]) -> Option<BlurredImage> {
+    blurred_small(bytes).map(|small| BlurredImage {
+        image: rgba_to_render_image(small),
+    })
 }
 
 /// A saturação do TIDAL: mistura cada canal com a luminância; alfa fica.

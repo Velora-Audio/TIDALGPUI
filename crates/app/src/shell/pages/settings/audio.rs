@@ -14,7 +14,7 @@ use crate::settings::AUDIO_BUFFER_MS_RANGE;
 use crate::shell::audio_output;
 use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 use super::SettingsView;
 use super::common::{
@@ -103,6 +103,7 @@ impl SettingsView {
                 .gap(px(space::SCALE[2]))
                 .child(
                     Button::new("settings-buffer-down")
+                        .rounded(px(radius::PILL))
                         .label("-")
                         .accessibility_label(
                             messages::BUFFER_VALUE.fill(&[("ms", &ms.saturating_sub(STEP_MS))]),
@@ -127,6 +128,7 @@ impl SettingsView {
                 )
                 .child(
                     Button::new("settings-buffer-up")
+                        .rounded(px(radius::PILL))
                         .label("+")
                         .accessibility_label(
                             messages::BUFFER_VALUE.fill(&[("ms", &ms.saturating_add(STEP_MS))]),
@@ -176,6 +178,7 @@ impl SettingsView {
                 messages::EQUALIZER.text(),
                 Some(messages::EQUALIZER_HELP),
                 Button::new("settings-open-equalizer")
+                    .rounded(px(radius::PILL))
                     .label(messages::EQUALIZER_OPEN.text())
                     .on_click(move |_, _, cx| {
                         router.update(cx, |router, cx| router.open(Route::Equalizer, cx))

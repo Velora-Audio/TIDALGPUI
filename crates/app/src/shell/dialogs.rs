@@ -1,4 +1,4 @@
-//! Os diálogos de playlist (`dialogs.rs` do TidalFast): criar, editar,
+//! Os diálogos de playlist: criar, editar,
 //! apagar, a pergunta de duplicata, o seletor de playlists e o nome de
 //! pasta.
 //!

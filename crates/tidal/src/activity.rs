@@ -1,6 +1,6 @@
 //! O "My Activity" do TIDAL (API v2 privada): os meses com relatório
 //! (`my-activity/timeline`) e os artistas mais ouvidos de um mês
-//! (`my-activity/top-artists`). São os dois endpoints que o TidalFast usa; o
+//! (`my-activity/top-artists`). São os dois endpoints da API; o
 //! formato deles só é conhecido pelos modelos de um cliente aberto, então a
 //! leitura é tolerante (`dto::activity`).
 

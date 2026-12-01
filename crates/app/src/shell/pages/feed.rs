@@ -1,7 +1,7 @@
 //! A página do Feed (d-conta §49): os lançamentos dos artistas seguidos e
-//! os mixes novos, em "This month", "Last month" e "Older", com o ponto nas
-//! linhas que a conta ainda não tinha visto. As linhas e o "visto" são da
-//! [`FeedStore`].
+//! os mixes novos, em "This week", "Last week", "This month" e "Older",
+//! com o ponto nas linhas que a conta ainda não tinha visto. As linhas e
+//! o "visto" são da [`FeedStore`].
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -16,7 +16,7 @@ use tidalgpui_model as model;
 
 use super::cards;
 use super::explore::{HEADING_GAP, HEADLINE};
-use crate::feed::{Failure, FeedStore, month_group};
+use crate::feed::{Failure, FeedStore, feed_group};
 use crate::messages;
 use crate::player::Player;
 use crate::router::{Route, Router};
@@ -91,7 +91,7 @@ impl FeedView {
         }
     }
 
-    /// As linhas agrupadas por mês, na ordem do TIDAL.
+    /// As linhas agrupadas por semana e mês, na ordem do TIDAL.
     fn groups(&self, feed: &model::Feed, tidal: &Palette) -> AnyElement {
         if feed.entries.is_empty() {
             return with_text_style(div().child(messages::FEED_EMPTY.text()), SUBTITLE)
@@ -100,18 +100,19 @@ impl FeedView {
                 .test_support()
                 .into_any_element();
         }
+        let zone = jiff::tz::TimeZone::system();
         let today = jiff::Timestamp::now()
-            .to_zoned_datetime(jiff::tz::TimeZone::system())
-            .date()
-            .to_string();
+            .to_zoned_datetime(zone.clone())
+            .date();
         let mut column = v_flex().w_full();
         let mut shown = None;
         for (index, entry) in feed.entries.iter().enumerate() {
-            let group = month_group(&entry.date, &today);
+            let group = feed_group(&entry.date, today, &zone);
             if shown != Some(group) {
                 let title = match group {
-                    0 => messages::FEED_THIS_MONTH.text(),
-                    1 => messages::FEED_LAST_MONTH.text(),
+                    0 => messages::FEED_THIS_WEEK.text(),
+                    1 => messages::FEED_LAST_WEEK.text(),
+                    2 => messages::FEED_THIS_MONTH.text(),
                     _ => messages::FEED_OLDER.text(),
                 };
                 column = column.child(
@@ -300,6 +301,7 @@ impl Render for FeedView {
                 )
                 .child(
                     Button::new("feed-retry")
+                        .rounded(px(radius::PILL))
                         .ghost()
                         .label(messages::TRY_AGAIN.text())
                         .on_click(cx.listener(|this, _, _, cx| {

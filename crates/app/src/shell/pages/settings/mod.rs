@@ -15,8 +15,8 @@
 //! nas configurações e no player. O equalizador mora na seção Áudio e
 //! segue como rota própria.
 //!
-//! Cada seção mora num módulo próprio, na ordem em que o TidalFast desenha
-//! cada aba (`ui/settings.rs`): a moldura comum (coluna, cartão, linha,
+//! Cada seção mora num módulo próprio, um por aba: a moldura comum
+//! (coluna, cartão, linha,
 //! faixa de controle) está em [`common`].
 
 pub(crate) mod about;
@@ -27,7 +27,6 @@ pub(crate) mod audio;
 pub(crate) mod common;
 pub(crate) mod downloads;
 pub(crate) mod equalizer;
-pub(crate) mod language;
 pub(crate) mod playback;
 pub(crate) mod storage;
 pub(crate) mod updates;
@@ -208,6 +207,20 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Abre os Ajustes na aba pedida (a pílula de qualidade da barra usa
+    /// a Reprodução) e limpa a busca, como a troca de aba: um filtro velho
+    /// não pode esconder a seção pedida.
+    pub(crate) fn open_settings_tab(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.router
+            .update(cx, |router, cx| router.open(Route::Settings, cx));
+        self.set_tab(tab, window, cx);
+    }
+
     /// O campo de busca (o texto de ajuda segue o idioma).
     fn filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let hint = messages::SETTINGS_SEARCH.text();
@@ -244,11 +257,21 @@ impl SettingsView {
                     .iter()
                     .map(|name| folder_bytes(&dirs.cache.join(name)))
                     .sum();
+                // As capas vêm do próprio cache (bytes completos por
+                // tipo); sem o global, mede a pasta como as outras.
+                let covers = crate::image_cache::global()
+                    .map(|cache| cache.usage().total_bytes())
+                    .or_else(|| {
+                        Some(folder_bytes(
+                            &dirs.cache.join(crate::image_cache::COVER_CACHE_DIR),
+                        ))
+                    });
                 Sizes {
                     config: Some(folder_bytes(&dirs.config)),
                     state: Some(folder_bytes(&dirs.state)),
                     cache: Some(folder_bytes(&dirs.cache)),
                     clearable: Some(clearable),
+                    covers,
                 }
             })
             .await
@@ -270,10 +293,18 @@ impl SettingsView {
     }
 
     /// Apaga as pastas limpáveis do cache e mede de novo (fora da UI: os
-    /// lugares esvaziam até a conta terminar).
+    /// lugares esvaziam até a conta terminar). As capas saem pelo cache
+    /// (que leva os `.part` órfãos junto); sem o global, a pasta cai como
+    /// as outras.
     fn clear_cache(&mut self, cx: &mut Context<Self>) {
         if let Some(dirs) = &self.dirs {
             for name in CLEARABLE_CACHE {
+                if name == crate::image_cache::COVER_CACHE_DIR
+                    && let Some(cache) = crate::image_cache::global()
+                {
+                    cache.clear();
+                    continue;
+                }
                 let folder = dirs.cache.join(name);
                 if let Err(error) = std::fs::remove_dir_all(&folder)
                     && error.kind() != std::io::ErrorKind::NotFound
@@ -300,7 +331,6 @@ impl SettingsView {
                     messages::APPEARANCE,
                     self.appearance_full(tidal, cx),
                 ),
-                ("language", messages::LANGUAGE, self.language(tidal, cx)),
                 ("window", messages::WINDOW, self.window(tidal, cx)),
                 (
                     "advanced",
@@ -309,13 +339,19 @@ impl SettingsView {
                 ),
             ],
             SettingsTab::Playback => vec![
-                ("audio", messages::AUDIO, self.audio(tidal, cx)),
+                (
+                    "quality",
+                    messages::QUALITY_SECTION,
+                    self.quality(tidal, cx),
+                ),
+                ("content", messages::CONTENT, self.content(tidal, cx)),
                 ("video", messages::VIDEO_QUALITY, self.video(tidal, cx)),
                 (
                     "playback",
                     messages::PLAYBACK_COMPUTER,
                     self.playback(tidal, cx),
                 ),
+                ("audio", messages::AUDIO, self.audio(tidal, cx)),
             ],
             SettingsTab::Downloads => vec![
                 ("downloads", messages::DOWNLOADS, self.downloads(tidal, cx)),
@@ -393,6 +429,8 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::BACKGROUND_HELP,
             messages::ZOOM,
             messages::ZOOM_HELP,
+            messages::LANGUAGE,
+            messages::LANGUAGE_HELP,
             messages::CUSTOM_TITLEBAR,
             messages::CUSTOM_TITLEBAR_HELP,
             messages::ANIMATED_COVERS,
@@ -404,7 +442,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::SHOW_COLLECTION,
             messages::SHOW_COLLECTION_HELP,
         ],
-        (SettingsTab::General, "language") => &[messages::LANGUAGE, messages::LANGUAGE_HELP],
         (SettingsTab::General, "window") => &[
             messages::KEEP_PLAYING,
             messages::KEEP_PLAYING_HELP,
@@ -414,7 +451,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::START_MINIMIZED_HELP,
         ],
         (SettingsTab::General, "advanced") => &[
-            messages::ADVANCED_HELP,
             messages::ADVANCED_EDIT_HELP,
             messages::ADVANCED_EDIT,
             messages::ADVANCED_DONE,
@@ -434,14 +470,10 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::PKCE_ID,
             messages::VALUE_CUSTOM,
             messages::VALUE_BUILT_IN,
+            messages::GPU_DISCRETE,
+            messages::GPU_DISCRETE_HELP,
         ],
-        (SettingsTab::Playback, "playback") => &[
-            messages::OFFLINE_MODE,
-            messages::OFFLINE_MODE_HELP,
-            messages::ALLOW_EXPLICIT,
-            messages::ALLOW_EXPLICIT_HELP,
-            messages::ALLOW_AI,
-            messages::ALLOW_AI_HELP,
+        (SettingsTab::Playback, "quality") => &[
             messages::QUALITY,
             messages::QUALITY_HELP,
             messages::QUALITY_LOW_DETAIL,
@@ -450,6 +482,16 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::QUALITY_MAX_DETAIL,
             messages::ADAPTIVE_STREAMING,
             messages::ADAPTIVE_STREAMING_HELP,
+        ],
+        (SettingsTab::Playback, "content") => &[
+            messages::ALLOW_EXPLICIT,
+            messages::ALLOW_EXPLICIT_HELP,
+            messages::ALLOW_AI,
+            messages::ALLOW_AI_HELP,
+            messages::BLOCKED,
+            messages::BLOCKED_HELP,
+        ],
+        (SettingsTab::Playback, "playback") => &[
             messages::NORMALIZE_VOLUME,
             messages::NORMALIZE_VOLUME_HELP,
             messages::AUTOPLAY,
@@ -460,8 +502,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::REPORT_PLAYS_HELP,
             messages::CROSSFADE,
             messages::CROSSFADE_HELP,
-            messages::BLOCKED,
-            messages::BLOCKED_HELP,
         ],
         (SettingsTab::Playback, "audio") => &[
             messages::OUTPUT_DEVICE,
@@ -539,7 +579,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
         ],
         (SettingsTab::About, "about") => &[
             messages::NOT_AFFILIATED,
-            messages::ABOUT_CREDIT,
             messages::WHATS_NEW,
             messages::KEYBOARD_SHORTCUTS,
             messages::SOURCE_CODE,

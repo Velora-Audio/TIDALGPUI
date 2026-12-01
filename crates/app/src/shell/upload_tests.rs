@@ -17,6 +17,7 @@ use crate::session::tests::{USER_JSON, local_server};
 use crate::settings::Settings;
 use crate::shared_library;
 use crate::shell::Shell;
+use crate::theme::tracked_caps;
 use crate::uploads::{self, Uploads};
 
 const ARTISTS: &str = "/openapi/artists";
@@ -303,7 +304,7 @@ async fn uploads_page_shows_progress(cx: &mut TestAppContext) {
     assert!(run.shows(cx, "uploads-add"));
 
     run.add(cx, &[&file]);
-    run.until_label(cx, "upload-row-1-status", "Uploading (100%)...")
+    run.until_label(cx, "upload-row-1-status", "Uploading (100%)…")
         .await;
     assert_eq!(run.label(cx, "upload-row-1").as_deref(), Some("Song"));
     assert!(run.shows(cx, "upload-1-pause"));
@@ -314,7 +315,7 @@ async fn uploads_page_shows_progress(cx: &mut TestAppContext) {
     wait(cx, "a linha sair", |cx| !run.shows(cx, "upload-row-1")).await;
     assert_eq!(
         run.label(cx, "upload-card-500-meta").as_deref(),
-        Some("· 1 TRACK")
+        Some(tracked_caps("· 1 track").as_str())
     );
     assert_eq!(
         writes(&server),
@@ -457,7 +458,7 @@ async fn cancelled_upload_leaves_nothing_queued(cx: &mut TestAppContext) {
     run.open_page(cx);
     run.add(cx, &[&file, &other]);
     run.until_label(cx, "upload-row-2-status", "Waiting").await;
-    run.until_label(cx, "upload-row-1-status", "Uploading (100%)...")
+    run.until_label(cx, "upload-row-1-status", "Uploading (100%)…")
         .await;
 
     run.click(cx, "upload-2-cancel");
@@ -497,7 +498,7 @@ async fn pause_stops_the_send_and_resume_does_not_duplicate(cx: &mut TestAppCont
     let run = start(cx, &server, &dirs).await;
     run.open_page(cx);
     run.add(cx, &[&file]);
-    run.until_label(cx, "upload-row-1-status", "Uploading (100%)...")
+    run.until_label(cx, "upload-row-1-status", "Uploading (100%)…")
         .await;
 
     run.click(cx, "upload-1-pause");

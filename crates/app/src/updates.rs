@@ -11,8 +11,8 @@
 //! **Update:** só com o clique (Ajustes ou o diálogo); nada roda sozinho,
 //! nada é baixado nem instalado — a resposta é um aviso com o link da
 //! página da versão. O pedido é um `GET` ao `releases/latest` no formato
-//! da API do GitHub (`tag_name`, `html_url`), como o TidalFast faz contra
-//! o dele; nenhum dado pessoal vai junto (só o user agent). O endereço vem
+//! da API do GitHub (`tag_name`, `html_url`); nenhum dado pessoal vai
+//! junto (só o user agent). O endereço vem
 //! SÓ do `update_url` das configurações: sem ele não há botão nem pedido.
 
 use std::cmp::Ordering;

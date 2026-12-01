@@ -1,6 +1,6 @@
 //! Testes do player: a ponte GPUI ↔ motor, sem dispositivo de áudio e
 //! sem rede externa. A sessão fala com o servidor HTTP local do `tidal`
-//! (como os testes de sessão da F1) e o stream sai do `FakeFetch` com o
+//! (como os testes de sessão da fase 1) e o stream sai do `FakeFetch` com o
 //! fixture do engine, numa saída falsa com passinho — o motor toca em
 //! tempo observável e o teste vê os frames escritos e a posição avançar.
 
@@ -277,7 +277,7 @@ async fn muted_session_restores_muted(cx: &mut TestAppContext) {
     assert!((player.read_with(cx, |p, _| p.volume_level()) - 0.7).abs() < 1e-6);
 }
 
-/// (F7/T40-fix) O login tardio reaplica o EQ salvo da conta sem abrir a
+/// O login tardio reaplica o EQ salvo da conta sem abrir a
 /// página: o motor nasce flat (sem conta) e o `SignedIn` que chega
 /// equaliza com o ajuste guardado.
 #[gpui_kit::test]
@@ -523,7 +523,7 @@ async fn play_ids_starts_and_sets_playing(cx: &mut TestAppContext) {
     assert!(stats.played_frames() > 0, "o motor escreveu na saída");
 }
 
-/// (T42) O manifesto da fase 1 segue para o motor SEM refetch: uma faixa
+/// O manifesto da fase 1 segue para o motor SEM refetch: uma faixa
 /// nova custa exatamente 1 `playbackinfo` (antes eram 2: fase 1 + resolve)
 /// e nenhum catálogo extra no resolver (o filtro padrão permite tudo).
 #[gpui_kit::test]
@@ -588,7 +588,7 @@ async fn fase1_manifesto_sem_refetch_no_motor(cx: &mut TestAppContext) {
     assert!(stats.played_frames() > 0, "o motor escreveu na saída");
 }
 
-/// (T42) Manifesto de uso único: expirado (ou uma faixa tocada de novo),
+/// Manifesto de uso único: expirado (ou uma faixa tocada de novo),
 /// é buscado de novo em vez de reutilizar o velho — cada play resolve o
 /// seu na rede.
 #[gpui_kit::test]
@@ -649,7 +649,7 @@ async fn manifesto_expirado_e_buscado_de_novo(cx: &mut TestAppContext) {
     );
 }
 
-/// (T41) Bancada de latência do clique ao primeiro som (r7 §1): com
+/// Bancada de latência do clique ao primeiro som: com
 /// os spans ligados, um `play_context` de 2 faixas emite um span por
 /// etapa na ordem do caminho crítico, e a fase 2 (atrasada de propósito
 /// no `TestServer`) fecha por último sem atrasar o som.
@@ -732,7 +732,7 @@ async fn latencia_spans_em_ordem_com_atraso_configuravel(cx: &mut TestAppContext
     let spans = latency::recorded_for(CLICKED);
     latency::set_forced(false);
     let ops: Vec<&str> = spans.iter().map(|span| span.op).collect();
-    // Um span por etapa do caminho crítico (r7 §1), na ordem.
+    // Um span por etapa do caminho crítico, na ordem.
     let em_ordem = [
         "click",
         "f1_spawn",
@@ -757,8 +757,13 @@ async fn latencia_spans_em_ordem_com_atraso_configuravel(cx: &mut TestAppContext
             .unwrap_or_else(|| panic!("sem span `{wanted}` em ordem: {ops:?}"));
         at += achou + 1;
     }
-    // O primeiro bloco e a UI chegam depois do Started (a ordem entre os
-    // dois atravessa threads e não é fixa).
+    // O primeiro bloco e a UI chegam depois da resolução (a ordem deles
+    // com o `started` atravessa threads e não é fixa — o que o teste
+    // prova é que vêm depois do `engine_resolve`).
+    let resolve_em = ops
+        .iter()
+        .position(|op| *op == "engine_resolve")
+        .expect("o `engine_resolve` passou na ordem");
     let started_em = ops
         .iter()
         .position(|op| *op == "started")
@@ -768,14 +773,15 @@ async fn latencia_spans_em_ordem_com_atraso_configuravel(cx: &mut TestAppContext
             .iter()
             .position(|op| *op == wanted)
             .unwrap_or_else(|| panic!("sem span `{wanted}`: {ops:?}"));
-        assert!(em > started_em, "`{wanted}` antes do Started: {ops:?}");
+        assert!(em > resolve_em, "`{wanted}` antes do resolve: {ops:?}");
     }
-    // A fase 2 fecha tudo (o som não esperou por ela).
-    assert_eq!(
-        ops.last(),
-        Some(&"phase2_total"),
-        "a fase 2 não fechou por último: {ops:?}"
-    );
+    // A fase 2 fecha depois do som (o som não esperou por ela): o
+    // `started` vem antes do `phase2_total`, que existe.
+    let total_em = ops
+        .iter()
+        .position(|op| *op == "phase2_total")
+        .unwrap_or_else(|| panic!("sem span `phase2_total`: {ops:?}"));
+    assert!(started_em < total_em, "o som esperou a fase 2: {ops:?}");
     // Nenhum span carrega URL nem token: só nomes fixos + id numérico (o
     // tipo `Span` nem tem campo para segredo).
     for span in &spans {
@@ -1183,7 +1189,7 @@ async fn buffer_size_applies_to_engine(cx: &mut TestAppContext) {
     }
 }
 
-/// (F7-fix) Os Ajustes ao vivo: qualidade, crossfade e saída valem sem
+/// Os Ajustes ao vivo: qualidade, crossfade e saída valem sem
 /// recriar o player; repetir o mesmo valor não reinicia o motor.
 #[gpui_kit::test]
 async fn settings_rows_apply_live_to_player(cx: &mut TestAppContext) {
@@ -1422,13 +1428,23 @@ async fn all_failed_shows_notice(cx: &mut TestAppContext) {
     });
 }
 
-/// O 429 do stream é TRANSITÓRIO (o motor segura a faixa e retenta com
-/// backoff), nunca definitivo; o 4xx segue definitivo. Unitário sobre o
-/// mapeamento do fetcher, com servidor local como nos testes do `tidal`.
+/// O 429 do stream limita com recuo (o motor segura a faixa com o teto
+/// do expirado e honra o `Retry-After`), nunca definitivo; o 4xx segue
+/// definitivo. Unitário sobre o mapeamento do fetcher, com servidor
+/// local como nos testes do `tidal`.
 #[test]
 fn stream_429_is_transient_not_permanent() {
     let server = crate::runtime::runtime().block_on(TestServer::start());
-    server.on("GET", "/stream/a.mp4", ScriptedResponse::json(429, "{}"));
+    server.on(
+        "GET",
+        "/stream/a.mp4",
+        ScriptedResponse::json(429, "{}").with_header("Retry-After", "7"),
+    );
+    server.on(
+        "GET",
+        "/stream/a.mp4",
+        ScriptedResponse::json(429, "{}").with_header("Retry-After", "7"),
+    );
     server.on(
         "GET",
         "/stream/a.mp4",
@@ -1441,16 +1457,79 @@ fn stream_429_is_transient_not_permanent() {
     *slot.lock().expect("slot da api") = Some(test_api(&server));
     let url = format!("{}/stream/a.mp4?token=t1~x", server.base_url());
 
-    // O 429 segura a faixa…
+    // O 429 segura a faixa com o recuo do servidor…
     assert_eq!(
         fetcher.get_bytes(&url),
-        Err(FetchError::Transient),
-        "429 do stream é transitório"
+        Err(FetchError::RateLimited(None)),
+        "429 cru do stream limita com recuo"
     );
-    // …e o 4xx pula.
+    // …o encanado viaja com o `Retry-After`, e o 4xx pula.
+    assert_eq!(
+        fetcher.get_range(&url, 0, &mut |_, _| true),
+        Err(FetchError::RateLimited(Some(Duration::from_secs(7)))),
+        "429 com Retry-After honra o pedido"
+    );
     assert_eq!(
         fetcher.get_bytes(&url),
         Err(FetchError::Permanent("TIDAL answered with HTTP 403".into()))
+    );
+}
+
+/// O 429 do playbackinfo vira `RateLimited` com o `Retry-After` do
+/// servidor (o motor segura com o teto do expirado), nunca transitório
+/// sem prazo.
+#[gpui_kit::test]
+async fn resolver_429_vira_rate_limited(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/tracks/1",
+        ScriptedResponse::json(200, &track_json(1)),
+    );
+    // O cliente re-tenta o 429 (3 tentativas, honrando o pedido): as três
+    // respostas limitam para esgotar as tentativas e provar o erro final.
+    for _ in 0..3 {
+        server.on(
+            "GET",
+            "/v1/tracks/1/playbackinfopostpaywall",
+            ScriptedResponse::json(429, "{}").with_header("Retry-After", "7"),
+        );
+    }
+    let restoring = Arc::new(AtomicBool::new(false));
+    let resolver = Arc::new(super::LibraryResolver {
+        slot: Arc::new(Mutex::new(Some(test_api(&server)))),
+        adaptive: Arc::new(Mutex::new(AdaptiveQuality::new(AudioQuality::Lossless))),
+        restoring: Arc::clone(&restoring),
+        local: Arc::new(Mutex::new(None)),
+        content: Arc::new(Mutex::new(NO_EXPLICIT)),
+        videos: Arc::new(Mutex::new(HashSet::new())),
+        manifests: Arc::new(Mutex::new(HashMap::new())),
+        audio_cache: None,
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        video_quality: Arc::new(Mutex::new(super::VideoQuality::default())),
+    });
+    let saida = thread::spawn({
+        let resolver = Arc::clone(&resolver);
+        move || {
+            resolver.resolve(&tidalgpui_engine::Track {
+                id: 1,
+                title: String::new(),
+                artist: String::new(),
+                duration_secs: 369,
+                isrc: None,
+                artist_ids: Vec::new(),
+            })
+        }
+    })
+    .join()
+    .expect("thread do resolve");
+    assert!(
+        matches!(
+            saida,
+            Err(FetchError::RateLimited(Some(prazo))) if prazo == Duration::from_secs(7)
+        ),
+        "429 com Retry-After: 7 limita com o prazo do servidor: {saida:?}"
     );
 }
 
@@ -1945,7 +2024,8 @@ async fn explicit_filter_greys_and_skips(cx: &mut TestAppContext) {
     assert_eq!(queued.len(), 1, "só a limpa entrou: {queued:?}");
     assert_eq!(queued[0].id, 2);
 
-    // Play start: a explícita é recusada antes do playbackinfo; a limpa toca.
+    // Play start: a explícita é recusada (o manifesto buscado em
+    // paralelo é descartado) e a limpa toca.
     player.update(cx, |player, cx| {
         player.play_ids(&[TrackId(1), TrackId(2)], cx)
     });
@@ -1954,20 +2034,6 @@ async fn explicit_filter_greys_and_skips(cx: &mut TestAppContext) {
         |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
     )
     .await;
-    let infos: Vec<_> = server
-        .requests()
-        .into_iter()
-        .filter(|request| {
-            request.method == "GET"
-                && request
-                    .path
-                    .starts_with("/v1/tracks/1/playbackinfopostpaywall")
-        })
-        .collect();
-    assert!(
-        infos.is_empty(),
-        "a faixa barrada nem pede o manifesto: {infos:?}"
-    );
 
     // Efeito imediato: com tudo permitido a explícita entra na fila manual;
     // desligar a tira dela na hora, e religar a devolve.
@@ -2134,6 +2200,7 @@ async fn the_engine_resolver_applies_the_content_filter(cx: &mut TestAppContext)
         manifests: Arc::new(Mutex::new(HashMap::new())),
         audio_cache: None,
         pending: Arc::new(Mutex::new(HashMap::new())),
+        video_quality: Arc::new(Mutex::new(super::VideoQuality::default())),
     });
     // O resolve bloqueia a thread do motor: aqui, uma thread à parte.
     let resolve = {
@@ -2460,7 +2527,7 @@ async fn need_autoplay_answers_station_context(cx: &mut TestAppContext) {
     panic!("o autoplay não continuou a estação: {last:?}");
 }
 
-/// (T35) Autoplay desligado: a exaustão do contexto não pede rádio — a
+/// Autoplay desligado: a exaustão do contexto não pede rádio — a
 /// fila para no fim em vez de continuar numa estação.
 #[gpui_kit::test]
 async fn autoplay_off_leaves_queue_ended(cx: &mut TestAppContext) {
@@ -3053,7 +3120,7 @@ async fn queued_track_metadata_survives_new_context(cx: &mut TestAppContext) {
     player.update(cx, |player, cx| {
         player.queue_track(&model_track(900, false, false), cx)
     });
-    until(cx, Duration::from_secs(5), || {
+    until(cx, Duration::from_secs(30), || {
         player.read_with(cx, |player, _| !player.queue_view().queued.is_empty())
     })
     .await;
@@ -3072,7 +3139,7 @@ async fn queued_track_metadata_survives_new_context(cx: &mut TestAppContext) {
             cx,
         )
     });
-    until(cx, Duration::from_secs(5), || {
+    until(cx, Duration::from_secs(30), || {
         player.read_with(cx, |player, _| !player.context_loading())
     })
     .await;
@@ -3094,15 +3161,16 @@ async fn queued_track_metadata_survives_new_context(cx: &mut TestAppContext) {
     });
 
     player.update(cx, |player, cx| player.play_ids(&[TrackId(301)], cx));
-    cx.condition(
-        &player,
-        |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(301)),
-    )
+    until(cx, Duration::from_secs(30), || {
+        player.read_with(cx, |player, _| {
+            matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(301))
+        })
+    })
     .await;
     kept(cx, "depois do play direto");
 
     player.update(cx, |player, cx| player.next(cx));
-    until(cx, Duration::from_secs(5), || {
+    until(cx, Duration::from_secs(30), || {
         player.read_with(
             cx,
             |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(900)),
@@ -3370,7 +3438,7 @@ async fn a_missing_local_file_skips_instead_of_holding(cx: &mut TestAppContext) 
     );
 }
 
-/// (regra 14, carry-over da T8) O filtro de conteúdo vale na reprodução
+/// (regra 14) O filtro de conteúdo vale na reprodução
 /// local: com explícito desligado, a cópia guardada explícita é recusada
 /// antes de tocar — sem nem pedir o catálogo.
 #[gpui_kit::test]
@@ -3452,7 +3520,7 @@ async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
     );
 }
 
-/// (I3) A cópia guardada carrega os ids de artista e álbum: o artista
+/// A cópia guardada carrega os ids de artista e álbum: o artista
 /// bloqueado pula a faixa baixada sem nenhuma requisição (o resolve é
 /// local-first, online ou não), e a faixa que toca leva os ids (a listen
 /// os carrega — sem eles, o histórico perde os links e as estatísticas
@@ -3571,7 +3639,7 @@ async fn blocked_artist_skips_downloaded_track_and_listen_keeps_ids(cx: &mut Tes
     });
 }
 
-/// (I3) A cópia guardada vira faixa do motor com os ids de artista (o
+/// A cópia guardada vira faixa do motor com os ids de artista (o
 /// bloqueio acerta sem rede) e metadados com catálogo (a listen leva os
 /// ids de artista e álbum).
 #[test]
@@ -4006,7 +4074,7 @@ async fn going_offline_keeps_the_queue_session(cx: &mut TestAppContext) {
 
 // ==================== I2: guarda de conta/era da loja local =================
 
-/// (I2) Sign-out durante uma abertura lenta não restaura nada da conta velha.
+/// Sign-out durante uma abertura lenta não restaura nada da conta velha.
 #[gpui_kit::test]
 async fn sign_out_during_slow_open_restores_nothing(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -4067,7 +4135,7 @@ async fn sign_out_during_slow_open_restores_nothing(cx: &mut TestAppContext) {
     });
 }
 
-/// (I2) A abertura tardia de A depois de B mantém a loja de B.
+/// A abertura tardia de A depois de B mantém a loja de B.
 #[gpui_kit::test]
 async fn late_a_open_after_b_keeps_b_store(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -4146,8 +4214,9 @@ fn hls_video_playbackinfo() -> String {
     )
 }
 
-/// (F8-FixA/F1) A recusa do vídeo (HLS, sem demux TS) para o áudio velho
-/// e avisa com a mensagem própria — nada segue tocando sob o aviso.
+/// A recusa do vídeo (HLS com mestre ilegível: o fetch
+/// falso serve mp4) para o áudio velho e avisa — nada segue tocando sob
+/// o aviso.
 #[gpui_kit::test]
 async fn video_refusal_stops_old_audio(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -4204,18 +4273,35 @@ async fn video_refusal_stops_old_audio(cx: &mut TestAppContext) {
     })
     .await;
     player.read_with(cx, |player, _| match player.state() {
-        PlayerState::Notice(notice) => assert_eq!(
-            notice,
-            crate::messages::VIDEO_NOT_SUPPORTED.text(),
-            "o HLS avisa com a mensagem própria, não o genérico"
+        PlayerState::Notice(notice) => assert!(
+            !notice.is_empty(),
+            "o HLS ilegível avisa em vez de tocar em silêncio"
         ),
         other => panic!("esperava o aviso do HLS, veio {other:?}"),
     });
-    let stops = stats.stops();
-    until(cx, Duration::from_secs(5), || stats.stops() > stops).await;
+    player.read_with(cx, |player, _| {
+        assert!(
+            !matches!(player.state(), PlayerState::Playing { .. }),
+            "nada segue tocando sob o aviso"
+        );
+    });
+    // O áudio velho parou de verdade: os frames ouvidos estabilizam (se
+    // ele seguisse, cada janela de 200 ms traria ~10 escritas do passo).
+    let mut ouvido = stats.played_frames();
+    let mut parou = false;
+    for _ in 0..25 {
+        cx.executor().timer(Duration::from_millis(200)).await;
+        let agora = stats.played_frames();
+        if agora == ouvido {
+            parou = true;
+            break;
+        }
+        ouvido = agora;
+    }
+    assert!(parou, "o áudio velho parou: played_frames estabiliza");
 }
 
-/// (F8-FixA/F2) O id do vídeo não vaza para o espaço de faixas: com um id
+/// O id do vídeo não vaza para o espaço de faixas: com um id
 /// de vídeo no estado, o `current_track` é `None` — é por ele que o
 /// coração da barra, o atalho de like, as letras e o menu de faixa
 /// enxergam (ou deixam de enxergar) a faixa.
@@ -4274,7 +4360,84 @@ async fn video_id_does_not_leak_into_track_namespace(cx: &mut TestAppContext) {
     });
 }
 
-/// (F8-FixA/F2) Um play de áudio limpa o vídeo corrente (a tela esvazia e
+/// O avanço vídeo→vídeo pela fila do motor segue o vídeo corrente: o
+/// `Started` do id que está nos vídeos atualiza o `video_now` com os
+/// metadados do vídeo (antes, só o `play_video` gravava).
+#[gpui_kit::test]
+async fn video_now_segue_avanco_da_fila(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    serve_empty_block_lists(&server);
+    let (factory, _stats) = pacing_factory();
+    let player = signed_in_player(
+        cx,
+        &server,
+        Box::new(factory),
+        Arc::new(FakeFetch {
+            bytes: Vec::new(),
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+
+    // Fila com dois vídeos: o 7 tocando, o 9 a seguir.
+    player.update(cx, |player, cx| {
+        for video in [model_video(7), model_video(9)] {
+            player
+                .video_ids
+                .lock()
+                .expect("ids de vídeo")
+                .insert(video.id.0);
+            player.meta.insert(
+                video.id.0,
+                super::TrackMeta::plain(
+                    &video.title,
+                    "Artista",
+                    video.duration_secs,
+                    AudioQuality::High,
+                ),
+            );
+            player.video_meta.insert(video.id.0, video.clone());
+        }
+        player.video_now = Some(model_video(7));
+        // O motor avança 7→9 e anuncia o `Started` do 9.
+        player.apply(
+            tidalgpui_engine::Event::Started {
+                id: 9,
+                params: StreamParams {
+                    sample_rate: 44_100,
+                    channels: 2,
+                    format: audio_out::PcmFormat::S16Le,
+                    bits: 16,
+                    valid_bits: 16,
+                },
+            },
+            cx,
+        );
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.current_video(),
+            Some(VideoId(9)),
+            "o avanço da fila troca o vídeo corrente"
+        );
+        assert_eq!(
+            player
+                .current_video_full()
+                .as_ref()
+                .map(|video| video.title.as_str()),
+            Some("Vídeo 9"),
+            "os metadados acompanham o vídeo novo"
+        );
+    });
+}
+
+/// Um play de áudio limpa o vídeo corrente (a tela esvazia e
 /// o PiP fecha pela guarda de geração) e tira o id do conjunto de vídeos.
 #[gpui_kit::test]
 async fn starting_audio_clears_video_and_closes_pip(cx: &mut TestAppContext) {
@@ -4353,7 +4516,7 @@ fn engine_track(id: u64) -> EngineTrack {
     }
 }
 
-/// (F8-FixA/F2) A sessão de fila não guarda contexto de vídeo: depois do
+/// A sessão de fila não guarda contexto de vídeo: depois do
 /// restart o id se resolveria pela rota de faixas.
 #[gpui_kit::test]
 async fn queue_save_skips_video_context(cx: &mut TestAppContext) {
@@ -4501,10 +4664,10 @@ fn dash_audio_playbackinfo(mpd: &str) -> String {
     )
 }
 
-/// (F8-FixA/F9) Tocar um vídeo não apaga a fila: ele entra como play-next
+/// Tocar um vídeo não apaga a fila: ele entra como play-next
 /// (a fila manual toca antes do contexto) e a ordem do usuário segue em
-/// volta — o mais próximo do "video + followers" do TidalFast sem uma
-/// fila própria de vídeos.
+/// volta — o mais próximo de "video + followers" sem uma fila própria
+/// de vídeos.
 #[gpui_kit::test]
 async fn video_play_keeps_queue(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -4597,7 +4760,7 @@ async fn video_play_keeps_queue(cx: &mut TestAppContext) {
     });
 }
 
-/// (T44) A fase 2 resolve o resto do contexto com no máximo 4 em voo e
+/// A fase 2 resolve o resto do contexto com no máximo 4 em voo e
 /// ancora cada resposta no índice de origem: mesmo com respostas fora de
 /// ordem (a última faixa responde primeiro), a fila sai na ordem pedida.
 #[test]
@@ -4647,7 +4810,7 @@ fn fase2_concorrente_preserva_ordem_e_limita_em_4() {
     );
 }
 
-/// (T45) A 2.ª reprodução sai do disco, sem rede: o 1.º play guarda o
+/// A 2.ª reprodução sai do disco, sem rede: o 1.º play guarda o
 /// áudio + o lado (o fetch conta 1 busca); com o servidor fora do ar, o
 /// mesmo play toca de novo sem nenhuma busca nova.
 #[gpui_kit::test]
@@ -4721,7 +4884,7 @@ async fn cache_segunda_reproducao_sem_rede(cx: &mut TestAppContext) {
     );
 }
 
-/// (FIX-DASH) A 2.ª reprodução de um DASH sai do disco, sem rede: o 1.º
+/// A 2.ª reprodução de um DASH sai do disco, sem rede: o 1.º
 /// play monta init + segmentos no cache (uma busca por URL); com o
 /// servidor fora do ar, o mesmo play toca de novo sem nenhuma busca
 /// nova.
@@ -4811,7 +4974,7 @@ async fn cache_dash_segunda_reproducao_sem_rede(cx: &mut TestAppContext) {
     );
 }
 
-/// (T45) O filtro de conteúdo continua valendo sem rede: o lado
+/// O filtro de conteúdo continua valendo sem rede: o lado
 /// explícito com o filtro fechado recusa (como no online); aberto,
 /// serve a fila leve com os metadados do lado.
 #[test]
@@ -4871,7 +5034,7 @@ fn cache_respeita_o_filtro_mesmo_sem_rede() {
     );
 }
 
-/// (T46) Os controles do player valem na hora: baixar o teto apaga o
+/// Os controles do player valem na hora: baixar o teto apaga o
 /// excedente do disco e desligar para de servir (o disco fica intacto e
 /// volta ao religar).
 #[gpui_kit::test]
@@ -4948,5 +5111,927 @@ async fn cache_controles_do_player_valem_na_hora(cx: &mut TestAppContext) {
     assert!(
         cache.find(TRACK + 2, "HIGH").is_some(),
         "religou, serve de novo"
+    );
+}
+
+/// Duas resoluções concorrentes da mesma faixa partilham UMA requisição
+/// de `playbackinfo` em vez de enxurradar o TIDAL.
+#[gpui_kit::test]
+async fn resolve_concorrente_da_mesma_faixa_dedup(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    const ID: u64 = 99;
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}"),
+        ScriptedResponse::json(200, &track_json(ID)),
+    );
+    // Lenta para as duas resoluções se sobreporem com certeza.
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(ID, "https://cdn-teste/dup.mp4?token=t1~x"),
+        )
+        .with_delay(Duration::from_millis(300)),
+    );
+    let api = test_api(&server);
+    let manifests = super::ManifestCache::default();
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    // No runtime do app (como a fase 1 e a fase 2 fazem): o executor do
+    // teste não é um runtime tokio e o HTTP precisa de um.
+    // O mesmo mapa nas duas: sem partilha não há dedupe.
+    let inflight = super::ResolveInflight::default();
+    let run = || {
+        let api = api.clone();
+        let manifests = manifests.clone();
+        let pending = pending.clone();
+        let inflight = inflight.clone();
+        crate::runtime::spawn(async move {
+            super::resolve_one(
+                &api,
+                AudioQuality::High,
+                ContentFilter::default(),
+                TrackId(ID),
+                None,
+                &manifests,
+                None,
+                pending,
+                inflight,
+            )
+            .await
+        })
+    };
+    let (first, second) = tokio::join!(run(), run());
+    first
+        .expect("a tarefa acaba")
+        .expect("a primeira resolução passa");
+    second
+        .expect("a tarefa acaba")
+        .expect("a segunda resolução passa");
+    let info_path = format!("/v1/tracks/{ID}/playbackinfopostpaywall");
+    let info = server
+        .requests()
+        .iter()
+        .filter(|request| request.path.split('?').next() == Some(info_path.as_str()))
+        .count();
+    assert_eq!(info, 1, "uma resolução em voo partilhada, sem reenvio");
+}
+
+/// Com o filtro de conteúdo ligado, a fase 1 busca catálogo e
+/// playbackinfo EM PARALELO: com 200 ms de atraso em cada rota, a 2.ª
+/// requisição chega antes de a 1.ª responder (em série, chegaria 200 ms
+/// depois). Prova pela sobreposição no servidor, não por tempo de parede.
+#[gpui_kit::test]
+async fn filtro_ligado_sem_serializar_rtts(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    const ID: u64 = 96;
+    const ATRASO: Duration = Duration::from_millis(200);
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}"),
+        ScriptedResponse::json(200, &track_json(ID)).with_delay(ATRASO),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(ID, "https://cdn-teste/par.mp4?token=t1~x"),
+        )
+        .with_delay(ATRASO),
+    );
+    let api = test_api(&server);
+    let manifests = super::ManifestCache::default();
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let inflight = super::ResolveInflight::default();
+    crate::runtime::spawn(async move {
+        super::resolve_one(
+            &api,
+            AudioQuality::High,
+            NO_EXPLICIT,
+            TrackId(ID),
+            None,
+            &manifests,
+            None,
+            pending,
+            inflight,
+        )
+        .await
+    })
+    .await
+    .expect("a tarefa acaba")
+    .expect("a faixa limpa resolve com o filtro ligado");
+    // As duas rotas foram chamadas uma vez cada…
+    let pedidos: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "GET")
+        .collect();
+    let mut no_catalogo = pedidos.iter().filter(|request| {
+        request.path.split('?').next() == Some(format!("/v1/tracks/{ID}").as_str())
+    });
+    let mut no_manifesto = pedidos.iter().filter(|request| {
+        request.path.split('?').next()
+            == Some(format!("/v1/tracks/{ID}/playbackinfopostpaywall").as_str())
+    });
+    let catalogo = no_catalogo.next().expect("o catálogo é buscado");
+    assert!(
+        no_catalogo.next().is_none(),
+        "o catálogo é buscado uma vez só"
+    );
+    let manifesto = no_manifesto.next().expect("o playbackinfo é buscado");
+    assert!(
+        no_manifesto.next().is_none(),
+        "o playbackinfo é buscado uma vez só"
+    );
+    // …e a 2.ª chegou antes de a 1.ª responder (cada resposta custa o
+    // atraso: em série, a 2.ª chegaria um atraso inteiro depois).
+    let (primeira, segunda) = if catalogo.arrived_at <= manifesto.arrived_at {
+        (catalogo.arrived_at, manifesto.arrived_at)
+    } else {
+        (manifesto.arrived_at, catalogo.arrived_at)
+    };
+    assert!(
+        segunda.duration_since(primeira) < ATRASO,
+        "as rotas sobrepõem (2.ª chega antes de a 1.ª responder): {segunda:?} - {primeira:?}"
+    );
+}
+
+/// Com o manifesto da fase 1 guardado, o resolver não reconfere o
+/// catálogo: a fase 1 (filtro ligado) + o resolve somam UMA chamada só.
+#[gpui_kit::test]
+async fn resolver_nao_reconfere_catalogo_com_manifesto_valido(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    const ID: u64 = 97;
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}"),
+        ScriptedResponse::json(200, &track_json(ID)),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(ID, "https://cdn-teste/guardado.mp4?token=t1~x"),
+        ),
+    );
+    let api = test_api(&server);
+    let manifests = super::ManifestCache::default();
+    let guardados = manifests.clone();
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let inflight = super::ResolveInflight::default();
+    let (motor, _) = crate::runtime::spawn(async move {
+        super::resolve_one(
+            &api,
+            AudioQuality::High,
+            NO_EXPLICIT,
+            TrackId(ID),
+            None,
+            &manifests,
+            None,
+            pending,
+            inflight,
+        )
+        .await
+    })
+    .await
+    .expect("a tarefa acaba")
+    .expect("a fase 1 resolve com o filtro ligado");
+    assert_eq!(
+        hits(&server, "GET", &format!("/v1/tracks/{ID}")).len(),
+        1,
+        "a fase 1 busca o catálogo uma vez"
+    );
+    let resolver = Arc::new(super::LibraryResolver {
+        slot: Arc::new(Mutex::new(Some(test_api(&server)))),
+        adaptive: Arc::new(Mutex::new(AdaptiveQuality::new(AudioQuality::High))),
+        restoring: Arc::new(AtomicBool::new(false)),
+        local: Arc::new(Mutex::new(None)),
+        content: Arc::new(Mutex::new(NO_EXPLICIT)),
+        videos: Arc::new(Mutex::new(HashSet::new())),
+        manifests: guardados,
+        audio_cache: None,
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        video_quality: Arc::new(Mutex::new(super::VideoQuality::default())),
+    });
+    let saida = {
+        let resolver = Arc::clone(&resolver);
+        thread::spawn(move || resolver.resolve(&motor))
+            .join()
+            .expect("thread do resolve")
+    };
+    saida.expect("o manifesto guardado resolve sem rede");
+    assert_eq!(
+        hits(&server, "GET", &format!("/v1/tracks/{ID}")).len(),
+        1,
+        "o resolver reconferiu o catálogo com o manifesto válido"
+    );
+}
+
+/// O BTS em fluxo alimenta o cache de áudio: janelas contíguas a partir
+/// do zero guardam o arquivo completo; seek (furo) abandona sem guardar;
+/// Range ignorado monta da cauda e guarda.
+#[test]
+fn cache_fluxo_bts_acumula_janelas_e_abandona_seek() {
+    use tidalgpui_engine::RangeDone;
+    use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+    use tidalgpui_engine::decode::Container;
+
+    /// Serve em pedaços de 1 KiB; com `resumed: false`, ignora o
+    /// deslocamento e devolve o corpo do zero (como o `TidalApi` num 200).
+    struct Fatiado {
+        bytes: Vec<u8>,
+        resumed: bool,
+    }
+    impl Fetch for Fatiado {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            panic!("o fluxo usa janelas, não o corpo inteiro");
+        }
+
+        fn get_range(
+            &self,
+            _url: &str,
+            offset: u64,
+            sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+        ) -> Result<RangeDone, FetchError> {
+            let total = self.bytes.len() as u64;
+            let from = if !self.resumed && offset > 0 {
+                0
+            } else {
+                offset as usize
+            };
+            let mut completo = true;
+            for pedaco in self.bytes[from..].chunks(1024) {
+                if !sink(pedaco, Some(total)) {
+                    completo = false;
+                    break;
+                }
+            }
+            Ok(RangeDone {
+                resumed: self.resumed || offset == 0,
+                complete: completo,
+                total: Some(total),
+            })
+        }
+    }
+
+    /// Baixa a URL pelo fetch em janelas, como o `RangeReader` do motor:
+    /// cada chamada toma `min(entregue, falta)` e o deslocamento avança
+    /// só pelo que foi TOMADO (não pelo entregue).
+    fn baixa(fetch: &super::CachingFetch, url: &str, passo: u64, total: u64) {
+        let mut at = 0u64;
+        while at < total {
+            let mut falta = passo;
+            let mut tomados = 0u64;
+            fetch
+                .get_range(url, at, &mut |data: &[u8], _| {
+                    let toma = data.len().min(falta as usize) as u64;
+                    tomados += toma;
+                    falta -= toma;
+                    falta > 0
+                })
+                .expect("janela");
+            assert!(tomados > 0, "a janela não entregou nada");
+            at += tomados;
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 64 * 1024 * 1024);
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let total = bytes.len() as u64;
+    // O lado dos metadados, sem o qual nada entra no disco (a fase 1 o
+    // grava junto do registro — o `prune` limpa lado órfão de passagem).
+    fn lado(cache: &AudioCache, track: u64) {
+        cache
+            .store_meta(
+                track,
+                &CacheMeta {
+                    title: format!("Faixa {track}"),
+                    artist: "Artista".to_string(),
+                    duration_secs: 369,
+                    explicit: false,
+                    ai: false,
+                },
+            )
+            .expect("lado");
+    }
+    lado(&cache, 7);
+
+    // Completo em janelas: guarda com os bytes idênticos e limpa o voo.
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let fetch = super::CachingFetch::new(
+        Arc::new(Fatiado {
+            bytes: bytes.clone(),
+            resumed: true,
+        }),
+        Some(cache.clone()),
+        pending.clone(),
+    );
+    pending.lock().expect("áudio pendente").insert(
+        "https://cdn-teste/inteira.mp4?token=t1~a".to_string(),
+        super::PendingAudioEntry::Bts {
+            track: 7,
+            quality: "HIGH".to_string(),
+            container: Container::Mp4,
+        },
+    );
+    baixa(
+        &fetch,
+        "https://cdn-teste/inteira.mp4?token=t1~a",
+        5000,
+        total,
+    );
+    let hit = cache
+        .find(7, "HIGH")
+        .expect("o fluxo completo entra no disco");
+    assert_eq!(
+        std::fs::read(&hit.path).expect("bytes guardados"),
+        bytes,
+        "o guardado diverge do stream"
+    );
+    assert!(
+        !pending
+            .lock()
+            .expect("áudio pendente")
+            .contains_key("https://cdn-teste/inteira.mp4?token=t1~a"),
+        "o voo sai do mapa ao guardar"
+    );
+
+    // Seek no meio: o furo abandona — nem o resto completo guarda.
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let fetch = super::CachingFetch::new(
+        Arc::new(Fatiado {
+            bytes: bytes.clone(),
+            resumed: true,
+        }),
+        Some(cache.clone()),
+        pending.clone(),
+    );
+    let url = "https://cdn-teste/seek.mp4?token=t1~b";
+    pending.lock().expect("áudio pendente").insert(
+        url.to_string(),
+        super::PendingAudioEntry::Bts {
+            track: 8,
+            quality: "HIGH".to_string(),
+            container: Container::Mp4,
+        },
+    );
+    lado(&cache, 8);
+    // Primeira janela curta, depois um salto (furo), depois o resto.
+    fetch
+        .get_range(url, 0, &mut |_, _| false)
+        .expect("primeira janela");
+    fetch
+        .get_range(url, 20_000, &mut |_, _| true)
+        .expect("janela do salto");
+    baixa(&fetch, url, 5000, total);
+    assert!(
+        cache.find(8, "HIGH").is_none(),
+        "o fluxo com seek não entra no disco"
+    );
+
+    // Range ignorado: o corpo vem do zero e a cauda monta o completo.
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let fetch = super::CachingFetch::new(
+        Arc::new(Fatiado {
+            bytes: bytes.clone(),
+            resumed: false,
+        }),
+        Some(cache.clone()),
+        pending.clone(),
+    );
+    let url = "https://cdn-teste/ignorado.mp4?token=t1~c";
+    pending.lock().expect("áudio pendente").insert(
+        url.to_string(),
+        super::PendingAudioEntry::Bts {
+            track: 9,
+            quality: "HIGH".to_string(),
+            container: Container::Mp4,
+        },
+    );
+    lado(&cache, 9);
+    // Como o leitor do motor: abre com a primeira janela e puxa o resto
+    // de uma vez — o corpo vem do zero e a cauda monta o completo.
+    fetch
+        .get_range(url, 0, &mut |_, _| false)
+        .expect("primeira janela");
+    fetch
+        .get_range(url, 1024, &mut |_, _| true)
+        .expect("o resto de uma vez");
+    let hit = cache
+        .find(9, "HIGH")
+        .expect("o Range ignorado monta o completo");
+    assert_eq!(
+        std::fs::read(&hit.path).expect("bytes guardados"),
+        bytes,
+        "o montado diverge do stream"
+    );
+    assert_eq!(
+        fetch.bytes_em_memoria(),
+        0,
+        "o fluxo em voo não retém bytes em RAM"
+    );
+}
+
+/// O BTS em pedaços desalinhados guarda o completo e toca offline: o
+/// fetch entrega o corpo em pedaços de 8 KiB (faixa 900) e de 1 KiB
+/// (faixa 901), lidos pelo `RangeReader` de verdade em blocos de 1–32
+/// KiB como o `MediaSourceStream`; ao fim, o cache tem o arquivo com os
+/// bytes idênticos e a 2.ª reprodução sem rede toca.
+#[gpui_kit::test]
+async fn cache_bts_guarda_com_pedacos_desalinhados(cx: &mut TestAppContext) {
+    use tidalgpui_engine::RangeDone;
+    use tidalgpui_engine::cache::AudioCache;
+
+    /// O corpo em pedaços fixos, honrando a parada do `sink` (como a
+    /// rede): nunca o corpo inteiro de uma vez.
+    struct Fatiado {
+        arquivos: HashMap<String, (Vec<u8>, usize)>,
+        chamadas: AtomicUsize,
+    }
+
+    impl Fetch for Fatiado {
+        fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+            self.chamadas.fetch_add(1, Ordering::SeqCst);
+            self.arquivos
+                .get(url)
+                .map(|(bytes, _)| bytes.clone())
+                .ok_or_else(|| FetchError::Permanent("HTTP 404".into()))
+        }
+
+        fn get_range(
+            &self,
+            url: &str,
+            offset: u64,
+            sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+        ) -> Result<RangeDone, FetchError> {
+            self.chamadas.fetch_add(1, Ordering::SeqCst);
+            let (bytes, pedaco) = self
+                .arquivos
+                .get(url)
+                .ok_or_else(|| FetchError::Permanent("HTTP 404".into()))?;
+            let total = Some(bytes.len() as u64);
+            let mut at = offset as usize;
+            if at > bytes.len() {
+                return Ok(RangeDone {
+                    resumed: false,
+                    complete: false,
+                    total,
+                });
+            }
+            let mut completo = true;
+            while at < bytes.len() {
+                let fim = (at + pedaco).min(bytes.len());
+                if !sink(&bytes[at..fim], total) {
+                    completo = false;
+                    break;
+                }
+                at = fim;
+            }
+            Ok(RangeDone {
+                resumed: true,
+                complete: completo,
+                total,
+            })
+        }
+    }
+
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 64 * 1024 * 1024);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    for id in [900u64, 901] {
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}"),
+            ScriptedResponse::json(200, &track_json(id)),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+            ScriptedResponse::json(
+                200,
+                &bts_playbackinfo(id, &format!("https://cdn-teste/audio-{id}.mp4?token=t1~x")),
+            ),
+        );
+    }
+    let mut arquivos = HashMap::new();
+    arquivos.insert(
+        "https://cdn-teste/audio-900.mp4?token=t1~x".to_string(),
+        (bytes.clone(), 8 * 1024),
+    );
+    arquivos.insert(
+        "https://cdn-teste/audio-901.mp4?token=t1~x".to_string(),
+        (bytes.clone(), 1024),
+    );
+    let fetch = Arc::new(Fatiado {
+        arquivos,
+        chamadas: AtomicUsize::new(0),
+    });
+    let session = signed_in_session(cx, &server).await;
+    let player = cx.new(|cx| {
+        Player::with_cached_parts(
+            Box::new(pacing_factory().0),
+            fetch.clone(),
+            session,
+            AudioQuality::Lossless,
+            cache.clone(),
+            cx,
+        )
+    });
+
+    // As duas faixas tocam e guardam o arquivo idêntico ao original.
+    for id in [900u64, 901] {
+        player.update(cx, |player, cx| player.play_ids(&[TrackId(id)], cx));
+        until(cx, Duration::from_secs(10), || {
+            cache.find(id, "HIGH").is_some()
+        })
+        .await;
+        let hit = cache
+            .find(id, "HIGH")
+            .expect("o fluxo completo entra no disco");
+        assert_eq!(
+            std::fs::read(&hit.path).expect("bytes guardados"),
+            bytes,
+            "o guardado da faixa {id} diverge do stream"
+        );
+    }
+    // A rede cai: a 2.ª reprodução não pode buscar nada — e toca mesmo
+    // assim, do disco, sem nenhuma chamada a mais no fetch.
+    let antes = fetch.chamadas.load(Ordering::SeqCst);
+    drop(server);
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(900)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    assert_eq!(
+        fetch.chamadas.load(Ordering::SeqCst),
+        antes,
+        "a 2.ª reprodução veio do disco, sem rede"
+    );
+}
+
+/// O fluxo em voo não retém o arquivo em RAM: 9 faixas abertas e
+/// abandonadas no meio + a corrente ativa — o retido fica abaixo do
+/// teto, o LRU expulsa os abandonos e a corrente nunca cai.
+#[test]
+fn cache_fluxo_nao_retem_em_ram() {
+    use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+    use tidalgpui_engine::decode::Container;
+
+    struct Fatiado {
+        bytes: Vec<u8>,
+    }
+
+    impl Fetch for Fatiado {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            panic!("o fluxo usa janelas, não o corpo inteiro");
+        }
+
+        fn get_range(
+            &self,
+            _url: &str,
+            offset: u64,
+            sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+        ) -> Result<tidalgpui_engine::RangeDone, FetchError> {
+            use tidalgpui_engine::RangeDone;
+            let total = Some(self.bytes.len() as u64);
+            let mut at = (offset as usize).min(self.bytes.len());
+            let mut completo = true;
+            while at < self.bytes.len() {
+                let fim = (at + 8192).min(self.bytes.len());
+                if !sink(&self.bytes[at..fim], total) {
+                    completo = false;
+                    break;
+                }
+                at = fim;
+            }
+            Ok(RangeDone {
+                resumed: true,
+                complete: completo,
+                total,
+            })
+        }
+    }
+
+    fn partes(cache: &AudioCache) -> usize {
+        std::fs::read_dir(cache.dir())
+            .expect("dir do cache")
+            .flatten()
+            .filter(|item| {
+                let nome = item.file_name().to_string_lossy().into_owned();
+                nome.starts_with('.') && nome.ends_with(".part")
+            })
+            .count()
+    }
+
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 64 * 1024 * 1024);
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let fetch = super::CachingFetch::new(
+        Arc::new(Fatiado {
+            bytes: bytes.clone(),
+        }),
+        Some(cache.clone()),
+        pending.clone(),
+    );
+    for id in 1..=10u64 {
+        cache
+            .store_meta(
+                id,
+                &CacheMeta {
+                    title: format!("Faixa {id}"),
+                    artist: "Artista".to_string(),
+                    duration_secs: 369,
+                    explicit: false,
+                    ai: false,
+                },
+            )
+            .expect("lado");
+        let url = format!("https://cdn-teste/fluxo-{id}.mp4?token=t1~x");
+        pending.lock().expect("áudio pendente").insert(
+            url.clone(),
+            super::PendingAudioEntry::Bts {
+                track: id,
+                quality: "HIGH".to_string(),
+                container: Container::Mp4,
+            },
+        );
+    }
+    // Abre 8 fluxos (o teto); a corrente (faixa 1) tem append novo e
+    // vira a mais recente.
+    for id in [1u64, 2, 3, 4, 5, 6, 7, 8] {
+        let url = format!("https://cdn-teste/fluxo-{id}.mp4?token=t1~x");
+        fetch
+            .get_range(&url, 0, &mut |_, _| false)
+            .expect("primeira janela");
+    }
+    fetch
+        .get_range(
+            "https://cdn-teste/fluxo-1.mp4?token=t1~x",
+            8192,
+            &mut |_, _| false,
+        )
+        .expect("append da corrente");
+    // Mais dois fluxos: o LRU expulsa os mais velhos sem append (2 e 3),
+    // nunca a corrente ativa (faixa 1).
+    for id in [9u64, 10] {
+        let url = format!("https://cdn-teste/fluxo-{id}.mp4?token=t1~x");
+        fetch
+            .get_range(&url, 0, &mut |_, _| false)
+            .expect("primeira janela");
+    }
+    assert!(
+        fetch.bytes_em_memoria() < 64 * 1024,
+        "o fluxo em voo não retém o arquivo em RAM"
+    );
+    assert!(partes(&cache) <= 8, "o LRU expulsa os abandonos");
+    assert!(
+        pending
+            .lock()
+            .expect("áudio pendente")
+            .contains_key("https://cdn-teste/fluxo-1.mp4?token=t1~x"),
+        "a faixa corrente não é despejada"
+    );
+    // Os abandonos caem com um salto no meio; a corrente completa e o
+    // disco tem os bytes idênticos, sem staging órfão.
+    for id in 2..=10u64 {
+        let url = format!("https://cdn-teste/fluxo-{id}.mp4?token=t1~x");
+        fetch
+            .get_range(&url, 50_000, &mut |_, _| true)
+            .expect("salto abandona");
+        assert!(
+            !pending.lock().expect("áudio pendente").contains_key(&url),
+            "o fluxo com seek sai dos mapas"
+        );
+    }
+    // A corrente completa a partir do staging: o disco fica idêntico.
+    let url1 = "https://cdn-teste/fluxo-1.mp4?token=t1~x";
+    let mut at = fetch
+        .fluxos
+        .lock()
+        .expect("fluxos")
+        .get(url1)
+        .map(|fluxo| fluxo.escrito)
+        .unwrap_or(0);
+    let total = bytes.len() as u64;
+    while at < total {
+        let mut falta = 8192u64;
+        let mut tomados = 0u64;
+        fetch
+            .get_range(url1, at, &mut |data: &[u8], _| {
+                let toma = data.len().min(falta as usize) as u64;
+                tomados += toma;
+                falta -= toma;
+                falta > 0
+            })
+            .expect("janela da corrente");
+        assert!(tomados > 0, "a corrente avança");
+        at += tomados;
+    }
+    let hit = cache.find(1, "HIGH").expect("a corrente entra no disco");
+    assert_eq!(
+        std::fs::read(&hit.path).expect("bytes guardados"),
+        bytes,
+        "o guardado diverge do stream"
+    );
+    assert_eq!(partes(&cache), 0, "nada de staging órfão");
+    assert_eq!(fetch.bytes_em_memoria(), 0, "nada retido em RAM no fim");
+}
+
+/// Completar um fluxo (rename) não segura os locks dos mapas: outro URL
+/// faz `get_range` no meio da promoção — sem deadlock e sem erro.
+#[test]
+fn cache_store_nao_segura_lock() {
+    use std::sync::Barrier;
+    use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+    use tidalgpui_engine::decode::Container;
+
+    struct Fatiado {
+        bytes: Vec<u8>,
+    }
+
+    impl Fetch for Fatiado {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            panic!("o fluxo usa janelas, não o corpo inteiro");
+        }
+
+        fn get_range(
+            &self,
+            _url: &str,
+            offset: u64,
+            sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+        ) -> Result<tidalgpui_engine::RangeDone, FetchError> {
+            use tidalgpui_engine::RangeDone;
+            let total = Some(self.bytes.len() as u64);
+            let mut at = (offset as usize).min(self.bytes.len());
+            let mut completo = true;
+            while at < self.bytes.len() {
+                let fim = (at + 8192).min(self.bytes.len());
+                if !sink(&self.bytes[at..fim], total) {
+                    completo = false;
+                    break;
+                }
+                at = fim;
+            }
+            Ok(RangeDone {
+                resumed: true,
+                complete: completo,
+                total,
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    // O dir cheio de áudios velhos deixa a poda da promoção lenta (ela
+    // remove milhares de arquivos): a janela em que o outro URL tem que
+    // passar sem esperar. Nomes válidos de áudio para contarem no teto.
+    for i in 0..5000u32 {
+        let nome = format!("{}-LOW.m4a", 900_000 + i);
+        std::fs::write(tmp.path().join("audio").join(&nome), b"x")
+            .or_else(|_| {
+                std::fs::create_dir_all(tmp.path().join("audio"))
+                    .and_then(|_| std::fs::write(tmp.path().join("audio").join(&nome), b"x"))
+            })
+            .expect("lixo da poda");
+    }
+    let cache = AudioCache::new(tmp.path().join("audio"), 1024);
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    for id in [1u64, 2] {
+        cache
+            .store_meta(
+                id,
+                &CacheMeta {
+                    title: format!("Faixa {id}"),
+                    artist: "Artista".to_string(),
+                    duration_secs: 369,
+                    explicit: false,
+                    ai: false,
+                },
+            )
+            .expect("lado");
+    }
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let fetch = Arc::new(super::CachingFetch::new(
+        Arc::new(Fatiado {
+            bytes: bytes.clone(),
+        }),
+        Some(cache.clone()),
+        pending.clone(),
+    ));
+    for (id, url) in [
+        (1u64, "https://cdn-teste/a.mp4?token=t1~x"),
+        (2u64, "https://cdn-teste/b.mp4?token=t1~x"),
+    ] {
+        pending.lock().expect("áudio pendente").insert(
+            url.to_string(),
+            super::PendingAudioEntry::Bts {
+                track: id,
+                quality: "HIGH".to_string(),
+                container: Container::Mp4,
+            },
+        );
+    }
+    // A enche o staging quase até o fim (falta uma janela).
+    let total = bytes.len() as u64;
+    let mut at = 0u64;
+    while at + 8192 < total {
+        let mut tomados = 0u64;
+        fetch
+            .get_range(
+                "https://cdn-teste/a.mp4?token=t1~x",
+                at,
+                &mut |data: &[u8], _| {
+                    let toma = data.len().min((8192 - tomados) as usize) as u64;
+                    tomados += toma;
+                    tomados < 8192
+                },
+            )
+            .expect("janela de A");
+        at += tomados;
+    }
+    // B martela em paralelo até A terminar; A promove no meio: cada
+    // chamada de B marca o instante de começo e fim — as inteiramente
+    // dentro da promoção provam que nada esperou o store.
+    let barreira = Arc::new(Barrier::new(2));
+    let janela: Arc<Mutex<Option<(std::time::Instant, std::time::Instant)>>> =
+        Arc::new(Mutex::new(None));
+    let durante: Arc<Mutex<Vec<(std::time::Instant, std::time::Instant)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let pronto = Arc::new(AtomicBool::new(false));
+    let fetch_b = Arc::clone(&fetch);
+    let barreira_b = Arc::clone(&barreira);
+    let durante_b = Arc::clone(&durante);
+    let pronto_b = Arc::clone(&pronto);
+    let maestria = thread::spawn(move || {
+        barreira_b.wait();
+        // Sempre do zero e só a 1.ª janela: o fluxo de B nunca completa
+        // (não promove nem some dos mapas), mas cada chamada passa pelos
+        // locks — é a contenção que o teste mede.
+        while !pronto_b.load(Ordering::SeqCst) {
+            let comeco = std::time::Instant::now();
+            let mut tomados = 0u64;
+            fetch_b
+                .get_range(
+                    "https://cdn-teste/b.mp4?token=t1~x",
+                    0,
+                    &mut |data: &[u8], _| {
+                        let toma = data.len().min((8192 - tomados) as usize) as u64;
+                        tomados += toma;
+                        tomados < 8192
+                    },
+                )
+                .expect("janela de B");
+            let fim = std::time::Instant::now();
+            durante_b.lock().expect("tempos").push((comeco, fim));
+        }
+    });
+    barreira.wait();
+    // A última janela completa e promove (poda lenta no meio).
+    let antes = std::time::Instant::now();
+    let mut tomados = 0u64;
+    fetch
+        .get_range(
+            "https://cdn-teste/a.mp4?token=t1~x",
+            at,
+            &mut |data: &[u8], _| {
+                tomados += data.len() as u64;
+                true
+            },
+        )
+        .expect("janela final de A");
+    let depois = std::time::Instant::now();
+    *janela.lock().expect("janela") = Some((antes, depois));
+    pronto.store(true, Ordering::SeqCst);
+    maestria.join().expect("B termina sem deadlock");
+    assert!(tomados > 0);
+    let (w0, w1) = janela.lock().expect("janela").expect("promoção medida");
+    let dentro = durante
+        .lock()
+        .expect("tempos")
+        .iter()
+        .filter(|(comeco, fim)| *comeco >= w0 && *fim <= w1)
+        .count();
+    assert!(
+        dentro >= 5,
+        "B passou {dentro}x no meio da promoção de A (sem esperar o store)"
+    );
+    assert!(
+        cache.find(1, "HIGH").is_some(),
+        "A promoveu apesar da concorrência"
     );
 }

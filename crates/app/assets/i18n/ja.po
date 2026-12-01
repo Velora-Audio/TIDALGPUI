@@ -1,7 +1,6 @@
-# Semeado de assets/i18n/ja.po do TidalFast (MIT, do mesmo autor) por
-# msgid exato; o que ele não tem fica com msgstr vazio e mostra o inglês.
-# Antes de oferecer o idioma (OFFERED em src/i18n.rs), completar o catálogo
-# e pôr a regra de plural dele em src/i18n.rs.
+# Catálogo parcial por msgid exato; o que falta fica com msgstr vazio e
+# mostra o inglês. Antes de oferecer o idioma (OFFERED em src/i18n.rs),
+# completar o catálogo e pôr a regra de plural do idioma em src/i18n.rs.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"
@@ -351,10 +350,6 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "クレジット"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "リンクをコピー"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "リンクをコピーしました"
@@ -420,7 +415,7 @@ msgid "Folder"
 msgstr "フォルダ"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "トラック"
 
 msgctxt "kind.albums"
@@ -1120,16 +1115,8 @@ msgid "Fans also like"
 msgstr "ファンの間で人気"
 
 msgctxt "artist.about"
-msgid "About"
+msgid "Biography"
 msgstr "このアプリについて"
-
-msgctxt "artist.show-less"
-msgid "Show less"
-msgstr ""
-
-msgctxt "artist.read-more"
-msgid "Read more"
-msgstr "続きを読む"
 
 msgctxt "shelf.view-all"
 msgid "View all"
@@ -1168,8 +1155,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "コレクションに追加したミックスとラジオはここに表示されます。"
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "ビデオはまだここでは利用できません"
+msgid "No saved videos"
+msgstr "保存されたビデオがありません"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "保存されたビデオはここに表示されます。"
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1182,6 +1173,10 @@ msgstr "プロフィールを絞り込む"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "プレイリストを絞り込む"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "ビデオを絞り込む"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"

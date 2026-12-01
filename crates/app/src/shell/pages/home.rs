@@ -1,18 +1,17 @@
-//! A Home (T10): o feed da conta como no desktop do TIDAL — coluna de até
-//! 1500px centrada, abas For you / Staff Picks (só quando as shelves
-//! trazem sinal editorial; uploads é F8 e não entra), os 5 atalhos do
+//! A Home: o feed da conta como no desktop do TIDAL — coluna de até
+//! 1500px centrada, as 3 abas sempre visíveis (Para você, Seleções,
+//! Uploads — esta some com "Ocultar Uploads"), os 5 atalhos do
 //! `SHORTCUT_LIST` (senão do snapshot da biblioteca) mais o tile "Minhas
 //! músicas", e cada shelf como uma fileira de cards com "View all".
-//! Ao fim do feed, as seções finais: **Recently played** e **Top
-//! tracks** (T6, adiadas do T10) na tabela compartilhada em forma
-//! compacta (sem seção de artistas — T4).
+//! Ao fim do feed, as seções finais: **Recently played** e **Top tracks**
+//! na tabela compartilhada em forma compacta (sem seção de artistas).
 //!
-//! Offline-first (T8): o snapshot da conta pinta a página na hora e a
-//! resposta viva entra por cima, atrás da geração. Estados: `Loading` →
-//! 3 fileiras esqueleto; `Failed` → aviso + "Try again" (falha de rede →
-//! o estado vazio offline, sem spinner); `Ready` → o feed. Um card de
-//! faixa toca com `Player::play_ids` (sem fila nesta fase); o `…` abre
-//! Play (faixa) / Go to (álbum/artista/playlist/mix pelo roteador).
+//! Offline-first: o snapshot da conta pinta a página na hora e a resposta
+//! viva entra por cima, atrás da geração. Estados: `Loading` → 3 fileiras
+//! esqueleto; `Failed` → aviso + "Try again" (falha de rede → o estado
+//! vazio offline, sem spinner); `Ready` → o feed. Um card de faixa toca
+//! com `Player::play_ids` (sem fila nesta tela); o `…` abre Play (faixa)
+//! / Go to (álbum/artista/playlist/mix pelo roteador).
 //!
 //! Capas só nos tamanhos válidos do TIDAL (recon §6): álbum/faixa/vídeo
 //! 320, artista 320, playlist quadrada 320, promo 550x400 (único), mix é
@@ -28,6 +27,7 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use tidalgpui_model as model;
+use tidalgpui_tidal::pages::HomeFeed;
 
 use crate::account_cache::AccountCache;
 use crate::messages;
@@ -35,6 +35,7 @@ use crate::pages::store::{HomeData, Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
+use crate::settings::Settings;
 use crate::shell::item_menu::Subject;
 use crate::shell::offline;
 use crate::shell::{icon, with_text_style};
@@ -47,16 +48,16 @@ use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 
 /// Teto da coluna do feed (recon §2: 1500px, centrado na página).
 const FEED_CAP: f32 = 1500.0;
-/// Quantas entradas do "Recently played" a seção final mostra (T6).
+/// Quantas entradas do "Recently played" a seção final mostra.
 const RECENTS_LIMIT: u32 = 20;
-/// Altura do tile de atalho (TidalFast `TILE_HEIGHT`).
+/// Altura do tile de atalho.
 const TILE_HEIGHT: f32 = 60.0;
-/// Capa do tile de atalho (TidalFast `TILE_ART`).
+/// Capa do tile de atalho.
 const TILE_ART: f32 = 44.0;
-/// Colunas da grade de atalhos (TidalFast: 3).
+/// Colunas da grade de atalhos.
 const TILE_COLUMNS: usize = 3;
 /// Os atalhos da fonte (feed ou biblioteca): os 5 primeiros — o sexto
-/// tile é sempre "Minhas músicas", que abre as curtidas (T27).
+/// tile é sempre "Minhas músicas", que abre as curtidas.
 const SHORTCUT_LIMIT: usize = 5;
 /// Fileiras esqueleto enquanto a Home carrega (recon §2: 3).
 const SKELETON_SHELVES: usize = 3;
@@ -82,26 +83,41 @@ const CARD_TITLE: typography::TextStyle = typography::TextStyle {
 /// Subtítulo do card: 12/18 w400.
 const CARD_SUBTITLE: typography::TextStyle = typography::PARAGRAPH_10;
 
-/// A aba da Home ativa.
+/// A aba da Home ativa: Para você (`home/feed/static`), Seleções
+/// (`home/feed/editorial`) e Uploads (`home/feed/uploads`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HomeTab {
     ForYou,
     StaffPicks,
+    Uploads,
 }
 
-/// A Home: observa o armazenamento de páginas (T8) e despacha a rota
+impl HomeTab {
+    /// O feed da aba — `None` para o Para você, que já pinta com a carga
+    /// da Home.
+    fn feed(self) -> Option<HomeFeed> {
+        match self {
+            Self::ForYou => None,
+            Self::StaffPicks => Some(HomeFeed::Editorial),
+            Self::Uploads => Some(HomeFeed::Uploads),
+        }
+    }
+}
+
+/// A Home: observa o armazenamento de páginas e despacha a rota
 /// `Home` — cache-first, resposta viva por cima, offline blank sem cache.
 pub struct HomeView {
     session: Entity<Session>,
     router: Entity<Router>,
     pages: Entity<Pages>,
     player: Entity<Player>,
+    settings: Entity<Settings>,
     /// Os diretórios do app (o snapshot da biblioteca alimenta os
     /// atalhos de fallback); `None` quando o sistema não deu.
     dirs: Option<AppDirs>,
     tab: HomeTab,
-    /// As seções finais (T11): "Recently played" e "Top tracks" (T6), na
-    /// tabela compartilhada em forma compacta. `None` enquanto carregam.
+    /// As seções finais: "Recently played" e "Top tracks", na tabela
+    /// compartilhada em forma compacta. `None` enquanto carregam.
     recent_table: Entity<TrackTable>,
     top_table: Entity<TrackTable>,
     recent_count: usize,
@@ -128,6 +144,9 @@ pub struct HomeView {
     _router: Subscription,
     /// Re-renderiza quando a sessão muda (login chega depois da janela).
     _session: Subscription,
+    /// Re-renderiza quando os ajustes mudam ("Ocultar Uploads" tira a
+    /// aba).
+    _settings: Subscription,
     /// Re-renderiza quando as tabelas das seções finais mudam.
     _recent_table: Subscription,
     _top_table: Subscription,
@@ -139,11 +158,13 @@ impl HomeView {
         router: Entity<Router>,
         pages: Entity<Pages>,
         player: Entity<Player>,
+        settings: Entity<Settings>,
         dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
     ) -> Self {
         let pages_sub = cx.observe(&pages, |this, _, cx| this.pages_changed(cx));
         let router_sub = cx.observe(&router, |_, _, cx| cx.notify());
+        let settings_sub = cx.observe(&settings, |_, _, cx| cx.notify());
         let recent_table = cx.new(|cx| {
             TrackTable::new(
                 pages.clone(),
@@ -184,6 +205,7 @@ impl HomeView {
             router,
             pages,
             player,
+            settings,
             dirs,
             tab: HomeTab::ForYou,
             recent_table,
@@ -199,6 +221,7 @@ impl HomeView {
             _pages: pages_sub,
             _router: router_sub,
             _session: session_sub,
+            _settings: settings_sub,
             _recent_table: recent_sub,
             _top_table: top_sub,
         };
@@ -281,7 +304,7 @@ impl HomeView {
                 })
                 .unwrap_or_default();
             let top = api.user_top_tracks().await.unwrap_or_default();
-            // Sem seção de artistas (T4): nada de `favorites/artists`.
+            // Sem seção de artistas: nada de `favorites/artists`.
             (recents, played, top)
         });
         let task = cx.spawn(async move |this, cx| {
@@ -330,57 +353,105 @@ impl HomeView {
         )
     }
 
-    /// Aba clicada.
-    fn select_tab(&mut self, tab: HomeTab, _cx: &mut Context<Self>) {
+    /// Aba clicada: troca a aba e garante as shelves dela (Seleções e
+    /// Uploads carregam o seu feed sob demanda, uma vez).
+    fn select_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
         self.tab = tab;
+        if let Some(feed) = tab.feed() {
+            self.pages
+                .update(cx, |pages, cx| pages.ensure_home_tab(feed, cx));
+        }
+        cx.notify();
     }
 
-    /// O feed: abas (se houver sinal editorial), atalhos e as shelves.
+    /// O "tentar de novo" do aviso de falha de uma aba: pede o feed dela
+    /// outra vez.
+    fn retry_tab(&mut self, feed: HomeFeed, cx: &mut Context<Self>) {
+        self.pages
+            .update(cx, |pages, cx| pages.ensure_home_tab(feed, cx));
+    }
+
+    /// O feed: a barra de abas (sempre visível), os atalhos e as shelves
+    /// da aba ativa — cada aba mostra o seu feed. Os atalhos e as seções
+    /// finais (Recently played, Top tracks) são do Para você; Seleções e
+    /// Uploads mostram só as shelves delas.
     fn feed(&mut self, home: &HomeData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let shelves = &home.shelves;
-        let editorial = has_editorial(shelves);
+        let hide_uploads = self.settings.read(cx).hide_uploads_tab;
+        // Com Uploads oculto, a aba some e a tela volta ao Para você.
+        let tab = if hide_uploads && self.tab == HomeTab::Uploads {
+            HomeTab::ForYou
+        } else {
+            self.tab
+        };
+        let shelves: &[model::Shelf] = match tab {
+            HomeTab::ForYou => &home.shelves,
+            HomeTab::StaffPicks => home.editorial.as_deref().unwrap_or(&[]),
+            HomeTab::Uploads => home.uploads.as_deref().unwrap_or(&[]),
+        };
         let mut column = v_flex()
             .id("home-feed")
             .test_support()
             .w_full()
             .gap(px(space::SCALE[8]));
-        if editorial {
-            column = column.child(self.tab_bar(tidal, cx));
+        column = column.child(self.tab_bar(tab, hide_uploads, tidal, cx));
+        // Seleções e Uploads carregam sob demanda: sem dado, o render pede
+        // (a falha mostra o aviso com o tentar de novo, nunca o esqueleto
+        // eterno).
+        if let Some(feed) = tab.feed() {
+            let missing = match feed {
+                HomeFeed::Static => false,
+                HomeFeed::Editorial => home.editorial.is_none(),
+                HomeFeed::Uploads => home.uploads.is_none(),
+            };
+            if missing {
+                if let Some(notice) = self.pages.read(cx).home_tab_failed(feed) {
+                    return column
+                        .child(self.tab_failed(feed, notice, tidal, cx))
+                        .into_any_element();
+                }
+                if !self.pages.read(cx).home_tab_in_flight(feed) {
+                    self.pages
+                        .update(cx, |pages, cx| pages.ensure_home_tab(feed, cx));
+                }
+                return column.child(skeleton_shelves(tidal)).into_any_element();
+            }
         }
-        column = column.child(self.shortcuts(shelves, tidal, cx));
+        let for_you = tab == HomeTab::ForYou;
+        if for_you {
+            column = column.child(self.shortcuts(shelves, tidal, cx));
+        }
         for (index, shelf) in shelves.iter().enumerate() {
             // O módulo de atalhos é a grade do topo, não uma shelf.
             if shelf.layout == model::ShelfLayout::Shortcuts {
-                continue;
-            }
-            if self.tab == HomeTab::StaffPicks && !is_editorial(shelf) {
                 continue;
             }
             if let Some(row) = self.shelf_row(index, shelf, tidal, cx) {
                 column = column.child(row);
             }
         }
-        // As seções finais: Recently played e Top tracks (T6) na tabela
-        // compartilhada, forma compacta (sem Top artists — T4).
-        let recent_table = self.recent_table.clone();
-        let top_table = self.top_table.clone();
-        let recent_count = self.recent_count;
-        let top_count = self.top_count;
-        if recent_count > 0 {
-            column = column.child(self.track_section(
-                "home-recently-section",
-                messages::RECENTLY_PLAYED.text(),
-                &recent_table,
-                tidal,
-            ));
-        }
-        if top_count > 0 {
-            column = column.child(self.track_section(
-                "home-top-section",
-                messages::TOP_TRACKS.text(),
-                &top_table,
-                tidal,
-            ));
+        // As seções finais são do Para você: Recently played e Top tracks
+        // na tabela compartilhada, forma compacta (sem Top artists — T4).
+        if for_you {
+            let recent_table = self.recent_table.clone();
+            let top_table = self.top_table.clone();
+            let recent_count = self.recent_count;
+            let top_count = self.top_count;
+            if recent_count > 0 {
+                column = column.child(self.track_section(
+                    "home-recently-section",
+                    messages::RECENTLY_PLAYED.text(),
+                    &recent_table,
+                    tidal,
+                ));
+            }
+            if top_count > 0 {
+                column = column.child(self.track_section(
+                    "home-top-section",
+                    messages::TOP_TRACKS.text(),
+                    &top_table,
+                    tidal,
+                ));
+            }
         }
         if shelves
             .iter()
@@ -397,6 +468,36 @@ impl HomeView {
             );
         }
         column.into_any_element()
+    }
+
+    /// O aviso de falha de uma aba da Home: o aviso legível e o botão de
+    /// tentar de novo (o padrão da falha da Home principal).
+    fn tab_failed(
+        &mut self,
+        feed: HomeFeed,
+        notice: String,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .id("home-tab-failed")
+            .test_support()
+            .w_full()
+            .items_center()
+            .gap(px(space::SCALE[3]))
+            .py(px(space::SCALE[10]))
+            .child(
+                with_text_style(div().child(notice), typography::PARAGRAPH_20)
+                    .text_color(tidal.text_20),
+            )
+            .child(
+                Button::new("home-tab-retry")
+                    .rounded(px(radius::PILL))
+                    .ghost()
+                    .label(messages::TRY_AGAIN.text())
+                    .on_click(cx.listener(move |this, _, _, cx| this.retry_tab(feed, cx))),
+            )
+            .into_any_element()
     }
 
     /// Uma seção final da Home: título + a tabela de faixas compacta.
@@ -420,10 +521,16 @@ impl HomeView {
             .into_any_element()
     }
 
-    /// A barra de abas For you / Staff Picks (só com sinal editorial).
-    fn tab_bar(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.tab;
-        h_flex()
+    /// A barra de abas Para você / Seleções / Uploads — sempre visível;
+    /// Uploads some com "Ocultar Uploads".
+    fn tab_bar(
+        &mut self,
+        active: HomeTab,
+        hide_uploads: bool,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut bar = h_flex()
             .id("home-tabs")
             .test_support()
             .gap(px(space::SCALE[4]))
@@ -442,8 +549,18 @@ impl HomeView {
                 HomeTab::StaffPicks,
                 tidal,
                 cx,
-            ))
-            .into_any_element()
+            ));
+        if !hide_uploads {
+            bar = bar.child(tab_button(
+                "home-tab-uploads",
+                messages::UPLOADS_TAB.text(),
+                active == HomeTab::Uploads,
+                HomeTab::Uploads,
+                tidal,
+                cx,
+            ));
+        }
+        bar.into_any_element()
     }
 
     /// Os atalhos: os 5 primeiros do módulo `SHORTCUT_LIST` do feed (sem
@@ -566,6 +683,7 @@ impl HomeView {
                     .or(playlist.image.as_ref())
                     .map(cards::cover_url),
                 round: false,
+                wide: false,
                 subject: Some(Subject::playlist(&playlist)),
                 title: playlist.title,
                 subtitle: playlist
@@ -579,7 +697,7 @@ impl HomeView {
     }
 
     /// Uma shelf como fileira de cards — ou como grade compacta 3x3 quando
-    /// o módulo é `COMPACT_GRID_CARD` (T25): o módulo compartilhado
+    /// o módulo é `COMPACT_GRID_CARD`: o módulo compartilhado
     /// ([`super::cards`]) desenha — cabeçalho (título + "View all"), a
     /// linha rolável ou a grade, e o esqueleto das preguiçosas; o prefixo
     /// `home` mantém os ids dos testes da Home.
@@ -630,6 +748,7 @@ impl Render for HomeView {
                         )
                         .child(
                             Button::new("home-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
@@ -654,13 +773,6 @@ impl Render for HomeView {
     }
 }
 
-/// O sinal editorial das shelves: um card de promoção (MAGAZINE /
-/// FEATURED_PROMOTIONS). Sem ele a Home é um feed só e não há barra de
-/// abas.
-fn has_editorial(shelves: &[model::Shelf]) -> bool {
-    shelves.iter().any(is_editorial)
-}
-
 /// O tile "Minhas músicas": sem capa (o degradê com o coração sai no
 /// lugar, em [`HomeView::tile`]) e com a rota das curtidas.
 fn liked_tile() -> CardView {
@@ -673,15 +785,8 @@ fn liked_tile() -> CardView {
         route: Some(Route::LikedSongs),
         play: None,
         video: None,
+        wide: false,
     }
-}
-
-/// A shelf é editorial (tem card de promoção)?
-fn is_editorial(shelf: &model::Shelf) -> bool {
-    shelf
-        .items
-        .iter()
-        .any(|card| matches!(card.item, model::ShelfItem::Promo { .. }))
 }
 
 /// Um botão de aba da Home.
@@ -761,7 +866,7 @@ mod tests {
     //! `home_cache_then_live_wins` (janela real, rede só no servidor local
     //! do `tidal`): o snapshot da conta pinta as shelves na hora, a
     //! resposta viva com outras shelves entra por cima, e uma resposta
-    //! viva atrasada de geração VELHA é descartada (Review Focus 5).
+    //! viva atrasada de geração VELHA é descartada.
 
     use std::sync::Arc;
     use std::time::Duration;
@@ -1099,9 +1204,163 @@ mod tests {
         );
     }
 
-    /// `home_final_sections_render` (T11, adiado do T10): "Recently
-    /// played" e "Top tracks" (T6) aparecem ao fim do feed, na tabela
-    /// compacta — com as linhas tocáveis da tabela.
+    /// Clica no elemento com o id dado e deixa a fila do executor rodar.
+    fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// `home_tabs_switch_feeds` (D1): a barra de abas está sempre visível
+    /// com Para você, Seleções e Uploads; trocar de aba troca as shelves
+    /// (cada aba carrega o seu feed sob demanda); Uploads some com
+    /// "Ocultar Uploads"; a resposta atrasada da aba anterior não
+    /// sobrescreve a atual.
+    #[gpui_kit::test]
+    async fn home_tabs_switch_feeds(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("For shelf")),
+        );
+        // Seleções chega atrasada; Uploads é rápida.
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial shelf"))
+                .with_delay(Duration::from_millis(700)),
+        );
+        // A segunda resposta de Seleções (o pedido refeito depois do
+        // descarte da atrasada) é rápida.
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial shelf")),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/uploads",
+            ScriptedResponse::json(200, &feed_json("Upload shelf")),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        server.on(
+            "GET",
+            "/v1/me/player/recently-played",
+            ScriptedResponse::json(200, &recent_json(31, "Recent Song")),
+        );
+        server.on(
+            "GET",
+            "/v1/me/toptracks",
+            ScriptedResponse::json(200, &top_json(32, "Top Song")),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let settings = shell.read_with(cx, |shell, _| shell.settings().clone());
+        // "Ocultar Uploads" vem ligado por padrão: mostra a aba primeiro.
+        settings.update(cx, |settings, _| {
+            settings
+                .set_hide_uploads_tab(false, None)
+                .expect("mostra Uploads");
+        });
+        cx.run_until_parked();
+
+        // A barra está sempre visível, com as 3 abas; o Para você pinta.
+        until_visible(cx, window, "home-tabs").await;
+        until_visible(cx, window, "home-tab-for-you").await;
+        until_visible(cx, window, "home-tab-staff-picks").await;
+        until_visible(cx, window, "home-tab-uploads").await;
+        until_visible(cx, window, "home-shelf-0-for-shelf").await;
+
+        // Troca para Seleções (lenta) e logo para Uploads (rápida).
+        click(cx, window, "home-tab-staff-picks");
+        click(cx, window, "home-tab-uploads");
+        until_visible(cx, window, "home-shelf-0-upload-shelf").await;
+
+        // A resposta atrasada da aba anterior não sobrescreve a atual.
+        cx.executor().timer(Duration::from_millis(1000)).await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-shelf-0-upload-shelf").is_some(),
+                "Uploads segue na tela"
+            );
+            assert!(
+                window.try_find("home-shelf-0-editorial-shelf").is_none(),
+                "a resposta atrasada da aba anterior não entrou"
+            );
+        })
+        .unwrap();
+        assert_eq!(gets_to(&server, "/v2/home/feed/editorial").len(), 1);
+        assert_eq!(gets_to(&server, "/v2/home/feed/uploads").len(), 1);
+
+        // "Ocultar Uploads" tira a aba; mostrar traz de volta.
+        settings.update(cx, |settings, _| {
+            settings
+                .set_hide_uploads_tab(true, None)
+                .expect("esconde Uploads");
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-tab-uploads").is_none(),
+                "Uploads some com Ocultar Uploads"
+            );
+            assert!(window.try_find("home-tab-for-you").is_some());
+            assert!(window.try_find("home-tab-staff-picks").is_some());
+        })
+        .unwrap();
+        settings.update(cx, |settings, _| {
+            settings
+                .set_hide_uploads_tab(false, None)
+                .expect("mostra Uploads");
+        });
+        until_visible(cx, window, "home-tab-uploads").await;
+
+        // A aba já carregada não pede de novo.
+        click(cx, window, "home-tab-uploads");
+        until_visible(cx, window, "home-shelf-0-upload-shelf").await;
+        assert_eq!(
+            gets_to(&server, "/v2/home/feed/uploads").len(),
+            1,
+            "aba carregada não re-pede"
+        );
+
+        // Cada feed grava só no seu slot: a resposta de Seleções entrou
+        // mesmo com Uploads na tela — voltar a Seleções pinta na hora,
+        // sem pedir de novo.
+        click(cx, window, "home-tab-staff-picks");
+        until_visible(cx, window, "home-shelf-0-editorial-shelf").await;
+        assert_eq!(
+            gets_to(&server, "/v2/home/feed/editorial").len(),
+            1,
+            "cada feed grava só no seu slot"
+        );
+    }
+
+    /// `home_final_sections_render`: "Recently played" e "Top tracks"
+    /// aparecem ao fim do feed, na tabela compacta — com as linhas
+    /// tocáveis da tabela.
     #[gpui_kit::test]
     async fn home_final_sections_render(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -1124,7 +1383,7 @@ mod tests {
             ScriptedResponse::json(200, &feed_json("Live shelf")),
         );
         server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
-        // As seções finais (T6): um item de faixa no recently-played e
+        // As seções finais: um item de faixa no recently-played e
         // uma faixa no top tracks.
         server.on(
             "GET",
@@ -1155,7 +1414,7 @@ mod tests {
         until_visible(cx, window, "home-top-row-0").await;
     }
 
-    /// `home_top_artists_section_gone` (T4): mesmo com o feed trazendo
+    /// `home_top_artists_section_gone`: mesmo com o feed trazendo
     /// "Your listen history" e a conta seguindo artistas, a Home não
     /// renderiza a seção de artistas nem pede os favoritos.
     #[gpui_kit::test]
@@ -1325,7 +1584,7 @@ mod tests {
     /// `home_sections_reset_between_accounts`: o que a conta A carregou
     /// nas seções finais NÃO sobra na Home da conta B (logout → login B):
     /// as seções são re-pedidas e mostram o dado de B, nunca o de A
-    /// (Review Focus: uma conta não vê o que é da outra).
+    /// (uma conta não vê o que é da outra).
     #[gpui_kit::test]
     async fn home_sections_reset_between_accounts(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -1459,5 +1718,547 @@ mod tests {
             2,
             "as seções foram re-pedidas para a conta B"
         );
+    }
+
+    /// `home_tab_survives_live_home_reload` (D1): o snapshot pinta, Seleções
+    /// carrega a aba, e a resposta viva da Home NÃO apaga a aba — ela segue
+    /// com as shelves dela.
+    #[gpui_kit::test]
+    async fn home_tab_survives_live_home_reload(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("Live shelf"))
+                .with_delay(Duration::from_millis(1200)),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial shelf")),
+        );
+        let (_dir, dirs) = test_dirs();
+        write_home_snapshot(
+            &dirs,
+            "12345678",
+            HomeSnapshot {
+                shelves: vec![shelf_with_playlist("Cache shelf")],
+            },
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (window, _shell) = open_shell(cx, session, player, dirs);
+
+        // O cache pinta; Seleções carrega a aba dela.
+        until_visible(cx, window, "home-shelf-0-cache-shelf").await;
+        click(cx, window, "home-tab-staff-picks");
+        until_visible(cx, window, "home-shelf-0-editorial-shelf").await;
+
+        // A resposta viva da Home chega (o Para você troca) e a aba segue.
+        click(cx, window, "home-tab-for-you");
+        until_visible(cx, window, "home-shelf-0-live-shelf").await;
+        click(cx, window, "home-tab-staff-picks");
+        until_visible(cx, window, "home-shelf-0-editorial-shelf").await;
+        assert_eq!(
+            gets_to(&server, "/v2/home/feed/editorial").len(),
+            1,
+            "a resposta viva não apagou a aba nem forçou outro pedido"
+        );
+    }
+
+    /// `home_tab_fast_switch_loads` (D1): Seleções → Uploads → Seleções com
+    /// as duas respostas atrasadas — a troca rápida não prende a aba no
+    /// esqueleto: Seleções termina com as shelves dela.
+    #[gpui_kit::test]
+    async fn home_tab_fast_switch_loads(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("For shelf")),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial shelf"))
+                .with_delay(Duration::from_millis(700)),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/uploads",
+            ScriptedResponse::json(200, &feed_json("Upload shelf"))
+                .with_delay(Duration::from_millis(700)),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let settings = shell.read_with(cx, |shell, _| shell.settings().clone());
+        settings.update(cx, |settings, _| {
+            settings
+                .set_hide_uploads_tab(false, None)
+                .expect("mostra Uploads");
+        });
+        cx.run_until_parked();
+        until_visible(cx, window, "home-shelf-0-for-shelf").await;
+
+        // Três cliques rápidos: a volta a Seleções cai no pedido em voo.
+        click(cx, window, "home-tab-staff-picks");
+        click(cx, window, "home-tab-uploads");
+        click(cx, window, "home-tab-staff-picks");
+
+        // As duas respostas entram, cada uma no seu slot — Seleções pinta.
+        until_visible(cx, window, "home-shelf-0-editorial-shelf").await;
+        assert_eq!(gets_to(&server, "/v2/home/feed/editorial").len(), 1);
+        assert_eq!(gets_to(&server, "/v2/home/feed/uploads").len(), 1);
+    }
+
+    /// `home_tab_failure_shows_retry` (D1): o 500 na aba mostra o aviso com
+    /// o tentar de novo (nada de esqueleto eterno); clicar pede outra vez
+    /// e carrega.
+    #[gpui_kit::test]
+    async fn home_tab_failure_shows_retry(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("For shelf")),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        // O 500 retenta no cliente (3 tentativas com recuo): quatro 500
+        // seguidos derrubam o pedido e o 200 seguinte salva o retry.
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(500, "{}"),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(500, "{}"),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(500, "{}"),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(500, "{}"),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial shelf")),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, _shell) = open_shell(cx, session, player, dirs);
+        until_visible(cx, window, "home-shelf-0-for-shelf").await;
+
+        // A aba falha: o aviso com o tentar de novo, sem esqueleto.
+        click(cx, window, "home-tab-staff-picks");
+        until_visible(cx, window, "home-tab-failed").await;
+        until_visible(cx, window, "home-tab-retry").await;
+
+        // O tentar de novo pede outra vez e carrega.
+        click(cx, window, "home-tab-retry");
+        until_visible(cx, window, "home-shelf-0-editorial-shelf").await;
+        assert_eq!(
+            gets_to(&server, "/v2/home/feed/editorial").len(),
+            5,
+            "a falha liberou a aba e o retry pediu de novo (3 + 2)"
+        );
+    }
+
+    /// `home_tab_dropped_on_account_change` (D1): a resposta da conta A que
+    /// chega depois da troca para a conta B não entra na Home de B.
+    #[gpui_kit::test]
+    async fn home_tab_dropped_on_account_change(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/users/87654321",
+            ScriptedResponse::json(
+                200,
+                r#"{"id":87654321,"firstName":"Grace","lastName":"Hopper","countryCode":"BR"}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("For shelf")),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        // A resposta de A (lenta) e a de B (rápida): a fila do script
+        // responde nesta ordem.
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial A"))
+                .with_delay(Duration::from_millis(1500)),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial B")),
+        );
+
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(VAULT_KEY, &grant_json_user(12345678))
+            .expect("grant A no cofre");
+        let session = session_with_store(cx, &server, store.clone());
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+        .await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session.clone(), player, dirs);
+        let pages = shell.read_with(cx, |shell, _| shell.pages().clone());
+        until_visible(cx, window, "home-shelf-0-for-shelf").await;
+
+        // A pede Seleções (lenta) e troca para B antes da resposta.
+        click(cx, window, "home-tab-staff-picks");
+        session.update(cx, |session, cx| session.sign_out(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedOut { .. })
+        })
+        .await;
+        until(cx, Duration::from_secs(2), || {
+            store.load(VAULT_KEY).unwrap().is_none()
+        })
+        .await;
+        store
+            .save(VAULT_KEY, &grant_json_user(87654321))
+            .expect("grant B no cofre");
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { user, .. } if user.id.0 == 87654321)
+        })
+        .await;
+        // A saída derrubou as páginas: a Home de B é pedida de novo (a aba
+        // segue em Seleções, então o render pede o feed dela em seguida).
+        pages.update(cx, |pages, cx| {
+            pages.ensure_loaded(&Route::Home, cx);
+        });
+
+        // B abre Seleções: a resposta de A morreu na troca, a de B pinta.
+        until_visible(cx, window, "home-tabs").await;
+        click(cx, window, "home-tab-staff-picks");
+        until_visible(cx, window, "home-shelf-0-editorial-b").await;
+        cx.executor().timer(Duration::from_millis(1800)).await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-shelf-0-editorial-a").is_none(),
+                "a resposta da conta A não entrou na Home de B"
+            );
+        })
+        .unwrap();
+    }
+
+    /// `video_shelf_card_click_plays` (D1): a shelf do feed com um card de
+    /// vídeo — clicar no card toca o vídeo e abre a rota dele.
+    #[gpui_kit::test]
+    async fn video_shelf_card_click_plays(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(
+                200,
+                r#"{"page":{"cursor":null},"items":[{"type":"HORIZONTAL_LIST","title":"Video shelf","items":[{"type":"VIDEO","data":{"id":113264,"title":"Around the World","duration":244,"artists":[{"id":8847,"name":"Daft Punk"}]}}]}]}"#,
+            ),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        until_visible(cx, window, "home-shelf-0-video-shelf").await;
+        click(cx, window, "card-video-shelf-0");
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Video(model::VideoId(113_264)),
+                "o clique no card abre a rota do vídeo"
+            );
+        });
+        player.read_with(cx, |player, _| {
+            assert_eq!(
+                player.current_video(),
+                Some(model::VideoId(113_264)),
+                "o clique no card marca o vídeo corrente"
+            );
+        });
+    }
+
+    /// Um fetch que serve os mesmos bytes para qualquer URL (o manifesto
+    /// BTS aponta para ele — o motor toca de verdade).
+    struct FixtureFetch {
+        bytes: Vec<u8>,
+    }
+
+    impl Fetch for FixtureFetch {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            Ok(self.bytes.clone())
+        }
+    }
+
+    /// O manifesto BTS do teste, com a URL de stream dada.
+    fn bts_manifest(stream_url: &str) -> String {
+        let manifest = format!(
+            r#"{{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["{stream_url}"]}}"#
+        );
+        let escaped = manifest.replace('"', "\\\"");
+        format!(
+            r#"{{"trackId":0,"assetPresentation":"FULL","audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{escaped}"}}"#
+        )
+    }
+
+    /// `compact_grid_click_queues_shelf` (D1): a shelf compacta de 4
+    /// faixas — clicar na 2.ª toca a 2.ª e a fila tem as seguintes da
+    /// shelf (o contexto da shelf, não uma faixa só).
+    #[gpui_kit::test]
+    async fn compact_grid_click_queues_shelf(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let tracks: String = (0..4)
+            .map(|index| {
+                let id = 501 + index;
+                format!(
+                    r#"{{"type":"TRACK","data":{{"id":{id},"title":"Faixa {id}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(
+                200,
+                &format!(
+                    r#"{{"page":{{"cursor":null}},"items":[{{"type":"COMPACT_GRID_CARD","title":"Songs on repeat","items":[{tracks}]}}]}}"#
+                ),
+            ),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        for id in 501..=504 {
+            server.on(
+                "GET",
+                &format!("/v1/tracks/{id}"),
+                ScriptedResponse::json(
+                    200,
+                    &format!(
+                        r#"{{"id":{id},"title":"Faixa {id}","duration":369,"allowStreaming":true,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+                    ),
+                ),
+            );
+            server.on(
+                "GET",
+                &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+                ScriptedResponse::json(200, &bts_manifest(&format!("https://cdn-teste/{id}.mp4"))),
+            );
+        }
+        let session = signed_in_session(cx, &server).await;
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../engine/tests/fixtures/long.mp4"),
+        )
+        .expect("fixture long.mp4");
+        let player = cx.update(|cx| {
+            cx.new(|cx| {
+                Player::with_parts(
+                    Box::new(FakeFactory),
+                    Arc::new(FixtureFetch { bytes }),
+                    session.clone(),
+                    AudioQuality::Lossless,
+                    cx,
+                )
+            })
+        });
+        let (_dir, dirs) = test_dirs();
+        let (window, _shell) = open_shell(cx, session, player.clone(), dirs);
+
+        // Clica na 2.ª faixa da grade compacta.
+        until_visible(cx, window, "home-compact-song-0-1").await;
+        click(cx, window, "home-compact-song-0-1");
+
+        // Toca a 2.ª, com a shelf inteira de contexto e as seguintes na
+        // fila — não uma faixa só.
+        cx.condition(&player, |player, _| {
+            matches!(
+                player.state(),
+                crate::player::PlayerState::Playing { id, .. } if *id == model::TrackId(502)
+            )
+        })
+        .await;
+        player.read_with(cx, |player, _| {
+            assert_eq!(
+                player.queue_view().context_uri,
+                "list:501,502,503,504",
+                "o contexto é a shelf inteira"
+            );
+        });
+        until(cx, Duration::from_secs(30), || {
+            player.read_with(cx, |player, _| {
+                player
+                    .queue_view()
+                    .next_up
+                    .iter()
+                    .map(|track| track.id)
+                    .collect::<Vec<_>>()
+                    == vec![503, 504]
+            })
+        })
+        .await;
+    }
+
+    /// `home_staff_picks_has_no_shortcuts_or_recent` (D1): a aba Seleções
+    /// carregada mostra só as shelves dela — sem atalhos, sem Tocadas
+    /// recentemente, sem Músicas mais tocadas; o Para você mantém os três.
+    #[gpui_kit::test]
+    async fn home_staff_picks_has_no_shortcuts_or_recent(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("For shelf")),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial shelf")),
+        );
+        server.on(
+            "GET",
+            "/v1/me/player/recently-played",
+            ScriptedResponse::json(200, &recent_json(31, "Recent Song")),
+        );
+        server.on(
+            "GET",
+            "/v1/me/toptracks",
+            ScriptedResponse::json(200, &top_json(32, "Top Song")),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, _shell) = open_shell(cx, session, player, dirs);
+
+        // O Para você tem os três.
+        until_visible(cx, window, "home-shortcuts").await;
+        until_visible(cx, window, "home-recently-section").await;
+        until_visible(cx, window, "home-top-section").await;
+
+        // Seleções não tem nenhum.
+        click(cx, window, "home-tab-staff-picks");
+        until_visible(cx, window, "home-shelf-0-editorial-shelf").await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("home-shortcuts").is_none());
+            assert!(window.try_find("home-recently-section").is_none());
+            assert!(window.try_find("home-top-section").is_none());
+        })
+        .unwrap();
     }
 }

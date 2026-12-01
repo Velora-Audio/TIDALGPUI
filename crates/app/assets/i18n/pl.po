@@ -1,7 +1,6 @@
-# Semeado de assets/i18n/pl.po do TidalFast (MIT, do mesmo autor) por
-# msgid exato; o que ele não tem fica com msgstr vazio e mostra o inglês.
-# Antes de oferecer o idioma (OFFERED em src/i18n.rs), completar o catálogo
-# e pôr a regra de plural dele em src/i18n.rs.
+# Catálogo parcial por msgid exato; o que falta fica com msgstr vazio e
+# mostra o inglês. Antes de oferecer o idioma (OFFERED em src/i18n.rs),
+# completar o catálogo e pôr a regra de plural do idioma em src/i18n.rs.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"
@@ -351,10 +350,6 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "Twórcy"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "Kopiuj link"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "Skopiowano link"
@@ -420,7 +415,7 @@ msgid "Folder"
 msgstr "Folder"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "Utwory"
 
 msgctxt "kind.albums"
@@ -1120,16 +1115,8 @@ msgid "Fans also like"
 msgstr "Fani lubią też"
 
 msgctxt "artist.about"
-msgid "About"
+msgid "Biography"
 msgstr "O programie"
-
-msgctxt "artist.show-less"
-msgid "Show less"
-msgstr ""
-
-msgctxt "artist.read-more"
-msgid "Read more"
-msgstr "Czytaj więcej"
 
 msgctxt "shelf.view-all"
 msgid "View all"
@@ -1168,8 +1155,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "Miksy i radia dodane do kolekcji pojawią się tutaj."
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "Filmy nie są tu jeszcze dostępne"
+msgid "No saved videos"
+msgstr "Brak zapisanych filmów"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "Zapisane filmy pojawią się tutaj."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1182,6 +1173,10 @@ msgstr "Filtruj profile"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "Filtruj playlisty"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "Filtruj filmy"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"

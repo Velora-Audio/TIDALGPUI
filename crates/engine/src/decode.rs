@@ -24,12 +24,6 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
 
-/// Tamanho máximo de um container MP4 carregado em memória para decodificar.
-///
-/// Faixas AAC do TIDAL ficam em poucos MB; o teto só existe para recusar
-/// entradas absurdas em vez de consumir toda a RAM.
-const MAX_MP4_BYTES: u64 = 256 * 1024 * 1024;
-
 /// Container de origem dos bytes entregues a [`decode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Container {
@@ -68,9 +62,6 @@ pub enum DecodeError {
     /// AAC que o rusty_aac não consegue decodificar.
     #[error("AAC não suportado: {0}")]
     Aac(#[source] rusty_aac::Error),
-    /// O MP4 excede o teto de memória de [`MAX_MP4_BYTES`].
-    #[error("arquivo MP4 grande demais para decodificar em memória")]
-    Mp4TooLarge,
 }
 
 /// Faixa decodificando: entrega PCM em chunks de ~100 ms.
@@ -109,6 +100,76 @@ impl DecodedStream {
     /// Formato do PCM que [`Self::next_pcm`] entrega.
     pub fn params(&self) -> StreamParams {
         self.params
+    }
+
+    /// Seek para `secs` pelo formato (Accurate, com Coarse de reserva):
+    /// devolve `(descartar, pouso)` — o que descartar por PCM até o alvo
+    /// e onde o formato pousou, em quadros (`(0, 0)` já está nele). Só
+    /// para seeks que valem a pena (acima de 1 s); abaixo disso, ou sem
+    /// seek no formato (ADTS), devolve `None` e o chamador descarta tudo
+    /// decodificando. O formato pousa no pacote (antes do alvo): o resto
+    /// sai no descarte fino. O priming do gapless cai (já passou) e o
+    /// fim do corte desconta o alvo, no arredondamento do pacote.
+    pub fn try_seek_secs(&mut self, secs: f64) -> Option<(u64, u64)> {
+        if secs <= 0.0 {
+            return Some((0, 0));
+        }
+        if secs <= 1.0 {
+            return None;
+        }
+        let Inner::Symphonia {
+            format,
+            decoder,
+            track_id,
+        } = &mut self.inner
+        else {
+            return None;
+        };
+        let inteiros = secs.floor().max(0.0) as i64;
+        let nanos = ((secs - secs.floor()) * 1_000_000_000.0) as u32;
+        let tempo = symphonia::core::units::Time::try_new(inteiros, nanos.min(999_999_999))?;
+        let track_id = *track_id;
+        let taxa = f64::from(self.params.sample_rate);
+        let mut busca = |modo| {
+            format.seek(
+                modo,
+                symphonia::core::formats::SeekTo::Time {
+                    time: tempo,
+                    track_id: Some(track_id),
+                },
+            )
+        };
+        let pouso = match busca(symphonia::core::formats::SeekMode::Accurate)
+            .or_else(|_| busca(symphonia::core::formats::SeekMode::Coarse))
+        {
+            Ok(pouso) => pouso,
+            Err(_) => return None,
+        };
+        decoder.reset();
+        self.pending.clear();
+        self.pending_frames = 0;
+        self.skip_frames = 0;
+        let alvo = (secs.max(0.0) * taxa).round() as u64;
+        self.remaining_frames = self
+            .remaining_frames
+            .map(|restam| restam.saturating_sub(alvo));
+        // O pouso vem na base de tempo da faixa: o descarte fino cobre
+        // do pouso ao alvo (travado no alvo, por segurança).
+        let base = format
+            .tracks()
+            .iter()
+            .find(|faixa| faixa.id == track_id)
+            .and_then(|faixa| faixa.time_base);
+        let pouso_quadros = base.map(|base| {
+            (pouso.actual_ts.get() as f64 * f64::from(base.numer.get())
+                / f64::from(base.denom.get())
+                * taxa)
+                .round()
+                .max(0.0) as u64
+        });
+        let pouso_quadros = pouso_quadros.unwrap_or(alvo);
+        let fino = alvo.saturating_sub(pouso_quadros).min(alvo);
+        Some((fino, pouso_quadros))
     }
 
     /// Próximo bloco de PCM (~100 ms), `None` no fim da faixa.
@@ -214,27 +275,27 @@ impl DecodedStream {
 /// Decodifica `input` como o `container` dado.
 ///
 /// FLAC e ADTS decodificam em fluxo (o leitor só é lido conforme precisa);
-/// MP4 é carregado em memória na abertura, porque os packets pedem offsets
-/// seekable — e o corte gapless lê o `moov` de uma vez. O `R` precisa ser
-/// `'static` porque a faixa (e o leitor dentro dela) viaja com o
-/// `DecodedStream` para a thread que decodifica.
-pub fn decode<R: Read + Send + 'static>(
+/// MP4 também: o corte gapless sai do prefixo (`moov`) e os packets são
+/// lidos por offsets seekable direto da fonte, sem carregar a faixa
+/// inteira. O `R` precisa ser `'static` porque a faixa (e o leitor dentro
+/// dela) viaja com o `DecodedStream` para a thread que decodifica.
+pub fn decode<R: Read + Seek + Send + Sync + 'static>(
     input: R,
     container: Container,
 ) -> Result<DecodedStream, DecodeError> {
     match container {
         Container::Flac => open_symphonia(Box::new(StreamSource::new(input)), "flac", None),
         Container::Mp4 => {
-            let mut bytes = Vec::new();
-            input
-                .take(MAX_MP4_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(DecodeError::Io)?;
-            if bytes.len() as u64 > MAX_MP4_BYTES {
-                return Err(DecodeError::Mp4TooLarge);
-            }
-            let trim = mp4::trim_from_bytes(&bytes);
-            open_symphonia(Box::new(io::Cursor::new(bytes)), "mp4", trim)
+            let mut fonte = input;
+            // O corte gapless sai do prefixo (`moov`): só essas janelas
+            // viajam na abertura.
+            let trim = mp4::trim_from_reader(&mut fonte);
+            // O demuxer pede offsets absolutos: volta ao começo e informa
+            // o total, quando a fonte o conhece.
+            fonte.seek(SeekFrom::Start(0)).map_err(DecodeError::Io)?;
+            let total = fonte.seek(SeekFrom::End(0)).ok();
+            fonte.seek(SeekFrom::Start(0)).map_err(DecodeError::Io)?;
+            open_symphonia(Box::new(SeekSource::new(fonte, total)), "mp4", trim)
         }
         Container::Adts => open_adts(input),
     }
@@ -542,10 +603,45 @@ impl<R: Read + Send> MediaSource for StreamSource<R> {
     }
 }
 
+/// Leitor seekable vestido de [`MediaSource`], para o MP4 em fluxo: o
+/// demuxer pede offsets absolutos direto da fonte.
+struct SeekSource<R> {
+    reader: R,
+    len: Option<u64>,
+}
+
+impl<R> SeekSource<R> {
+    fn new(reader: R, len: Option<u64>) -> Self {
+        Self { reader, len }
+    }
+}
+
+impl<R: Read> Read for SeekSource<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for SeekSource<R> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.reader.seek(position)
+    }
+}
+
+impl<R: Read + Seek + Send + Sync> MediaSource for SeekSource<R> {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.len
+    }
+}
+
 /// Caixas MP4 para o corte gapless: porta do `stream/mp4.rs` do Talune
 /// (mesmo autor), sem a varredura de fragmentos — aqui só o `moov` importa.
 mod mp4 {
-    use std::io::{Cursor, Read, Seek, SeekFrom};
+    use std::io::{Read, Seek, SeekFrom};
 
     const MAX_MOOV_BYTES: u64 = 16 * 1024 * 1024;
     const MAX_BOXES: usize = 16;
@@ -586,9 +682,10 @@ mod mp4 {
         (scaled / u128::from(denominator)) as u64
     }
 
-    /// Corte gapless dos bytes de um MP4, se o `moov` declarar um.
-    pub(super) fn trim_from_bytes(bytes: &[u8]) -> Option<Trim> {
-        let moov = read_moov(&mut Cursor::new(bytes))?;
+    /// Corte gapless do prefixo de um MP4 em fluxo, se o `moov`
+    /// declarar um. Só as janelas do começo viajam — nunca a faixa.
+    pub(super) fn trim_from_reader(reader: &mut (impl Read + Seek)) -> Option<Trim> {
+        let moov = read_moov(reader)?;
         trim_from_moov(&moov)
     }
 

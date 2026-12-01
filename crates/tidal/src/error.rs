@@ -2,6 +2,8 @@
 //! resposta de erro convertida em mensagem legível. Nenhuma variante
 //! carrega o corpo bruto da resposta, o access token nem segredos.
 
+use std::time::Duration;
+
 /// Falha de uma chamada à API do TIDAL.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ApiError {
@@ -11,9 +13,11 @@ pub enum ApiError {
     /// O grant não vale mais; só um novo login resolve.
     #[error("a sessão do TIDAL expirou; faça login de novo")]
     SignInExpired,
-    /// O TIDAL respondeu 429 até esgotar as tentativas.
+    /// O TIDAL respondeu 429 até esgotar as tentativas. O recuo que o
+    /// servidor pediu (`Retry-After`), quando ele o disse — a fila de
+    /// downloads o honra em vez da escada fixa.
     #[error("o TIDAL está limitando as requisições; aguarde um pouco")]
-    RateLimited,
+    RateLimited(Option<Duration>),
     /// O TIDAL respondeu um erro; `message` é legível, sem o corpo bruto.
     #[error("{message}")]
     Status {
@@ -47,7 +51,7 @@ mod tests {
         for error in [
             ApiError::NotSignedIn,
             ApiError::SignInExpired,
-            ApiError::RateLimited,
+            ApiError::RateLimited(None),
             ApiError::Network("conexão recusada".into()),
             ApiError::Offline,
             ApiError::Decode("EOF while parsing".into()),

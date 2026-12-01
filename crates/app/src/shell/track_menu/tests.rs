@@ -81,6 +81,7 @@ fn menu_orders_queue_actions_first() {
             Entry::GoToAlbum(AlbumId(1)),
             Entry::GoToArtist(vec![(ArtistId(8847), "Artista".into())]),
             Entry::Share,
+            Entry::CopyEmbed,
             Entry::Download { requested: false },
         ]
     );
@@ -100,9 +101,10 @@ fn download_follows_the_link_and_names_the_state() {
         },
     );
     assert_eq!(
-        list[list.len() - 3..],
+        list[list.len() - 4..],
         [
             Entry::Share,
+            Entry::CopyEmbed,
             Entry::Download { requested: true },
             Entry::Block { blocked: false },
         ]
@@ -309,7 +311,7 @@ async fn on_album_page(cx: &mut TestAppContext) -> Harness {
         "/v1/albums/1",
         ScriptedResponse::json(
             200,
-            r#"{"id":1,"title":"Album Um","artists":[{"id":8847,"name":"Daft Punk"}],"numberOfTracks":2,"duration":500}"#,
+            r#"{"id":1,"title":"Album Um","artists":[{"id":8847,"name":"Daft Punk"}],"cover":"7e58f111-5b1a-492a-aaf1-88fb55ce8a44","numberOfTracks":2,"duration":500}"#,
         ),
     );
     server.on(
@@ -418,6 +420,14 @@ async fn row_hover_reveals_row_play(cx: &mut TestAppContext) {
     // A T22: a fileira do artista tem capa (a capa toca), sem número —
     // o hover que revela o play vive na tabela numerada do álbum.
     let app = on_album_page(cx).await;
+    // O herói com capa empurra a tabela: rola para a fileira ficar visível.
+    app.shell.update(cx, |shell, cx| {
+        use gpui_kit::{point, px};
+        shell
+            .scroll_handle_for_test(&crate::router::Route::Album(AlbumId(1)))
+            .set_offset(point(px(0.0), px(-300.0)));
+        cx.notify();
+    });
     cx.update_window(app.window, |_, window, cx| {
         window.render_frame(cx);
         window.hover("album-row-1", cx);
@@ -493,6 +503,203 @@ async fn add_to_queue_blocked_track_hidden(cx: &mut TestAppContext) {
     let list = entries(&explicit, None, &facts_of(cx));
     assert!(!list.contains(&Entry::PlayNext));
     assert!(!list.contains(&Entry::AddToQueue));
+}
+
+/// A janela logada mínima para abrir o modal de compartilhar (sem página).
+async fn share_window(cx: &mut TestAppContext) -> Harness {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        IDS,
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player.clone());
+    Harness {
+        _server: server,
+        window,
+        shell,
+        player,
+    }
+}
+
+/// O modal de compartilhar cabe em 345: nenhum filho passa da largura.
+#[gpui_kit::test]
+async fn share_sheet_text_wraps_inside(cx: &mut TestAppContext) {
+    let app = share_window(cx).await;
+    let link = "https://tidal.com/browse/track/7".to_string();
+    cx.update_window(app.window, |_, window, cx| {
+        crate::shell::share_sheet::open_share_sheet(link, window, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let widths = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            [
+                "share-sheet",
+                "share-sheet-title",
+                "share-sheet-note",
+                "share-sheet-row",
+            ]
+            .iter()
+            .map(|id| {
+                let found = window
+                    .try_find(*id)
+                    .unwrap_or_else(|| panic!("{id} no modal"));
+                (id.to_string(), f32::from(found.bounds().size.width))
+            })
+            .collect::<Vec<_>>()
+        })
+        .unwrap();
+    for (id, width) in widths {
+        assert!(width <= 345.0, "{id} com {width} passa de 345");
+    }
+}
+
+/// O Copiar do modal grava o link e avisa.
+#[gpui_kit::test]
+async fn share_sheet_copy_writes_clipboard(cx: &mut TestAppContext) {
+    let app = share_window(cx).await;
+    let link = "https://tidal.com/browse/track/7".to_string();
+    cx.update_window(app.window, |_, window, cx| {
+        crate::shell::share_sheet::open_share_sheet(link, window, cx);
+        window.render_frame(cx);
+        window.click("share-sheet-copy", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let copied = cx
+        .update(|cx| cx.read_from_clipboard())
+        .and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("https://tidal.com/browse/track/7"));
+    let expected = crate::messages::LINK_COPIED.text().to_string();
+    let toasts = app
+        .shell
+        .read_with(cx, |shell, cx| shell.toasts.read(cx).messages());
+    assert!(toasts.contains(&expected), "copiou e avisou: {toasts:?}");
+}
+
+/// `track_menu_share_opens_sheet`: o "Compartilhar" da faixa abre o modal
+/// direto (sem submenu) e o "Copiar código de incorporação" é item próprio
+/// do mesmo grupo.
+#[gpui_kit::test]
+async fn track_menu_share_opens_sheet(cx: &mut TestAppContext) {
+    let app = on_artist_page(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("artist-top-row-1-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Estaciona o mouse fora do menu (o `within` exige um só popup-menu).
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("artist-top-row-0-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(menu_open(cx, app.window), "o menu da faixa abriu");
+    assert!(
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("track-menu-share-heading").is_none()
+        })
+        .unwrap(),
+        "sem submenu de compartilhar"
+    );
+    let labels = (0..24)
+        .filter_map(|index| item_label(cx, app.window, index))
+        .collect::<Vec<_>>();
+    assert!(
+        labels.contains(&"Share".to_string()),
+        "Compartilhar é item do menu: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"Copy embed code".to_string()),
+        "o embed é item próprio: {labels:?}"
+    );
+    let share = (0..24)
+        .find(|index| item_label(cx, app.window, *index).as_deref() == Some("Share"))
+        .expect("Compartilhar no menu");
+    cx.update_window(app.window, |_, window, cx| {
+        window.within("popup-menu").click(share, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("share-sheet").is_some(),
+            "o Compartilhar abre o modal"
+        );
+        assert!(
+            window.try_find("popup-menu").is_none(),
+            "sem submenu pendente"
+        );
+    })
+    .unwrap();
+}
+
+/// O cabeçalho do menu do item: álbum com capa mostra o `img` 38; o artista
+/// mantém o glifo redondo.
+#[gpui_kit::test]
+async fn item_menu_head_shows_cover(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    // A fileira de ações do herói nasce na dobra: rola um pouco para o Mais
+    // ficar visível antes do clique.
+    app.shell.update(cx, |shell, cx| {
+        use gpui_kit::{point, px};
+        shell
+            .scroll_handle_for_test(&crate::router::Route::Album(AlbumId(1)))
+            .set_offset(point(px(0.0), px(-200.0)));
+        cx.notify();
+    });
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("album-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (cover, icon) = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            let cover = window
+                .try_find("item-menu-head-cover")
+                .map(|found| found.bounds());
+            let icon = window.try_find("item-menu-head-icon").is_some();
+            (cover, icon)
+        })
+        .unwrap();
+    let bounds = cover.expect("álbum com capa mostra a capa");
+    assert_eq!(f32::from(bounds.size.width), 38.0);
+    assert_eq!(f32::from(bounds.size.height), 38.0);
+    assert!(!icon, "com capa não há glifo");
+
+    let app = on_artist_page(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("artist-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (cover, icon) = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            let cover = window.try_find("item-menu-head-cover").is_some();
+            let icon = window.try_find("item-menu-head-icon").is_some();
+            (cover, icon)
+        })
+        .unwrap();
+    assert!(!cover, "artista não tem capa");
+    assert!(icon, "artista mantém o glifo");
 }
 
 /// "Download" no menu da linha põe a faixa na fila; reaberto, o item é

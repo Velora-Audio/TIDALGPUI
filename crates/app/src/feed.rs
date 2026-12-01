@@ -164,6 +164,7 @@ impl FeedStore {
         }
         self.loading = true;
         let (era, marks) = (self.era, self.marks);
+        let start = std::time::Instant::now();
         let read = crate::runtime::spawn(async move { api.feed().await });
         cx.spawn(async move |this, cx| {
             let result = read.await;
@@ -190,6 +191,7 @@ impl FeedStore {
                         });
                     }
                 }
+                log::info!(target: "tidalgpui::perf", "feed {} ms", start.elapsed().as_millis());
                 cx.notify();
             });
         })
@@ -419,24 +421,46 @@ impl FeedStore {
 /// uma recusa é definitiva.
 fn tell_again(error: &ApiError) -> bool {
     match error {
-        ApiError::Network(_) | ApiError::Offline | ApiError::RateLimited => true,
+        ApiError::Network(_) | ApiError::Offline | ApiError::RateLimited(_) => true,
         ApiError::Status { status, .. } => *status == 429 || *status >= 500,
         _ => false,
     }
 }
 
-/// O grupo de uma data `YYYY-MM-DD` visto de `today`: 0 este mês, 1 o mês
-/// passado, 2 mais antigo (ou sem data).
-pub fn month_group(date: &str, today: &str) -> usize {
-    let month = |text: &str| -> Option<i32> {
-        let year: i32 = text.get(..4)?.parse().ok()?;
-        let month: i32 = text.get(5..7)?.parse().ok()?;
-        Some(year * 12 + month - 1)
+/// A data civil de um `occurredAt`: o RFC 3339 completo cai na data
+/// local da zona dada, e um `YYYY-MM-DD` puro (dados antigos e
+/// snapshots) vale como está.
+fn feed_date(date: &str, zone: &jiff::tz::TimeZone) -> Option<jiff::civil::Date> {
+    if let Ok(stamp) = date.parse::<jiff::Timestamp>() {
+        return Some(stamp.to_zoned_datetime(zone.clone()).date());
+    }
+    date.parse::<jiff::civil::Date>().ok()
+}
+
+/// O grupo de uma data visto de `today` (ambos na zona `zone`): 0 esta
+/// semana (segunda–domingo, ISO), 1 a semana anterior, 2 este mês fora
+/// delas, 3 mais antigo (ou sem data).
+pub fn feed_group(date: &str, today: jiff::civil::Date, zone: &jiff::tz::TimeZone) -> usize {
+    let Some(date) = feed_date(date, zone) else {
+        return 3;
     };
-    match (month(date), month(today)) {
-        (Some(date), Some(today)) if date >= today => 0,
-        (Some(date), Some(today)) if date == today - 1 => 1,
-        _ => 2,
+    let back = i64::from(today.weekday().to_monday_zero_offset());
+    let monday = today
+        .checked_sub(jiff::Span::new().days(back))
+        .unwrap_or(today);
+    if date >= monday {
+        return 0;
+    }
+    let previous = monday
+        .checked_sub(jiff::Span::new().days(7))
+        .unwrap_or(monday);
+    if date >= previous {
+        return 1;
+    }
+    if date.year() == today.year() && date.month() == today.month() {
+        2
+    } else {
+        3
     }
 }
 
@@ -445,11 +469,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn months_group_as_this_last_and_older() {
-        assert_eq!(month_group("2026-10-01", "2026-10-14"), 0);
-        assert_eq!(month_group("2026-09-30", "2026-10-14"), 1);
-        assert_eq!(month_group("2026-08-28", "2026-10-14"), 2);
-        assert_eq!(month_group("2025-12-31", "2026-01-02"), 1);
-        assert_eq!(month_group("", "2026-01-02"), 2);
+    fn weeks_group_as_this_last_month_and_older() {
+        let zone = jiff::tz::TimeZone::UTC;
+        let today: jiff::civil::Date = "2026-10-14".parse().expect("quarta de referência");
+        assert_eq!(feed_group("2026-10-13", today, &zone), 0);
+        assert_eq!(feed_group("2026-10-11", today, &zone), 1);
+        assert_eq!(feed_group("2026-10-05", today, &zone), 1);
+        assert_eq!(feed_group("2026-10-01", today, &zone), 2);
+        assert_eq!(feed_group("2026-09-30", today, &zone), 3);
+        assert_eq!(feed_group("", today, &zone), 3);
+        let november: jiff::civil::Date = "2026-11-02".parse().expect("segunda de referência");
+        assert_eq!(feed_group("2026-10-26", november, &zone), 1);
+    }
+
+    #[test]
+    fn feed_group_uses_local_date() {
+        // `2026-11-30T01:00:00Z` é domingo 29/11 às 22:00 em São Paulo:
+        // com `today` na segunda 30/11, cai na semana passada (1), não
+        // nesta (0).
+        let zone = jiff::tz::TimeZone::get("America/Sao_Paulo").expect("a zona de teste existe");
+        let monday: jiff::civil::Date = "2026-11-30".parse().expect("segunda de referência");
+        assert_eq!(monday.weekday(), jiff::civil::Weekday::Monday);
+        assert_eq!(
+            feed_group("2026-11-30T01:00:00Z", monday, &zone),
+            1,
+            "a data civil é a local, não o prefixo UTC"
+        );
+        assert_eq!(
+            feed_group("2026-11-30T05:00:00Z", monday, &zone),
+            0,
+            "segunda 02:00 local ainda é esta semana"
+        );
     }
 }

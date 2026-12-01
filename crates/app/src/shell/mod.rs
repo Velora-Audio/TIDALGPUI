@@ -1,9 +1,9 @@
 //! Esqueleto da janela do TIDAL: sidebar viva (navegação + playlists do
-//! usuário, T9) em altura total, coluna principal com a top bar dentro da
+//! usuário) em altura total, coluna principal com a top bar dentro da
 //! barra de título desenhada pelo app (setas voltar/avançar + busca com
-//! sugestões, T9), área de conteúdo e player bar sobreposto na base.
+//! sugestões), área de conteúdo e player bar sobreposto na base.
 //!
-//! A shell é a dona do roteador (T7) e das entidades da chrome: a sidebar
+//! A shell é a dona do roteador e das entidades da chrome: a sidebar
 //! recolhe/expande com Ctrl+B (persistido em `Settings`), Persistida no
 //! arquivo de configurações.
 
@@ -31,6 +31,7 @@ mod playlist_menu;
 mod playlist_picker;
 pub mod quality_pill;
 mod queue_panel;
+mod share_sheet;
 mod sidebar;
 mod skeleton;
 #[cfg(test)]
@@ -68,6 +69,7 @@ pub use pages::save_later::SaveLaterView;
 pub use pages::search::SearchView;
 pub use pages::settings::SettingsView;
 pub use pages::shelf::ShelfView;
+use pages::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 pub use pages::uploads::UploadsView;
 pub use pages::video::VideoView;
 pub use player_bar::PlayerBar;
@@ -86,7 +88,7 @@ use desktop_platform::paths::AppDirs;
 use dialogs::Dialogs;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::base::{InteractiveElementExt, ScrollBounce};
-use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -119,6 +121,10 @@ actions!(shell, [ToggleSidebar, ToggleCompact]);
 /// Quantos handles de rolagem ficam retidos (o teto do histórico: um
 /// handle por rota visitada, o mais antigo cai).
 const SCROLL_HANDLES_CAP: usize = 60;
+
+/// Quantos quadros o pedido do "About" espera a rolagem alcançar o alvo
+/// antes de ser consumido de qualquer forma (a bio curta nunca alcança).
+const ABOUT_SCROLL_ATTEMPTS: u32 = 3;
 
 /// Liga as teclas da shell: o Ctrl+B (recolher a sidebar), o modo compacto
 /// e os atalhos globais ([`keys`]). Chame uma vez ao abrir o app, depois de
@@ -181,28 +187,31 @@ pub struct Shell {
     /// O topo da página rolada no último quadro (o `y` na janela): com o
     /// fim medido do cabeçalho, diz quando a barra fixa entra.
     page_top: Rc<Cell<Option<f32>>>,
+    /// Quantos quadros o pedido do "About" já esperou a rolagem pegar (o
+    /// teto consome o pedido mesmo sem alcançar o alvo).
+    about_attempts: u32,
     /// O player (o now playing observa e o botão da capa da barra alterna).
     player: Entity<Player>,
     /// A player bar viva, que renderiza do estado do `Player`.
     player_bar: Entity<PlayerBar>,
-    /// A tela cheia do now playing (Task 11), montada só com ela aberta.
+    /// A tela cheia do now playing, montada só com ela aberta.
     now_playing: Entity<NowPlaying>,
-    /// O painel flutuante da fila (Task 10): aberto pelo botão Queue.
+    /// O painel flutuante da fila: aberto pelo botão Queue.
     queue_panel: Entity<QueuePanel>,
     login: Entity<LoginView>,
     /// O roteador da navegação: dono do histórico voltar/avançar (nascido
     /// na Home; as ações globais Alt+←/→ caem nele). A top bar lê
     /// `can_back/can_forward` e despacha as ações; o conteúdo despacha por
-    /// `current()` (T12).
+    /// `current()`.
     router: Entity<Router>,
     /// As configurações persistidas (a sidebar recolhe/expande aqui).
     settings: Entity<Settings>,
     /// Os diretórios do app (`None` quando o sistema não deu): o cache de
     /// conta e a gravação das configurações usam.
     dirs: Option<AppDirs>,
-    /// A sidebar viva (T9): navegação + playlists do usuário.
+    /// A sidebar viva: navegação + playlists do usuário.
     sidebar: Entity<Sidebar>,
-    /// A busca do topo (T9): input + dropdown de sugestões.
+    /// A busca do topo: input + dropdown de sugestões.
     search: Entity<SearchBar>,
     /// Os avisos das ações, por cima de tudo na janela.
     toasts: Entity<Toasts>,
@@ -210,16 +219,16 @@ pub struct Shell {
     dialogs: Entity<Dialogs>,
     /// O que a conta curte e segue ([`favorites::shared`]).
     favorites: Entity<Favorites>,
-    /// O armazenamento de páginas por rota (T8): a shell garante a página
+    /// O armazenamento de páginas por rota: a shell garante a página
     /// da rota corrente carregada a cada navegação; as telas a observam.
     pages: Entity<Pages>,
-    /// A Home (T10), despachada em `Route::Home`.
+    /// A Home, despachada em `Route::Home`.
     home: Entity<HomeView>,
-    /// A página de álbum (T11), despachada em `Route::Album`.
+    /// A página de álbum, despachada em `Route::Album`.
     album: Entity<AlbumView>,
-    /// A página de créditos (T19), despachada em `Route::AlbumCredits`.
+    /// A página de créditos, despachada em `Route::AlbumCredits`.
     album_credits: Entity<AlbumCreditsView>,
-    /// A página de playlist (T11), despachada em `Route::Playlist`.
+    /// A página de playlist, despachada em `Route::Playlist`.
     playlist: Entity<PlaylistView>,
     /// A página do histórico, despachada em `Route::History`.
     history: Entity<HistoryView>,
@@ -242,25 +251,25 @@ pub struct Shell {
     locale: Locale,
     /// O modo offline: o aviso, o estado vazio e a saída dele.
     offline: offline::OfflineSwitch,
-    /// A página de artista (T12), despachada em `Route::Artist` e
+    /// A página de artista, despachada em `Route::Artist` e
     /// `Route::ArtistTopTracks`.
     artist: Entity<ArtistView>,
-    /// A grade cheia de uma seção do artista (T24), despachada em
+    /// A grade cheia de uma seção do artista, despachada em
     /// `Route::ArtistSection`.
     artist_section: Entity<ArtistSectionView>,
-    /// A página de mix (T12), despachada em `Route::Mix`.
+    /// A página de mix, despachada em `Route::Mix`.
     mix: Entity<MixView>,
-    /// A coleção (T12), despachada em `Route::Collection`.
+    /// A coleção, despachada em `Route::Collection`.
     collection: Entity<CollectionView>,
-    /// A página "Liked Songs" (T12), despachada em `Route::LikedSongs`.
+    /// A página "Liked Songs", despachada em `Route::LikedSongs`.
     liked_songs: Entity<LikedSongsView>,
-    /// A página de busca (T12), despachada em `Route::Search`.
+    /// A página de busca, despachada em `Route::Search`.
     search_page: Entity<SearchView>,
-    /// A página da shelf (T12), despachada em `Route::Shelf`.
+    /// A página da shelf, despachada em `Route::Shelf`.
     shelf: Entity<ShelfView>,
-    /// A página de rádio (T12), despachada em `Route::Radio`.
+    /// A página de rádio, despachada em `Route::Radio`.
     radio: Entity<RadioView>,
-    /// A tela de vídeo (F8), despachada em `Route::Video`.
+    /// A tela de vídeo, despachada em `Route::Video`.
     video: Entity<VideoView>,
     /// O Feed da conta ([`feed::shared`]): a shell diz quando a página
     /// dele está aberta.
@@ -278,7 +287,7 @@ pub struct Shell {
     /// A rolagem do conteúdo, por rota (a chave é [`Route::encode`]): o
     /// handle mora na SHELL porque o estado de scroll do GPUI morre com o
     /// elemento ausente — voltar para uma rota reatacha o handle DELA e a
-    /// rolagem volta onde estava (Review Focus 4).
+    /// rolagem volta onde estava.
     scroll_handles: HashMap<String, ScrollHandle>,
     /// A ordem de uso dos handles (o fim é o mais recente; o começo cai
     /// no teto).
@@ -518,14 +527,14 @@ impl Shell {
                 cx,
             )
         });
-        // A chrome viva (T9): a busca do topo (sugestões com debounce); a
+        // A chrome viva: a busca do topo (sugestões com debounce); a
         // sidebar nasce depois das playlists dela.
         let search = cx
             .new(|cx| SearchBar::new(session.clone(), router.clone(), player.clone(), window, cx));
         let toasts = cx.new(|_| Toasts::default());
         toast::install(&toasts, cx);
         now_playing::install(&now_playing, cx);
-        // O armazenamento de páginas (T8) e a Home (T10). Sem diretórios
+        // O armazenamento de páginas e a Home. Sem diretórios
         // do app, o cache de conta cai num diretório temporário.
         let page_dirs = dirs.clone().unwrap_or_else(|| {
             log::warn!("sem diretórios do app; o cache de conta usa o temporário");
@@ -560,6 +569,7 @@ impl Shell {
                 router.clone(),
                 pages.clone(),
                 player.clone(),
+                settings.clone(),
                 dirs.clone(),
                 cx,
             )
@@ -596,6 +606,28 @@ impl Shell {
         let artist_section =
             cx.new(|cx| ArtistSectionView::new(router.clone(), pages.clone(), player.clone(), cx));
         let mix = cx.new(|cx| MixView::new(router.clone(), pages.clone(), player.clone(), cx));
+        // As curtidas e a seção Músicas da Coleção são a mesma tabela: uma
+        // entidade com filtro e ordem, passada às duas telas (só o
+        // cabeçalho difere).
+        let songs = cx.new(|cx| {
+            let mut table = TrackTable::new(
+                pages.clone(),
+                player.clone(),
+                router.clone(),
+                TableSource::Route(Route::LikedSongs),
+                TableConfig {
+                    prefix: "liked",
+                    layout: TableLayout::Virtual,
+                    covers: true,
+                    number_with_cover: false,
+                    row_cap: None,
+                },
+                cx,
+            );
+            table.enable_sorting();
+            table.enable_filter(crate::messages::FILTER_TRACKS);
+            table
+        });
         let collection = cx.new(|cx| {
             CollectionView::new(
                 session.clone(),
@@ -604,12 +636,12 @@ impl Shell {
                 player.clone(),
                 settings.clone(),
                 dirs.clone(),
+                songs.clone(),
                 cx,
             )
         });
         pages::collection::install(&collection, cx);
-        let liked_songs =
-            cx.new(|cx| LikedSongsView::new(router.clone(), pages.clone(), player.clone(), cx));
+        let liked_songs = cx.new(|cx| LikedSongsView::new(pages.clone(), songs.clone(), cx));
         let search_page =
             cx.new(|cx| SearchView::new(router.clone(), pages.clone(), player.clone(), cx));
         let shelf = cx.new(|cx| ShelfView::new(router.clone(), pages.clone(), player.clone(), cx));
@@ -679,6 +711,10 @@ impl Shell {
                 cx,
             )
         });
+        // O rodapé do modal da pílula abre os Ajustes na Reprodução.
+        player_bar.update(cx, |bar, cx| {
+            bar.set_settings_page(settings_page.clone(), cx)
+        });
         let profile_page = cx.new(|cx| ProfileView::new(router.clone(), session.clone(), cx));
         let blocked_page =
             cx.new(|cx| BlockedView::new(router.clone(), player.clone(), session.clone(), cx));
@@ -724,6 +760,7 @@ impl Shell {
             main_bounds: None,
             focus: cx.focus_handle(),
             page_top: Rc::default(),
+            about_attempts: 0,
             _focus_lost: None,
             title: String::new(),
             shortcuts_open: false,
@@ -823,6 +860,13 @@ impl Shell {
         &self.player_bar
     }
 
+    /// Há um "About" pedido para o artista que a rolagem ainda não levou
+    /// à vista (só testes).
+    #[cfg(test)]
+    pub fn about_pending_for_test(&self, id: tidalgpui_model::ArtistId, cx: &App) -> bool {
+        self.artist.read(cx).about_pending(id, cx)
+    }
+
     /// O armazenamento de páginas da shell (os testes conferem por ele).
     #[cfg(test)]
     pub fn pages(&self) -> &Entity<Pages> {
@@ -859,6 +903,12 @@ impl Shell {
         &self.collection
     }
 
+    /// As curtidas da shell (a mesma tabela da seção Músicas).
+    #[cfg(test)]
+    pub fn liked_songs_view(&self) -> &Entity<LikedSongsView> {
+        &self.liked_songs
+    }
+
     /// A tela de vídeo da shell (os testes abrem `Route::Video` por ela).
     #[cfg(test)]
     pub fn video_view(&self) -> &Entity<VideoView> {
@@ -866,8 +916,8 @@ impl Shell {
     }
 
     /// A cada navegação, garante a página da rota corrente carregada no
-    /// armazenamento (T8) — o seam que as telas observam: todas as
-    /// rotas (T10–T12) são despachadas no [`Shell::content_area`].
+    /// armazenamento — o seam que as telas observam: todas as rotas são
+    /// despachadas no [`Shell::content_area`].
     fn route_changed(&mut self, cx: &mut Context<Self>) {
         let current = self.router.read(cx).current().clone();
         self.pages
@@ -1019,11 +1069,12 @@ impl Shell {
         };
         let handle = self.scroll_handle_for(route);
         // (Bio) A página do artista pede para trazer o "About" à vista.
-        if let Route::Artist(id) = route
-            && let Some(offset) = self.about_offset(*id, cx)
-        {
-            handle.set_offset(point(px(0.), px(-offset)));
+        if let Route::Artist(id) = route {
+            self.about_scroll(*id, &handle, cx);
         }
+        // A altura real do overlay (com o banner offline quando há): o
+        // recuo da página, o topo da barra fixa e a régua usam a mesma.
+        let overlay = self.overlay_height(cx);
         let sticky = self.sticky_bar(route, &handle, inset, cx);
         let page_top = self.page_top.clone();
         let page: AnyElement = match route {
@@ -1075,7 +1126,15 @@ impl Shell {
             .child(
                 v_flex()
                     .on_children_prepainted(move |children, _, _| {
-                        page_top.set(children.first().map(|bounds| f32::from(bounds.top())));
+                        // O topo da coluna: o recuo do overlay é interno e
+                        // fica fora da medida do cabeçalho (par do `.pt()`
+                        // na `page-column` abaixo: ambos usam o overlay e
+                        // mudam juntos).
+                        page_top.set(
+                            children
+                                .first()
+                                .map(|bounds| f32::from(bounds.top()) - overlay),
+                        );
                     })
                     .id("page-column")
                     .test_support()
@@ -1086,6 +1145,10 @@ impl Shell {
                     .h_auto()
                     .min_h_full()
                     .w_full()
+                    // O recuo do overlay: a página nasce abaixo da barra e
+                    // rola por baixo dela (par do desconto no `page_top`
+                    // acima: ambos usam o overlay e mudam juntos).
+                    .pt(px(overlay))
                     .px(px(inset))
                     .pb(px(layout::CONTENT_BOTTOM_PADDING))
                     .child(page),
@@ -1101,9 +1164,47 @@ impl Shell {
             // faz no wrapper dele).
             .overflow_hidden()
             .child(ScrollBounce::new("content-bounce", &handle, area))
-            .vertical_scrollbar(&handle)
-            .children(sticky)
+            // A régua começa abaixo do overlay (o polegar não fica sob a
+            // barra): o trilho é o do kit, só que insetado no overlay.
+            .child(
+                div()
+                    .id("content-scrollbar")
+                    .test_support()
+                    .absolute()
+                    .top(px(overlay))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .child(
+                        Scrollbar::vertical(&handle)
+                            .id("content-scrollbar-bar")
+                            .viewport_from_layout(),
+                    ),
+            )
+            // A barra fixa encaixa abaixo do overlay: o topo da coluna é
+            // dele (com o clique dele), então a barra nasceria embaixo.
+            .children(sticky.map(|bar| {
+                div()
+                    .absolute()
+                    .top(px(overlay))
+                    .left_0()
+                    .right_0()
+                    .child(bar)
+                    .into_any_element()
+            }))
             .into_any_element()
+    }
+
+    /// A altura que o overlay ocupa no topo da coluna: a barra fixa mais
+    /// o banner offline quando a sessão está sem rede (o recuo da página
+    /// e a régua usam a mesma).
+    fn overlay_height(&self, cx: &App) -> f32 {
+        layout::HEADER_HEIGHT
+            + if self.offline.session.read(cx).is_offline() {
+                offline::OFFLINE_BANNER_HEIGHT
+            } else {
+                0.0
+            }
     }
 
     /// Onde o cabeçalho da página termina, a contar do topo dela, pela
@@ -1112,17 +1213,43 @@ impl Shell {
         Some(end.get()? - self.page_top.get()?)
     }
 
-    /// A rolagem que põe o "About" do artista logo abaixo da barra fixa,
-    /// uma vez por pedido.
-    fn about_offset(
+    /// A rolagem que põe o "About" do artista logo abaixo da barra fixa
+    /// (a bio começa um vão abaixo do fim das abas). O pedido vale até a
+    /// rolagem pegar: a pintura prende o offset no máximo das métricas do
+    /// quadro anterior, e a troca de aba deixa o conteúdo mais alto — sem
+    /// a repetição, o pedido se perde no clamp.
+    fn about_scroll(
         &mut self,
         id: tidalgpui_model::ArtistId,
+        handle: &ScrollHandle,
         cx: &mut Context<Self>,
-    ) -> Option<f32> {
-        let header = self.header_height(self.artist.read(cx).header_end())?;
-        self.artist
-            .update(cx, |artist, cx| artist.take_about(id, cx))
-            .then(|| (header + space::SCALE[6] - pages::header::STICKY_HEIGHT).max(0.))
+    ) {
+        if !self
+            .artist
+            .read_with(cx, |artist, cx| artist.about_pending(id, cx))
+        {
+            self.about_attempts = 0;
+            return;
+        }
+        let Some(tabs) = self.header_height(self.artist.read(cx).tabs_end()) else {
+            return;
+        };
+        let offset = (tabs + space::SCALE[6] - pages::header::STICKY_HEIGHT).max(0.);
+        // Com a bio curta, o máximo rolável fica abaixo do pedido: mira o
+        // mínimo entre os dois, com tolerância de 1 px — e um teto de
+        // quadros consome o pedido de qualquer forma.
+        let max = f32::from(handle.max_offset().y);
+        let target = offset.min(max);
+        self.about_attempts += 1;
+        if (f32::from(handle.offset().y) + target).abs() < 1.0
+            || self.about_attempts >= ABOUT_SCROLL_ATTEMPTS
+        {
+            self.artist
+                .update(cx, |artist, cx| artist.take_about(id, cx));
+            self.about_attempts = 0;
+        } else {
+            handle.set_offset(point(px(0.), px(-target)));
+        }
     }
 
     /// A barra fixa das páginas de coleção (álbum, playlist, mix, Liked
@@ -1147,7 +1274,10 @@ impl Shell {
             _ => return None,
         };
         let header = self.header_height(end)?;
-        if !pages::header::sticky_visible(-f32::from(handle.offset().y), header) {
+        // O cabeçalho some sob o overlay: a barra entra quando o fim dele
+        // passa da base do overlay (não do topo da coluna).
+        let overlay = self.overlay_height(cx);
+        if !pages::header::sticky_visible(-f32::from(handle.offset().y), header - overlay) {
             return None;
         }
         let sticky = match route {
@@ -1246,27 +1376,43 @@ impl Render for Shell {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .relative()
+                // A barra superior flutua sobre a coluna: o conteúdo da
+                // página nasce com o recuo do header e rola por baixo da
+                // barra (a sidebar fica fora do overlay). O overlay vem
+                // depois do conteúdo para pintar por cima dele e ocupar o
+                // clique.
+                .child(content)
                 .child(
-                    TitleBar::new()
-                        // Sem isto o X do kit remove a janela por conta
-                        // própria, sem passar pela regra da bandeja.
-                        .on_close_window(cx.listener(|this, _, window, cx| {
-                            this.request_close(window, cx);
-                        }))
-                        .h(px(layout::HEADER_HEIGHT))
-                        // Em todas as plataformas a pílula começa 16px
-                        // depois da borda da coluna; no macOS os
-                        // semáforos ficam sobre a sidebar (a 16,20), não
-                        // sobre a coluna.
-                        .pl(px(16.0))
-                        .child(TopBar::new(
-                            self.session.clone(),
-                            self.router.clone(),
-                            self.search.clone(),
-                        )),
-                )
-                .children(offline::banner(&self.offline, &tidal, cx))
-                .child(content),
+                    v_flex()
+                        .id("top-bar-overlay")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .occlude()
+                        .child(
+                            TitleBar::new()
+                                // Sem isto o X do kit remove a janela por conta
+                                // própria, sem passar pela regra da bandeja.
+                                .on_close_window(cx.listener(|this, _, window, cx| {
+                                    this.request_close(window, cx);
+                                }))
+                                .h(px(layout::HEADER_HEIGHT))
+                                // Em todas as plataformas a pílula começa 16px
+                                // depois da borda da coluna; no macOS os
+                                // semáforos ficam sobre a sidebar (a 16,20), não
+                                // sobre a coluna.
+                                .pl(px(16.0))
+                                .child(TopBar::new(
+                                    self.session.clone(),
+                                    self.router.clone(),
+                                    self.search.clone(),
+                                )),
+                        )
+                        .children(offline::banner(&self.offline, &tidal, cx)),
+                ),
         )
         // O painel lateral de letras encaixa à direita da coluna (o now
         // playing, quando aberto, passa por cima dele).

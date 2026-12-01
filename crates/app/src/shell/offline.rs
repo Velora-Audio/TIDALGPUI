@@ -16,14 +16,19 @@ use crate::session::Session;
 use crate::settings::Settings;
 use crate::shell::{icon, with_text_style};
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 gpui_kit::actions!(offline, [GoOnline]);
+
+/// A altura da faixa sob a top bar (a shell usa a mesma no recuo da
+/// página, no topo da barra fixa e na régua da rolagem).
+pub(crate) const OFFLINE_BANNER_HEIGHT: f32 = 40.0;
 
 /// O "Go online" do estado vazio offline de uma página: a shell desliga
 /// o modo offline, sonda a rede e pede a página da rota de novo.
 pub(crate) fn page_go_online(id: impl Into<ElementId>) -> AnyElement {
     Button::new(id)
+        .rounded(px(radius::PILL))
         .label(messages::GO_ONLINE.text())
         .on_click(|_, window, cx| window.dispatch_action(Box::new(GoOnline), cx))
         .into_any_element()
@@ -63,6 +68,7 @@ impl OfflineSwitch {
             .flex_shrink_0()
             .child(
                 Button::new(format!("{id}-button"))
+                    .rounded(px(radius::PILL))
                     .label(messages::GO_ONLINE.text())
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(GoOnline), cx)),
             )
@@ -86,6 +92,7 @@ pub(crate) fn banner(switch: &OfflineSwitch, tidal: &Palette, cx: &App) -> Optio
             .id("offline-banner")
             .test_support()
             .w_full()
+            .h(px(OFFLINE_BANNER_HEIGHT))
             .flex_shrink_0()
             .px(px(16.0))
             .py(px(6.0))

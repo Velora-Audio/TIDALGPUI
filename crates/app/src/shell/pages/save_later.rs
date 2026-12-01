@@ -1,9 +1,6 @@
 //! A página Save for Later (d-conta §38–§39): as abas e os cards do que a
 //! conta guardou para depois. A lista é da entidade [`SaveLater`] (só ids);
 //! o catálogo de cada item é pedido quando o card dele entra na vista.
-//!
-//! A aba de vídeos fica para a F8 (não há card nem reprodução de vídeo), e
-//! na aba "All" os vídeos ficam de fora.
 
 use std::collections::HashMap;
 
@@ -44,15 +41,17 @@ enum Tab {
     Tracks,
     Artists,
     Playlists,
+    Videos,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::All,
         Self::Albums,
         Self::Tracks,
         Self::Artists,
         Self::Playlists,
+        Self::Videos,
     ];
 
     fn slug(self) -> &'static str {
@@ -62,6 +61,7 @@ impl Tab {
             Self::Tracks => "tracks",
             Self::Artists => "artists",
             Self::Playlists => "playlists",
+            Self::Videos => "videos",
         }
     }
 
@@ -72,16 +72,18 @@ impl Tab {
             Self::Tracks => messages::TRACKS_TITLE.text(),
             Self::Artists => messages::ARTISTS_TITLE.text(),
             Self::Playlists => messages::PLAYLISTS_TITLE.text(),
+            Self::Videos => messages::VIDEOS_TITLE.text(),
         }
     }
 
     fn shows(self, kind: SaveKind) -> bool {
         match self {
-            Self::All => kind != SaveKind::Video,
+            Self::All => true,
             Self::Albums => kind == SaveKind::Album,
             Self::Tracks => kind == SaveKind::Track,
             Self::Artists => kind == SaveKind::Artist,
             Self::Playlists => kind == SaveKind::Playlist,
+            Self::Videos => kind == SaveKind::Video,
         }
     }
 
@@ -93,6 +95,7 @@ impl Tab {
             Self::Tracks => messages::SAVED_NO_TRACKS.text(),
             Self::Artists => messages::SAVED_NO_ARTISTS.text(),
             Self::Playlists => messages::SAVED_NO_PLAYLISTS.text(),
+            Self::Videos => messages::SAVED_NO_VIDEOS.text(),
         }
     }
 }
@@ -113,6 +116,7 @@ enum Item {
     Track(model::Track),
     Artist(model::Artist),
     Playlist(model::Playlist),
+    Video(model::Video),
 }
 
 pub struct SaveLaterView {
@@ -219,7 +223,7 @@ impl SaveLaterView {
                 SaveKind::Playlist => {
                     Item::Playlist(api.playlist(&model::PlaylistId(id.clone())).await?)
                 }
-                SaveKind::Video => return Err(ApiError::Decode("vídeo é da F8".into())),
+                SaveKind::Video => Item::Video(api.video(model::VideoId(number()?)).await?),
             })
         });
         let (key, account) = (key.clone(), self.account);
@@ -257,11 +261,12 @@ impl SaveLaterView {
             .collect()
     }
 
-    fn card_of(&self, item: &Item) -> CollectionCard {
+    fn card_of(item: &Item) -> CollectionCard {
         match item {
             Item::Album(album) => album_card(album),
             Item::Artist(artist) => artist_card(artist),
             Item::Playlist(playlist) => playlist_card(playlist, ""),
+            Item::Video(video) => super::collection::video_card(video),
             Item::Track(track) => CollectionCard {
                 cover: track
                     .album
@@ -269,6 +274,7 @@ impl SaveLaterView {
                     .and_then(|album| album.cover.as_ref())
                     .map(cards::cover_url),
                 round: false,
+                wide: false,
                 title: track.title.clone(),
                 subtitle: cards::artists_names(&track.artists),
                 subtitle_lines: 1,
@@ -285,22 +291,30 @@ impl SaveLaterView {
 
     fn grid(&self, keys: Vec<SaveKey>, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let width = cards::COLLECTION_CARD_WIDTH;
+        // Na aba de vídeos a célula soma o thumb 16:9 em vez do quadrado.
+        let cover = if self.tab == Tab::Videos {
+            cards::video_thumb_height(width)
+        } else {
+            width
+        };
         let view = cx.entity();
         let tidal = tidal.clone();
         page_grid(
             "save-later-grid",
             keys.len(),
-            size(px(width), px(width + CARD_TEXT)),
+            size(px(width), px(cover + CARD_TEXT)),
             px(cards::CARD_GAP),
-            move |index, _, cx| {
+            move |index, cell, _, cx| {
                 let key = &keys[index];
+                let width = f32::from(cell);
                 view.update(cx, |this, cx| {
                     this.ask(key, cx);
                     let id = format!("save-later-card-{index}");
                     match this.details.get(key) {
                         Some(Detail::Ready(item)) => cards::grid_card(
                             &id,
-                            &this.card_of(item),
+                            &Self::card_of(item),
+                            width,
                             &this.router,
                             &this.player,
                             &tidal,
@@ -425,5 +439,273 @@ impl Render for SaveLaterView {
             )
             .child(div().w_full().mt(px(24.0)).child(self.tabs(&tidal, cx)))
             .child(v_flex().w_full().mt(px(32.0)).child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use desktop_platform::paths::AppDirs;
+    use desktop_platform::secrets::{MemoryStore, SecretStore};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions,
+        point, px, size,
+    };
+    use tidalgpui_engine::{Fetch, FetchError};
+    use tidalgpui_model::AudioQuality;
+    use tidalgpui_tidal::test_server::{ScriptedResponse, TestServer};
+
+    use audio_out::{Output, OutputError, OutputFactory};
+
+    use crate::player::Player;
+    use crate::session::tests::{USER_JSON, endpoints, local_server};
+    use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
+    use crate::settings::{ProxyMode, Settings};
+    use crate::shell::Shell;
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("relógio do sistema")
+            .as_secs()
+    }
+
+    /// O grant no cofre, válido por uma hora: o restore não refresca.
+    fn grant_json() -> String {
+        format!(
+            r#"{{"version":1,"grant":{{"flow":"device","client_id":"dev-client","client_secret":"dev-secret","access_token":"at-teste","refresh_token":"rt-teste","expires_at":{},"user_id":12345678,"country_code":"BR","scope":"r_usr"}}}}"#,
+            now_secs() + 3600
+        )
+    }
+
+    /// A sessão logada no servidor local — a conta 12345678 do `USER_JSON`.
+    async fn signed_in_session(cx: &mut TestAppContext, server: &TestServer) -> Entity<Session> {
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(VAULT_KEY, &grant_json())
+            .expect("grant no cofre de teste");
+        let session = cx.new(|cx| {
+            Session::new(
+                SessionDeps {
+                    store,
+                    settings: Settings {
+                        proxy_mode: ProxyMode::Off,
+                        ..Settings::default()
+                    },
+                    endpoints: endpoints(server),
+                    user_agent: "TidalGPUI-teste/0.1".into(),
+                },
+                cx,
+            )
+        });
+        session.update(cx, |session, cx| session.restore(cx));
+        cx.condition(&session, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+        .await;
+        session
+    }
+
+    /// Diretórios de teste isolados por teste.
+    fn test_dirs() -> (tempfile::TempDir, AppDirs) {
+        let dir = tempfile::tempdir().expect("diretório temporário");
+        let dirs = AppDirs::under(dir.path());
+        (dir, dirs)
+    }
+
+    /// A fábrica de saída falsa do teste (nada é tocado aqui).
+    struct FakeFactory;
+
+    impl OutputFactory for FakeFactory {
+        fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+            let (output, _stats) = audio_out::fake::FakeOutput::shared();
+            Ok(output)
+        }
+
+        fn name(&self) -> &'static str {
+            "teste"
+        }
+    }
+
+    /// Um fetch que não serve nada (nada é tocado nestes testes).
+    struct NoFetch;
+
+    impl Fetch for NoFetch {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            Err(FetchError::Permanent("sem stream nos testes".into()))
+        }
+    }
+
+    /// O player sobre a sessão, com saída e fetch falsos.
+    fn test_player(cx: &mut TestAppContext, session: &Entity<Session>) -> Entity<Player> {
+        cx.update(|cx| {
+            cx.new(|cx| {
+                Player::with_parts(
+                    Box::new(FakeFactory),
+                    Arc::new(NoFetch),
+                    session.clone(),
+                    AudioQuality::Lossless,
+                    cx,
+                )
+            })
+        })
+    }
+
+    /// Liga o kit uma vez, abre a janela real com o `Shell`.
+    fn open_shell(
+        cx: &mut TestAppContext,
+        session: Entity<Session>,
+        player: Entity<Player>,
+        dirs: AppDirs,
+    ) -> (AnyWindowHandle, Entity<Shell>) {
+        let settings = cx.update(|cx| cx.new(|_| Settings::default()));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+        cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(1200.), px(800.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| Shell::new(session, player, settings, Some(dirs), window, cx))
+                },
+            )
+        })
+        .expect("janela de teste")
+    }
+
+    /// Espera o elemento com o id dado aparecer na janela.
+    async fn until_visible(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        for _ in 0..500 {
+            let found = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find(id.clone()).is_some()
+                })
+                .unwrap();
+            if found {
+                return;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("o elemento {id} não apareceu na janela");
+    }
+
+    /// Clica no elemento com o id dado e espera a interface assentar.
+    fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// A aba de vídeos mostra só vídeos (e o "All" inclui eles): a lista
+    /// com um vídeo o guarda, e o card abre a rota do vídeo.
+    #[test]
+    fn save_for_later_shows_videos_tab() {
+        assert_eq!(Tab::ALL.len(), 6);
+        assert!(Tab::All.shows(SaveKind::Video));
+        assert!(Tab::Videos.shows(SaveKind::Video));
+        for tab in [Tab::Albums, Tab::Tracks, Tab::Artists, Tab::Playlists] {
+            assert!(!tab.shows(SaveKind::Video), "{tab:?}");
+        }
+        for tab in Tab::ALL {
+            assert!(tab.shows(SaveKind::Album) == (tab == Tab::All || tab == Tab::Albums));
+        }
+        assert_eq!(Tab::Videos.slug(), "videos");
+        assert_eq!(Tab::Videos.label(), messages::VIDEOS_TITLE.text());
+        assert_eq!(Tab::Videos.empty(), messages::SAVED_NO_VIDEOS.text());
+        let card = SaveLaterView::card_of(&Item::Video(model::Video {
+            id: model::VideoId(496871321),
+            title: "Around the World".into(),
+            artists: vec![model::ArtistRef {
+                id: model::ArtistId(8847),
+                name: "Daft Punk".into(),
+                picture: None,
+            }],
+            cover: None,
+            duration_secs: 244,
+            release_date: None,
+        }));
+        assert_eq!(card.route, Route::Video(model::VideoId(496871321)));
+        assert_eq!(card.title, "Around the World");
+    }
+
+    /// `save_later_videos_are_16_by_9`: a aba Vídeos mostra miniaturas
+    /// 16:9 — a capa do 1.º card mede largura × 9/16 (±1 px), não o
+    /// quadrado.
+    #[gpui_kit::test]
+    async fn save_later_videos_are_16_by_9(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/videos/113264",
+            ScriptedResponse::json(
+                200,
+                r#"{"id":113264,"title":"Around the World","duration":244,
+                    "imageId":"9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d",
+                    "artists":[{"id":8847,"name":"Daft Punk"}],
+                    "releaseDate":"2007-05-14"}"#,
+            ),
+        );
+        // A escrita de Salvar para depois (o guardar do teste).
+        server.on(
+            "POST",
+            "/openapi/userCollectionSaveForLaters/me/relationships/items",
+            ScriptedResponse::json(200, "{}"),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        // Guarda o vídeo para depois e abre a página na aba de vídeos.
+        cx.update(|cx| {
+            if let Some(list) = crate::save_later::shared(cx) {
+                list.update(cx, |list, cx| {
+                    list.toggle((SaveKind::Video, "113264".to_string()), cx);
+                });
+            }
+        });
+        router.update(cx, |router, cx| router.open(Route::SaveForLater, cx));
+        until_visible(cx, window, "save-later-tab-videos").await;
+        click(cx, window, "save-later-tab-videos");
+        until_visible(cx, window, "save-later-card-0-cover").await;
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let cover = window.find("save-later-card-0-cover").bounds();
+            let width = f32::from(cover.size.width);
+            let height = f32::from(cover.size.height);
+            assert!(
+                (height - width * 9.0 / 16.0).abs() <= 1.0,
+                "a capa do vídeo é 16:9 ({width}×{height})"
+            );
+        })
+        .unwrap();
     }
 }

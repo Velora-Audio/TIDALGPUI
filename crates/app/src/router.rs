@@ -22,7 +22,7 @@ actions!(nav, [Back, Forward]);
 /// do TIDAL descarta pelo começo da pilha).
 const HISTORY_CAP: usize = 60;
 
-/// Uma seção da página do artista em tamanho cheio (T24): cada carrossel
+/// Uma seção da página do artista em tamanho cheio: cada carrossel
 /// da página (`artist.rs`) abre a sua variante numa grade virtualizada
 /// paginada (`artist_section.rs`). `Copy`: a seção viaja junto da rota
 /// (que deriva `Hash`) sem custo.
@@ -53,7 +53,7 @@ impl ArtistSection {
         }
     }
 
-    /// Todas as variantes, na ordem da página do artista (T23).
+    /// Todas as variantes, na ordem da página do artista.
     pub const ALL: [Self; 8] = [
         Self::Albums,
         Self::SinglesEps,
@@ -104,11 +104,11 @@ pub enum Route {
     },
     Collection,
     Album(model::AlbumId),
-    /// Os créditos do álbum (T14: aqui o esqueleto; a página é da T19).
+    /// Os créditos do álbum.
     AlbumCredits(model::AlbumId),
     Artist(model::ArtistId),
     ArtistTopTracks(model::ArtistId),
-    /// Uma seção da página do artista em tamanho cheio (T24).
+    /// Uma seção da página do artista em tamanho cheio.
     ArtistSection(model::ArtistId, ArtistSection),
     Playlist(model::PlaylistId),
     Mix(model::MixId),
@@ -117,10 +117,10 @@ pub enum Route {
         path: String,
     },
     LikedSongs,
-    /// A página de rádio da semente (F4/T12); a navegação existe desde o
+    /// A página de rádio da semente; a navegação existe desde o
     /// now playing (Task 11), que ainda não a desenha.
     Radio(RadioSeed),
-    /// A tela do vídeo (F8): o quadro 16:9, o título e o PiP — os dados
+    /// A tela do vídeo: o quadro 16:9, o título e o PiP — os dados
     /// vêm do card que abriu (o player guarda o vídeo corrente).
     Video(model::VideoId),
     /// Os downloads da conta: fila, coleções mantidas e faixas guardadas.
@@ -129,7 +129,7 @@ pub enum Route {
     History,
     /// O "Save for Later" da conta.
     SaveForLater,
-    /// A página do equalizador (F7/T2): bandas, presets e AutoEq por
+    /// A página do equalizador: bandas, presets e AutoEq por
     /// modelo, persistidos por conta. Como os Ajustes, sem catálogo.
     Equalizer,
     /// Os artistas e as faixas bloqueados (Ajustes).
@@ -204,7 +204,7 @@ impl Router {
     ///
     /// Reabrir a rota CORRENTE não empurra: a página viva fica onde está
     /// (60 cliques no mesmo item não enchem a pilha de duplicatas) — o
-    /// recarregar é do armazenamento de páginas (T8), que NUNCA re-busca
+    /// recarregar é do armazenamento de páginas, que NUNCA re-busca
     /// uma página `Ready`, e a rolagem é da rota (o handle sobrevive na
     /// shell), então ficar no lugar é o comportamento certo.
     pub fn open(&mut self, route: Route, cx: &mut Context<Self>) {
@@ -267,7 +267,7 @@ impl Router {
 /// fragmento). Links de FAIXA não viram rota: sem tela de faixa, e achar
 /// o álbum dela exigiria rede — exceto `…/album/ID/track/ID`, que nomeia
 /// o álbum no próprio caminho. Vídeos (`tidal:video:<id>`) abrem a tela
-/// de vídeo (F8). O que não é link do TIDAL volta `None`.
+/// de vídeo. O que não é link do TIDAL volta `None`.
 pub fn parse_tidal_uri(input: &str) -> Option<Route> {
     let input = input.trim();
     let mut segments: Vec<&str> = if let Some(rest) = input.strip_prefix("tidal://") {
@@ -341,7 +341,7 @@ fn is_web_host(host: &str) -> bool {
 /// A rota de busca de um deep link: `search/<consulta>` no esquema do
 /// app (`tidal://search/…`) e na forma canônica (`tidal:search:…`), com a
 /// consulta em `%XX` **decodificada** — a mesma decodificação à mão dos
-/// cursores do crate `tidal` (T3), sem dependência nova. O `+` fica
+/// cursores do crate `tidal`, sem dependência nova. O `+` fica
 /// (consulta não é form-urlencoded); consulta em branco não é rota.
 fn search_route(rest: &str) -> Option<Route> {
     let query = rest
@@ -425,7 +425,7 @@ pub fn init(cx: &mut App) {
 /// Liga as ações globais de navegação ao roteador: o handler global roda
 /// no fim da fase de bolha — quando nenhum elemento com foco consumiu a
 /// ação. A shell chama isto ao montar (o roteador mora nela); os botões
-/// da top bar (T9) podem despachar as mesmas ações.
+/// da top bar podem despachar as mesmas ações.
 pub fn wire_global_actions(router: &Entity<Router>, cx: &mut App) {
     let back = router.downgrade();
     cx.on_action(move |_: &Back, cx| {

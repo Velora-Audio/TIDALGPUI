@@ -3,19 +3,12 @@
 //! Porta o parser de MPD do Talune (mesmo autor): quick-xml com recusa de
 //! `ContentProtection` ANTES de qualquer busca — defesa em profundidade,
 //! o app já recusa manifestos protegidos na fronteira dele. Onde cada
-//! segmento começa na mídia é lido do `tfdt` do fragmento (porta do
-//! TidalFast), e a busca dos segmentos é serial pelo [`Fetch`], no ritmo
-//! em que a decodificação os puxa.
+//! segmento começa na mídia é lido do `tfdt` do fragmento.
 
 use std::fmt;
-use std::io::{self, Read};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-
-use crate::source::{Fetch, FetchError, LoadShared};
 
 /// Teto de segmentos por manifesto (porta do Talune).
 pub const MAX_SEGMENTS: usize = 10_000;
@@ -617,7 +610,7 @@ pub fn track_timescale(init: &[u8]) -> Option<u32> {
 }
 
 /// Onde o primeiro fragmento do segmento começa na mídia, em segundos:
-/// o `tfdt` do `moof/traf` na timescale da faixa (porta do TidalFast).
+/// o `tfdt` do `moof/traf` na timescale da faixa.
 pub fn fragment_start_secs(segment: &[u8], timescale: u32) -> Option<f64> {
     let moof = child(segment, b"moof")?;
     let traf = child(moof, b"traf")?;
@@ -628,92 +621,6 @@ pub fn fragment_start_secs(segment: &[u8], timescale: u32) -> Option<f64> {
         u64::from(u32::from_be_bytes(tfdt.get(4..8)?.try_into().ok()?))
     };
     (timescale > 0).then_some(decode_time as f64 / f64::from(timescale))
-}
-
-// ========================= leitor de segmentos ===========================
-
-/// Leitor serial de segmentos para a decodificação: serve o init e os
-/// segmentos na ordem, buscando cada um pelo [`Fetch`] conforme é pedido;
-/// cancela e estaciona pelo portão da carga (pausa sem CPU).
-pub(crate) struct DashReader {
-    fetch: Arc<dyn Fetch>,
-    /// Bytes ainda não servidos: o init e os segmentos que chegaram.
-    pending: Vec<u8>,
-    position: usize,
-    urls: Vec<String>,
-    next_index: usize,
-    shared: Arc<LoadShared>,
-    /// A última falha de busca, para o carregador classificar.
-    slot: Arc<Mutex<Option<FetchError>>>,
-}
-
-impl DashReader {
-    pub(crate) fn new(
-        fetch: Arc<dyn Fetch>,
-        prefix: Vec<u8>,
-        urls: Vec<String>,
-        next_index: usize,
-        shared: Arc<LoadShared>,
-        slot: Arc<Mutex<Option<FetchError>>>,
-    ) -> Self {
-        Self {
-            fetch,
-            pending: prefix,
-            position: 0,
-            urls,
-            next_index,
-            shared,
-            slot,
-        }
-    }
-
-    /// Busca o próximo segmento — respeitando o portão (pausa) e o
-    /// cancelamento; `Ok(false)` é o fim do manifesto.
-    fn fetch_next(&mut self) -> io::Result<bool> {
-        if !self.shared.wait_unparked() {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "carga cancelada",
-            ));
-        }
-        let Some(url) = self.urls.get(self.next_index) else {
-            self.shared.mark_fetch_complete();
-            return Ok(false);
-        };
-        let started = Instant::now();
-        let bytes = self.fetch.get_bytes(url).map_err(|error| {
-            if let Ok(mut slot) = self.slot.lock() {
-                *slot = Some(error);
-            }
-            io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "a busca do segmento falhou",
-            )
-        })?;
-        self.shared.record_fetch(bytes.len(), started.elapsed());
-        self.next_index += 1;
-        self.pending.extend_from_slice(&bytes);
-        Ok(true)
-    }
-}
-
-impl Read for DashReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        loop {
-            if self.position < self.pending.len() {
-                let take = (self.pending.len() - self.position).min(buf.len());
-                buf[..take].copy_from_slice(&self.pending[self.position..self.position + take]);
-                self.position += take;
-                return Ok(take);
-            }
-            if !self.fetch_next()? {
-                return Ok(0); // fim do manifesto
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -794,7 +701,7 @@ mod tests {
         ));
     }
 
-    /// Caixas MP4 mínimas para os testes do tfdt (porta do TidalFast).
+    /// Caixas MP4 mínimas para os testes do tfdt.
     fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
         out.extend_from_slice(kind);

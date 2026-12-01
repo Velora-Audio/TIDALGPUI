@@ -1208,6 +1208,39 @@ mod tests {
         drop((lib, store, store2));
     }
 
+    /// R7-4: a abertura reconcilia com o disco: linha sem arquivo sai,
+    /// a que tem arquivo fica.
+    #[test]
+    fn downloads_reconciliam_com_o_disco() {
+        let root = tempfile::tempdir().unwrap();
+        let (lib, store) = open(root.path(), "42");
+        put(&store, "viva", b"bytes-vivos", AudioQuality::Lossless, &[]);
+        // Linha fantasma: o arquivo sumiu do disco (apagado por fora).
+        block_on(lib.call(|conn| {
+            conn.execute(
+                "INSERT INTO downloads (track_id, container, codec, quality, size, file, \
+                     title, artists, album_id, album_title, cover, duration_ms, created_ms, \
+                     explicit, ai, artist_ids) VALUES \
+                     ('fantasma', 'mp4', 'flac', 'LOSSLESS', 5, 'fantasma.bin', '', '[]', \
+                     '', '', NULL, 0, 1, 0, 0, '[]')",
+                [],
+            )
+            .map(|_| ())
+        }))
+        .unwrap();
+        drop((lib, store));
+
+        // Reabrir reconcilia: a fantasma some, a viva fica.
+        let (_lib, again) = open(root.path(), "42");
+        let ids: Vec<String> = block_on(again.list())
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.track_id)
+            .collect();
+        assert!(ids.contains(&"viva".to_string()), "a com arquivo fica");
+        assert!(!ids.contains(&"fantasma".to_string()), "a sem arquivo sai");
+    }
+
     /// (I3) Os ids de artista da cópia guardada sobrevivem à reabertura: é
     /// com eles que o motor bloqueia sem rede e a listen leva os ids.
     #[test]

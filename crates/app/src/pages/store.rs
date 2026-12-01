@@ -30,6 +30,7 @@ use tidalgpui_model as model;
 use tidalgpui_model::{WindowNeed, WindowedList};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::error::ApiError;
+use tidalgpui_tidal::pages::HomeFeed;
 
 use crate::account_cache::{AccountCache, HomeSnapshot};
 use crate::error_text::api_error_text;
@@ -48,19 +49,19 @@ const EXPLORE_PATH: &str = "pages/explore";
 const WINDOW: u32 = 100;
 
 /// Quantas faixas e créditos por faixa a página de créditos lê, no máximo
-/// (como o TidalFast: cem por página, até mil).
+/// (cem por página, até mil).
 const MAX_CREDITS_TRACKS: u32 = 1000;
 
 /// Quantos itens de discografia/vídeos a página do artista traz de cada
 /// grupo (o teto do `artists/{id}/albums` do v1): as grades de cards não
-/// são janeladas nesta fase — a primeira página de cada filtro basta.
+/// são janeladas — a primeira página de cada filtro basta.
 const ARTIST_ITEMS: u32 = 100;
 
 /// Quantos resultados a busca v2 pede de cada tipo (como a página de
 /// resultados do player web).
 const SEARCH_LIMIT: u32 = 50;
 
-/// Onde o "Show all" das top tracks do artista completa (T22): o TIDAL
+/// Onde o "Show all" das top tracks do artista completa: o TIDAL
 /// lista até 300 — a página corta o total e os itens além dele, na carga
 /// e em cada janela, e o scroll fundo para aí.
 pub const ARTIST_TOP_TRACKS_CAP: u32 = 300;
@@ -124,17 +125,66 @@ pub enum PageData {
     Video(VideoData),
 }
 
+/// O pedido de uma aba da Home (Seleções ou Uploads): a geração em voo
+/// e o aviso da última falha (`None` sem falha — a aba ou tem dado, ou
+/// está a caminho, ou falhou).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HomeTabState {
+    era: u64,
+    failed: Option<String>,
+}
+
+/// A posição do feed no par [`Pages::home_tabs`] (`None` para o Para
+/// você, que não tem pedido próprio).
+fn home_tab_index(feed: HomeFeed) -> Option<usize> {
+    match feed {
+        HomeFeed::Static => None,
+        HomeFeed::Editorial => Some(0),
+        HomeFeed::Uploads => Some(1),
+    }
+}
+
 /// A Home: as shelves do feed — offline-first: o snapshot da conta pinta
-/// a página na hora e a resposta viva vem por cima.
+/// a página na hora e a resposta viva vem por cima. O Para você vive em
+/// `shelves`; Seleções e Uploads carregam sob demanda, quando a aba abre.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HomeData {
     pub shelves: Vec<model::Shelf>,
+    /// As shelves da aba Seleções (`home/feed/editorial`) — `None` até a
+    /// aba ser aberta.
+    pub editorial: Option<Vec<model::Shelf>>,
+    /// As shelves da aba Uploads (`home/feed/uploads`) — `None` até a aba
+    /// ser aberta.
+    pub uploads: Option<Vec<model::Shelf>>,
+}
+
+impl HomeData {
+    /// As shelves guardadas da aba (`None` até a aba ser aberta).
+    fn tab(&self, feed: HomeFeed) -> Option<&Vec<model::Shelf>> {
+        match feed {
+            HomeFeed::Static => Some(&self.shelves),
+            HomeFeed::Editorial => self.editorial.as_ref(),
+            HomeFeed::Uploads => self.uploads.as_ref(),
+        }
+    }
+
+    /// O lugar das shelves da aba no armazenamento (`None` para o Para
+    /// você, que pinta com a carga da Home).
+    fn tab_mut(&mut self, feed: HomeFeed) -> Option<&mut Option<Vec<model::Shelf>>> {
+        match feed {
+            HomeFeed::Static => None,
+            HomeFeed::Editorial => Some(&mut self.editorial),
+            HomeFeed::Uploads => Some(&mut self.uploads),
+        }
+    }
 }
 
 impl From<HomeSnapshot> for HomeData {
     fn from(snapshot: HomeSnapshot) -> Self {
         Self {
             shelves: snapshot.shelves,
+            editorial: None,
+            uploads: None,
         }
     }
 }
@@ -208,17 +258,17 @@ pub struct ArtistData {
     /// módulo — a seção some.
     pub module_compilations: Vec<model::Album>,
     /// Onde o artista aparece: o módulo `ARTIST_APPEARS_ON`, ou o grupo
-    /// COMPILATIONS do v1 quando os módulos não trazem (o ruling do T3: o
-    /// v1 não tem `APPEARS_ON`, e o COMPILATIONS dele é esta lista).
+    /// COMPILATIONS do v1 quando os módulos não trazem (o v1 não tem
+    /// `APPEARS_ON`, e o COMPILATIONS dele é esta lista).
     pub appears_on: Vec<model::Album>,
     pub similar: Vec<model::Artist>,
     pub videos: Vec<model::Video>,
 }
 
-/// A discografia do artista pelos TRÊS filtros que o v1 tem (ruling da
-/// revisão do T3): o v1 não tem `APPEARS_ON` — o `COMPILATIONS` dele é a
-/// lista "Appears On". São os três grupos que já vêm carregados com a
-/// página (T23 os mostra como carrosséis de tipo).
+/// A discografia do artista pelos TRÊS filtros que o v1 tem: o v1 não
+/// tem `APPEARS_ON` — o `COMPILATIONS` dele é a lista "Appears On". São
+/// os três grupos que já vêm carregados com a página, mostrados como
+/// carrosséis de tipo.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Discography {
     pub albums: Vec<model::Album>,
@@ -226,7 +276,7 @@ pub struct Discography {
     pub compilations: Vec<model::Album>,
 }
 
-/// A página de busca (T5): os resultados da busca v2 — o primeiro hit
+/// A página de busca: os resultados da busca v2 — o primeiro hit
 /// ranqueado, uma página por tipo e a correção sugerida.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchData {
@@ -250,7 +300,7 @@ pub struct ArtistTopTracksData {
     pub tracks: WindowedList<model::Track>,
 }
 
-/// Uma seção do artista em tamanho cheio (T24): o "Ver tudo" de um
+/// Uma seção do artista em tamanho cheio: o "Ver tudo" de um
 /// carrossel da página. As listas de lançamento e de vídeo são janeladas
 /// (o scroll fundo pede as próximas por [`Pages::request_window`]); as de
 /// playlists e similares vêm de uma vez (módulos e `similarArtists`) —
@@ -333,6 +383,18 @@ pub struct Pages {
     /// A geração da leitura do snapshot em voo (a conta trocar durante
     /// a leitura descarta o que leu).
     snapshot_era: u64,
+    /// O estado do pedido de cada aba da Home (Seleções e Uploads): a
+    /// geração do pedido em voo e o aviso da última falha. Cada feed
+    /// grava só no seu slot — a resposta de uma aba nunca sobrescreve a
+    /// outra, por isso não há era global entre elas.
+    home_tabs: [HomeTabState; 2],
+    /// O dono dos pedidos de aba em voo: cada invalidação (conta trocou,
+    /// releu, saiu) abre uma época nova e a resposta da época velha cai,
+    /// mesmo que a geração numérica coincida.
+    home_tab_epoch: u64,
+    /// As abas da Home com pedido em voo — a aba pedida não pede de novo
+    /// até a resposta chegar.
+    home_tabs_in_flight: Vec<HomeFeed>,
     /// Observa a sessão: a conta entra no `SignedIn` e a saída purga o
     /// cache dela e derruba as páginas.
     _observe: Subscription,
@@ -361,6 +423,9 @@ impl Pages {
             account: None,
             home_snapshot: None,
             snapshot_era: 0,
+            home_tabs: Default::default(),
+            home_tab_epoch: 0,
+            home_tabs_in_flight: Vec::new(),
             _observe: observe,
             _tasks: Vec::new(),
         };
@@ -395,6 +460,11 @@ impl Pages {
         let era = self.next_era;
         self.era_of.insert(route.clone(), era);
         self.kept_headers.remove(route);
+        // A Home relida (troca de idioma, releitura geral) derruba os
+        // pedidos de aba em voo: a resposta velha não entra na nova.
+        if route == &Route::Home {
+            self.reset_home_tabs();
+        }
         // A Home é offline-first: o snapshot da conta — JÁ NA MEMÓRIA (lido
         // no runtime quando a conta entrou) — pinta a página NA HORA; a
         // resposta viva vem por cima, com a MESMA geração: quem chega
@@ -412,8 +482,124 @@ impl Pages {
         self.fetch_page(route.clone(), api, era, cx);
     }
 
+    /// Garante as shelves de uma aba da Home (Seleções ou Uploads): o
+    /// Para você já pinta com a carga da Home; as outras abas pedem UMA
+    /// vez, sob demanda. Cada feed grava só no seu slot — trocar de aba
+    /// não descarta a resposta da outra — e a falha fica guardada no
+    /// aviso da aba (o tentar de novo pede outra vez).
+    pub fn ensure_home_tab(&mut self, feed: HomeFeed, cx: &mut Context<Self>) {
+        let Some(index) = home_tab_index(feed) else {
+            return;
+        };
+        let loaded = matches!(
+            self.pages.get(&Route::Home),
+            Some(Loadable::Ready {
+                data: PageData::Home(home),
+                ..
+            }) if home.tab(feed).is_some()
+        );
+        if loaded || self.home_tabs_in_flight.contains(&feed) {
+            return;
+        }
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        self.home_tabs[index].era = self.home_tabs[index].era.wrapping_add(1);
+        let era = self.home_tabs[index].era;
+        let epoch = self.home_tab_epoch;
+        self.home_tabs_in_flight.push(feed);
+        let started = std::time::Instant::now();
+        let load = crate::runtime::spawn(async move { api.home_tab(feed).await });
+        let task = cx.spawn(async move |this, cx| {
+            let result = load
+                .await
+                .map_err(|_| (messages::SOMETHING_WRONG.text().to_string(), false))
+                .and_then(|shelves| {
+                    shelves.map_err(|error| {
+                        let offline = matches!(error, ApiError::Network(_) | ApiError::Offline);
+                        (api_error_text(&error), offline)
+                    })
+                });
+            let name = match feed {
+                HomeFeed::Static => "static",
+                HomeFeed::Editorial => "editorial",
+                HomeFeed::Uploads => "uploads",
+            };
+            log::info!(target: "tidalgpui::perf", "home-tab {name} {} ms", started.elapsed().as_millis());
+            let _ = this.update(cx, |pages, cx| {
+                pages.apply_home_tab(feed, epoch, era, result, cx)
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// A aba da Home está com pedido em voo (a tela não pede de novo).
+    pub fn home_tab_in_flight(&self, feed: HomeFeed) -> bool {
+        self.home_tabs_in_flight.contains(&feed)
+    }
+
+    /// O aviso da última falha da aba da Home (`None` sem falha).
+    pub fn home_tab_failed(&self, feed: HomeFeed) -> Option<String> {
+        let index = home_tab_index(feed)?;
+        self.home_tabs[index].failed.clone()
+    }
+
+    /// A resposta da aba da Home chegou: entra no slot do feed que a
+    /// pediu, SE a época e a geração ainda forem as dele (conta trocou
+    /// ou releu: a resposta velha cai). A falha guarda o aviso e avisa
+    /// no log.
+    fn apply_home_tab(
+        &mut self,
+        feed: HomeFeed,
+        epoch: u64,
+        era: u64,
+        result: Result<Vec<model::Shelf>, (String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.home_tabs_in_flight.retain(|pending| *pending != feed);
+        let Some(index) = home_tab_index(feed) else {
+            return;
+        };
+        if self.home_tab_epoch != epoch || self.home_tabs[index].era != era {
+            return;
+        }
+        match result {
+            Ok(shelves) => {
+                self.home_tabs[index].failed = None;
+                if let Some(Loadable::Ready {
+                    data: PageData::Home(home),
+                    ..
+                }) = self.pages.get_mut(&Route::Home)
+                    && let Some(slot) = home.tab_mut(feed)
+                {
+                    *slot = Some(shelves);
+                    cx.notify();
+                }
+            }
+            Err((notice, _)) => {
+                let name = match feed {
+                    HomeFeed::Static => "static",
+                    HomeFeed::Editorial => "editorial",
+                    HomeFeed::Uploads => "uploads",
+                };
+                log::warn!("a aba {name} da Home não carregou: {notice}");
+                self.home_tabs[index].failed = Some(notice);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Derruba o estado dos pedidos de aba da Home (conta trocou, releu
+    /// ou saiu): abre uma época nova e a resposta da época velha nunca
+    /// entra na nova, mesmo com a geração coincidindo.
+    fn reset_home_tabs(&mut self) {
+        self.home_tabs = Default::default();
+        self.home_tab_epoch = self.home_tab_epoch.wrapping_add(1);
+        self.home_tabs_in_flight.clear();
+    }
+
     /// A janela da lista de lançamentos da seção, se ela é janelada
-    /// (T24): o que já é conhecido não pede nada; a janela que falta é
+    /// O que já é conhecido não pede nada; a janela que falta é
     /// pedida UMA vez, como nas faixas.
     fn request_section_albums(
         &mut self,
@@ -440,7 +626,7 @@ impl Pages {
         self.request_section_window(route, offset, limit, cx);
     }
 
-    /// A janela da lista de vídeos da seção, se ela é janelada (T24).
+    /// A janela da lista de vídeos da seção, se ela é janelada.
     fn request_section_videos(
         &mut self,
         route: &Route,
@@ -505,7 +691,7 @@ impl Pages {
     /// scroll fundo. O que já é conhecido não pede nada; a janela que
     /// falta é pedida UMA vez — o pedido em voo cobre a mesma visão
     /// pedida de novo, e a resposta só entra na geração que a pediu.
-    /// Numa seção do artista, a lista é a da seção (T24).
+    /// Numa seção do artista, a lista é a da seção.
     pub fn request_window(
         &mut self,
         route: &Route,
@@ -830,6 +1016,9 @@ impl Pages {
                 // O snapshot da conta nova é lido no FUNDO (nada de disco
                 // na thread da UI) e fica na memória.
                 self.home_snapshot = None;
+                // As abas pedidas pela conta velha morrem aqui: a resposta
+                // da conta A nunca entra na Home da conta B.
+                self.reset_home_tabs();
                 self.read_home_snapshot(&id, cx);
                 cx.notify();
             }
@@ -846,6 +1035,7 @@ impl Pages {
                 self.era_of.clear();
                 self.windows_in_flight.clear();
                 self.kept_headers.clear();
+                self.reset_home_tabs();
                 // Quem guarda estado sobre as páginas (a seleção das
                 // tabelas) fica sabendo na hora.
                 cx.notify();
@@ -971,6 +1161,22 @@ impl Pages {
                     page.playlist.title = kept.title;
                     page.playlist.description = kept.description;
                 }
+                // A resposta viva da Home pinta o Para você de novo: as
+                // abas já carregadas (Seleções e Uploads) seguem nas
+                // delas, em vez de voltarem ao vazio.
+                if let PageData::Home(fresh) = &mut data
+                    && let Some(Loadable::Ready {
+                        data: PageData::Home(shown),
+                        ..
+                    }) = self.pages.get(&route)
+                {
+                    if fresh.editorial.is_none() {
+                        fresh.editorial = shown.editorial.clone();
+                    }
+                    if fresh.uploads.is_none() {
+                        fresh.uploads = shown.uploads.clone();
+                    }
+                }
                 // A resposta viva da Home vira o novo snapshot da conta
                 // (o cache é o que o usuário viu por último).
                 if let (PageData::Home(home), Some(cache)) = (&data, &self.account) {
@@ -1043,6 +1249,7 @@ impl Pages {
         api: Arc<TidalApi>,
         cx: &mut Context<Self>,
     ) {
+        let started = std::time::Instant::now();
         let load = crate::runtime::spawn({
             let route = route.clone();
             async move { load_window(&api, &route, offset, limit).await }
@@ -1052,6 +1259,7 @@ impl Pages {
                 .await
                 .map_err(|_| messages::SOMETHING_WRONG.text().to_string())
                 .and_then(|window| window.map_err(|error| api_error_text(&error)));
+            log::info!(target: "tidalgpui::perf", "{} window {offset}-{limit} {} ms", log_key(&route), started.elapsed().as_millis());
             let _ = this.update(cx, |pages, cx| {
                 pages.apply_window(route, era, offset, limit, result, cx)
             });
@@ -1081,7 +1289,7 @@ impl Pages {
         );
     }
 
-    /// Busca a janela de lançamentos ou vídeos da seção no runtime (T24);
+    /// Busca a janela de lançamentos ou vídeos da seção no runtime;
     /// a resposta volta pela geração da página que a pediu.
     fn fetch_section_window(
         &mut self,
@@ -1092,6 +1300,7 @@ impl Pages {
         api: Arc<TidalApi>,
         cx: &mut Context<Self>,
     ) {
+        let started = std::time::Instant::now();
         let load = crate::runtime::spawn({
             let route = route.clone();
             async move { load_section_window(&api, &route, offset, limit).await }
@@ -1101,6 +1310,7 @@ impl Pages {
                 .await
                 .map_err(|_| messages::SOMETHING_WRONG.text().to_string())
                 .and_then(|window| window.map_err(|error| api_error_text(&error)));
+            log::info!(target: "tidalgpui::perf", "{} section-window {offset}-{limit} {} ms", log_key(&route), started.elapsed().as_millis());
             let _ = this.update(cx, |pages, cx| {
                 pages.apply_section_window(route, era, offset, limit, result, cx)
             });
@@ -1109,7 +1319,7 @@ impl Pages {
     }
 
     /// A janela da seção chegou: entra na lista dela SE a página ainda for
-    /// a geração que a pediu (T24) — a mesma guarda das faixas.
+    /// a geração que a pediu — a mesma guarda das faixas.
     fn apply_section_window(
         &mut self,
         route: Route,
@@ -1179,18 +1389,45 @@ pub fn all_windows_arrived(list: &WindowedList<model::Track>) -> bool {
         .all(|offset| list.item_at(offset as usize).is_some())
 }
 
+/// Mede a carga da página: o tempo sai em `info` sob `tidalgpui::perf`
+/// com a rota e os milissegundos (medir antes de otimizar).
+async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
+    let start = std::time::Instant::now();
+    let result = load_page_inner(api, route).await;
+    log::info!(target: "tidalgpui::perf", "{} {} ms", log_key(route), start.elapsed().as_millis());
+    result
+}
+
 /// A página inteira da rota: os dados de cabeçalho e a primeira janela
 /// das listas (o scroll fundo pede as outras).
-async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
+async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
     match route {
         Route::Album(id) => {
+            let joined_at = std::time::Instant::now();
             let (album, tracks, shelves) = tokio::join!(
                 api.album(*id),
                 api.album_tracks(*id, 0, WINDOW),
                 api.album_page(*id),
             );
+            log::info!(target: "tidalgpui::perf", "{} header-join {} ms", log_key(route), joined_at.elapsed().as_millis());
+            let mut album = album?;
+            // O v1 omite a foto do artista em vários discos: completa com
+            // a chamada de artista (o cliente já a tem); sem ela, o herói
+            // desenha o círculo do placeholder.
+            let photo_at = std::time::Instant::now();
+            if album
+                .artists
+                .first()
+                .is_some_and(|artist| artist.picture.is_none())
+                && let Some(held) = album.artists.first().map(|artist| artist.id)
+                && let Ok(artist) = api.artist(held).await
+                && let Some(held) = album.artists.first_mut()
+            {
+                held.picture = artist.picture;
+            }
+            log::info!(target: "tidalgpui::perf", "{} artist-photo {} ms", log_key(route), photo_at.elapsed().as_millis());
             Ok(PageData::Album(AlbumData {
-                album: album?,
+                album,
                 tracks: windowed(tracks?),
                 // O rodapé é esforço melhor: sem shelves, a página segue.
                 shelves: shelves.unwrap_or_default(),
@@ -1198,7 +1435,20 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
         }
         Route::AlbumCredits(id) => {
             let (album, first) = tokio::join!(api.album(*id), api.album_tracks(*id, 0, WINDOW));
-            let album = album?;
+            let mut album = album?;
+            // O v1 omite a foto do artista em vários discos: completa com
+            // a chamada de artista (a mesma da página do álbum); sem ela,
+            // o herói desenha o círculo do placeholder.
+            if album
+                .artists
+                .first()
+                .is_some_and(|artist| artist.picture.is_none())
+                && let Some(held) = album.artists.first().map(|artist| artist.id)
+                && let Ok(artist) = api.artist(held).await
+                && let Some(held) = album.artists.first_mut()
+            {
+                held.picture = artist.picture;
+            }
             let first = first?;
             // A lista cheia das faixas (os cards precisam de todas): até
             // mil, em janelas.
@@ -1240,7 +1490,7 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
             // O herói e as top tracks são o núcleo; as seções são esforço
             // melhor: o que falhar soma a seção vazia (como o cabeçalho
             // do mix), e a página segue viva. Os módulos (`pages/artist`)
-            // dão as playlists e os tipos de lançamento (T23).
+            // dão as playlists e os tipos de lançamento.
             let (
                 artist,
                 top,
@@ -1270,7 +1520,7 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
                 split_artist_modules(&modules.unwrap_or_default());
             if appears_on.is_empty() {
                 // Sem o módulo, o aparece-em é o grupo COMPILATIONS do v1
-                // (o ruling do T3: o v1 não tem `APPEARS_ON`).
+                // (o v1 não tem `APPEARS_ON`).
                 appears_on = v1_compilations.clone();
             }
             Ok(PageData::Artist(ArtistData {
@@ -1301,7 +1551,7 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
         }
         Route::ArtistSection(id, section) => load_artist_section(api, *id, *section).await,
         Route::Mix(id) => {
-            // O cabeçalho do mix (`pages/mix`, T4) junto das faixas; se só
+            // O cabeçalho do mix (`pages/mix`) junto das faixas; se só
             // o herói falhar, as faixas seguem — o cabeçalho é esforço
             // melhor.
             let (mix, tracks) = tokio::join!(api.mix(id), api.mix_items(id, 0, WINDOW));
@@ -1312,6 +1562,8 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
         }
         Route::Home => Ok(PageData::Home(HomeData {
             shelves: api.home().await?,
+            editorial: None,
+            uploads: None,
         })),
         Route::Shelf { path, .. } => Ok(PageData::Shelf(ShelfData {
             shelves: api.page_shelves(path).await?,
@@ -1368,7 +1620,7 @@ async fn load_window(
     }
 }
 
-/// A janela pedida de uma seção janelada do artista (T24): lançamentos no
+/// A janela pedida de uma seção janelada do artista: lançamentos no
 /// v1 (o ao vivo de módulos nunca falta) ou vídeos no v1.
 async fn load_section_window(
     api: &TidalApi,
@@ -1407,7 +1659,7 @@ enum WindowPage {
 
 /// As rotas que o armazenamento sabe carregar. A Coleção é a exceção: os
 /// grids são da própria tela e as faixas vêm da página das curtidas
-/// (`Route::LikedSongs`), que a tela garante carregada. A rádio (T12) tem
+/// (`Route::LikedSongs`), que a tela garante carregada. A rádio tem
 /// página própria, que ainda não existe.
 fn has_page(route: &Route) -> bool {
     !matches!(
@@ -1438,8 +1690,8 @@ fn log_key(route: &Route) -> String {
     }
 }
 
-/// Os créditos por faixa do álbum, em janelas de cem, até mil (como o
-/// TidalFast): o vídeo que anda junto nas listas sai na conversão.
+/// Os créditos por faixa do álbum, em janelas de cem, até mil:
+/// o vídeo que anda junto nas listas sai na conversão.
 async fn album_track_credits_all(
     api: &TidalApi,
     id: model::AlbumId,
@@ -1475,7 +1727,7 @@ fn windowed_list<T>(page: model::Page<T>) -> WindowedList<T> {
     list
 }
 
-/// Uma seção do artista em tamanho cheio (T24): o herói com a seção, e a
+/// Uma seção do artista em tamanho cheio: o herói com a seção, e a
 /// lista dela — janelada no v1 (lançamentos e vídeos) ou de uma vez
 /// (módulos e similares). O `ARTIST_*` que separa os tipos mora no `more`
 /// do módulo ([`artist_module_key`]).
@@ -1527,9 +1779,9 @@ async fn load_artist_section(
     Ok(PageData::ArtistSection(data))
 }
 
-/// O filtro do v1 que alimenta a seção de lançamentos (T24): o ao vivo
-/// não tem filtro (vem dos módulos) e o aparece-em lê o COMPILATIONS (o
-/// ruling do T3).
+/// O filtro do v1 que alimenta a seção de lançamentos: o ao vivo
+/// não tem filtro (vem dos módulos) e o aparece-em lê o COMPILATIONS
+/// (o v1 não tem `APPEARS_ON`).
 fn section_filter(section: ArtistSection) -> model::ReleaseFilter {
     match section {
         ArtistSection::Albums | ArtistSection::LiveAlbums => model::ReleaseFilter::Albums,
@@ -1544,8 +1796,8 @@ fn section_filter(section: ArtistSection) -> model::ReleaseFilter {
 }
 
 /// A chave do módulo da página do artista (`v2/artist/CHAVE/view-all?...`),
-/// tirada do `more` da shelf — é ela que separa os tipos de lançamento
-/// (T23): ao vivo, coletâneas e aparece-em moram em módulos próprios. Sem
+/// tirada do `more` da shelf — é ela que separa os tipos de lançamento:
+/// ao vivo, coletâneas e aparece-em moram em módulos próprios. Sem
 /// `more` conhecido, o módulo não classifica nada.
 fn artist_module_key(shelf: &model::Shelf) -> Option<&str> {
     let more = shelf.more.as_deref()?;
@@ -1553,7 +1805,7 @@ fn artist_module_key(shelf: &model::Shelf) -> Option<&str> {
     Some(rest.split(['/', '?']).next().unwrap_or(rest))
 }
 
-/// As seções de tipo dos módulos da página do artista (T23): as playlists
+/// As seções de tipo dos módulos da página do artista: as playlists
 /// (os itens de playlist de qualquer módulo, sem repetir), o ao vivo, as
 /// coletâneas e o aparece-em (cada um no seu módulo `ARTIST_*`). Módulo sem
 /// chave conhecida não entra em nada.

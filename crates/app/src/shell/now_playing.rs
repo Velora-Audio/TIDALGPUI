@@ -1,22 +1,21 @@
 //! O now playing do TIDAL: a tela cheia que sobe sobre o player bar com a
 //! capa grande, o fundo animado e as abas Similar tracks / Credits / Lyrics.
 //!
-//! Estrutura portada do `labs/TidalFast/src/ui/now_playing.rs` (geometria,
-//! pílulas de 30 px, créditos, cards de rádio e "Suggested tracks") e do
-//! `player_background.rs` (giro 360°/min, costa de 30° na pausa, escala
-//! 1.18→1.26, fade de .65 s e a opção COLOR).
+//! Geometria com pílulas de 30 px, créditos, cards de rádio e "Suggested
+//! tracks"; fundo animado com giro 360°/min, costa de 30° na pausa, escala
+//! 1.18→1.26, fade de .65 s e a opção COLOR.
 //!
-//! Decisões desta fase:
+//! Decisões:
 //! - **Fundo**: o GPUI 0.3.14 não tem filtro de imagem nem transformação
 //!   afim para `img`/`div`. A capa é desfocada fora da thread da UI e vira
 //!   uma tira de rotação pré-renderizada (ver `backdrop.rs`); a escala é o
 //!   tamanho do elemento e o fade é uma `Animation` de opacidade.
 //! - **Aba Lyrics**: só aparece quando a faixa tem palavras (ou enquanto a
 //!   busca está a caminho/falhou, para a aba poder dizer o que houve); o
-//!   conteúdo é SINCRONIZADO com a posição (Task 12): linha ativa, clique
+//!   conteúdo é SINCRONIZADO com a posição: linha ativa, clique
 //!   busca, ♪ nas vazias, instrumental some com a aba, seguidor com spring
 //!   ω=11 e linha a 25% do topo, pausa manual + botão Sync, `rtl` à direita.
-//! - **Painel lateral de letras** (TidalFast `lyrics.rs` side panel): o
+//! - **Painel lateral de letras**: o
 //!   botão "Lyrics panel" encaixa as mesmas letras à direita da página
 //!   (`lyrics_panel`, montado pela shell). Aba e painel passam pelo mesmo
 //!   `synced_lyrics` (linha ativa, spring, clique-busca); cada superfície
@@ -26,13 +25,16 @@
 //! - **Data loading** é guardado pela geração da faixa: uma resposta de
 //!   letra/crédito/rádio/capa de uma faixa anterior é descartada.
 
-mod backdrop;
+pub(crate) mod backdrop;
 mod video_cover;
 
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use desktop_platform::paths::AppDirs;
@@ -52,6 +54,7 @@ use gpui_kit::{
 use tidalgpui_model as model;
 
 use crate::error_text::api_error_text;
+use crate::gpu::FpsMeter;
 use crate::lyrics::{FollowState, LyricsQuery, LyricsService, failure_notice};
 use crate::messages;
 use crate::player::{Player, PlayerState};
@@ -86,7 +89,7 @@ const CONTENT_RIGHT_SHARE: f32 = 0.1215;
 /// A coluna da aba começa em 42.25% da largura + 171 px (x 1016 em 2000).
 const CONTENT_LEFT_SHARE: f32 = 0.4225;
 const CONTENT_LEFT_OFFSET: f32 = 171.0;
-/// O teto da coluna de conteúdo (900 de palavras, como o TidalFast).
+/// O teto da coluna de conteúdo (900 de palavras).
 const CONTENT_MAX_WIDTH: f32 = 900.0;
 
 /// 360°/min = 6°/s; a costa da pausa é 30° em 1.5 s ease-out.
@@ -226,7 +229,7 @@ struct Placement {
     content: Option<PlacementRect>,
 }
 
-/// O layout medido do TIDAL (fórmulas do `place()` do TidalFast): a capa
+/// O layout medido do TIDAL: a capa
 /// sozinha centralizada, ou a capa à esquerda e a coluna da aba à direita.
 fn place(width: f32, height: f32, chrome: f32, content_bottom: f32, tab: bool) -> Placement {
     let top = chrome;
@@ -327,13 +330,39 @@ pub struct NowPlaying {
     playing: bool,
     coast: Option<Coast>,
     last_frame: Instant,
+    /// Os quadros da animação: a média sai no log a cada 10 s.
+    fps: FpsMeter,
     /// O deslocamento do parallax da capa (até 6 px).
     cover_tilt: (f32, f32),
     cover_bounds: Option<Bounds<Pixels>>,
     /// O decodificador H.264 da sessão (sondado uma vez: a OpenH264 não
     /// entra nem sai em voo). Decide o loop da capa animada no `big_cover`.
     cover_decoder: Option<bool>,
-    /// (Task 12) O seguidor das letras da aba.
+    /// A tira do loop mudo sobre a capa (só com o gate pedindo a URL que
+    /// a gerou; fora disso, só a fixa).
+    cover_loop: Option<video_cover::CoverLoop>,
+    /// A URL em baixa (a guarda evita um download por quadro pintado).
+    cover_loop_loading: Option<String>,
+    /// A URL que falhou (baixa ou decode vazio): não tenta de novo
+    /// enquanto o gate pedir a mesma — cada `notify` do `Settings`
+    /// baixava e decodificava o mp4 outra vez.
+    cover_loop_failed: Option<String>,
+    /// O último gate visto (`None` sem URL): mudou, a falha sai e a URL
+    /// nova pode tentar de novo.
+    cover_loop_gate: Option<String>,
+    /// A baixa em voo do loop (task própria: soltar cancela o `await`; o
+    /// `cancel` aposenta o decode no `spawn_blocking` entre um NAL e
+    /// outro, em vez de decodificar 60 quadros à toa na troca de faixa).
+    cover_loop_task: Option<Task<()>>,
+    cover_loop_cancel: Option<Arc<AtomicBool>>,
+    /// O dono do timer do loop: cada `apply` gera um token novo e só o
+    /// timer com o token atual avança; o antigo sai sem tocar na tira nova
+    /// (sem isso, dois timers dobrariam a cadência a cada reaplicação).
+    cover_loop_timer: u64,
+    /// O timer em task própria: fechou ou pausou, a task sai (em vez de
+    /// notificar 30×/s à toa); abriu e tocou, o `refresh` recria.
+    cover_loop_timer_task: Option<Task<()>>,
+    /// O seguidor das letras da aba.
     tab_lyrics: LyricsFollower,
     /// O seguidor do painel lateral de letras (rola e pausa por conta
     /// própria; a sincronia é a mesma da aba).
@@ -426,7 +455,14 @@ impl NowPlaying {
         cx: &mut Context<Self>,
     ) -> Self {
         let player_subscription = cx.observe(&player, |this, _, cx| this.sync_player(cx));
-        let settings_subscription = cx.observe(&settings, |_, _, cx| cx.notify());
+        let settings_subscription = cx.observe(&settings, |this, _, cx| {
+            // Ligar "Capas animadas" com o álbum parado baixa o loop; a
+            // URL que falhou segue bloqueada (o gate igual não tenta de
+            // novo) e o timer respeita a vitrine.
+            this.maybe_load_cover_loop(cx);
+            this.refresh_cover_loop_timer(cx);
+            cx.notify();
+        });
         let mut this = Self {
             session,
             router,
@@ -451,9 +487,18 @@ impl NowPlaying {
             playing: false,
             coast: None,
             last_frame: Instant::now(),
+            fps: FpsMeter::new(),
             cover_tilt: (0.0, 0.0),
             cover_bounds: None,
             cover_decoder: None,
+            cover_loop: None,
+            cover_loop_loading: None,
+            cover_loop_failed: None,
+            cover_loop_gate: None,
+            cover_loop_task: None,
+            cover_loop_cancel: None,
+            cover_loop_timer: 0,
+            cover_loop_timer_task: None,
             tab_lyrics: LyricsFollower::new(),
             panel_lyrics: LyricsFollower::new(),
             lyrics_panel_open: false,
@@ -508,6 +553,9 @@ impl NowPlaying {
             self.angle = 0.0;
             self.coast = None;
             self.cover_tilt = (0.0, 0.0);
+            // A tira e a baixa em voo ficam: no mesmo álbum, o gate novo é
+            // o mesmo e nada pisca nem baixa de novo; com álbum novo, a
+            // resolução do álbum decide (mantém ou solta).
             self.tab_lyrics.reset();
             self.panel_lyrics.reset();
             if let Some(id) = id {
@@ -520,6 +568,8 @@ impl NowPlaying {
                 self.load_track(id, cx);
             }
         }
+        // O play/pause e o abrir/fechar ligam e desligam o timer do loop.
+        self.refresh_cover_loop_timer(cx);
         cx.notify();
     }
 
@@ -556,6 +606,11 @@ impl NowPlaying {
         }
         match result {
             Ok(track) => {
+                // Sem álbum na faixa, nenhum `videoCover` virá: solta a
+                // tira velha aqui; com álbum, a resolução dele decide.
+                if track.album.is_none() {
+                    self.clear_cover_loop(cx);
+                }
                 self.track = Some(track);
                 self.load_extras(cx);
             }
@@ -582,7 +637,7 @@ impl NowPlaying {
         let id = track.id;
 
         // Letras: o TIDAL primeiro; sem ele, o LRCLIB com o cache de 30
-        // dias (a Task 12). O host do LRCLIB nunca recebe tokens do TIDAL
+        // dias. O host do LRCLIB nunca recebe tokens do TIDAL
         // (cliente próprio, sem auth); os logs levam só host+caminho.
         let lyrics_api = Arc::clone(&api);
         let lyrics_cache = self.dirs.clone().map(|dirs| dirs.cache.join("lyrics"));
@@ -664,6 +719,9 @@ impl NowPlaying {
                     }
                     if let Ok(Ok(album)) = result {
                         now.album = Some(album);
+                        // O uuid do `videoCover` chegou: mantém a tira do
+                        // mesmo álbum ou baixa a do novo.
+                        now.resolver_loop_do_album(cx);
                         cx.notify();
                     }
                 });
@@ -693,19 +751,87 @@ impl NowPlaying {
         if let Some(cover) = track.album.and_then(|album| album.cover) {
             self.load_backdrop(cover, cx);
         }
+        // A próxima da fila aquece o cache: a troca não paga rede.
+        self.prefetch_next_cover(cx);
     }
 
-    /// Baixa a capa 256, desfoca/satura e monta a tira de rotação fora da
-    /// thread da UI; a resposta de uma geração velha é descartada.
+    /// Aquece o cache com a capa da próxima faixa (a enfileirada à mão
+    /// primeiro, senão a continuação do contexto): a troca de faixa pinta
+    /// a capa do disco.
+    fn prefetch_next_cover(&self, cx: &App) {
+        let next = {
+            let player = self.player.read(cx);
+            let view = player.whole_queue();
+            view.queued
+                .first()
+                .or_else(|| view.next_up.first())
+                .cloned()
+        };
+        let Some(row) = next else {
+            return;
+        };
+        let url = {
+            let player = self.player.read(cx);
+            player
+                .queue_row_track(&row)
+                .album
+                .and_then(|album| album.cover)
+                .map(|cover| {
+                    cover.url(
+                        crate::image_cache::MAX_COVER_PX,
+                        crate::image_cache::MAX_COVER_PX,
+                    )
+                })
+        };
+        if let Some(url) = url {
+            crate::image_cache::prefetch(vec![url]);
+        }
+    }
+
+    /// Baixa a capa (na máxima do cache de disco), desfoca/satura e monta
+    /// a tira de rotação fora da thread da UI; a resposta de uma geração
+    /// velha é descartada. A desfocada pronta sai do cache sem rede nem
+    /// blur; senão, a original baixa uma vez e a desfocada é guardada
+    /// para as próximas trocas.
     fn load_backdrop(&mut self, cover: model::Image, cx: &mut Context<Self>) {
         let generation = self.generation;
         let url = cover.url(256, 256);
         let task = cx.spawn(async move |this, cx| {
             let prepared = runtime::spawn(async move {
-                let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
-                tokio::task::spawn_blocking(move || backdrop::prepare(&bytes))
-                    .await
-                    .ok()?
+                if let Some(tira) = crate::image_cache::global()
+                    .and_then(|cache| cache.get_blurred(&url))
+                    .and_then(|caminho| std::fs::read(caminho).ok())
+                    .and_then(|jpeg| image::load_from_memory(&jpeg).ok())
+                    .map(|imagem| imagem.to_rgba8())
+                {
+                    return tokio::task::spawn_blocking(move || backdrop::assemble(tira))
+                        .await
+                        .ok();
+                }
+                let bytes = match crate::image_cache::global().cloned() {
+                    Some(cache) => cache
+                        .fetch(&url)
+                        .await
+                        .and_then(|caminho| std::fs::read(caminho).ok()),
+                    None => reqwest::get(&url)
+                        .await
+                        .ok()?
+                        .bytes()
+                        .await
+                        .ok()
+                        .map(|corpo| corpo.to_vec()),
+                }?;
+                let (jpeg, tira) = tokio::task::spawn_blocking(move || {
+                    let tira = backdrop::prepare(&bytes)?;
+                    let jpeg = backdrop::desfocada_jpeg(&bytes)?;
+                    Some((jpeg, tira))
+                })
+                .await
+                .ok()??;
+                if let Some(cache) = crate::image_cache::global() {
+                    let _ = cache.store_blurred(&url, &jpeg);
+                }
+                Some(tira)
             })
             .await
             .ok()
@@ -724,6 +850,255 @@ impl NowPlaying {
             });
         });
         self._tasks.push(task);
+    }
+
+    /// A URL do loop mudo pedida agora: "Capas animadas" ligada + uuid da
+    /// `videoCover` + decodificador por perto. O `render` só mostra a tira
+    /// quando ela ainda é esta URL.
+    fn cover_loop_url(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let decoder = *self
+            .cover_decoder
+            .get_or_insert_with(video_cover::decoder_present);
+        video_cover::loop_url(
+            self.album
+                .as_ref()
+                .and_then(|album| album.video_cover.as_deref()),
+            self.settings.read(cx).animated_covers,
+            decoder,
+            video_cover::COVER_LOOP_PX,
+        )
+    }
+
+    /// Aposenta a baixa em voo: a task sai daqui (o `await` pendente é
+    /// cancelado) e o decode para no próximo NAL (o `spawn_blocking`
+    /// solto seguiria decodificando à toa).
+    fn aposentar_baixa(&mut self) {
+        if let Some(cancel) = self.cover_loop_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.cover_loop_task = None;
+        self.cover_loop_loading = None;
+    }
+
+    /// O álbum resolveu (ou sumiu): com a mesma URL da tira, mantém tudo
+    /// (sem piscar nem baixar de novo); senão, solta a tira e a baixa
+    /// velha e pede a URL nova.
+    fn resolver_loop_do_album(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.cover_loop_url(cx);
+        let mesma = match (&self.cover_loop, &wanted) {
+            (Some(tira), Some(url)) => tira.url() == url,
+            _ => false,
+        };
+        if !mesma {
+            self.clear_cover_loop(cx);
+        }
+        if wanted.is_some() {
+            self.maybe_load_cover_loop(cx);
+        }
+        self.refresh_cover_loop_timer(cx);
+    }
+
+    /// Baixa o mp4 do loop e decodifica fora da thread da UI; a resposta
+    /// com o gate mudado é descartada no `apply` (a validade é a URL, não
+    /// a geração: no mesmo álbum, a baixa atravessa a troca de faixa). A
+    /// URL que já falhou não tenta de novo enquanto o gate pedir a mesma.
+    fn maybe_load_cover_loop(&mut self, cx: &mut Context<Self>) {
+        let gate = self.cover_loop_url(cx);
+        if gate != self.cover_loop_gate {
+            self.cover_loop_failed = None;
+        }
+        self.cover_loop_gate = gate.clone();
+        let Some(url) = gate else {
+            return;
+        };
+        if self.cover_loop_failed.as_deref() == Some(url.as_str()) {
+            return;
+        }
+        if self
+            .cover_loop
+            .as_ref()
+            .is_some_and(|loop_| loop_.url() == url)
+        {
+            return;
+        }
+        if self.cover_loop_loading.as_deref() == Some(url.as_str()) {
+            return;
+        }
+        // URL nova: a baixa velha sai (a task e o decode param) e outra
+        // começa no lugar.
+        self.aposentar_baixa();
+        self.cover_loop_loading = Some(url.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cover_loop_cancel = Some(cancel.clone());
+        let cancel_update = cancel.clone();
+        let download_url = url.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let images = runtime::spawn(async move {
+                // O mp4 sai do cache (na máxima) ou baixa uma vez e guarda.
+                let bytes = match crate::image_cache::global().cloned() {
+                    Some(cache) => cache
+                        .fetch(&download_url)
+                        .await
+                        .and_then(|caminho| std::fs::read(caminho).ok()),
+                    None => reqwest::get(download_url)
+                        .await
+                        .ok()?
+                        .bytes()
+                        .await
+                        .ok()
+                        .map(|corpo| corpo.to_vec()),
+                }?;
+                tokio::task::spawn_blocking(move || {
+                    let mut decoder = tidalgpui_engine::h264::Decoder::load()?;
+                    let frames = video_cover::decode_loop_frames_cancelavel(
+                        |chunk| {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(tidalgpui_engine::h264::H264Error::Unsupported);
+                            }
+                            decoder.decode(chunk)
+                        },
+                        &bytes,
+                        &cancel,
+                    );
+                    Some(video_cover::loop_images(frames))
+                })
+                .await
+                .ok()?
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+            let _ = this.update(cx, |now, cx| {
+                if cancel_update.load(Ordering::Relaxed) {
+                    return;
+                }
+                now.apply_cover_loop_inner(url, images, cx);
+            });
+        });
+        self.cover_loop_task = Some(task);
+    }
+
+    /// Guarda a tira do loop se o gate ainda pede esta URL (senão, a
+    /// resposta tardia é descartada e segue a fixa); vazio marca a falha.
+    /// Quem chama em teste injeta os quadros sem passar pela rede.
+    #[cfg(test)]
+    pub(super) fn apply_cover_loop(
+        &mut self,
+        url: String,
+        images: Vec<Arc<gpui_kit::RenderImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_cover_loop_inner(url, images, cx);
+    }
+
+    /// O `apply` da produção: a baixa do mp4 chega pelo mesmo caminho.
+    fn apply_cover_loop_inner(
+        &mut self,
+        url: String,
+        images: Vec<Arc<gpui_kit::RenderImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        // Só limpa a guarda da URL que chegou: resposta velha não cancela
+        // a guarda de uma baixa nova em voo.
+        if self.cover_loop_loading.as_deref() == Some(url.as_str()) {
+            self.cover_loop_loading = None;
+        }
+        let wanted = self.cover_loop_url(cx);
+        if wanted.as_deref() != Some(url.as_str()) {
+            return;
+        }
+        if images.is_empty() {
+            // O mp4 não rendeu quadros (bytes inválidos ou decode vazio):
+            // marca a falha para o próximo `notify` não baixar de novo.
+            self.cover_loop_failed = Some(url);
+            return;
+        }
+        self.cover_loop_failed = None;
+        if let Some(old) = self.cover_loop.take() {
+            release_cover_loop(old, cx);
+        }
+        self.cover_loop = Some(video_cover::CoverLoop::new(url, images));
+        // A tira nova pede o timer (só com a vitrine aberta e tocando).
+        self.refresh_cover_loop_timer(cx);
+        cx.notify();
+    }
+
+    /// Deixa o timer do jeito que a vitrine pede: com a tira, aberto e
+    /// tocando, uma task roda; senão, a task sai e nada notifica (antes,
+    /// cada batida repintava a janela inteira 30×/s até fechada).
+    fn refresh_cover_loop_timer(&mut self, cx: &mut Context<Self>) {
+        let quer =
+            self.cover_loop.is_some() && self.playing && self.player.read(cx).now_playing_open();
+        if quer && self.cover_loop_timer_task.is_none() {
+            // Token novo: o timer antigo sai na próxima batida sem tocar
+            // na tira nova; só o timer deste `refresh` avança.
+            self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
+            let timer = self.cover_loop_timer;
+            self.spawn_cover_loop_timer(cx, timer);
+        } else if !quer {
+            self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
+            self.cover_loop_timer_task = None;
+        }
+    }
+
+    /// O timer do loop: a cada 1/fps avança um quadro e repinta, só com a
+    /// vitrine aberta e tocando (fechou ou pausou, descansa sem notificar;
+    /// o `refresh` aposenta a task). O timer sem o token atual sai sem
+    /// tocar em nada (é o de uma tira já trocada).
+    fn spawn_cover_loop_timer(&mut self, cx: &mut Context<Self>, timer: u64) {
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs_f64(1.0 / video_cover::LOOP_FPS))
+                    .await;
+                let keep = this
+                    .update(cx, |now, cx| {
+                        if now.cover_loop_timer != timer {
+                            return false;
+                        }
+                        if now.cover_loop.is_none() {
+                            return false;
+                        }
+                        // Fora da vitrine, descansa sem notificar (a troca
+                        // de álbum no meio resolve: mantém ou solta a tira).
+                        if !now.playing || !now.player.read(cx).now_playing_open() {
+                            return true;
+                        }
+                        let tira_url = now.cover_loop.as_ref().map(|tira| tira.url().to_string());
+                        let wanted = now.cover_loop_url(cx);
+                        if wanted.as_deref() != tira_url.as_deref() {
+                            return true;
+                        }
+                        if let Some(tira) = now.cover_loop.as_mut() {
+                            tira.advance();
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |now, _| {
+                if now.cover_loop_timer == timer {
+                    now.cover_loop_timer_task = None;
+                }
+            });
+        });
+        self.cover_loop_timer_task = Some(task);
+    }
+
+    /// Solta a tira do loop (as texturas saem do atlas como no backdrop),
+    /// aposenta a baixa em voo e o timer.
+    fn clear_cover_loop(&mut self, cx: &mut Context<Self>) {
+        if let Some(loop_) = self.cover_loop.take() {
+            release_cover_loop(loop_, cx);
+        }
+        self.aposentar_baixa();
+        self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
+        self.cover_loop_timer_task = None;
     }
 
     /// O atalho das letras: abre o now playing na aba Lyrics, ou o fecha se
@@ -825,6 +1200,14 @@ impl NowPlaying {
         }
     }
 
+    /// Regista um quadro de animação: a média sai no log a cada 10 s, sob
+    /// `tidalgpui::perf`.
+    fn tick_fps(&mut self, now: Instant) {
+        if let Some(average) = self.fps.tick(now) {
+            log::info!(target: "tidalgpui::perf", "fps médio {average:.1}");
+        }
+    }
+
     /// O relógio do fundo: só corre enquanto a tela está montada e algo se
     /// move (nunca um `notify` incondicional).
     fn advance_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -842,6 +1225,7 @@ impl NowPlaying {
                 self.angle = (self.angle + SPIN_DEGREES_PER_SECOND * dt) % 360.0;
                 self.last_frame = now;
             }
+            self.tick_fps(now);
             window.request_animation_frame();
         } else if self.playing {
             self.last_frame = now;
@@ -853,6 +1237,7 @@ impl NowPlaying {
                 let elapsed = (now - coast.started).as_secs_f32() / COAST_SECONDS;
                 self.angle = coast.from + COAST_DEGREES * ease_out_cubic(elapsed.min(1.0));
                 if elapsed < 1.0 {
+                    self.tick_fps(now);
                     window.request_animation_frame();
                 } else {
                     self.coast = None;
@@ -1134,7 +1519,7 @@ impl NowPlaying {
     }
 
     /// A capa grande, quadrada e sem cantos, com a sombra do TIDAL e um
-    /// parallax de até 6 px (o tilt do TidalFast não existe no GPUI).
+    /// parallax de até 6 px (o GPUI não inclina imagens).
     fn big_cover(
         &mut self,
         tidal: &Palette,
@@ -1163,23 +1548,16 @@ impl NowPlaying {
         };
         let url = cover.url(640, 640);
         // O loop mudo sobre a fixa: com "Capas animadas" ligada, o uuid da
-        // `videoCover` do álbum e um decodificador por perto, o mp4 cobre a
-        // capa. A fixa pinta por baixo de todo jeito — é a base do primeiro
-        // quadro na referência; os quadros do loop cobrem a fixa quando o
-        // decodificador da T48 ligar os símbolos `Wels*` (hoje, só ela
-        // aparece — desligada ou sem decodificador, o teste da T50).
-        let decoder = *self
-            .cover_decoder
-            .get_or_insert_with(video_cover::decoder_present);
-        let cover_loop = video_cover::loop_url(
-            self.album
-                .as_ref()
-                .and_then(|album| album.video_cover.as_deref()),
-            self.settings.read(cx).animated_covers,
-            decoder,
-            video_cover::COVER_LOOP_PX,
-        );
-        let _overlay = cover_loop.as_deref();
+        // `videoCover` do álbum e um decodificador por perto, o mp4 baixa
+        // fora da UI, decodifica em imagens de 640 px e pinta em loop sobre
+        // a fixa. A fixa pinta por baixo de todo jeito — é a base do
+        // primeiro quadro na referência; sem tira pronta (ou com o gate
+        // mudado), só ela aparece.
+        let gate = self.cover_loop_url(cx);
+        let loop_frame = match (&gate, &self.cover_loop) {
+            (Some(url), Some(loop_)) if loop_.url() == url => loop_.current().cloned(),
+            _ => None,
+        };
         let this = cx.entity();
         let weak = this.downgrade();
         div()
@@ -1219,7 +1597,23 @@ impl NowPlaying {
                 );
                 cx.notify();
             }))
-            .child(img(url).size_full().object_fit(ObjectFit::Cover))
+            .child(
+                crate::image_cache::cover_img(&url)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .when_some(loop_frame, |cover, frame| {
+                cover.child(
+                    div()
+                        .id("now-playing-cover-loop")
+                        .test_support()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .size_full()
+                        .child(img(frame).size_full().object_fit(ObjectFit::Cover)),
+                )
+            })
             .into_any_element()
     }
 
@@ -1368,7 +1762,7 @@ impl NowPlaying {
         };
         let cover = track.album.as_ref().and_then(|album| album.cover.as_ref());
         let cover: AnyElement = match cover {
-            Some(cover) => img(cover.url(160, 160))
+            Some(cover) => crate::image_cache::cover_img(&cover.url(160, 160))
                 .w(px(44.0))
                 .h(px(44.0))
                 .flex_shrink_0()
@@ -1595,7 +1989,7 @@ impl NowPlaying {
             .into_any_element()
     }
 
-    /// A aba de letras sincronizadas (Task 12): a linha ativa é a última
+    /// A aba de letras sincronizadas: a linha ativa é a última
     /// com `at_ms ≤ heard` (`heard = position − atraso de saída`, aqui 0 —
     /// a posição do motor já é a ouvida); o clique numa linha com carimbo
     /// busca e volta a seguir; a linha vazia com carimbo rende ♪;
@@ -1948,6 +2342,7 @@ impl NowPlaying {
             stack = stack.child(
                 div().absolute().bottom(px(32.0)).right(px(16.0)).child(
                     Button::new(SharedString::from(format!("{prefix}-sync")))
+                        .rounded(px(radius::PILL))
                         .custom(
                             ButtonCustomVariant::new(cx)
                                 .color(media::ink())
@@ -1973,6 +2368,11 @@ impl NowPlaying {
     pub(crate) fn show_track_for_test(&mut self, track: model::Track, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         self.track_id = Some(track.id);
+        // Sem álbum na faixa, como no `apply_track`: solta a tira velha;
+        // com álbum, a tira fica até a resolução dele.
+        if track.album.is_none() {
+            self.clear_cover_loop(cx);
+        }
         self.track = Some(track);
         self.track_error = None;
         self.album = None;
@@ -2076,6 +2476,14 @@ fn release_backdrop(backdrop: Option<backdrop::Backdrop>, cx: &mut Context<NowPl
         return;
     };
     for frame in backdrop.frames() {
+        cx.drop_image(frame.clone(), None);
+    }
+}
+
+/// Solta os quadros do loop mudo do atlas do GPUI (o mesmo motivo do
+/// backdrop: sem isso o atlas guardaria a tira de cada faixa).
+fn release_cover_loop(loop_: video_cover::CoverLoop, cx: &mut Context<NowPlaying>) {
+    for frame in loop_.frames() {
         cx.drop_image(frame.clone(), None);
     }
 }

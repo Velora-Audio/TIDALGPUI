@@ -18,10 +18,10 @@ use crate::messages::{self, Message};
 use crate::settings::{ProxyMode, Settings};
 use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 use super::SettingsView;
-use super::common::{note, value_row};
+use super::common::{note, setting, setting_frame, setting_switch, value_row};
 
 /// Os campos do Avançado, criados ao abrir o bloco (preservam o digitado).
 pub(super) struct AdvancedInputs {
@@ -205,6 +205,18 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// A GPU dedicada: grava (vale no próximo início, quando o app
+    /// aplica o ambiente antes do init do GPUI).
+    fn set_prefer_discrete_gpu(&mut self, prefer: bool, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_prefer_discrete_gpu(prefer, dirs.as_ref()) {
+                log::warn!("não foi possível gravar a GPU dedicada: {error}");
+            }
+            cx.notify();
+        });
+    }
+
     /// O proxy e os client ids do TIDAL num bloco recolhível: fechado, só o
     /// resumo; aberto, os campos e o Aplicar.
     pub(super) fn advanced(
@@ -214,6 +226,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let toggle = Button::new("settings-advanced-toggle")
+            .rounded(px(radius::PILL))
             .label(if self.advanced_open {
                 messages::ADVANCED_DONE.text()
             } else {
@@ -340,9 +353,12 @@ impl SettingsView {
                     ))
                     .child(h_flex().gap(px(space::SCALE[2])).children(modes.map(
                         |(id, choice, label)| {
-                            let button = Button::new(id).label(label.text()).on_click(cx.listener(
-                                move |this, _, _, cx| this.choose_advanced_proxy(choice, cx),
-                            ));
+                            let button = Button::new(id)
+                                .rounded(px(radius::PILL))
+                                .label(label.text())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_advanced_proxy(choice, cx)
+                                }));
                             if choice == mode {
                                 button.secondary()
                             } else {
@@ -367,8 +383,23 @@ impl SettingsView {
                             &inputs.username,
                         ))
                     })
+                    .child(setting(
+                        messages::GPU_DISCRETE.text(),
+                        Some(messages::GPU_DISCRETE_HELP),
+                        setting_frame(
+                            "settings-gpu-discrete",
+                            setting_switch("settings-gpu-discrete-track")
+                                .accessibility_label(messages::GPU_DISCRETE.text())
+                                .checked(settings.prefer_discrete_gpu)
+                                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                    this.set_prefer_discrete_gpu(*on, cx)
+                                })),
+                        ),
+                        tidal,
+                    ))
                     .child(
                         Button::new("settings-advanced-apply")
+                            .rounded(px(radius::PILL))
                             .primary()
                             .label(messages::PROXY_APPLY.text())
                             .on_click(cx.listener(|this, _, _, cx| this.apply_advanced(cx))),

@@ -1,4 +1,4 @@
-//! Testes da chrome viva (T9): a sidebar com as playlists do usuário
+//! Testes da chrome viva: a sidebar com as playlists do usuário
 //! (cache-first e clique que abre a rota) e a busca do topo com o dropdown
 //! de sugestões (debounce de ~200 ms + teclado numa janela real). A rede é
 //! só contra o servidor HTTP local do `tidal`, no runtime real do app.
@@ -321,7 +321,7 @@ async fn sidebar_opens_route(cx: &mut TestAppContext) {
 }
 
 /// `offline_indicator_shows_when_offline`: a top bar mostra "Offline" com a
-/// sessão guardada e esconde online (F6/T9, mínimo; a faixa completa é T10).
+/// sessão guardada e esconde online.
 #[gpui_kit::test]
 async fn offline_indicator_shows_when_offline(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -819,7 +819,7 @@ async fn suggestions_dropdown_debounces_and_navigates(cx: &mut TestAppContext) {
     });
 }
 
-/// `every_route_renders_a_view` (T12): o despacho da shell resolve TODA
+/// `every_route_renders_a_view`: o despacho da shell resolve TODA
 /// variante de [`Route`] numa tela — nenhuma rota deixa a área de
 /// conteúdo em branco. Cada rota é aberta no roteador e a sua página
 /// renderiza na janela (o id da raiz de cada tela aparece).
@@ -876,7 +876,7 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
     );
     // O artista 5: o núcleo (herói + top tracks); as seções que falharem
     // somem (404 padrão do servidor) e a página segue. A grade cheia de
-    // uma seção (T24) usa os mesmos stubs.
+    // uma seção usa os mesmos stubs.
     server.on(
         "GET",
         "/v1/artists/5",
@@ -1011,7 +1011,7 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
         .unwrap();
         // As telas com tabela virtualizada mostram as linhas.
         let row = match &route {
-            Route::Collection => "collection-tracks-row-0",
+            Route::Collection => "liked-row-0",
             Route::Album(_) => "album-row-0",
             Route::ArtistTopTracks(_) => "artist-all-row-0",
             Route::Playlist(_) => "playlist-row-0",
@@ -1031,7 +1031,7 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
 }
 
 /// `artist_top_tracks_page_numbers_each_row_with_cover`: a página cheia das
-/// top tracks (T22) mostra a numeração junto da capa em cada linha (o
+/// top tracks mostra a numeração junto da capa em cada linha (o
 /// número à esquerda da capa), com Reproduzir e Aleatório no topo.
 #[gpui_kit::test]
 async fn artist_top_tracks_page_numbers_each_row_with_cover(cx: &mut TestAppContext) {
@@ -1120,7 +1120,7 @@ fn tracks_json(offset: u32, total: u32) -> String {
 
 /// `back_forward_restores_scroll`: a rolagem do conteúdo é da ROTA —
 /// rolar a Home, abrir um álbum e voltar devolve a Home com a rolagem
-/// onde estava (Review Focus 4: o dado é reusado E a rolagem volta).
+/// onde estava (o dado é reusado E a rolagem volta).
 #[gpui_kit::test]
 async fn back_forward_restores_scroll(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1294,6 +1294,432 @@ async fn page_scrolls_with_queue_open(cx: &mut TestAppContext) {
         "a página rola com a fila aberta: {:?}",
         handle.max_offset()
     );
+}
+
+/// Abre o álbum 2 (100 faixas: a página rola) e devolve a janela, a
+/// shell e a sessão. As faixas saem como tocáveis (`allowStreaming`), como
+/// as dos outros testes de página.
+async fn open_long_album(
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<Shell>, Entity<Session>) {
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/albums/2",
+        ScriptedResponse::json(200, &album_json(2, "Album Two")),
+    );
+    let items: Vec<String> = (0..100)
+        .map(|index| {
+            format!(
+                r#"{{"id":{},"title":"Track {index}","duration":200,"allowStreaming":true}}"#,
+                100_000 + index
+            )
+        })
+        .collect();
+    let tracks = format!(
+        r#"{{"limit":100,"offset":0,"totalNumberOfItems":100,"items":[{}]}}"#,
+        items.join(",")
+    );
+    server.on(
+        "GET",
+        "/v1/albums/2/tracks",
+        ScriptedResponse::json(200, &tracks),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session.clone(), player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    let route = Route::Album(model::AlbumId(2));
+    router.update(cx, |router, cx| router.open(route.clone(), cx));
+    until_visible(cx, window, "album-row-0").await;
+    (window, shell, session)
+}
+
+/// `offline_banner_pushes_page_and_sticky_bar`: com o banner offline, a
+/// página nasce abaixo do overlay (o título do herói fora dele), a barra
+/// fixa entra abaixo dele e o Play dela recebe o clique.
+#[gpui_kit::test]
+async fn offline_banner_pushes_page_and_sticky_bar(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (window, shell, session) = open_long_album(cx).await;
+    let route = Route::Album(model::AlbumId(2));
+
+    session.update(cx, |session, cx| session.set_offline_mode(true, cx));
+    until_visible(cx, window, "offline-banner").await;
+
+    // No topo, a página nasce abaixo do overlay (o título do herói fora
+    // dele).
+    let overlay_bottom = edges(cx, window, "top-bar-overlay")[3];
+    let hero_top = edges(cx, window, "album-hero-title")[1];
+    assert!(
+        hero_top >= overlay_bottom,
+        "o título do herói nasce abaixo do overlay ({hero_top} >= {overlay_bottom})"
+    );
+
+    // Rola até o fim: a barra fixa aparece abaixo do overlay.
+    shell.update(cx, |shell, _| {
+        let handle = shell.scroll_handle_for_test(&route);
+        let max = handle.max_offset().y;
+        handle.set_offset(point(px(0.), -max));
+    });
+    until_visible(cx, window, "sticky-bar").await;
+
+    let overlay_bottom = edges(cx, window, "top-bar-overlay")[3];
+    let sticky_top = edges(cx, window, "sticky-bar")[1];
+    assert!(
+        sticky_top >= overlay_bottom,
+        "a barra fixa nasce abaixo do overlay ({sticky_top} >= {overlay_bottom})"
+    );
+
+    // O clique no Play da barra fixa chega ao player (não morre no
+    // overlay que oclui): sem cópia guardada, o player avisa a falha em
+    // vez de tocar.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("album-sticky-play", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // O clique ancora o contexto no player na hora (o resto da
+    // resolução é assíncrono e falha sem rede — o que importa aqui é que
+    // o clique chegou ao botão, e não morreu no overlay).
+    shell.read_with(cx, |shell, cx| {
+        let uri = shell.player_for_test().read(cx).context_uri().to_owned();
+        assert!(
+            uri.starts_with("tidal:album:2"),
+            "o Play da barra fixa ancorou o contexto: {uri:?}"
+        );
+    });
+}
+
+/// `content_scrollbar_starts_below_overlay`: com página longa, o trilho
+/// da rolagem do conteúdo começa abaixo do overlay (online e offline).
+#[gpui_kit::test]
+async fn content_scrollbar_starts_below_overlay(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (window, _shell, session) = open_long_album(cx).await;
+
+    for offline in [false, true] {
+        session.update(cx, |session, cx| session.set_offline_mode(offline, cx));
+        cx.run_until_parked();
+        let overlay_bottom = edges(cx, window, "top-bar-overlay")[3];
+        let scrollbar_top = edges(cx, window, "content-scrollbar")[1];
+        assert!(
+            scrollbar_top >= overlay_bottom,
+            "a régua começa abaixo do overlay (offline={offline}: {scrollbar_top} >= {overlay_bottom})"
+        );
+    }
+}
+
+/// `sticky_bar_appears_when_header_hides_under_overlay`: rolando até o
+/// fim do cabeçalho ficar exatamente sob o overlay, a barra fixa entra.
+#[gpui_kit::test]
+async fn sticky_bar_appears_when_header_hides_under_overlay(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (window, shell, _session) = open_long_album(cx).await;
+    let route = Route::Album(model::AlbumId(2));
+
+    // O fim do cabeçalho (as ações) no topo, e a base do overlay.
+    let actions_bottom = edges(cx, window, "album-actions")[3];
+    let overlay_bottom = edges(cx, window, "top-bar-overlay")[3];
+    // Vinte px além do ponto exato: visível no novo limiar (fim do
+    // cabeçalho sob o overlay), ainda escondida no antigo (+56).
+    let scrolled = actions_bottom - overlay_bottom + 20.0;
+    shell.update(cx, |shell, _| {
+        let handle = shell.scroll_handle_for_test(&route);
+        handle.set_offset(point(px(0.), px(-scrolled)));
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("sticky-bar").is_some(),
+            "a barra fixa entra quando o cabeçalho se esconde sob o overlay"
+        );
+    })
+    .unwrap();
+}
+
+/// Abre o menu Mais do cabeçalho da página e afirma a capa 38 no lugar
+/// do glifo.
+fn check_head_cover(cx: &mut TestAppContext, window: AnyWindowHandle, more: &'static str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(more, cx);
+    })
+    .unwrap();
+    for _ in 0..100 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("item-menu-head-cover").is_some()
+            })
+            .unwrap();
+        if found {
+            break;
+        }
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("item-menu-head-cover").is_some(),
+            "o cabeçalho do menu mostra a capa ({more})"
+        );
+        assert!(
+            window.try_find("item-menu-head-icon").is_none(),
+            "com capa não há glifo ({more})"
+        );
+    })
+    .unwrap();
+}
+
+/// `item_menu_head_shows_cover_for_playlist_mix_artist`: o cabeçalho do
+/// menu mostra a capa 38 para playlist (a quadrada), mix e artista (a
+/// foto, recortada redonda pelo `head`), em vez do glifo genérico.
+#[gpui_kit::test]
+async fn item_menu_head_shows_cover_for_playlist_mix_artist(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    const PLAYLIST: &str = "bbbbbbbb-1111-4222-8333-444444444444";
+    const SQUARE: &str = "11111111-2222-3333-4444-555566667771";
+    const WIDE: &str = "22222222-2222-3333-4444-555566667772";
+    const MIX_COVER: &str = "https://resources.tidal.com/images/mix/cover.jpg";
+    const PHOTO: &str = "33333333-2222-3333-4444-555566667773";
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678/favorites/ids",
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    // A playlist com as duas capas (a quadrada vence).
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{PLAYLIST}"),
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"uuid":"{PLAYLIST}","title":"Lista","squareImage":"{SQUARE}","image":"{WIDE}","numberOfTracks":2,"duration":400,"creator":{{"id":12345678,"name":"Ada"}}}}"#
+            ),
+        ),
+    );
+    let wrapped = |ids: &[u64]| {
+        let items: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    r#"{{"type":"track","item":{{"id":{id},"title":"Faixa {id}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"limit":100,"offset":0,"totalNumberOfItems":{},"items":[{}]}}"#,
+            ids.len(),
+            items.join(",")
+        )
+    };
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{PLAYLIST}/items"),
+        ScriptedResponse::json(200, &wrapped(&[1, 2])),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{PLAYLIST}/recommendations/items"),
+        ScriptedResponse::json(200, &wrapped(&[3, 4])),
+    );
+    // O mix com a capa na página.
+    server.on(
+        "GET",
+        "/v1/pages/mix",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"rows":[{{"modules":[{{"type":"MIX_HEADER","mix":{{"id":"m-1","title":"Mix","subTitle":"S","mixType":"DISCOVERY_MIX","mixImages":[{{"url":"{MIX_COVER}","width":640}}]}}}}]}}]}}"#
+            ),
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/mixes/m-1/items",
+        ScriptedResponse::json(200, &wrapped(&[5, 6])),
+    );
+    // O artista com foto.
+    server.on(
+        "GET",
+        "/v1/artists/6",
+        ScriptedResponse::json(
+            200,
+            &format!(r#"{{"id":6,"name":"Yara","picture":"{PHOTO}"}}"#),
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/6/bio",
+        ScriptedResponse::json(200, r#"{"text":"Curta."}"#),
+    );
+    let tracks = r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":1,"title":"Uma","duration":100,"allowStreaming":true,"artists":[{"id":6,"name":"Yara"}],"album":{"id":8,"title":"Longo"}},{"id":2,"title":"Duas","duration":100,"allowStreaming":true,"artists":[{"id":6,"name":"Yara"}],"album":{"id":8,"title":"Longo"}}]}"#;
+    for path in ["/v1/artists/6/toptracks", "/v1/artists/6/radio"] {
+        server.on("GET", path, ScriptedResponse::json(200, tracks));
+    }
+    server.on(
+        "GET",
+        "/openapi/artists/6/relationships/similarArtists",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[],"included":[],"links":{"meta":{"total":0}}}"#,
+        ),
+    );
+
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+    router.update(cx, |router, cx| {
+        router.open(Route::Playlist(model::PlaylistId(PLAYLIST.to_string())), cx)
+    });
+    until_visible(cx, window, "playlist-more").await;
+    check_head_cover(cx, window, "playlist-more");
+
+    router.update(cx, |router, cx| {
+        router.open(Route::Mix(model::MixId("m-1".to_string())), cx)
+    });
+    until_visible(cx, window, "mix-more").await;
+    // O herói do mix empurra as ações para baixo da dobra: rola antes.
+    shell.update(cx, |shell, _| {
+        let route = Route::Mix(model::MixId("m-1".to_string()));
+        shell
+            .scroll_handle_for_test(&route)
+            .set_offset(point(px(0.), px(-300.)));
+    });
+    check_head_cover(cx, window, "mix-more");
+
+    router.update(cx, |router, cx| {
+        router.open(Route::Artist(model::ArtistId(6)), cx)
+    });
+    until_visible(cx, window, "artist-more").await;
+    check_head_cover(cx, window, "artist-more");
+}
+
+/// O rótulo do item `index` do menu aberto, ou `None` sem item.
+fn popup_label(cx: &mut TestAppContext, window: AnyWindowHandle, index: usize) -> Option<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .within("popup-menu")
+            .try_find(index)
+            .and_then(|item| item.label().map(str::to_string))
+    })
+    .unwrap()
+}
+
+/// `about_bio_curta_nao_prende_rolagem`: com a bio de 1 linha e sem
+/// similares, o *Bio* do menu é consumido em poucos quadros (mesmo sem
+/// alcançar o alvo) e a rolagem volta a obedecer.
+#[gpui_kit::test]
+async fn about_bio_curta_nao_prende_rolagem(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678/favorites/ids",
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/5",
+        ScriptedResponse::json(200, r#"{"id":5,"name":"Daft Punk"}"#),
+    );
+    // A bio de 1 linha.
+    server.on(
+        "GET",
+        "/v1/artists/5/bio",
+        ScriptedResponse::json(200, r#"{"text":"Curta."}"#),
+    );
+    let tracks = r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":1,"title":"Uma","duration":100,"allowStreaming":true,"artists":[{"id":5,"name":"Daft Punk"}],"album":{"id":8,"title":"Longo"}},{"id":2,"title":"Duas","duration":100,"allowStreaming":true,"artists":[{"id":5,"name":"Daft Punk"}],"album":{"id":8,"title":"Longo"}}]}"#;
+    for path in ["/v1/artists/5/toptracks", "/v1/artists/5/radio"] {
+        server.on("GET", path, ScriptedResponse::json(200, tracks));
+    }
+    // Sem similares: só a bio na aba.
+    server.on(
+        "GET",
+        "/openapi/artists/5/relationships/similarArtists",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[],"included":[],"links":{"meta":{"total":0}}}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    let route = Route::Artist(model::ArtistId(5));
+    router.update(cx, |router, cx| router.open(route.clone(), cx));
+    until_visible(cx, window, "artist-actions").await;
+
+    // Pelo menu *Bio*: abre a aba Sobre com o pedido de rolagem.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("artist-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let bio = crate::messages::BIO.text().to_string();
+    let index = (0..32)
+        .find(|index| popup_label(cx, window, *index).as_deref() == Some(bio.as_str()))
+        .expect("Bio no menu do artista");
+    cx.update_window(window, |_, window, cx| {
+        window.within("popup-menu").click(index, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Alguns quadros depois, o pedido foi consumido (a bio curta nunca
+    // alcança o alvo exato).
+    for _ in 0..10 {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    shell.read_with(cx, |shell, cx| {
+        assert!(
+            !shell.about_pending_for_test(model::ArtistId(5), cx),
+            "o pedido do Bio foi consumido"
+        );
+    });
+
+    // Rolar para cima obedece: o offset fica em 0 (não é reescrito).
+    shell.update(cx, |shell, _| {
+        let handle = shell.scroll_handle_for_test(&route);
+        handle.set_offset(point(px(0.), px(0.)));
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    shell.update(cx, |shell, _| {
+        assert_eq!(
+            shell.scroll_handle_for_test(&route).offset().y,
+            px(0.),
+            "a rolagem para cima fica em 0"
+        );
+    });
 }
 
 /// Onde o elemento `id` está na janela: `(esquerda, topo, direita, base)`.

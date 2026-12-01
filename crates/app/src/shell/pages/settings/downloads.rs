@@ -17,7 +17,7 @@ use crate::messages;
 use crate::shell::dialogs::{self, Confirm, Request};
 use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 use super::SettingsView;
 use super::common::{VALUE_MIN_WIDTH, label, setting, setting_frame, setting_switch};
@@ -161,6 +161,7 @@ impl SettingsView {
                 .gap(px(space::SCALE[2]))
                 .child(
                     Button::new("settings-downloads-concurrency-down")
+                        .rounded(px(radius::PILL))
                         .label("-")
                         .accessibility_label(format!("{}", count.saturating_sub(1).max(1)))
                         .disabled(count <= 1)
@@ -183,6 +184,7 @@ impl SettingsView {
                 )
                 .child(
                     Button::new("settings-downloads-concurrency-up")
+                        .rounded(px(radius::PILL))
                         .label("+")
                         .accessibility_label(format!("{}", (count + 1).min(6)))
                         .disabled(count >= 6)
@@ -232,6 +234,7 @@ impl SettingsView {
                 messages::REMOVE_ALL_DOWNLOADS.text(),
                 Some(messages::REMOVE_ALL_BODY),
                 Button::new("settings-downloads-remove-all")
+                    .rounded(px(radius::PILL))
                     .label(messages::REMOVE_ALL.text())
                     .on_click(move |_, window, cx| Self::ask_remove_all_downloads(window, cx)),
                 tidal,

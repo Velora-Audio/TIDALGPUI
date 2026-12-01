@@ -30,7 +30,7 @@ pub mod color {
         pub const DIVIDER_10: u32 = 0xffffff4d;
         pub const FROSTED_NAV: u32 = 0x0000008c;
         pub const FLOATING_SURFACE: u32 = 0x282828bf;
-        /// O fundo da barra do player: opaco (o `#1e1e1e` do TidalFast).
+        /// O fundo da barra do player: opaco (`#1e1e1e`).
         pub const PLAYER_BAR_BG: u32 = 0x1e1e1eff;
         /// O painel da fila é totalmente opaco: TIDAL desktop's #171717.
         pub const QUEUE_PANEL: u32 = 0x171717ff;
@@ -189,6 +189,8 @@ pub mod radius {
     pub const SMALL: f32 = 8.0;
     pub const REGULAR: f32 = 12.0;
     pub const FULL: f32 = 1000.0;
+    /// Botões e chips clicáveis: pill cheia (o raio do desenho do TIDAL).
+    pub const PILL: f32 = FULL;
     pub const COVER: f32 = 2.0;
     pub const NAV_ITEM: f32 = 12.0;
     pub const FLOATING_PANEL: f32 = 16.0;
@@ -287,14 +289,14 @@ pub mod typography {
         line_height: 20.0,
         weight: 500,
         uppercase: true,
-        letter_spacing: 0.6,
+        letter_spacing: 0.8,
     };
     pub const CAPITAL_DEMI: TextStyle = TextStyle {
         size: 10.0,
         line_height: 16.0,
         weight: 600,
         uppercase: true,
-        letter_spacing: 1.2,
+        letter_spacing: 1.5,
     };
     pub const PAGE_TITLE: TextStyle = TextStyle {
         size: 32.0,

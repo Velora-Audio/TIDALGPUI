@@ -40,6 +40,10 @@ msgctxt "settings.playback.offline.help"
 msgid "Play only your downloads and make no requests to TIDAL until you turn it off."
 msgstr "Play only your downloads and make no requests to TIDAL until you turn it off."
 
+msgctxt "settings.playback.content"
+msgid "Content"
+msgstr "Content"
+
 msgctxt "settings.playback.explicit"
 msgid "Allow explicit content"
 msgstr "Allow explicit content"
@@ -59,6 +63,10 @@ msgstr "When off, songs labeled as AI-made are greyed out and left out of playba
 msgctxt "settings.playback.blocked.open"
 msgid "View"
 msgstr "View"
+
+msgctxt "settings.playback.quality.section"
+msgid "Audio quality"
+msgstr "Audio quality"
 
 msgctxt "settings.playback.quality"
 msgid "Streaming quality"
@@ -106,8 +114,8 @@ msgid "Adaptive streaming"
 msgstr "Adaptive streaming"
 
 msgctxt "settings.playback.adaptive.help"
-msgid "Steps quality down on a slow connection and back up when it recovers, never above the quality above."
-msgstr "Steps quality down on a slow connection and back up when it recovers, never above the quality above."
+msgid "Steps quality down on a slow connection and back up when it recovers, never above the streaming quality you picked."
+msgstr "Steps quality down on a slow connection and back up when it recovers, never above the streaming quality you picked."
 
 msgctxt "settings.playback.normalize"
 msgid "Normalize volume"
@@ -146,8 +154,8 @@ msgid "Crossfade"
 msgstr "Crossfade"
 
 msgctxt "settings.playback.crossfade.help"
-msgid "Seconds of overlap between tracks. 0 is off. Full volume skips the mix to stay bit-perfect."
-msgstr "Seconds of overlap between tracks. 0 is off. Full volume skips the mix to stay bit-perfect."
+msgid "Seconds of overlap between tracks. 0 is off. At full volume there is no crossfade, so the audio stays bit-perfect."
+msgstr "Seconds of overlap between tracks. 0 is off. At full volume there is no crossfade, so the audio stays bit-perfect."
 
 msgctxt "settings.playback.crossfade.off"
 msgid "Off"
@@ -239,20 +247,20 @@ msgid "Light"
 msgstr "Light"
 
 msgctxt "settings.appearance.background"
-msgid "Now playing background"
-msgstr "Now playing background"
+msgid "Player background"
+msgstr "Player background"
 
 msgctxt "settings.appearance.background.help"
-msgid "Blurred cover or a flat color behind now playing."
-msgstr "Blurred cover or a flat color behind now playing."
+msgid "Blurred cover or a flat color behind the player bar and Now playing."
+msgstr "Blurred cover or a flat color behind the player bar and Now playing."
 
 msgctxt "settings.appearance.hide-uploads"
 msgid "Hide Uploads tab"
 msgstr "Hide Uploads tab"
 
 msgctxt "settings.appearance.hide-uploads.help"
-msgid "Hide the Upload row from the sidebar."
-msgstr "Hide the Upload row from the sidebar."
+msgid "Hides Upload from the sidebar and the Uploads tab from Home."
+msgstr "Hides Upload from the sidebar and the Uploads tab from Home."
 
 msgctxt "settings.appearance.zoom"
 msgid "Zoom"
@@ -279,8 +287,8 @@ msgid "Animated covers"
 msgstr "Animated covers"
 
 msgctxt "settings.appearance.animated-covers.help"
-msgid "Spin the cover behind now playing. Off keeps it still."
-msgstr "Spin the cover behind now playing. Off keeps it still."
+msgid "Spins the cover and plays video covers in Now playing. Off keeps it still."
+msgstr "Spins the cover and plays video covers in Now playing. Off keeps it still."
 
 msgctxt "settings.appearance.metadata"
 msgid "Track metadata"
@@ -614,9 +622,9 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "Credits"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "Copy link"
+msgctxt "common.copy"
+msgid "Copy"
+msgstr "Copy"
 
 msgctxt "common.link-copied"
 msgid "Link copied"
@@ -687,8 +695,8 @@ msgid "Folder"
 msgstr "Folder"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
-msgstr "Tracks"
+msgid "Songs"
+msgstr "Songs"
 
 msgctxt "kind.albums"
 msgid "Albums"
@@ -1403,16 +1411,16 @@ msgid "Fans also like"
 msgstr "Fans also like"
 
 msgctxt "artist.about"
+msgid "Biography"
+msgstr "Biography"
+
+msgctxt "artist.overview"
+msgid "Overview"
+msgstr "Overview"
+
+msgctxt "artist.about-tab"
 msgid "About"
 msgstr "About"
-
-msgctxt "artist.show-less"
-msgid "Show less"
-msgstr "Show less"
-
-msgctxt "artist.read-more"
-msgid "Read more"
-msgstr "Read more"
 
 msgctxt "shelf.view-all"
 msgid "View all"
@@ -1451,8 +1459,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "Mixes and radios you add to your collection appear here."
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "Videos aren't available here yet"
+msgid "No saved videos"
+msgstr "No saved videos"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "Saved videos appear here."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1466,6 +1478,10 @@ msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "Filter playlists"
 
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "Filter videos"
+
 msgctxt "collection.create-folder"
 msgid "Create folder"
 msgstr "Create folder"
@@ -1477,6 +1493,16 @@ msgstr "Sorting"
 msgctxt "collection.playlists.no-match"
 msgid "No matching playlists"
 msgstr "No matching playlists"
+
+msgctxt "collection.offline"
+msgid "Offline"
+msgstr "Offline"
+
+msgctxt "collection.offline-count"
+msgid "{count} offline"
+msgid_plural "{count} offline"
+msgstr[0] "{count} offline"
+msgstr[1] "{count} offline"
 
 msgctxt "header.play.disabled"
 msgid "No playable tracks in this view"
@@ -1517,6 +1543,10 @@ msgstr "For you"
 msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
 msgstr "Staff Picks"
+
+msgctxt "home.tab.uploads"
+msgid "Uploads"
+msgstr "Uploads"
 
 msgctxt "home.my-music"
 msgid "My music"
@@ -1629,6 +1659,10 @@ msgstr "You haven't saved any artists for later yet. Choose Save for Later on an
 msgctxt "save-later.empty.playlists"
 msgid "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
 msgstr "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
+
+msgctxt "save-later.empty.videos"
+msgid "You haven't saved any videos for later yet. Choose Save for Later on a video."
+msgstr "You haven't saved any videos for later yet. Choose Save for Later on a video."
 
 msgctxt "save-later.empty.title"
 msgid "Nothing saved for later"
@@ -1946,6 +1980,14 @@ msgctxt "player.volume"
 msgid "Volume"
 msgstr "Volume"
 
+msgctxt "player.quality.now"
+msgid "Now playing in {quality}"
+msgstr "Now playing in {quality}"
+
+msgctxt "player.quality.stream-format"
+msgid "{bits}-bit {rate}kHz"
+msgstr "{bits}-bit {rate}kHz"
+
 msgctxt "player.pip-back"
 msgid "Back to app"
 msgstr "Back to app"
@@ -2050,13 +2092,17 @@ msgctxt "feed.empty"
 msgid "New releases from artists you follow will show up here."
 msgstr "New releases from artists you follow will show up here."
 
+msgctxt "feed.this-week"
+msgid "This week"
+msgstr "This week"
+
+msgctxt "feed.last-week"
+msgid "Last week"
+msgstr "Last week"
+
 msgctxt "feed.this-month"
 msgid "This month"
 msgstr "This month"
-
-msgctxt "feed.last-month"
-msgid "Last month"
-msgstr "Last month"
 
 msgctxt "feed.older"
 msgid "Older"
@@ -2403,12 +2449,12 @@ msgid "Waiting"
 msgstr "Waiting"
 
 msgctxt "uploads.status.preparing"
-msgid "Preparing..."
-msgstr "Preparing..."
+msgid "Preparing…"
+msgstr "Preparing…"
 
 msgctxt "uploads.status.sending"
-msgid "Uploading ({percent}%)..."
-msgstr "Uploading ({percent}%)..."
+msgid "Uploading ({percent}%)…"
+msgstr "Uploading ({percent}%)…"
 
 msgctxt "uploads.status.paused"
 msgid "Paused"
@@ -2423,8 +2469,8 @@ msgid "Uploaded"
 msgstr "Uploaded"
 
 msgctxt "uploads.card.uploading"
-msgid "Uploading..."
-msgstr "Uploading..."
+msgid "Uploading…"
+msgstr "Uploading…"
 
 msgctxt "uploads.resume"
 msgid "Resume"
@@ -2718,8 +2764,12 @@ msgid "Video quality"
 msgstr "Video quality"
 
 msgctxt "settings.video.quality.help"
-msgid "Videos play at the best quality that fits the window."
-msgstr "Videos play at the best quality that fits the window."
+msgid "Music videos play at this resolution or the closest below. Auto picks the best that fits the window."
+msgstr "Music videos play at this resolution or the closest below. Auto picks the best that fits the window."
+
+msgctxt "settings.video.quality.auto"
+msgid "Auto"
+msgstr "Auto"
 
 msgctxt "settings.storage.cache-size"
 msgid "Cache size"
@@ -2769,6 +2819,34 @@ msgctxt "settings.storage.audio-cache.512mb"
 msgid "512 MB"
 msgstr "512 MB"
 
+msgctxt "settings.storage.cover-cache"
+msgid "Cover cache"
+msgstr "Cover cache"
+
+msgctxt "settings.storage.cover-cache.help"
+msgid "Album covers and animated cover clips are saved on disk and reused instead of downloading again."
+msgstr "Album covers and animated cover clips are saved on disk and reused instead of downloading again."
+
+msgctxt "settings.storage.cover-cache.size"
+msgid "Cover cache size"
+msgstr "Cover cache size"
+
+msgctxt "settings.storage.cover-cache.size.help"
+msgid "Older saved covers are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+msgstr "Older saved covers are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+
+msgctxt "settings.storage.cover-cache.1gb"
+msgid "1 GB"
+msgstr "1 GB"
+
+msgctxt "settings.storage.cover-cache.512mb"
+msgid "512 MB"
+msgstr "512 MB"
+
+msgctxt "settings.storage.cover-cache.256mb"
+msgid "256 MB"
+msgstr "256 MB"
+
 msgctxt "settings.updates"
 msgid "Updates"
 msgstr "Updates"
@@ -2788,10 +2866,6 @@ msgstr "TidalGPUI only checks when you ask."
 msgctxt "settings.advanced"
 msgid "Advanced"
 msgstr "Advanced"
-
-msgctxt "settings.advanced.help"
-msgid "Change these in settings.json; they apply on the next start."
-msgstr "Change these in settings.json; they apply on the next start."
 
 msgctxt "settings.advanced.proxy"
 msgid "Proxy"
@@ -2853,6 +2927,18 @@ msgctxt "settings.advanced.secret.empty"
 msgid "Leave empty to keep the saved secret."
 msgstr "Leave empty to keep the saved secret."
 
+msgctxt "settings.advanced.gpu-discrete"
+msgid "Dedicated GPU acceleration"
+msgstr "Dedicated GPU acceleration"
+
+msgctxt "settings.advanced.gpu-discrete.help"
+msgid "Prefers the dedicated GPU when available. Applies on restart."
+msgstr "Prefers the dedicated GPU when available. Applies on restart."
+
+msgctxt "settings.advanced.gpu-discrete.fallback"
+msgid "Dedicated GPU unavailable; using the default GPU."
+msgstr "Dedicated GPU unavailable; using the default GPU."
+
 msgctxt "account.profile"
 msgid "Profile"
 msgstr "Profile"
@@ -2898,12 +2984,12 @@ msgid "Same as streaming"
 msgstr "Same as streaming"
 
 msgctxt "settings.downloads.metered"
-msgid "Download over metered connections"
-msgstr "Download over metered connections"
+msgid "Save data on metered connections"
+msgstr "Save data on metered connections"
 
 msgctxt "settings.downloads.metered.help"
-msgid "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
-msgstr "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
+msgid "On: automatic downloads wait while the connection is metered; the ones you start yourself still go ahead."
+msgstr "On: automatic downloads wait while the connection is metered; the ones you start yourself still go ahead."
 
 msgctxt "settings.downloads.concurrency"
 msgid "Downloads at once"
@@ -2932,10 +3018,6 @@ msgstr "TIDAL Free, playback needs a subscription"
 msgctxt "settings.account.plan.other"
 msgid "TIDAL {plan}"
 msgstr "TIDAL {plan}"
-
-msgctxt "settings.about.credit"
-msgid "Behavior based on TidalFast"
-msgstr "Behavior based on TidalFast"
 
 msgctxt "settings.about.source"
 msgid "Source code"

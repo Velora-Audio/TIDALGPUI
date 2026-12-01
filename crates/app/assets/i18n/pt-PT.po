@@ -1,7 +1,6 @@
-# Semeado de assets/i18n/pt-PT.po do TidalFast (MIT, do mesmo autor) por
-# msgid exato; o que ele não tem fica com msgstr vazio e mostra o inglês.
-# Antes de oferecer o idioma (OFFERED em src/i18n.rs), completar o catálogo
-# e pôr a regra de plural dele em src/i18n.rs.
+# Catálogo parcial por msgid exato; o que falta fica com msgstr vazio e
+# mostra o inglês. Antes de oferecer o idioma (OFFERED em src/i18n.rs),
+# completar o catálogo e pôr a regra de plural do idioma em src/i18n.rs.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"
@@ -351,10 +350,6 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "Créditos"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "Copiar ligação"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "Ligação copiada"
@@ -420,7 +415,7 @@ msgid "Folder"
 msgstr "Pasta"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "Faixas"
 
 msgctxt "kind.albums"
@@ -1117,19 +1112,19 @@ msgstr "Compilações"
 
 msgctxt "artist.fans-also-like"
 msgid "Fans also like"
-msgstr "Os fãs também gostam de"
+msgstr "Os fãs também gostam"
 
 msgctxt "artist.about"
+msgid "Biography"
+msgstr "Biografia"
+
+msgctxt "artist.overview"
+msgid "Overview"
+msgstr "Visão geral"
+
+msgctxt "artist.about-tab"
 msgid "About"
-msgstr "Acerca de"
-
-msgctxt "artist.show-less"
-msgid "Show less"
-msgstr ""
-
-msgctxt "artist.read-more"
-msgid "Read more"
-msgstr "Ler mais"
+msgstr "Sobre"
 
 msgctxt "shelf.view-all"
 msgid "View all"
@@ -1168,8 +1163,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "Os mixes e rádios que adicionar à sua coleção aparecem aqui."
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "Os vídeos ainda não estão disponíveis aqui"
+msgid "No saved videos"
+msgstr "Nenhum vídeo guardado"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "Os vídeos guardados aparecem aqui."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1182,6 +1181,10 @@ msgstr "Filtrar perfis"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "Filtrar playlists"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "Filtrar vídeos"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"
@@ -1217,7 +1220,11 @@ msgstr "Para si"
 
 msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
-msgstr "Escolhas da equipa"
+msgstr "Seleções dos Editores"
+
+msgctxt "feed.older"
+msgid "Older"
+msgstr "Antes"
 
 msgctxt "playlist.filter"
 msgid "Filter playlist on title, artist or album"
@@ -1990,3 +1997,7 @@ msgid "{count} track couldn't be played: {reason}"
 msgid_plural "{count} tracks couldn't be played: {reason}"
 msgstr[0] ""
 msgstr[1] ""
+
+msgctxt "album.info-tab"
+msgid "Info"
+msgstr "Informação"

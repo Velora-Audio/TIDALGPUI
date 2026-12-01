@@ -79,7 +79,7 @@ impl LyricsDto {
 }
 
 /// O recurso `lyrics` do documento JSON:API: o primeiro identificador de
-/// `data` resolvido no `included`, como o TidalFast lê (`Document::
+/// `data` resolvido no `included` (`Document::
 /// resources().into_iter().next()`; o `data` vem como lista, e como
 /// recurso único quando o TIDAL manda uma relação to-one). Sem recurso
 /// completo, `None`.

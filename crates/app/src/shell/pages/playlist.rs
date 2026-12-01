@@ -1,7 +1,7 @@
-//! A página de playlist (T11): o herói (capa quadrada 320, título, criador,
+//! A página de playlist: o herói (capa quadrada 320, título, criador,
 //! contagem + duração), o pill Play, a tabela de faixas virtualizada com
 //! capa na 1ª coluna (itens de playlist) e, ao fim, a seção **Recommended**
-//! (T4: `playlists/{id}/recommendations/items`) na mesma tabela, em forma
+//! (`playlists/{id}/recommendations/items`) na mesma tabela, em forma
 //! compacta.
 //!
 //! Como na página de álbum, tocar da página chama `Player::play_ids` com os
@@ -42,6 +42,7 @@ use crate::shell::{content_width, icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 
 /// Teto da coluna da página (como a Home e o álbum).
 const PAGE_CAP: f32 = 1500.0;
@@ -85,6 +86,10 @@ pub struct PlaylistView {
     recs_for: Option<model::PlaylistId>,
     /// A geração das recomendações em voo.
     era: u64,
+    /// O borrado do fundo, pronto fora da UI (a capa do 1.º disco).
+    blurred: Option<cover_backdrop::BlurredCover>,
+    /// O URL para o qual o borrado foi pedido (não repete o download).
+    blurred_for: Option<String>,
     _tasks: Vec<Task<()>>,
     _table: Subscription,
     _router: Subscription,
@@ -143,7 +148,7 @@ impl PlaylistView {
         });
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
         let _router = cx.observe(&router, |this, _, cx| this.route_changed(cx));
-        let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
+        let _pages = cx.observe(&pages, |this, _, cx| this.refresh_blur(cx));
         let _session = cx.observe(&session, |this, _, cx| this.route_changed(cx));
         let _recs = cx.observe(&recs, |_, _, cx| cx.notify());
         let mut this = Self {
@@ -154,6 +159,8 @@ impl PlaylistView {
             recs,
             recs_for: None,
             era: 0,
+            blurred: None,
+            blurred_for: None,
             _tasks: Vec::new(),
             _table,
             _router,
@@ -174,11 +181,86 @@ impl PlaylistView {
         &self.table
     }
 
-    /// A rota mudou (ou a sessão chegou): busca as recomendações da playlist.
+    /// O URL do borrado pedido (os testes leem por ele: é a capa do fundo).
+    #[cfg(test)]
+    pub fn blurred_for(&self) -> Option<String> {
+        self.blurred_for.clone()
+    }
+
+    /// A rota mudou (ou a sessão chegou): busca as recomendações da playlist
+    /// e prepara o borrado do fundo.
     fn route_changed(&mut self, cx: &mut Context<Self>) {
         if let Route::Playlist(id) = self.router.read(cx).current().clone() {
             self.fetch_recommendations(id, cx);
         }
+        self.refresh_blur(cx);
+    }
+
+    /// Prepara o borrado do fundo ao carregar (a capa do 1.º disco): baixa e
+    /// desfoca fora da UI; a resposta de outra capa é descartada. Sem capa
+    /// ou com o pedido igual, só re-renderiza.
+    fn refresh_blur(&mut self, cx: &mut Context<Self>) {
+        let route = self.router.read(cx).current().clone();
+        let url = match self.pages.read(cx).page(&route) {
+            Some(Loadable::Ready {
+                data: PageData::Playlist(data),
+                ..
+            }) => backdrop_cover(data).map(|image| image.url(320, 320)),
+            _ => None,
+        };
+        if self.blurred_for == url {
+            cx.notify();
+            return;
+        }
+        self.blurred_for = url.clone();
+        self.blurred = None;
+        let Some(url) = url else {
+            cx.notify();
+            return;
+        };
+        let asked = url.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let prepared = crate::runtime::spawn(async move {
+                // A capa sai do cache (na máxima) ou baixa uma vez e guarda.
+                let bytes = match crate::image_cache::global().cloned() {
+                    Some(cache) => cache
+                        .fetch(&url)
+                        .await
+                        .and_then(|caminho| std::fs::read(caminho).ok()),
+                    None => reqwest::get(&url)
+                        .await
+                        .ok()?
+                        .bytes()
+                        .await
+                        .ok()
+                        .map(|corpo| corpo.to_vec()),
+                }?;
+                tokio::task::spawn_blocking(move || cover_backdrop::prepare_blurred(url, &bytes))
+                    .await
+                    .ok()?
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = this.update(cx, |this, cx| {
+                // Só vale para a capa pedida; a falha libera o pedido
+                // para tentar de novo na próxima abertura.
+                if this.blurred_for.as_deref() != Some(asked.as_str()) {
+                    return;
+                }
+                match prepared {
+                    Some(blurred) => {
+                        this.blurred = Some(blurred);
+                    }
+                    None => {
+                        this.blurred_for = None;
+                        this.blurred = None;
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
         cx.notify();
     }
 
@@ -189,7 +271,7 @@ impl PlaylistView {
             .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
     }
 
-    /// Busca as recomendações (T4) no runtime, aplicando pela geração.
+    /// Busca as recomendações no runtime, aplicando pela geração.
     /// Só marca "pedido" DEPOIS de ter API na mão: sem sessão, a página
     /// aberta não trava o pedido — o login que chega busca as
     /// recomendações.
@@ -349,8 +431,8 @@ impl PlaylistView {
         })
     }
 
-    /// A página pronta: fundo desfocado, herói, ações, tabela e as
-    /// recomendações (se houver).
+    /// A página pronta: herói, ações, tabela e as recomendações (se
+    /// houver). O fundo vem do `render` (a capa do 1.º disco, desfocada).
     fn page(
         &mut self,
         data: &PlaylistData,
@@ -360,9 +442,12 @@ impl PlaylistView {
     ) -> AnyElement {
         let playlist = &data.playlist;
         let cover = playlist.square_image.as_ref().or(playlist.image.as_ref());
-        // O tipo sai do `publicPlaylist`; o criador abre o perfil (a única
-        // página de perfil do app é a da conta).
+        // O tipo sai do `publicPlaylist`; o criador abre o perfil SÓ na
+        // playlist da conta (a única página de perfil do app é a dela) —
+        // nas outras, o nome fica sem link.
         let kind = kind_label(playlist.public);
+        let owned =
+            favorites::shared(cx).is_some_and(|favorites| favorites.read(cx).owns(&playlist.id));
         let creator = playlist
             .creator_name
             .clone()
@@ -382,7 +467,7 @@ impl PlaylistView {
                 .id("playlist-kind")
                 .aria_label(kind.text())
                 .test_support()
-                .child(kind.text().to_uppercase()),
+                .child(tracked_caps(kind.text())),
             typography::PARAGRAPH_10,
         )
         .text_color(tidal.text_20);
@@ -393,7 +478,7 @@ impl PlaylistView {
                 title: playlist.title.clone(),
                 kind: Some(kind.text().into()),
                 description: playlist.description.clone(),
-                byline: vec![(creator, Some(Route::Profile))],
+                byline: vec![(creator, owned.then_some(Route::Profile))],
                 avatar: None,
                 meta,
                 badge: None,
@@ -413,17 +498,11 @@ impl PlaylistView {
         let mut column = v_flex()
             .w_full()
             .gap(px(space::SCALE[4]))
-            .children(cover_backdrop::cover_backdrop(
-                cover,
-                cover_backdrop::BackdropStyle::Blurred,
-                None,
-                cx,
-            ))
             .child(kind_kicker)
             .child(hero)
             .child(header::measured(actions, &self.header_end));
         column = column.child(self.table.clone());
-        // Recomendações (T4), depois da tabela; só aparecem quando há faixas
+        // Recomendações, depois da tabela; só aparecem quando há faixas
         // recomendadas.
         let recs_len = self.recs.read(cx).len(cx);
         if recs_len > 0 {
@@ -445,6 +524,21 @@ impl PlaylistView {
         }
         column.into_any_element()
     }
+}
+
+/// A capa do fundo: a do álbum da 1.ª faixa; sem faixas, a da playlist;
+/// sem capa, não há fundo.
+fn backdrop_cover(data: &PlaylistData) -> Option<model::Image> {
+    data.tracks
+        .item_at(0)
+        .and_then(|track| track.album.as_ref())
+        .and_then(|album| album.cover.clone())
+        .or_else(|| {
+            data.playlist
+                .square_image
+                .clone()
+                .or(data.playlist.image.clone())
+        })
 }
 
 /// O tipo do herói: a pública mostra "Public Playlist"; o resto é
@@ -498,6 +592,7 @@ impl Render for PlaylistView {
                         )
                         .child(
                             Button::new("playlist-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
@@ -506,7 +601,25 @@ impl Render for PlaylistView {
                 }
             }
             Some(Loadable::Ready { data, .. }) => match data {
-                PageData::Playlist(playlist) => self.page(playlist, &tidal, window, cx),
+                PageData::Playlist(playlist) => {
+                    let backdrop = cover_backdrop::cover_backdrop(
+                        backdrop_cover(playlist).as_ref(),
+                        cover_backdrop::BackdropStyle::Blurred,
+                        self.blurred.as_ref(),
+                        cx,
+                    );
+                    let body = self.page(playlist, &tidal, window, cx);
+                    cover_backdrop::over_backdrop(
+                        backdrop,
+                        div()
+                            .w_full()
+                            .max_w(px(PAGE_CAP))
+                            .mx_auto()
+                            .pt(px(space::SCALE[6]))
+                            .child(body)
+                            .into_any_element(),
+                    )
+                }
                 // A rota Playlist só traz `PageData::Playlist`.
                 _ => skeleton(&tidal),
             },
@@ -515,9 +628,6 @@ impl Render for PlaylistView {
             .id("playlist-page")
             .test_support()
             .w_full()
-            .max_w(px(PAGE_CAP))
-            .mx_auto()
-            .pt(px(space::SCALE[6]))
             .child(body)
     }
 }
@@ -578,7 +688,7 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
 mod tests {
     //! `playlist_page_renders_items_and_recommendations`: a página de
     //! playlist renderiza o herói, as linhas da tabela (com capa) e a seção
-    //! "Recommended" (T4) ao fim. Janela real, rede só no servidor local.
+    //! "Recommended" ao fim. Janela real, rede só no servidor local.
     //!
     //! O aceite da T29/T30: o herói mostra o tipo e o criador (que abre o
     //! perfil), a playlist própria tem Editar sem coração, a alheia tem
@@ -610,6 +720,10 @@ mod tests {
 
     /// O uuid da playlist dos testes.
     const UUID: &str = "aaaaaaaa-1111-4222-8333-444444444444";
+    /// A capa da playlist (X); a das faixas (Y) vem do [`wrapped`].
+    const PLAYLIST_COVER: &str = "dddd1111-2222-3333-4444-555566667770";
+    /// A capa do álbum das faixas dos testes (Y).
+    const ALBUM_COVER: &str = "cccc1111-2222-3333-4444-555566667780";
 
     /// Itens embrulhados (`{type, item}`) com os ids e as datas de adição
     /// dados (o 1970 é o carimbo do TIDAL para a data que ele não registrou).
@@ -618,7 +732,7 @@ mod tests {
             .iter()
             .map(|(id, added)| {
                 format!(
-                    r#"{{"type":"track","item":{{"id":{id},"title":"Track {id}","duration":200,"dateAdded":"{added}","artists":[{{"id":8847,"name":"Daft Punk"}}],"album":{{"id":1,"title":"Album Um","cover":"cccc1111-2222-3333-4444-555566667780"}}}}}}"#
+                    r#"{{"type":"track","item":{{"id":{id},"title":"Track {id}","duration":200,"dateAdded":"{added}","artists":[{{"id":8847,"name":"Daft Punk"}}],"album":{{"id":1,"title":"Album Um","cover":"{ALBUM_COVER}"}}}}}}"#
                 )
             })
             .collect();
@@ -823,13 +937,15 @@ mod tests {
             ScriptedResponse::json(404, "{}"),
         );
         server.on("GET", "/v1/me/toptracks", ScriptedResponse::json(404, "{}"));
-        // A playlist com 2 itens e 2 recomendações (T4).
+        // A playlist com 2 itens e 2 recomendações.
         server.on(
             "GET",
             &format!("/v1/playlists/{UUID}"),
             ScriptedResponse::json(
                 200,
-                r#"{"uuid":"aaaaaaaa-1111-4222-8333-444444444444","title":"My Friday","numberOfTracks":2,"duration":400,"publicPlaylist":true,"creator":{"id":12345678,"name":"Ada Lovelace"}}"#,
+                &format!(
+                    r#"{{"uuid":"{UUID}","title":"My Friday","squareImage":"{PLAYLIST_COVER}","numberOfTracks":2,"duration":400,"publicPlaylist":true,"creator":{{"id":12345678,"name":"Ada Lovelace"}}}}"#
+                ),
             ),
         );
         server.on(
@@ -905,9 +1021,10 @@ mod tests {
         .unwrap()
     }
 
-    /// O herói mostra o tipo (pública aqui) e o criador, que abre o perfil.
+    /// O herói mostra o tipo (pública aqui) e o criador, que abre o perfil
+    /// SÓ na playlist da conta — na alheia, o nome fica sem link.
     #[gpui_kit::test]
-    async fn playlist_hero_shows_kind_and_creator_opens_profile(cx: &mut TestAppContext) {
+    async fn playlist_creator_links_only_own(cx: &mut TestAppContext) {
         let (window, shell, _keep) = on_playlist_page(cx).await;
         assert_eq!(
             label_of(cx, window, "playlist-kind"),
@@ -918,15 +1035,53 @@ mod tests {
             label_of(cx, window, "playlist-hero-artist-0").contains("Ada Lovelace"),
             "o criador está no herói"
         );
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        // Alheia: clicar no criador não sai da playlist.
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.click("playlist-hero-artist-0", cx);
         })
         .unwrap();
         cx.run_until_parked();
-        let router = shell.read_with(cx, |shell, _| shell.router().clone());
         router.read_with(cx, |router, _| {
-            assert_eq!(router.current(), &Route::Profile, "o criador abre o perfil");
+            assert!(
+                matches!(router.current(), Route::Playlist(_)),
+                "na alheia, o criador não abre o perfil"
+            );
+        });
+
+        // Própria: o criador abre o perfil da conta.
+        let playlist = shell.read_with(cx, |shell, cx| {
+            let route = Route::Playlist(model::PlaylistId(UUID.into()));
+            match shell.pages().read(cx).page(&route) {
+                Some(Loadable::Ready {
+                    data: PageData::Playlist(data),
+                    ..
+                }) => data.playlist.clone(),
+                _ => panic!("a playlist não carregou"),
+            }
+        });
+        cx.update(|cx| {
+            crate::favorites::shared(cx)
+                .expect("os favoritos existem na shell")
+                .update(cx, |favorites, cx| {
+                    favorites.note_own_playlists(&[playlist], cx)
+                });
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("playlist-hero-artist-0", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                router.current(),
+                &Route::Profile,
+                "na própria, o criador abre o perfil"
+            );
         });
     }
 
@@ -1020,5 +1175,148 @@ mod tests {
             !shown(cx, window, "playlist-row-1-added"),
             "a data de 1970 fica escondida"
         );
+    }
+
+    /// Um PNG sintético para desfocar (metade vermelha, metade azul).
+    fn blur_png_bytes() -> Vec<u8> {
+        let mut image = image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255]));
+        for y in 0..64 {
+            for x in 0..64 {
+                if x > 32 {
+                    image.put_pixel(x, y, image::Rgba([0, 0, 255, 255]));
+                }
+            }
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png");
+        png.into_inner()
+    }
+
+    /// Sem faixas, o fundo cai na capa da playlist; sem capa, não há fundo.
+    #[test]
+    fn playlist_blur_falls_back_to_playlist_cover() {
+        let playlist = model::Playlist {
+            id: model::PlaylistId(UUID.into()),
+            title: "My Friday".into(),
+            description: None,
+            creator_name: None,
+            image: None,
+            square_image: Some(model::Image(PLAYLIST_COVER.into())),
+            number_of_tracks: 0,
+            duration_secs: 0,
+            last_updated: None,
+            public: None,
+            followers: None,
+        };
+        let data = PlaylistData {
+            playlist,
+            tracks: model::WindowedList::default(),
+        };
+        assert_eq!(
+            backdrop_cover(&data),
+            Some(model::Image(PLAYLIST_COVER.into())),
+            "sem faixas, o fundo é a capa da playlist"
+        );
+        let mut bare = data;
+        bare.playlist.square_image = None;
+        assert_eq!(backdrop_cover(&bare), None, "sem capa não há fundo");
+    }
+
+    /// `playlist_blur_failure_retries` (D1): a 1.ª baixa do borrado falha —
+    /// o pedido sai do ar (`blurred_for` volta a `None`); reabrir a página
+    /// pede de novo.
+    #[gpui_kit::test]
+    async fn playlist_blur_failure_retries(cx: &mut TestAppContext) {
+        let (window, shell, _keep) = on_playlist_page(cx).await;
+        let view = shell.read_with(cx, |shell, _| shell.playlist_view().clone());
+        let want = model::Image(ALBUM_COVER.into()).url(320, 320);
+        for _ in 0..500 {
+            if view.read_with(cx, |view, _| view.blurred_for().clone()) == Some(want.clone()) {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        // A baixa falha (a capa mora fora do servidor local): o pedido
+        // sai do ar em vez de ficar preso na URL.
+        for _ in 0..1000 {
+            if view
+                .read_with(cx, |view, _| view.blurred_for().clone())
+                .is_none()
+            {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.blurred_for(),
+                None,
+                "a falha do borrado libera o pedido"
+            );
+        });
+
+        // Reabrir a página pede de novo.
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| {
+            router.open(Route::Collection, cx);
+        });
+        until_visible(cx, window, "collection-page").await;
+        router.update(cx, |router, cx| {
+            router.open(Route::Playlist(model::PlaylistId(UUID.into())), cx);
+        });
+        for _ in 0..500 {
+            if view.read_with(cx, |view, _| view.blurred_for().clone()) == Some(want.clone()) {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.blurred_for(),
+                Some(want),
+                "reabrir a página pede o borrado de novo"
+            );
+        });
+    }
+
+    /// O fundo usa a capa do 1.º disco (Y), não a da playlist (X): a página
+    /// pede o borrado dela ao carregar, com o raio forte (320 px, blur 50).
+    #[gpui_kit::test]
+    async fn playlist_blur_uses_first_track_cover(cx: &mut TestAppContext) {
+        let (window, shell, _keep) = on_playlist_page(cx).await;
+        let playlist_view = shell.read_with(cx, |shell, _| shell.playlist_view().clone());
+        let want = model::Image(ALBUM_COVER.into()).url(320, 320);
+        for _ in 0..500 {
+            let asked = playlist_view.read_with(cx, |view, _| view.blurred_for().clone());
+            if asked.as_deref() == Some(want.as_str()) {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            playlist_view.read_with(cx, |view, _| view.blurred_for().clone()),
+            Some(want.clone()),
+            "o fundo pede a capa do 1.º disco, não a da playlist"
+        );
+        // O borrado dessa capa: o URL pedido, em 320 px com o raio forte.
+        let blurred =
+            cover_backdrop::prepare_blurred(want.clone(), &blur_png_bytes()).expect("o borrado");
+        assert_eq!(blurred.url, want, "o borrado é da capa do disco");
+        assert_eq!(
+            blurred.image().size(0).width.0,
+            320,
+            "o borrado sai em 320 px (raio forte)"
+        );
+        // O fundo existe mesmo sem o borrado pronto (cai na capa direta).
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("cover-backdrop").is_some(),
+                "o fundo existe sem o borrado pronto"
+            );
+        })
+        .unwrap();
     }
 }

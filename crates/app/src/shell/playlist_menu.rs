@@ -1,6 +1,6 @@
 //! O menu de uma playlist da conta (clique direito na sidebar e o menu do
 //! item da playlist, [`super::item_menu`]): *Move to folder*, *Edit playlist*, *Make private*/*Make public*
-//! e *Delete playlist*, na ordem do TidalFast (`menus.rs:1625-1720`).
+//! e *Delete playlist*, nesta ordem.
 //!
 //! *Make private*/*Make public* só aparece quando se sabe o que a playlist é;
 //! sem saber, o menu pergunta ao TIDAL e se refaz com a resposta.
@@ -17,7 +17,7 @@ use crate::messages;
 use crate::playlists::{self, Playlists};
 
 /// A largura do menu e a do submenu (o TIDAL: 240 e 200 com 4 de cada
-/// lado para o conteúdo, `menus.rs:28-31` do TidalFast).
+/// lado para o conteúdo).
 const MENU_WIDTH: f32 = 232.0;
 const SUBMENU_WIDTH: f32 = 192.0;
 /// Quantas pastas o "Recent" mostra.

@@ -1,5 +1,5 @@
 //! Play report: diz ao TIDAL o que tocou aqui, como os apps próprios dele
-//! fazem (paridade TidalFast, recon §6): eventos `playback_session` v2
+//! fazem: eventos `playback_session` v2
 //! (grupo `play_log`) POSTados ao coletor `ec.tidal.com/api/event-batch` em
 //! lotes SQS `SendMessageBatch` de até 10 entradas, com fila em disco
 //! (`play-reports.json`, por conta) e o registro local sempre — toda listen
@@ -16,7 +16,7 @@
 //! 30 s e no quit, backoff) roda numa tarefa do runtime tokio estático, e a
 //! UI nunca espera por isso.
 //!
-//! Regras (recon §6): PLAYBACK_START ao começar/retomar o som,
+//! Regras: PLAYBACK_START ao começar/retomar o som,
 //! PLAYBACK_STOP ao pausar/parar, stop+start ao redor de cada seek (salto
 //! de mais de 3 s), `listened_ms` soma só os trechos ouvidos; stream conta com
 //! ≥ 30 s ou metade de uma faixa curta; `completed` com a folga do
@@ -47,7 +47,7 @@ pub const LISTENS_FILE: &str = "listens.jsonl";
 /// O resto aposentado do log antigo (`<LISTENS_FILE>.imported`): a primeira
 /// conta que o importou o renomeou para esse nome; depois disso um
 /// `listens.jsonl` novo só pode ser resto de outra conta escrito sem
-/// biblioteca aberta, e ninguém mais o importa (I4).
+/// biblioteca aberta, e ninguém mais o importa.
 pub const LISTENS_RETIRED_FILE: &str = "listens.jsonl.imported";
 
 /// A cada quanto a fila é enviada, como o SDK web do TIDAL.
@@ -99,7 +99,7 @@ pub fn is_video_uri(uri: &str) -> bool {
 
 /// Um play conta como stream com `listened_ms` de uma faixa de
 /// `duration_ms`: ≥ 30 s, ou ≥ metade de uma faixa mais curta (regra do
-/// TIDAL, recon §6; mora na biblioteca, que a usa para o histórico).
+/// TIDAL; mora na biblioteca, que a usa para o histórico).
 pub fn is_stream(listened_ms: u64, duration_ms: u32) -> bool {
     tidalgpui_library::is_stream(listened_ms, duration_ms)
 }
@@ -888,6 +888,19 @@ impl EventQueue {
         self.dirty |= self.events.len() != before;
     }
 
+    /// Segura os eventos até `until_ms` sem contar tentativa: falha de
+    /// rede não gasta as tentativas do evento (senão um offline longo os
+    /// descartaria), mas o backoff do lote persiste em disco e vale depois
+    /// de reabrir.
+    pub fn hold(&mut self, ids: &[String], until_ms: i64) {
+        for event in &mut self.events {
+            if ids.contains(&event.id) && event.next_ms < until_ms {
+                event.next_ms = until_ms;
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Conta uma falha de envio e segura os eventos.
     pub fn failed(&mut self, ids: &[String], now_ms: i64) {
         for event in &mut self.events {
@@ -1078,7 +1091,7 @@ impl Reporter {
                 // Log antigo aposentado: não ressuscita. Um `listens.jsonl`
                 // novo depois disso é resto de outra conta escrito sem
                 // biblioteca aberta; recriá-lo faria a próxima conta
-                // importá-lo como seu (I4).
+                // importá-lo como seu.
                 if !self.log.retired()
                     && let Err(error) = self.log.append(&ListenRecord::from(listen))
                 {
@@ -1165,6 +1178,7 @@ impl Reporter {
                     << self.network_failures.saturating_sub(1).min(10))
                 .min(MAX_NETWORK_BACKOFF_MS);
                 self.network_hold_until = now_ms + wait;
+                self.queue.hold(&ids, self.network_hold_until);
                 log::debug!(
                     "play reports não enviados ({error}); próxima tentativa em {} s",
                     wait / 1000

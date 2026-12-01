@@ -1,4 +1,4 @@
-//! A página de busca (T12): os resultados da busca v2 (T5) trazidos pelo
+//! A página de busca: os resultados da busca v2 trazidos pelo
 //! armazenamento de páginas — o pill de filtro (All/Tracks/Albums/
 //! Artists/Playlists/Videos) MOSTRA/ESCONDE seções **client-side**, sem
 //! novo pedido; o top hit fica no topo como card hero (clique → a rota
@@ -250,6 +250,7 @@ impl SearchView {
                     )
                     .child(
                         Button::new("search-did-you-mean")
+                            .rounded(px(radius::PILL))
                             .ghost()
                             .label(corrected.clone())
                             .on_click(move |_, _, cx| {
@@ -408,7 +409,7 @@ impl SearchView {
                 playlist.creator_name.clone().unwrap_or_default(),
                 Some(Route::Playlist(playlist.id.clone())),
             ),
-            // O vídeo abre a tela de vídeo (F8): rota com o id.
+            // O vídeo abre a tela de vídeo: rota com o id.
             model::SearchTopHit::Video(video) => (
                 messages::VIDEO.text(),
                 video.cover.as_ref().map(cards::cover_url),
@@ -562,6 +563,7 @@ impl Render for SearchView {
                                 )
                                 .child(
                                     Button::new("search-retry")
+                                        .rounded(px(radius::PILL))
                                         .ghost()
                                         .label(messages::TRY_AGAIN.text())
                                         .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
@@ -716,7 +718,7 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    //! `search_pills_filter_state` (T12): os pills de filtro mostram
+    //! `search_pills_filter_state`: os pills de filtro mostram
     //! e escondem as seções **client-side** (um pedido só), o top hit
     //! renderiza e o "Did you mean" abre a consulta corrigida (uma
     //! busca nova). Janela real, rede só contra o servidor local.
@@ -1037,6 +1039,81 @@ mod tests {
             "a busca nova foi da consulta corrigida: {}",
             gets_to(&server, "/v2/search/")[1]
         );
+    }
+
+    /// `paged_row_disabled_arrow_does_not_cover_cards` (D1): a fileira de
+    /// álbuns com um card cabe na largura — a seta anterior existe e segue
+    /// desligada, sem esmaecido e sem segurar o clique: clicar na borda
+    /// esquerda do 1.º card abre a rota do card.
+    #[gpui_kit::test]
+    async fn paged_row_disabled_arrow_does_not_cover_cards(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on("GET", "/v2/search/", ScriptedResponse::json(200, SEARCH_V2));
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| {
+            router.open(
+                Route::Search {
+                    query: "daf".into(),
+                },
+                cx,
+            )
+        });
+        until_visible(cx, window, "search-section-albums-card-0").await;
+        until_visible(cx, window, "search-section-albums-previous").await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .try_find("search-section-albums-previous")
+                    .and_then(|found| found.disabled()),
+                Some(true),
+                "a seta existe e está desabilitada"
+            );
+        })
+        .unwrap();
+
+        // A seta desligada é inerte: clicar nela não navega nem pagina.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("search-section-albums-previous", cx);
+        })
+        .unwrap();
+        router.read_with(cx, |router, _| {
+            assert!(
+                matches!(router.current(), Route::Search { .. }),
+                "a seta desligada não tem área de clique"
+            );
+        });
+
+        // A borda esquerda do card abre a rota (a seta desligada saiu de
+        // cima do conteúdo).
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click_at(
+                "search-section-albums-card-0",
+                point(px(4.0), px(100.0)),
+                cx,
+            );
+        })
+        .unwrap();
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Album(model::AlbumId(77646164)),
+                "a seta desligada não cobre o clique no card"
+            );
+        });
     }
 
     /// `uploads_pill_filters_uploads`: a busca pede `UPLOADS`, a seção

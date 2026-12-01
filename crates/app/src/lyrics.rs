@@ -1,8 +1,7 @@
 //! As letras sincronizadas: TIDAL primeiro, LRCLIB depois, com cache.
 //!
-//! Porta de `labs/TidalFast/src/lyrics.rs` para os nossos tipos (sem a
-//! mecânica egui): a busca exata (`/get`) e depois a ranqueada (`/search`)
-//! com os mesmos sinais (título solto obrigatório, artista +1000, deriva
+//! A busca exata (`/get`) e depois a ranqueada (`/search`), com estes
+//! sinais (título solto obrigatório, artista +1000, deriva
 //! de duração ≤30 s com proximidade até +300, sincronizada +200/corrida
 //! +50); cache em disco de 30 dias com chave sha1
 //! (`artist|title|album|duration_ms`), escrita atômica via

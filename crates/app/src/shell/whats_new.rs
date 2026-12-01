@@ -21,6 +21,7 @@ use super::Shell;
 use crate::messages;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
+use crate::theme::tokens::radius;
 use crate::updates::{self, Block, Check, Updates};
 
 actions!(whats_new, [ShowWhatsNew]);
@@ -51,6 +52,7 @@ pub(crate) fn update_controls(
     let check = {
         let updates = updates.clone();
         Button::new(check_id)
+            .rounded(px(radius::PILL))
             .label(if checking {
                 messages::CHECKING_FOR_UPDATES.text()
             } else {
@@ -95,6 +97,7 @@ pub(crate) fn update_controls(
                     ))
                     .child(
                         Button::new(format!("{prefix}update-open"))
+                            .rounded(px(radius::PILL))
                             .primary()
                             .label(messages::UPDATE_OPEN.text())
                             .on_click(move |_, _, cx| cx.open_url(&url)),
@@ -114,6 +117,7 @@ pub(crate) fn update_controls(
                     ))
                     .child(
                         Button::new(format!("{prefix}update-retry"))
+                            .rounded(px(radius::PILL))
                             .label(messages::UPDATE_RETRY.text())
                             .on_click(move |_, _, cx| {
                                 updates.update(cx, |updates, cx| updates.check(cx))
@@ -240,6 +244,7 @@ impl Shell {
                     )
                     .child(
                         Button::new("whats-new-x")
+                            .rounded(px(radius::PILL))
                             .ghost()
                             .tooltip(messages::CLOSE.text())
                             .icon(Icon::new(IconName::Close).with_size(px(18.0)))
@@ -269,6 +274,7 @@ impl Shell {
                     }))
                     .child(
                         Button::new("whats-new-close")
+                            .rounded(px(radius::PILL))
                             .primary()
                             .label(messages::CLOSE.text())
                             .on_click(cx.listener(|this, _, _, cx| this.show_whats_new(false, cx))),

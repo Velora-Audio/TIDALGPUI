@@ -22,8 +22,7 @@ use crate::playlists::{self, Playlists};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::tokens::{space, typography};
 
-/// Quantas playlists o "Recent" do submenu mostra: o pedido item 3 quer 10
-/// (o TIDAL/TidalFast mostra 4).
+/// Quantas playlists o "Recent" do submenu mostra: 10 (o TIDAL mostra 4).
 const RECENT: usize = 10;
 /// A altura da lista do seletor antes de rolar.
 const LIST_HEIGHT: f32 = 320.0;

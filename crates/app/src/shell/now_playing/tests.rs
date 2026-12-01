@@ -1,8 +1,10 @@
-//! Testes do now playing (Task 11): as abas por faixa (com/sem letras, sem
+//! Testes do now playing: as abas por faixa (com/sem letras, sem
 //! API), a resposta de letra de uma faixa anterior descartada, os cards de
 //! rádio e os créditos com links de artista. A rede é só o servidor HTTP
 //! local do `tidal`, no runtime real do app.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -507,7 +509,7 @@ async fn credits_link_artists(cx: &mut TestAppContext) {
     });
 }
 
-/// O porte das medidas do TidalFast: 720 sozinha e 682 ao lado da aba num
+/// O porte das medidas: 720 sozinha e 682 ao lado da aba num
 /// view de 2000x1107 (título 28, player bar 88), a coluna em 1016–1756 e o
 /// caso estreito da capa que some abaixo de 160.
 #[test]
@@ -539,4 +541,453 @@ fn cover_placement_matches_tidals_measured_rects() {
     let narrow = super::place(650.0, 1183.0, 30.0, 1095.0, true);
     assert!(narrow.cover.is_none());
     assert_eq!(narrow.content.expect("coluna").x, 58.0);
+}
+
+/// O uuid da capa animada, com os traços que viram barras na URL.
+const VIDEO_UUID: &str = "6878308-7758431-95eb42915fdd9c";
+
+/// Um quadro 2x2 de cor sólida para o decodificador falso.
+fn solid_frame(red: u8, green: u8, blue: u8) -> tidalgpui_engine::h264::Frame {
+    tidalgpui_engine::h264::Frame {
+        width: 2,
+        height: 2,
+        rgb: vec![
+            red, green, blue, red, green, blue, red, green, blue, red, green, blue,
+        ],
+    }
+}
+
+/// O álbum com `videoCover`: a fixa vem da faixa, o uuid do loop, do álbum.
+fn album_with_video() -> model::Album {
+    model::Album {
+        id: AlbumId(9),
+        title: "Album Nine".into(),
+        artists: Vec::new(),
+        cover: None,
+        release_date: None,
+        number_of_tracks: 1,
+        duration_secs: 200,
+        explicit: false,
+        quality: None,
+        copyright: None,
+        copyrights: Vec::new(),
+        quality_tags: Vec::new(),
+        video_cover: Some(VIDEO_UUID.into()),
+    }
+}
+
+#[gpui_kit::test]
+async fn capa_animada_pinta_quadros(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    // Sem API: o loop não depende do catálogo (o álbum entra direto).
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (window, now) = open_now_playing(cx, session, router, player);
+
+    // A fixa precisa da capa da faixa para o `np-cover` pintar por baixo.
+    let capa = model::AlbumRef {
+        id: AlbumId(9),
+        title: "Album Nine".into(),
+        cover: Some(model::Image("9abc-def0".into())),
+    };
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(WORDS, "Words", Some(capa)), cx)
+    });
+    // Gate ligada + decodificador por perto, ainda sem álbum: o observador
+    // de ajustes não tem o que baixar (sem rede no teste).
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+    });
+    // O uuid entra depois, direto (a produção o recebe do álbum da API).
+    now.update(cx, |now, _| {
+        now.album = Some(album_with_video());
+    });
+
+    // O mp4 falso: três NALs de fatia; o falso devolve um quadro por NAL
+    // pelo caminho real (agrupa por access unit e converte para imagem).
+    let mp4_falso = [
+        [0u8, 0, 0, 1, 0x65, 0xaa].as_slice(),
+        [0, 0, 0, 1, 0x65, 0xbb].as_slice(),
+        [0, 0, 1, 0x61, 0xcc].as_slice(),
+    ]
+    .concat();
+    let mut devolvidos = vec![
+        solid_frame(255, 0, 0),
+        solid_frame(0, 255, 0),
+        solid_frame(0, 0, 255),
+    ]
+    .into_iter();
+    let decodificados = super::video_cover::decode_loop_frames(
+        |_: &[u8]| {
+            Ok::<Option<tidalgpui_engine::h264::Frame>, tidalgpui_engine::h264::H264Error>(
+                devolvidos.next(),
+            )
+        },
+        &mp4_falso,
+    );
+    assert_eq!(decodificados.len(), 3, "o falso devolve 3 quadros");
+    let imagens = super::video_cover::loop_images(decodificados);
+    assert_eq!(imagens.len(), 3, "os 3 quadros viram imagem");
+
+    let url = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do loop");
+    let sobra = imagens.clone();
+    now.update(cx, |now, cx| now.apply_cover_loop(url.clone(), imagens, cx));
+
+    // O loop pinta sobre a fixa.
+    until_visible(cx, window, "now-playing-cover-loop").await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("np-cover").is_some(),
+            "a fixa pinta por baixo do loop"
+        );
+    })
+    .unwrap();
+
+    // O timer só anda com a vitrine aberta e tocando.
+    let player = now.read_with(cx, |now, _| now.player.clone());
+    player.update(cx, |player, cx| player.set_now_playing_open(true, cx));
+    now.update(cx, |now, cx| {
+        now.playing = true;
+        now.refresh_cover_loop_timer(cx);
+    });
+
+    // O quadro avança no timer.
+    let antes = now.read_with(cx, |now, _| {
+        now.cover_loop.as_ref().map(|loop_| loop_.index)
+    });
+    let mut avancou = false;
+    for _ in 0..400 {
+        let mudou = now.read_with(cx, |now, _| {
+            now.cover_loop.as_ref().map(|loop_| loop_.index) != antes && now.cover_loop.is_some()
+        });
+        if mudou {
+            avancou = true;
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(avancou, "o quadro do loop não avançou");
+
+    // Reaplicar aposenta o timer antigo pelo token: ele sai sem tocar na
+    // tira (aqui simulado). Sem timer vivo, desligar o gate não limpa nada
+    // — com dois timers acumulados, o velho limparia a tira alheia.
+    now.update(cx, |now, _| {
+        now.cover_loop_timer = now.cover_loop_timer.wrapping_add(100);
+    });
+    cx.executor().timer(Duration::from_millis(300)).await;
+    now.update(cx, |now, cx| {
+        now.cover_decoder = Some(false);
+        cx.notify();
+    });
+    cx.executor().timer(Duration::from_millis(150)).await;
+    now.read_with(cx, |now, _| {
+        assert!(
+            now.cover_loop.is_some(),
+            "o timer aposentado sai sem limpar a tira"
+        );
+    });
+    now.update(cx, |now, _| {
+        now.cover_decoder = Some(true);
+    });
+
+    // Sem decodificador: a resposta é descartada e só a fixa pinta.
+    now.update(cx, |now, cx| {
+        now.cover_decoder = Some(false);
+        now.cover_loop = None;
+        now.cover_loop_loading = None;
+        now.apply_cover_loop(url.clone(), sobra, cx);
+        cx.notify();
+    });
+    now.read_with(cx, |now, _| {
+        assert!(now.cover_loop.is_none(), "sem decoder o loop é descartado");
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("now-playing-cover-loop").is_none(),
+            "sem decoder não há overlay"
+        );
+        assert!(
+            window.try_find("np-cover").is_some(),
+            "sem decoder só a fixa"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn loop_nao_notifica_fechado(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (_window, now) = open_now_playing(cx, session, router, player.clone());
+    player.read_with(cx, |player, _| {
+        assert!(!player.now_playing_open(), "o teste começa fechado");
+    });
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+        now.album = Some(album_with_video());
+    });
+    let url = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do loop");
+    let imagens =
+        super::video_cover::loop_images(vec![solid_frame(255, 0, 0), solid_frame(0, 255, 0)]);
+    assert_eq!(imagens.len(), 2);
+    now.update(cx, |now, cx| now.apply_cover_loop(url, imagens, cx));
+    // Conta as notificações do NowPlaying daqui em diante.
+    let avisos = Rc::new(Cell::new(0u32));
+    let conta = avisos.clone();
+    let _assinatura = cx.update(|cx| {
+        cx.observe(&now, move |_, _| {
+            conta.set(conta.get() + 1);
+        })
+    });
+    // Fechado: 1 s de relógio sem notificar nem andar o quadro.
+    cx.executor().timer(Duration::from_secs(1)).await;
+    now.read_with(cx, |now, _| {
+        assert_eq!(
+            now.cover_loop.as_ref().map(|tira| tira.index),
+            Some(0),
+            "o quadro andou com o now playing fechado"
+        );
+    });
+    assert_eq!(
+        avisos.get(),
+        0,
+        "o timer notificou com o now playing fechado"
+    );
+    // Abrir + tocando retoma: o índice volta a andar.
+    player.update(cx, |player, cx| player.set_now_playing_open(true, cx));
+    now.update(cx, |now, cx| {
+        now.playing = true;
+        now.refresh_cover_loop_timer(cx);
+    });
+    let mut andou = false;
+    for _ in 0..200 {
+        let mudou = now.read_with(cx, |now, _| {
+            now.cover_loop.as_ref().is_some_and(|tira| tira.index != 0)
+        });
+        if mudou {
+            andou = true;
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(andou, "abrir não retomou o loop");
+}
+
+#[gpui_kit::test]
+async fn loop_mantido_no_mesmo_album(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (_window, now) = open_now_playing(cx, session, router, player);
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+        now.album = Some(album_with_video());
+    });
+    let url = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do loop");
+    let imagens =
+        super::video_cover::loop_images(vec![solid_frame(255, 0, 0), solid_frame(0, 255, 0)]);
+    now.update(cx, |now, cx| now.apply_cover_loop(url.clone(), imagens, cx));
+    let primeira = now.read_with(cx, |now, _| {
+        now.cover_loop.as_ref().map(|tira| tira.frames()[0].clone())
+    });
+    // Outra faixa do mesmo álbum: a tira fica (mesma URL, sem `release`)
+    // e nada baixa de novo.
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(WORDS + 100, "Next", Some(album_ref())), cx);
+        now.album = Some(album_with_video());
+        now.resolver_loop_do_album(cx);
+    });
+    now.read_with(cx, |now, _| {
+        let tira = now.cover_loop.as_ref().expect("a tira ficou");
+        assert_eq!(tira.url(), url.as_str());
+        assert!(
+            primeira.is_some_and(|quadro| std::sync::Arc::ptr_eq(&quadro, &tira.frames()[0])),
+            "a tira trocou no mesmo álbum"
+        );
+        assert!(now.cover_loop_loading.is_none(), "baixou de novo");
+        assert!(now.cover_loop_task.is_none(), "baixa nova em voo");
+    });
+}
+
+#[gpui_kit::test]
+async fn loop_cancelado_na_troca(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (_window, now) = open_now_playing(cx, session, router, player);
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+        now.album = Some(album_with_video());
+    });
+    let url_a = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do álbum A");
+    // A baixa do álbum A em voo: trocar para um álbum sem vídeo aposenta
+    // a baixa (sem rede no teste: o gate novo é `None`).
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    now.update(cx, |now, cx| {
+        now.cover_loop_loading = Some(url_a.clone());
+        now.cover_loop_cancel = Some(cancel.clone());
+        now.album = Some(model::Album {
+            video_cover: None,
+            ..album_with_video()
+        });
+        now.resolver_loop_do_album(cx);
+    });
+    assert!(
+        cancel.load(std::sync::atomic::Ordering::Relaxed),
+        "a troca não aposentou a baixa em voo"
+    );
+    now.read_with(cx, |now, _| {
+        assert!(now.cover_loop_loading.is_none());
+        assert!(now.cover_loop_task.is_none());
+    });
+    // A resposta tardia do álbum A não aplica nem marca falha no gate novo.
+    now.update(cx, |now, cx| {
+        now.apply_cover_loop(
+            url_a,
+            vec![super::video_cover::loop_images(vec![solid_frame(1, 2, 3)]).remove(0)],
+            cx,
+        );
+    });
+    now.read_with(cx, |now, _| {
+        assert!(now.cover_loop.is_none(), "a tira tardia aplicou");
+        assert!(now.cover_loop_failed.is_none());
+    });
+}
+
+/// O GPUI lê `RenderImage` como BGRA: o vermelho tem de sair no slot
+/// azul, nos três pontos que montam textura (fundo, barra e loop).
+#[test]
+fn backdrop_render_image_em_bgra() {
+    // PNG 4x4 vermelho puro: o desfoque de cor sólida segue vermelho.
+    let capa = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(capa)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("png");
+    let borrada = super::backdrop::prepare_blur(&png.into_inner()).expect("borrão");
+    let dados = borrada.image().as_bytes(0).expect("bytes do borrão");
+    assert!(
+        dados.len() >= 4 && dados[2] > dados[0],
+        "o vermelho saiu no slot errado: {:?}",
+        &dados[..4]
+    );
+    // O mesmo vale para os quadros do loop.
+    let imagens = super::video_cover::loop_images(vec![solid_frame(255, 0, 0)]);
+    assert_eq!(imagens.len(), 1);
+    let dados = imagens[0].as_bytes(0).expect("bytes do quadro");
+    assert!(
+        dados.len() >= 4 && dados[2] > dados[0],
+        "o quadro saiu no slot errado"
+    );
+    // A tinta continua avermelhada: a média sai do RGBA original.
+    let fundo = super::backdrop::prepare(&png_vermelho()).expect("fundo");
+    let vermelho = (fundo.tint >> 16) & 0xff;
+    let azul = fundo.tint & 0xff;
+    assert!(vermelho > azul, "tinta trocada: {:#06x}", fundo.tint);
+}
+
+/// Um PNG 64x64 vermelho puro para a tinta do fundo.
+fn png_vermelho() -> Vec<u8> {
+    let capa = image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(capa)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("png");
+    png.into_inner()
+}
+
+#[gpui_kit::test]
+async fn capa_animada_falha_nao_repete(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (_window, now) = open_now_playing(cx, session, router, player);
+    // O gate pede o loop: animadas ligadas, decodificador e o uuid.
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+        now.album = Some(album_with_video());
+    });
+    let url = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do loop");
+    // A baixa voltou vazia (bytes inválidos): marca a URL como falha.
+    now.update(cx, |now, cx| {
+        now.cover_loop_loading = Some(url.clone());
+        now.apply_cover_loop(url.clone(), Vec::new(), cx);
+    });
+    now.read_with(cx, |now, _| {
+        assert_eq!(now.cover_loop_failed.as_deref(), Some(url.as_str()));
+        assert!(now.cover_loop_loading.is_none());
+    });
+    // Um notify do Settings (o observador do `new`) não baixa de novo: sem
+    // URL em baixa, nenhuma baixa recomeçou.
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |_, _| {});
+    });
+    cx.executor().timer(Duration::from_millis(100)).await;
+    now.read_with(cx, |now, _| {
+        assert!(now.cover_loop_loading.is_none(), "baixou de novo");
+        assert!(now.cover_loop.is_none());
+    });
 }

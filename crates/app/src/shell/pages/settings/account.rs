@@ -17,8 +17,8 @@ use crate::messages;
 use crate::session::AuthState;
 use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::space;
 use crate::theme::tokens::typography::TextStyle;
+use crate::theme::tokens::{radius, space};
 
 use super::SettingsView;
 use super::common::{note, setting};
@@ -51,7 +51,7 @@ impl SettingsView {
         });
     }
 
-    /// O plano como o TidalFast mostra (`subscription` do backend).
+    /// O plano (`subscription` do backend).
     fn plan_text(kind: &str) -> String {
         match kind {
             "HIFI" => messages::ACCOUNT_PLAN_HIFI.text().to_string(),
@@ -176,6 +176,7 @@ impl SettingsView {
                     )
                     .child(
                         Button::new("settings-log-out")
+                            .rounded(px(radius::PILL))
                             .label(messages::LOG_OUT.text())
                             .on_click(move |_, _, cx| {
                                 session.update(cx, |session, cx| session.sign_out(cx))
@@ -186,6 +187,7 @@ impl SettingsView {
                 status,
                 None,
                 Button::new("settings-reconnect")
+                    .rounded(px(radius::PILL))
                     .label(messages::RECONNECT.text())
                     .on_click(cx.listener(|this, _, _, cx| this.reconnect(cx))),
                 tidal,

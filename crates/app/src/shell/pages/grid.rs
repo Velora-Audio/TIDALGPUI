@@ -1,7 +1,10 @@
 //! O grid virtualizado que rola com a página: itens de mesmo tamanho que
 //! quebram linha na largura que houver, montando só as linhas que caem no
 //! recorte do ancestral que rola, mais a folga (o par em colunas da
-//! [`super::page_list`]).
+//! [`super::page_list`]). A célula estica para encher a largura: as
+//! colunas saem da largura mínima, e cada célula mede `(largura −
+//! vãos)/colunas` (nunca menos que a mínima), com a altura acompanhando
+//! o esticado — sem sobra vazia à direita.
 
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
@@ -10,7 +13,7 @@ use gpui_kit::{
 
 use super::page_list::rows_in;
 
-type RenderItem = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
+type RenderItem = Box<dyn FnMut(usize, Pixels, &mut Window, &mut App) -> AnyElement>;
 
 /// O grid de `count` itens.
 pub(super) struct PageGrid {
@@ -21,13 +24,14 @@ pub(super) struct PageGrid {
     render: RenderItem,
 }
 
-/// Monta um [`PageGrid`]; `render` recebe só os índices à vista.
+/// Monta um [`PageGrid`]; `render` recebe os índices à vista com a largura
+/// efetiva da célula (o esticado da largura medida).
 pub(super) fn page_grid(
     id: impl Into<ElementId>,
     count: usize,
     item: Size<Pixels>,
     gap: Pixels,
-    render: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    render: impl FnMut(usize, Pixels, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> PageGrid {
     PageGrid {
         id: id.into(),
@@ -41,6 +45,17 @@ pub(super) fn page_grid(
 /// Quantas colunas cabem em `width` (pelo menos uma).
 fn columns(width: Pixels, item: Pixels, gap: Pixels) -> usize {
     (((width + gap) / (item + gap)).floor() as usize).max(1)
+}
+
+/// A célula esticada na largura medida: as colunas saem da largura mínima
+/// ([`columns`]) e a célula enche `(largura − vãos)/colunas` (o mínimo é a
+/// largura do item); a altura acompanha o esticado, sem encolher o texto.
+fn stretched(width: Pixels, item: Size<Pixels>, gap: Pixels) -> (usize, Size<Pixels>) {
+    let columns = columns(width, item.width, gap).max(1);
+    let distributed = (f32::from(width) - f32::from(gap) * (columns - 1) as f32) / columns as f32;
+    let cell_width = distributed.max(f32::from(item.width));
+    let cell_height = f32::from(item.height) + (cell_width - f32::from(item.width));
+    (columns, size(px(cell_width), px(cell_height)))
 }
 
 /// A altura de `count` itens em `columns` colunas.
@@ -80,8 +95,8 @@ impl Element for PageGrid {
                 AvailableSpace::Definite(width) => width,
                 _ => item.width,
             });
-            let columns = columns(width, item.width, gap);
-            size(width, height(count, columns, item.height, gap))
+            let (columns, cell) = stretched(width, item, gap);
+            size(width, height(count, columns, cell.height, gap))
         });
         (layout, ())
     }
@@ -95,8 +110,8 @@ impl Element for PageGrid {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        let columns = columns(bounds.size.width, self.item.width, self.gap);
-        let pitch = point(self.item.width + self.gap, self.item.height + self.gap);
+        let (columns, cell) = stretched(bounds.size.width, self.item, self.gap);
+        let pitch = point(cell.width + self.gap, cell.height + self.gap);
         let mask = window.content_mask().bounds;
         let rows = rows_in(
             mask.top() - bounds.top(),
@@ -105,13 +120,13 @@ impl Element for PageGrid {
             self.count.div_ceil(columns),
         );
         let available = size(
-            AvailableSpace::Definite(self.item.width),
-            AvailableSpace::Definite(self.item.height),
+            AvailableSpace::Definite(cell.width),
+            AvailableSpace::Definite(cell.height),
         );
         let visible = rows.start * columns..(rows.end * columns).min(self.count);
         visible
             .map(|index| {
-                let mut element = (self.render)(index, window, cx);
+                let mut element = (self.render)(index, cell.width, window, cx);
                 element.layout_as_root(available, window, cx);
                 let origin = bounds.origin
                     + point(
@@ -153,5 +168,18 @@ mod tests {
         assert_eq!(columns(px(1500.), item, gap), 6);
         assert_eq!(height(0, 3, px(300.), gap), px(0.));
         assert_eq!(height(7, 3, px(300.), gap), px(932.));
+    }
+
+    #[test]
+    fn stretched_cells_fill_the_row() {
+        // 4 colunas de 212 com 16 de vão em 1000: a célula estica para
+        // 238 e a altura acompanha (286 + 26).
+        let (columns, cell) = stretched(px(1000.), size(px(212.), px(286.)), px(16.));
+        assert_eq!(columns, 4);
+        assert_eq!(cell, size(px(238.), px(312.)));
+        // Abaixo da mínima, uma coluna sem encolher.
+        let (columns, cell) = stretched(px(100.), size(px(212.), px(286.)), px(16.));
+        assert_eq!(columns, 1);
+        assert_eq!(cell, size(px(212.), px(286.)));
     }
 }

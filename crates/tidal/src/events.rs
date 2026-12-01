@@ -246,7 +246,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_401_after_the_refresh_comes_back_as_a_reply_not_an_error() {
-        // Como no TidalFast: qualquer resposta (até 401) é do chamador
+        // Qualquer resposta (até 401) é do chamador
         // julgar; só o refresh recusado vira `SignInExpired`.
         let server = TestServer::start().await;
         server.on(

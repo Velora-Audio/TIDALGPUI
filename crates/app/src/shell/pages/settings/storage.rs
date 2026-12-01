@@ -19,7 +19,7 @@ use crate::router::Route;
 use crate::settings::AUDIO_CACHE_SIZES;
 use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 use desktop_platform::diskspace::available_space;
 
 use super::SettingsView;
@@ -34,12 +34,20 @@ pub(crate) struct Sizes {
     pub cache: Option<u64>,
     /// A soma das pastas que a limpeza apaga.
     pub clearable: Option<u64>,
+    /// As capas guardadas (parte do `clearable`).
+    pub covers: Option<u64>,
 }
 
 /// As pastas do cache que se refazem sozinhas (o áudio guardado, as
-/// letras e as cópias de Home e da coleção); o resto do cache não é
-/// apagado por aqui.
-pub(crate) const CLEARABLE_CACHE: [&str; 4] = ["audio", "lyrics", "home", "library"];
+/// letras, as capas e as cópias de Home e da coleção); o resto do cache
+/// não é apagado por aqui.
+pub(crate) const CLEARABLE_CACHE: [&str; 5] = [
+    "audio",
+    "lyrics",
+    "home",
+    "library",
+    crate::image_cache::COVER_CACHE_DIR,
+];
 
 impl SettingsView {
     /// Liga/desliga o cache de áudio: grava e move o player na hora (o
@@ -68,6 +76,84 @@ impl SettingsView {
         });
         self.player
             .update(cx, |player, cx| player.set_audio_cache_max_bytes(max, cx));
+    }
+
+    /// O teto do cache de capas: grava (baixar o teto apaga o excedente
+    /// na hora) e aplica no global sem recriar.
+    pub(super) fn set_cover_cache_max(&mut self, max: u64, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_cover_cache_max_bytes(max, dirs.as_ref()) {
+                log::warn!("não foi possível gravar o teto do cache de capas: {error}");
+            }
+            cx.notify();
+        });
+    }
+
+    /// O cache de capas: o uso em disco com os três tetos (1 GiB,
+    /// 512 MiB, 256 MiB), com o Limpar abaixo apagando tudo o que foi
+    /// guardado.
+    fn cover_cache(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let max = { self.offline.settings.read(cx).cover_cache_max_bytes };
+        let sizes = [
+            (
+                "settings-cover-cache-1gb",
+                crate::image_cache::COVER_CACHE_SIZES[0],
+                messages::COVER_CACHE_1GB,
+            ),
+            (
+                "settings-cover-cache-512mb",
+                crate::image_cache::COVER_CACHE_SIZES[1],
+                messages::COVER_CACHE_512MB,
+            ),
+            (
+                "settings-cover-cache-256mb",
+                crate::image_cache::COVER_CACHE_SIZES[2],
+                messages::COVER_CACHE_256MB,
+            ),
+        ]
+        .map(|(id, size, name)| {
+            Radio::new(id)
+                .label(name.text())
+                .checked(max == size)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_cover_cache_max(size, cx)))
+                .into_any_element()
+        });
+        let stored = self.sizes.unwrap_or_default().covers;
+        let usage = div().id("settings-cover-cache-usage").test_support();
+        let usage = match stored {
+            Some(bytes) => usage.aria_label(megabytes(bytes)),
+            None => usage,
+        };
+        let usage = usage.child(
+            with_text_style(
+                div().child(stored.map_or_else(String::new, megabytes)),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_10),
+        );
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(setting(
+                messages::COVER_CACHE.text(),
+                Some(messages::COVER_CACHE_HELP),
+                usage,
+                tidal,
+            ))
+            .child(
+                v_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(space::SCALE[3]))
+                    .child(label(
+                        messages::COVER_CACHE_SIZE.text(),
+                        Some(messages::COVER_CACHE_SIZE_HELP),
+                        tidal,
+                    ))
+                    .children(sizes),
+            )
+            .into_any_element()
     }
 
     /// O cache de áudio: o liga/desliga e os três tetos (4 GiB, 1 GiB,
@@ -241,10 +327,12 @@ impl SettingsView {
             ))
             .child(size("settings-free-space", messages::FREE_SPACE, free))
             .child(self.audio_cache(tidal, cx))
+            .child(self.cover_cache(tidal, cx))
             .child(setting(
                 messages::CLEAR_CACHE.text(),
                 Some(messages::CLEAR_CACHE_HELP),
                 Button::new("settings-clear-cache")
+                    .rounded(px(radius::PILL))
                     .label(messages::CLEAR_CACHE.text())
                     .disabled(sizes.clearable.unwrap_or(0) == 0)
                     .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx))),
@@ -252,6 +340,7 @@ impl SettingsView {
             ))
             .child(
                 Button::new("settings-open-downloads")
+                    .rounded(px(radius::PILL))
                     .label(messages::OPEN_DOWNLOADS.text())
                     .on_click(move |_, _, cx| {
                         router.update(cx, |router, cx| router.open(Route::Downloads, cx))

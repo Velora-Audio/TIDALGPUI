@@ -37,6 +37,7 @@ use crate::theme::ActiveTidalTheme;
 use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 
 /// Teto da coluna da página.
 const PAGE_CAP: f32 = 1500.0;
@@ -347,6 +348,7 @@ impl ActivityView {
             .child(
                 div().id("activity-retry").test_support().child(
                     Button::new("activity-retry-button")
+                        .rounded(px(radius::PILL))
                         .ghost()
                         .label(messages::TRY_AGAIN.text())
                         .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
@@ -783,6 +785,7 @@ impl ActivityView {
                     .children(share.map(|sentence| {
                         div().id("top-artists-share").test_support().child(
                             Button::new("top-artists-share-button")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .icon(icon("share-nodes", 20.0))
                                 .label(messages::ACTIVITY_SHARE.text())
@@ -908,6 +911,11 @@ impl ActivityView {
         let subject = Subject::Artist {
             id,
             name: artist.name.clone(),
+            cover: artist
+                .picture
+                .as_ref()
+                .or(artist.cover.as_ref())
+                .map(|image| image.url(80, 80)),
         };
         item_menu::on_right_click(row, ItemMenu::new(subject, &self.player, &self.router))
             .into_any_element()
@@ -937,16 +945,18 @@ fn artist_card(entry: &TopEntry) -> Option<cards::CardView> {
         route: Some(Route::Artist(id)),
         play: None,
         video: None,
+        wide: false,
         subject: Some(Subject::Artist {
             id,
             name: entry.name.clone(),
+            cover: None,
         }),
     })
 }
 
 /// Um rótulo em maiúsculas.
 fn caps(text: &str) -> Div {
-    with_text_style(div().child(text.to_uppercase()), CAPS)
+    with_text_style(div().child(tracked_caps(text)), CAPS)
 }
 
 fn heading(text: &'static str, tidal: &Palette) -> Div {

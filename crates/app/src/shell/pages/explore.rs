@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
@@ -138,8 +138,9 @@ pub(super) fn arrows(handle: &ScrollHandle) -> (bool, bool) {
     (at > 0.5, at < end - 0.5)
 }
 
-/// Um módulo de pílulas: a fileira rolada de lado e, quando passa da
-/// coluna, o esmaecido com a seta que a pagina.
+/// Um módulo de pílulas: a fileira rolada de lado com o esmaecido e a
+/// seta que a pagina — a seta desliga sem para onde rolar, em vez de
+/// sumir.
 pub(super) fn pill_module(
     index: usize,
     shelf: &model::Shelf,
@@ -191,14 +192,13 @@ pub(super) fn pill_module(
                 .children(pills),
         );
     for (back, visible) in [(true, shown.0), (false, shown.1)] {
-        if visible {
-            row = row.child(arrow(
-                &format!("explore-pills-{index}"),
-                back,
-                handle,
-                tidal,
-            ));
-        }
+        row = row.child(arrow(
+            &format!("explore-pills-{index}"),
+            back,
+            handle,
+            tidal,
+            visible,
+        ));
     }
     v_flex()
         .w_full()
@@ -229,53 +229,97 @@ pub(super) fn page_row(handle: &ScrollHandle, back: bool, window: &mut Window) {
 /// A seta (com o esmaecido) que pagina a fileira rolada por `handle`; o id
 /// é `{id}-previous` ou `{id}-next`. Ocupa a altura toda da fileira.
 /// Botão de verdade: Tab alcança, Enter/Espaço pagina e o foco desenha
-/// o anel.
-pub(super) fn arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette) -> AnyElement {
+/// o anel. Desligada sem para onde rolar, em vez de sumir — e desligada
+/// não pinta o esmaecido nem segura o clique: é só o glifo, sem área de
+/// clique sobre o conteúdo.
+pub(super) fn arrow(
+    id: &str,
+    back: bool,
+    handle: &ScrollHandle,
+    tidal: &Palette,
+    enabled: bool,
+) -> AnyElement {
     let (name, label, glyph) = if back {
         ("previous", messages::PREVIOUS.text(), IconName::ChevronLeft)
     } else {
         ("next", messages::NEXT.text(), IconName::ChevronRight)
     };
-    let solid = tidal.window_bg;
-    let clear = solid.opacity(0.0);
-    let (from, to) = if back { (solid, clear) } else { (clear, solid) };
     let handle = handle.clone();
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .w(px(FADE))
-        .flex()
-        .bg(linear_gradient(
+    // Desligada, o botão segue desabilitado (semântica e rótulo), mas fora
+    // da fileira: sem degradê e sem cobrir o conteúdo — o clique atravessa
+    // para os cards, e a seta segue visível na borda. O `Button` sempre
+    // tem hitbox (foco, cursor, hover), então sobre os cards ele seguraria
+    // o clique mesmo sem `occlude`.
+    if !enabled {
+        return div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(ARROW))
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|slot| {
+                if back {
+                    slot.left(px(-ARROW))
+                } else {
+                    slot.right(px(-ARROW))
+                }
+            })
+            .child(
+                Button::new(format!("{id}-{name}"))
+                    .rounded(px(radius::PILL))
+                    .ghost()
+                    .disabled(true)
+                    .icon(
+                        Icon::new(glyph)
+                            .with_size(px(24.0))
+                            .text_color(tidal.text_10),
+                    )
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .w(px(ARROW))
+                    .h_full(),
+            )
+            .into_any_element();
+    }
+    let mut button = Button::new(format!("{id}-{name}"))
+        .rounded(px(radius::PILL))
+        .ghost()
+        .icon(
+            Icon::new(glyph)
+                .with_size(px(24.0))
+                .text_color(tidal.text_10),
+        )
+        .accessibility_label(label)
+        .w(px(ARROW))
+        .h_full();
+    button = button
+        .tooltip(label)
+        .cursor_pointer()
+        // O clique na seta não chega à pílula debaixo dela.
+        .occlude()
+        .on_click(move |_, window, _| page_row(&handle, back, window));
+    let mut fade = div().absolute().top_0().bottom_0().w(px(FADE)).flex();
+    if enabled {
+        let solid = tidal.window_bg;
+        let clear = solid.opacity(0.0);
+        let (from, to) = if back { (solid, clear) } else { (clear, solid) };
+        fade = fade.bg(linear_gradient(
             90.0,
             linear_color_stop(from, 0.0),
             linear_color_stop(to, 1.0),
-        ))
-        .map(|fade| {
-            if back {
-                fade.left_0().justify_start()
-            } else {
-                fade.right_0().justify_end()
-            }
-        })
-        .child(
-            Button::new(format!("{id}-{name}"))
-                .ghost()
-                .icon(
-                    Icon::new(glyph)
-                        .with_size(px(24.0))
-                        .text_color(tidal.text_10),
-                )
-                .accessibility_label(label)
-                .tooltip(label)
-                .w(px(ARROW))
-                .h_full()
-                .cursor_pointer()
-                // O clique na seta não chega à pílula debaixo dela.
-                .occlude()
-                .on_click(move |_, window, _| page_row(&handle, back, window)),
-        )
-        .into_any_element()
+        ));
+    }
+    fade.map(|fade| {
+        if back {
+            fade.left_0().justify_start()
+        } else {
+            fade.right_0().justify_end()
+        }
+    })
+    .child(button)
+    .into_any_element()
 }
 
 /// O ícone de um link: pelo nome que o TIDAL manda, senão pelo caminho e

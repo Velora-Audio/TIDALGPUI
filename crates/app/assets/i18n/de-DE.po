@@ -1,7 +1,6 @@
-# Semeado de assets/i18n/de-DE.po do TidalFast (MIT, do mesmo autor) por
-# msgid exato; o que ele não tem fica com msgstr vazio e mostra o inglês.
-# Antes de oferecer o idioma (OFFERED em src/i18n.rs), completar o catálogo
-# e pôr a regra de plural dele em src/i18n.rs.
+# Catálogo parcial por msgid exato; o que falta fica com msgstr vazio e
+# mostra o inglês. Antes de oferecer o idioma (OFFERED em src/i18n.rs),
+# completar o catálogo e pôr a regra de plural do idioma em src/i18n.rs.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"
@@ -351,10 +350,6 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "Mitwirkende"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "Link kopieren"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "Link kopiert"
@@ -420,7 +415,7 @@ msgid "Folder"
 msgstr "Ordner"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "Titel"
 
 msgctxt "kind.albums"
@@ -1120,16 +1115,8 @@ msgid "Fans also like"
 msgstr "Fans mögen auch"
 
 msgctxt "artist.about"
-msgid "About"
+msgid "Biography"
 msgstr "Über"
-
-msgctxt "artist.show-less"
-msgid "Show less"
-msgstr ""
-
-msgctxt "artist.read-more"
-msgid "Read more"
-msgstr "Mehr lesen"
 
 msgctxt "shelf.view-all"
 msgid "View all"
@@ -1168,8 +1155,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "Mixes und Radios, die du deiner Sammlung hinzufügst, erscheinen hier."
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "Videos sind hier noch nicht verfügbar"
+msgid "No saved videos"
+msgstr "Keine gespeicherten Videos"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "Gespeicherte Videos erscheinen hier."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1182,6 +1173,10 @@ msgstr "Profile filtern"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "Playlists filtern"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "Videos filtern"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"
