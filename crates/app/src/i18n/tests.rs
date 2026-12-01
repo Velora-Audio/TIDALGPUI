@@ -230,6 +230,20 @@ fn plural_forms_follow_the_language_shown() {
     super::set_current(before);
 }
 
+/// A aba da Início chama-se "Seleções dos Editores" em português e
+/// segue "Staff Picks" em inglês.
+#[test]
+fn home_tab_labels_pt_br() {
+    let before = super::current();
+    super::set_current(Locale::PortugueseBrazil);
+    assert_eq!(messages::STAFF_PICKS.text(), "Seleções dos Editores");
+    super::set_current(Locale::PortuguesePortugal);
+    assert_eq!(messages::STAFF_PICKS.text(), "Seleções dos Editores");
+    super::set_current(Locale::English);
+    assert_eq!(messages::STAFF_PICKS.text(), "Staff Picks");
+    super::set_current(before);
+}
+
 /// A aba Info chama-se Informação em português e segue Info em inglês.
 #[test]
 fn album_info_tab_is_informacao_em_pt_br() {

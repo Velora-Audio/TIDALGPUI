@@ -1119,7 +1119,7 @@ msgid "Fans also like"
 msgstr "A los fans también les gusta"
 
 msgctxt "artist.about"
-msgid "About"
+msgid "Biography"
 msgstr "Acerca de"
 
 msgctxt "shelf.view-all"

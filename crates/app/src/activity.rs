@@ -202,10 +202,18 @@ pub fn month_name(month: u32) -> &'static str {
     NAMES[(month.clamp(1, 12) - 1) as usize].text()
 }
 
-/// A aba de um mês passado: "September ’26".
+/// A aba de um mês passado: "September ’26" (em pt-BR, "Setembro
+/// ’26": a 1.ª letra vai maiúscula, sem mexer na chave usada no "{day}
+/// de {month}").
 pub fn tab_label(month: model::ActivityMonth) -> String {
     let year = format!("{:02}", month.year.rem_euclid(100));
-    messages::ACTIVITY_TAB.fill(&[("month", &month_name(month.month)), ("year", &year)])
+    let label =
+        messages::ACTIVITY_TAB.fill(&[("month", &month_name(month.month)), ("year", &year)]);
+    let mut chars = label.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => label,
+    }
 }
 
 pub fn streams(count: u64) -> String {
@@ -310,5 +318,22 @@ mod tests {
         let (left, progress) = month_progress(day("2026-02-28"));
         assert_eq!(left, 0);
         assert!((progress - 1.0).abs() < f32::EPSILON);
+    }
+
+    /// A aba do mês capitaliza a 1.ª letra (em pt-BR, "setembro" vira
+    /// "Setembro ’26"; em inglês segue "September ’26").
+    #[test]
+    fn activity_month_tab_is_capitalized() {
+        let before = crate::i18n::current();
+        crate::i18n::set_current(crate::i18n::Locale::PortugueseBrazil);
+        let label = tab_label(month(2026, 9));
+        assert!(
+            label.starts_with('S'),
+            "a aba de setembro começa maiúscula: {label}"
+        );
+        assert!(label.contains("26"), "o ano segue na aba: {label}");
+        crate::i18n::set_current(crate::i18n::Locale::English);
+        assert_eq!(tab_label(month(2026, 9)), "September ’26");
+        crate::i18n::set_current(before);
     }
 }
