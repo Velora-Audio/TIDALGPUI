@@ -390,3 +390,40 @@ de comportamento: a suíte deve passar sem alterar asserts (exceto os nomeados).
 - Revisão final da branch inteira (superpowers `final-review.md`), uma onda de correção.
 - `scripts/check.sh` verde; limpar worktrees `.muse/worktrees/*` (as da tentativa anterior e as deste plano) e branches `auditoria/*` mescladas.
 - superpowers:finishing-a-development-branch.
+
+---
+
+## Onda 4 — pedidos do autor durante a execução (base = integração após a correção final)
+
+Origem: conversa de 2026-12-01 registrada no ledger (`.superpowers/sdd/2026-11-30-auditoria-v1/progress.md`) e o levantamento `docs/recon/auditoria-v1/r7-talune-banco-cache.md`. O Talune é código do autor: pode ser portado sem questão de licença (não citar TidalFast em código).
+
+### Task 35: B1/B2 — portar o streaming do Talune (BTS e DASH)
+
+**Files:** Modify `crates/engine/src/source.rs` (`RangeReader`, `open_source`, `open_dash_segments`), `crates/engine/src/decode.rs` (só se o leitor mudar de tipo); Create `crates/engine/src/stream/` se fizer sentido espelhar o Talune; Test `crates/engine/tests/decode.rs`, `crates/engine/src/player_tests.rs`. Referência: `/home/gusmunix/Developer/Velora Audio/talune-core/crates/talune-playback/src/stream/{fetch.rs,reader.rs,decode.rs,mp4.rs,mod.rs}` e `resolver.rs`.
+**Interfaces:** Consumes: `Fetch::get_range`/`get_bytes`, `CachingFetch` do app (a gravação no cache por janelas contíguas tem de continuar funcionando — teste `cache_bts_guarda_com_pedacos_desalinhados` segue verde). Produces: um leitor progressivo `Read + Seek` alimentado por uma thread de busca que pede segmentos à frente (canal limitado como o `mpsc(3)` do Talune, teto por segmento 64 MiB) — o decoder nunca espera a rede a cada leitura; o mesmo leitor serve BTS (janelas de `Range`) e DASH (segmentos do MPD, sem `read_to_end` do arquivo todo — absorve o achado F1.8).
+
+- [ ] Step 1: testes `bts_busca_a_frente_sem_bloquear_o_decoder` (Fetch falso com 50 ms por requisição: o 1.º PCM sai após ≤ 2 requisições e as seguintes acontecem enquanto o decoder consome; nº total de requisições para 8 MiB ≤ 10), `dash_toca_sem_montar_tudo` (MPD com 20 segmentos: 1.º PCM com ≤ 3 segmentos buscados; memória do leitor limitada ao canal), `seek_reinicia_a_busca_no_alvo`, `troca_de_faixa_cancela_a_thread_de_busca`.
+- [ ] Step 2: FAIL. Step 3: portar o desenho (fetcher em thread + canal + leitor por segmentos; `trim_from_init` para gapless). Step 4: `cargo test --workspace` PASS. Step 5: commit.
+
+### Task 36: cache de capas estáticas e animadas sem flash
+
+**Files:** Create `crates/app/src/image_cache.rs` (ou `crates/library/src/images.rs` se encaixar melhor); Modify `crates/app/src/shell/pages/cards.rs` (`cover_image` e afins), os usos de capa em `shell/` (barra, fila, now playing, compacto, recentes, herói, fundos desfocados), `crates/app/src/shell/now_playing/video_cover.rs` (mp4 da capa animada), `crates/app/src/settings.rs` + `shell/pages/settings/` (Armazenamento: uso, teto, limpar), `messages.rs`/`.po`; Tests ao lado. Referência de desenho: `r7-talune-banco-cache.md` §4 (Talune `images.rs`, `cover_cache.rs`, `videos.rs`).
+**Interfaces:** Produces: `ImageCache::get(url) -> Option<PathBuf>` síncrono (cache-first), `ImageCache::fetch(url)` assíncrono que grava; arquivos por `sha256(url_canônica)`; a capa é SEMPRE baixada na resolução máxima servida (1280×1280; mp4 na maior disponível) e os tamanhos menores pedidos pela UI saem desse arquivo; orçamento 1/3 fixas + 2/3 mp4; `evict(keep)` poupa o recém-gravado; `touch` no read (LRU real); teto por entrada + allowlist de content-type; versões desfocadas também em cache.
+
+- [ ] Step 1: testes `capa_em_cache_pinta_no_primeiro_quadro` (cache quente → `img` com caminho local no 1.º render, sem placeholder), `capa_baixa_uma_vez_na_resolucao_maxima` (pedidos de 160 e 640 da mesma capa → 1 requisição, URL 1280), `lru_poupa_recem_gravado_e_toca_no_read`, `mp4_nao_expulsa_capas_fixas`, `limpar_cache_nas_configuracoes`.
+- [ ] Step 2: FAIL. Step 3: implementar; prefetch da capa da próxima faixa da fila e dos cards visíveis. Step 4: PASS. Step 5: commit.
+
+### Task 37: aceleração por GPU dedicada (ligada por padrão)
+
+**Files:** Modify `crates/app/src/settings.rs` (`prefer_discrete_gpu: bool`, default `true`), `crates/app/src/main.rs` (aplicar antes do init do GPUI: em Linux `DRI_PRIME=1` quando não definido pelo usuário, e seleção do adaptador discreto do wgpu; log do adaptador efetivo e de FPS médio a cada 10 s sob `tidalgpui::perf`), `shell/pages/settings/` (linha "Aceleração por GPU dedicada" em Geral › Avançado, com aviso "requer reiniciar"), `messages.rs`/`.po`, `docs/gpu.md`; Tests.
+**Interfaces:** se a dedicada falhar ao configurar a superfície, o app volta para a seleção padrão (integrada) e mostra aviso uma vez.
+
+- [ ] Step 1: testes `gpu_dedicada_ligada_por_padrao`, `gpu_pref_aplica_env_antes_do_init` (função pura que monta o ambiente a partir das configurações e do ambiente atual; não sobrescreve `DRI_PRIME` do usuário), `desligar_gpu_dedicada_nao_define_env`, `fps_logger_calcula_media`.
+- [ ] Step 2: FAIL. Step 3: implementar. Step 4: PASS. Step 5: commit.
+
+### Task 38: banco local e caches no padrão do Talune (R7-1..R7-7)
+
+**Files:** conforme o "Mapa de arquivos" de `docs/recon/auditoria-v1/r7-talune-banco-cache.md` (`crates/library/src/{db,favorites,listens,downloads}.rs`, `crates/app/src/queue_session.rs`, `crates/app/src/play_report.rs`, `crates/engine/src/player.rs` prefetch). Excluir o item de capas (Task 36).
+
+- [ ] Step 1: um teste por item R7: `sync_parcial_nao_apaga_colecao` (R7-1), `listens_podados_no_teto` (R7-2), `fila_restaurada_normaliza_indices` (R7-3), `downloads_reconciliam_com_o_disco` (R7-4), `scrobble_offline_vai_para_outbox_com_backoff` (R7-5, se o play_report não tiver), `busca_local_nos_favoritos_offline` (R7-6), `prefetch_a_30s_inclui_capa` (R7-7).
+- [ ] Step 2: FAIL. Step 3: implementar. Step 4: PASS. Step 5: commit por item.
