@@ -1041,6 +1041,56 @@ mod tests {
         );
     }
 
+    /// `paged_row_disabled_arrow_does_not_cover_cards` (D1): a fileira de
+    /// álbuns com um card cabe na largura — a seta anterior existe e segue
+    /// desligada, sem esmaecido e sem segurar o clique: clicar na borda
+    /// esquerda do 1.º card abre a rota do card.
+    #[gpui_kit::test]
+    async fn paged_row_disabled_arrow_does_not_cover_cards(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on("GET", "/v2/search/", ScriptedResponse::json(200, SEARCH_V2));
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| {
+            router.open(
+                Route::Search {
+                    query: "daf".into(),
+                },
+                cx,
+            )
+        });
+        until_visible(cx, window, "search-section-albums-card-0").await;
+        until_visible(cx, window, "search-section-albums-previous").await;
+
+        // A borda esquerda do card (sob a seta desligada) abre a rota.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click_at(
+                "search-section-albums-card-0",
+                point(px(4.0), px(100.0)),
+                cx,
+            );
+        })
+        .unwrap();
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Album(model::AlbumId(77646164)),
+                "a seta desligada não cobre o clique no card"
+            );
+        });
+    }
+
     /// `uploads_pill_filters_uploads`: a busca pede `UPLOADS`, a seção
     /// de uploads aparece no All e o pill Uploads mostra só ela.
     #[gpui_kit::test]

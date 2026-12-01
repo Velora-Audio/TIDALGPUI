@@ -229,7 +229,9 @@ pub(super) fn page_row(handle: &ScrollHandle, back: bool, window: &mut Window) {
 /// A seta (com o esmaecido) que pagina a fileira rolada por `handle`; o id
 /// é `{id}-previous` ou `{id}-next`. Ocupa a altura toda da fileira.
 /// Botão de verdade: Tab alcança, Enter/Espaço pagina e o foco desenha
-/// o anel. Desligada sem para onde rolar, em vez de sumir.
+/// o anel. Desligada sem para onde rolar, em vez de sumir — e desligada
+/// não pinta o esmaecido nem segura o clique: é só o glifo, sem área de
+/// clique sobre o conteúdo.
 pub(super) fn arrow(
     id: &str,
     back: bool,
@@ -242,48 +244,70 @@ pub(super) fn arrow(
     } else {
         ("next", messages::NEXT.text(), IconName::ChevronRight)
     };
-    let solid = tidal.window_bg;
-    let clear = solid.opacity(0.0);
-    let (from, to) = if back { (solid, clear) } else { (clear, solid) };
+    // Desligada, só o glifo — sem botão (o foco do `Button` seguraria
+    // o clique): nenhuma área de clique sobre o conteúdo.
+    if !enabled {
+        return div()
+            .id(format!("{id}-{name}"))
+            .test_support()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(ARROW))
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|glyph_box| {
+                if back {
+                    glyph_box.left_0()
+                } else {
+                    glyph_box.right_0()
+                }
+            })
+            .child(
+                Icon::new(glyph)
+                    .with_size(px(24.0))
+                    .text_color(tidal.text_10),
+            )
+            .into_any_element();
+    }
     let handle = handle.clone();
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .w(px(FADE))
-        .flex()
-        .bg(linear_gradient(
+    let button = Button::new(format!("{id}-{name}"))
+        .rounded(px(radius::PILL))
+        .ghost()
+        .icon(
+            Icon::new(glyph)
+                .with_size(px(24.0))
+                .text_color(tidal.text_10),
+        )
+        .accessibility_label(label)
+        .tooltip(label)
+        .w(px(ARROW))
+        .h_full()
+        .cursor_pointer()
+        // O clique na seta não chega à pílula debaixo dela.
+        .occlude()
+        .on_click(move |_, window, _| page_row(&handle, back, window));
+    let mut fade = div().absolute().top_0().bottom_0().w(px(FADE)).flex();
+    if enabled {
+        let solid = tidal.window_bg;
+        let clear = solid.opacity(0.0);
+        let (from, to) = if back { (solid, clear) } else { (clear, solid) };
+        fade = fade.bg(linear_gradient(
             90.0,
             linear_color_stop(from, 0.0),
             linear_color_stop(to, 1.0),
-        ))
-        .map(|fade| {
-            if back {
-                fade.left_0().justify_start()
-            } else {
-                fade.right_0().justify_end()
-            }
-        })
-        .child(
-            Button::new(format!("{id}-{name}"))
-                .rounded(px(radius::PILL))
-                .ghost()
-                .disabled(!enabled)
-                .icon(
-                    Icon::new(glyph)
-                        .with_size(px(24.0))
-                        .text_color(tidal.text_10),
-                )
-                .accessibility_label(label)
-                .tooltip(label)
-                .w(px(ARROW))
-                .h_full()
-                .cursor_pointer()
-                // O clique na seta não chega à pílula debaixo dela.
-                .occlude()
-                .on_click(move |_, window, _| page_row(&handle, back, window)),
-        )
-        .into_any_element()
+        ));
+    }
+    fade.map(|fade| {
+        if back {
+            fade.left_0().justify_start()
+        } else {
+            fade.right_0().justify_end()
+        }
+    })
+    .child(button)
+    .into_any_element()
 }
 
 /// O ícone de um link: pelo nome que o TIDAL manda, senão pelo caminho e
