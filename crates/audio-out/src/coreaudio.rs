@@ -96,8 +96,12 @@ impl CoreAudioOutput {
         }
     }
 
-    /// Abre a unidade do dispositivo padrão com esses parâmetros.
-    fn open_stream(params: &StreamParams) -> Result<OpenStream, OutputError> {
+    /// Abre a unidade do dispositivo padrão com esses parâmetros. O
+    /// contador de tocados mora na saída (sobrevive à reabertura).
+    fn open_stream(
+        played: &Arc<AtomicU64>,
+        params: &StreamParams,
+    ) -> Result<OpenStream, OutputError> {
         let device_id = get_default_device_id(false)
             .ok_or_else(|| OutputError::NoDevice("sem dispositivo padrão".to_string()))?;
         let kind = kind_of(params);
@@ -120,7 +124,6 @@ impl CoreAudioOutput {
             * usize::from(params.channels.max(1))
             * BUFFER_SECONDS)
             .max(1024);
-        let played = Arc::new(AtomicU64::new(0));
         let sink = match kind {
             Kind::I16 => {
                 let (producer, mut consumer) = RingBuffer::<i16>::new(capacity);
@@ -245,7 +248,8 @@ impl Output for CoreAudioOutput {
         }
         // Um novo start troca o formato em execução: drena, fecha e reabre.
         self.close_stream();
-        let mut open = Self::open_stream(params)?;
+        let played = Arc::clone(&self.played);
+        let mut open = Self::open_stream(&played, params)?;
         open
             .unit
             .start()
@@ -301,7 +305,8 @@ impl Output for CoreAudioOutput {
             .params
             .ok_or_else(|| OutputError::Failed("resume sem fluxo ativo".to_string()))?;
         // Reabre com os mesmos parâmetros, sem zerar played_frames.
-        let mut open = Self::open_stream(&params)?;
+        let played = Arc::clone(&self.played);
+        let mut open = Self::open_stream(&played, &params)?;
         open
             .unit
             .start()
