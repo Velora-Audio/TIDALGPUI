@@ -2198,7 +2198,9 @@ impl Engine {
     }
 
     /// Faltando ≤ 30 s para o fim, pré-carrega o que a fila diz que vem
-    /// num segundo anel (gapless).
+    /// num segundo anel (gapless). O despacho sai num ponto só, uma vez
+    /// por faixa: é aqui que o aquecimento da capa da próxima engata
+    /// (quando o cache de capas existir).
     ///
     /// O manifesto da pré-carga também resolve fora da thread de
     /// comandos: despacha numa thread própria e instala o anel em

@@ -82,9 +82,8 @@ pub(crate) fn file(state_dir: &Path, account_id: &str) -> PathBuf {
 pub(crate) fn read(state_dir: &Path, account_id: &str) -> Option<Saved> {
     let bytes = std::fs::read(file(state_dir, account_id)).ok()?;
     let cache: Cache<Saved> = serde_json::from_slice(&bytes).ok()?;
-    if cache.version > VERSION {
-        return None;
-    }
+    // Versão diferente (futura ou passada) descarta: o banco mais novo
+    // nunca abre em silêncio.
     if cache.version != VERSION || cache.account_id != account_id {
         return None;
     }

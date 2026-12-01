@@ -279,9 +279,12 @@ impl LibraryHandle {
 }
 
 impl FavoritesSync {
-    /// Uma leitura completa de um tipo (`"track"`, `"album"`, `"artist"`…):
+    /// Uma leitura COMPLETA de um tipo (`"track"`, `"album"`, `"artist"`…):
     /// o conjunto inteiro desse tipo. Chamar de novo para o mesmo tipo troca
-    /// a leitura anterior.
+    /// a leitura anterior. Tem que vir completa: no commit, o que o tipo
+    /// lido não trouxe sai do banco (é assim que o desfavoritado some);
+    /// uma leitura truncada no meio apagaria os irmãos não vistos. Quem lê
+    /// da rede pagina até o total e abandona sem commit se uma página falhar.
     pub fn read(&mut self, kind: &'static str, rows: Vec<FavoriteRow>) {
         self.reads.retain(|(known, _)| *known != kind);
         self.reads.push((kind, rows));
@@ -376,6 +379,28 @@ mod tests {
         assert_eq!(known(&lib), HashSet::from([track(1), track(2), album]));
     }
 
+    /// R7-1: a sincronização completa remove o que saiu — o delete por
+    /// ausência vale para leitura inteira, não truncada: o que foi
+    /// desfavoritado some, o resto fica, e os outros tipos não mudam.
+    #[test]
+    fn a_complete_sync_removes_what_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path(), "42").unwrap();
+        let album = FavoriteItem::Album(AlbumId(9));
+        let mut first = lib.favorites_sync();
+        first.read("track", vec![row(track(1)), row(track(2))]);
+        first.read("album", vec![row(album.clone())]);
+        first.commit_detached();
+        assert_eq!(known(&lib).len(), 3);
+
+        // Leitura inteira de novo, sem a faixa 2 (saiu da conta): só ela sai.
+        let mut second = lib.favorites_sync();
+        second.read("track", vec![row(track(1))]);
+        second.read("album", vec![row(album.clone())]);
+        second.commit_detached();
+        assert_eq!(known(&lib), HashSet::from([track(1), album]));
+    }
+
     #[test]
     fn a_partial_or_failed_sync_deletes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -429,6 +454,13 @@ mod tests {
                     cover: None,
                     added_ms: 3,
                 },
+                FavoriteRow {
+                    item: track(4),
+                    title: "Cem_Porcento".into(),
+                    subtitle: "Nada".into(),
+                    cover: None,
+                    added_ms: 4,
+                },
             ],
         );
         sync.commit_detached();
@@ -450,6 +482,35 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // Ordem: mais recentes primeiro; o filtro por tipo e o teto valem.
+        let found = block_on(lib.search_local("trov", &[], 10)).unwrap();
+        assert_eq!(
+            found.into_iter().map(|row| row.item).collect::<Vec<_>>(),
+            vec![track(2), track(1)]
+        );
+        assert!(
+            block_on(lib.search_local("trov", &["album"], 10))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            block_on(lib.search_local("trov", &["track"], 10))
+                .unwrap()
+                .len(),
+            2
+        );
+        let found = block_on(lib.search_local("trov", &[], 1)).unwrap();
+        assert_eq!(
+            found.into_iter().map(|row| row.item).collect::<Vec<_>>(),
+            vec![track(2)]
+        );
+        // Curinga digitado casa literal: `_` não vira "qualquer letra".
+        let found = block_on(lib.search_local("_", &[], 10)).unwrap();
+        assert_eq!(
+            found.into_iter().map(|row| row.item).collect::<Vec<_>>(),
+            vec![track(4)]
+        );
+        assert!(block_on(lib.search_local("%", &[], 10)).unwrap().is_empty());
     }
 
     #[test]

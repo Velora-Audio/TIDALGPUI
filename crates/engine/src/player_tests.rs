@@ -3857,7 +3857,19 @@ fn prefetch_a_30s_inclui_capa() {
         early.pending_preload.is_none(),
         "a 31 s do fim, nada despacha"
     );
-    let late = engine_at(71);
-    let pending = late.pending_preload.expect("a 29 s do fim, despacha");
+    let mut late = engine_at(71);
+    let pending = late
+        .pending_preload
+        .as_ref()
+        .expect("a 29 s do fim, despacha");
     assert_eq!(pending.track.id, 2, "a pré-carga é a próxima faixa");
+    let dispatched = pending.id;
+    // O gatilho não repete: a bomba chama a cada volta, mas o despacho
+    // sai uma vez por faixa (é esse ponto único que o aquecimento da
+    // capa vai engatar).
+    late.maybe_preload();
+    late.maybe_preload();
+    let pending = late.pending_preload.as_ref().expect("segue pendente");
+    assert_eq!(pending.id, dispatched, "sem redespacho");
+    assert_eq!(pending.track.id, 2, "segue a próxima faixa");
 }
