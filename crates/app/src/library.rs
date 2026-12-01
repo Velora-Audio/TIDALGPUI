@@ -471,6 +471,13 @@ pub fn playlist_view<'a>(
     view
 }
 
+/// Os baixados, na ordem em que estavam: o predicado diz o que está no
+/// disco (faixa com cópia, coleção espelhada). Compõe com os filtros de
+/// texto (`*_view`) e com a contagem do chip "Offline".
+pub fn offline_view<T>(items: &[T], downloaded: impl Fn(&T) -> bool) -> Vec<&T> {
+    items.iter().filter(|item| downloaded(item)).collect()
+}
+
 /// Os mixes na ordem pedida; por tipo, a ordem do TIDAL vale dentro de cada
 /// um.
 pub fn mix_view(items: &[model::Mix], sort: PageSort) -> Vec<&model::Mix> {

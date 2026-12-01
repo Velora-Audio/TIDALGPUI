@@ -562,6 +562,7 @@ messages! {
     FILTER_PROFILES = "collection.profiles.filter" => "Filter profiles";
     FILTER_PLAYLISTS = "collection.playlists.filter" => "Filter playlists";
     FILTER_VIDEOS = "collection.videos.filter" => "Filter videos";
+    OFFLINE_FILTER = "collection.offline" => "Offline";
     CREATE_FOLDER = "collection.create-folder" => "Create folder";
     SORTING = "collection.sorting" => "Sorting";
     NO_MATCHING_PLAYLISTS = "collection.playlists.no-match" => "No matching playlists";
@@ -601,6 +602,7 @@ messages! {
     SAVED_NO_TRACKS = "save-later.empty.tracks" => "You haven't saved any tracks for later yet. Choose Save for Later on a song.";
     SAVED_NO_ARTISTS = "save-later.empty.artists" => "You haven't saved any artists for later yet. Choose Save for Later on an artist.";
     SAVED_NO_PLAYLISTS = "save-later.empty.playlists" => "You haven't saved any playlists for later yet. Choose Save for Later on a playlist.";
+    SAVED_NO_VIDEOS = "save-later.empty.videos" => "You haven't saved any videos for later yet. Choose Save for Later on a video.";
     NOTHING_SAVED = "save-later.empty.title" => "Nothing saved for later";
     SAVE_LATER_LOAD_FAILED = "save-later.load-failed" => "Couldn't load Save for Later";
     SAVE_LATER_FAILED = "save-later.save-failed" => "Couldn't save for later";
@@ -885,4 +887,5 @@ plurals! {
     DAYS = "count.days" => "{count} day", "{count} days";
     DAYS_LEFT = "count.days-left" => "{count} day left", "{count} days left";
     SKIPPED = "count.skipped" => "{count} track couldn't be played: {reason}", "{count} tracks couldn't be played: {reason}";
+    OFFLINE_COUNT = "collection.offline-count" => "{count} offline", "{count} offline";
 }

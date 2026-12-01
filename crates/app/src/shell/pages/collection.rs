@@ -16,7 +16,7 @@
 //! página. Estados como na Home: `Loading` → esqueleto; `Failed` →
 //! aviso + "Try again" (falha de rede → estado vazio offline).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use desktop_platform::paths::AppDirs;
@@ -31,6 +31,7 @@ use gpui_kit::{
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
     Window, div, px,
 };
+use tidalgpui_library::{CollectionKind, CollectionRef};
 use tidalgpui_model as model;
 use tidalgpui_tidal::error::ApiError;
 
@@ -83,7 +84,7 @@ const SECTION_TITLE: typography::TextStyle = typography::TextStyle {
 };
 
 /// A seção ativa da Coleção.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum CollectionSection {
     Mixes,
     Playlists,
@@ -221,6 +222,9 @@ pub struct CollectionView {
     grids: Option<CollectionGrids>,
     /// O campo de filtro de cada grid.
     filters: BTreeMap<Shelf, Filter>,
+    /// As seções com o chip "Offline" ligado: só os baixados na tela. Por
+    /// seção, sem persistir (downloads são da conta: trocar de conta limpa).
+    offline_only: BTreeSet<CollectionSection>,
     /// A geração dos grids em voo.
     era: u64,
     /// Os grids já foram pedidos para a conta corrente?
@@ -240,6 +244,8 @@ pub struct CollectionView {
     _session: Subscription,
     _settings: Subscription,
     _player: Subscription,
+    /// O que se baixa ou se solta refaz o chip "Offline" (contagem e lista).
+    _downloads: Option<Subscription>,
     /// Re-renderiza quando as playlists da conta mudam.
     _playlists: Option<Subscription>,
 }
@@ -345,6 +351,18 @@ impl CollectionView {
                 cx.notify();
             }
         });
+        // O que se baixa ou se solta refaz o chip "Offline" (a contagem e
+        // a lista da seção filtrada).
+        let _downloads = crate::downloads::shared(cx).map(|downloads| {
+            let mut seen = downloads.read(cx).revision();
+            cx.observe(&downloads, move |_, downloads, cx| {
+                let revision = downloads.read(cx).revision();
+                if revision != seen {
+                    seen = revision;
+                    cx.notify();
+                }
+            })
+        });
         let mut this = Self {
             session,
             router,
@@ -356,6 +374,7 @@ impl CollectionView {
             tracks,
             grids: None,
             filters: BTreeMap::new(),
+            offline_only: BTreeSet::new(),
             era: 0,
             started: false,
             offline: false,
@@ -367,6 +386,7 @@ impl CollectionView {
             _session,
             _settings,
             _player,
+            _downloads,
             _playlists: playlists::observe(cx),
         };
         this.route_changed(cx);
@@ -379,6 +399,11 @@ impl CollectionView {
     /// grids da conta corrente, atrás de geração.
     fn route_changed(&mut self, cx: &mut Context<Self>) {
         if *self.router.read(cx).current() != Route::Collection {
+            // Fora da Coleção, a tabela partilhada volta a mostrar tudo: o
+            // chip só existe na seção de músicas (não vaza para Curtidas).
+            self.offline_only.remove(&CollectionSection::Tracks);
+            self.tracks
+                .update(cx, |tracks, cx| tracks.set_offline_only(false, cx));
             cx.notify();
             return;
         }
@@ -414,6 +439,11 @@ impl CollectionView {
         self.started = false;
         self.grids = None;
         self.filters.clear();
+        // Os baixados são da conta: o chip volta desligado em cada seção
+        // (e a tabela partilhada das músicas junto).
+        self.offline_only.clear();
+        self.tracks
+            .update(cx, |tracks, cx| tracks.set_offline_only(false, cx));
         // Com a Coleção aberta (ou vindo a abrir), a conta nova carrega
         // agora que há API — nada fica preso no esqueleto.
         if *self.router.read(cx).current() == Route::Collection {
@@ -504,6 +534,22 @@ impl CollectionView {
     /// O pill da seção clicado (ou a sidebar pedindo uma).
     fn select_section(&mut self, section: CollectionSection, cx: &mut Context<Self>) {
         self.section = section;
+        cx.notify();
+    }
+
+    /// O chip "Offline" da seção: ligado, só os baixados; desligado, tudo.
+    /// Na seção de músicas, a tabela partilhada recebe o estado junto.
+    fn toggle_offline(&mut self, section: CollectionSection, cx: &mut Context<Self>) {
+        let on = !self.offline_only.contains(&section);
+        if on {
+            self.offline_only.insert(section);
+        } else {
+            self.offline_only.remove(&section);
+        }
+        if section == CollectionSection::Tracks {
+            self.tracks
+                .update(cx, |tracks, cx| tracks.set_offline_only(on, cx));
+        }
         cx.notify();
     }
 
@@ -693,16 +739,21 @@ impl CollectionView {
                 ..
             }) => {
                 let count = liked.tracks.total();
-                v_flex()
+                let section = CollectionSection::Tracks;
+                let only = self.offline_only.contains(&section);
+                let downloaded = self.tracks.read(cx).downloaded_count(cx);
+                let mut body = v_flex()
                     .id("collection-tracks-section")
                     .test_support()
                     .w_full()
                     .child(
                         with_text_style(div().child(format_songs(count)), typography::PARAGRAPH_20)
                             .text_color(tidal.text_30),
-                    )
-                    .child(self.tracks.clone())
-                    .into_any_element()
+                    );
+                if count > 0 {
+                    body = body.child(offline_chip(section, only, downloaded, tidal, cx));
+                }
+                body.child(self.tracks.clone()).into_any_element()
             }
             // A rota das curtidas só traz `PageData::LikedSongs`.
             Some(Loadable::Ready { .. }) => skeleton_rows(tidal),
@@ -761,27 +812,59 @@ impl CollectionView {
             .iter()
             .filter(|playlist| own.iter().all(|mine| mine.id != playlist.id))
             .collect();
-        let (total, cards) = match shelf {
-            Shelf::Albums => (
-                grids.albums.len(),
-                library::album_view(&grids.albums, &needle, sort)
-                    .into_iter()
-                    .map(album_card)
-                    .collect::<Vec<_>>(),
-            ),
+        // O chip "Offline" filtra pelos baixados: faixas com cópia no disco
+        // e coleções espelhadas (o que o `keeps` da fila de downloads diz).
+        // Vídeos e perfis não têm cópia: o chip ligado os esvazia.
+        let downloads = crate::downloads::shared(cx);
+        let only = self.offline_only.contains(&self.section);
+        let (total, downloaded, cards) = match shelf {
+            Shelf::Albums => {
+                let scoped = library::offline_view(&grids.albums, |album| {
+                    downloads.as_ref().is_some_and(|downloads| {
+                        downloads.read(cx).keeps(&CollectionRef::new(
+                            CollectionKind::Album,
+                            album.id.to_string(),
+                        ))
+                    })
+                });
+                let downloaded = scoped.len();
+                let cards: Vec<CollectionCard> = if only {
+                    let owned: Vec<model::Album> = scoped.into_iter().cloned().collect();
+                    library::album_view(&owned, &needle, sort)
+                        .into_iter()
+                        .map(album_card)
+                        .collect()
+                } else {
+                    library::album_view(&grids.albums, &needle, sort)
+                        .into_iter()
+                        .map(album_card)
+                        .collect()
+                };
+                (grids.albums.len(), downloaded, cards)
+            }
             Shelf::Artists => (
                 grids.artists.len(),
-                library::artist_view(&grids.artists, &needle, sort)
-                    .into_iter()
-                    .map(artist_card)
-                    .collect(),
+                0,
+                if only {
+                    Vec::new()
+                } else {
+                    library::artist_view(&grids.artists, &needle, sort)
+                        .into_iter()
+                        .map(artist_card)
+                        .collect()
+                },
             ),
             Shelf::Videos => (
                 grids.videos.len(),
-                library::video_view(&grids.videos, &needle, sort)
-                    .into_iter()
-                    .map(video_card)
-                    .collect(),
+                0,
+                if only {
+                    Vec::new()
+                } else {
+                    library::video_view(&grids.videos, &needle, sort)
+                        .into_iter()
+                        .map(video_card)
+                        .collect()
+                },
             ),
             Shelf::Playlists => {
                 let me = match self.session.read(cx).state() {
@@ -793,25 +876,60 @@ impl CollectionView {
                     .chain(followed.iter().copied())
                     .cloned()
                     .collect();
-                (
-                    all.len(),
+                let scoped = library::offline_view(&all, |playlist| {
+                    downloads.as_ref().is_some_and(|downloads| {
+                        downloads.read(cx).keeps(&CollectionRef::new(
+                            CollectionKind::Playlist,
+                            playlist.id.0.clone(),
+                        ))
+                    })
+                });
+                let downloaded = scoped.len();
+                let card_of = |playlist: &model::Playlist| {
+                    let mine = own.iter().any(|mine| mine.id == playlist.id);
+                    playlist_card(playlist, if mine { &me } else { "" })
+                };
+                let cards: Vec<CollectionCard> = if only {
+                    let owned: Vec<model::Playlist> = scoped.into_iter().cloned().collect();
+                    library::playlist_view(&owned, &needle, sort)
+                        .into_iter()
+                        .map(&card_of)
+                        .collect()
+                } else {
                     library::playlist_view(&all, &needle, sort)
                         .into_iter()
-                        .map(|playlist| {
-                            let mine = own.iter().any(|mine| mine.id == playlist.id);
-                            playlist_card(playlist, if mine { &me } else { "" })
-                        })
-                        .collect(),
-                )
+                        .map(&card_of)
+                        .collect()
+                };
+                (all.len(), downloaded, cards)
             }
-            Shelf::Mixes => (
-                grids.mixes.len(),
-                library::mix_view(&grids.mixes, sort)
-                    .into_iter()
-                    .map(mix_card)
-                    .collect(),
-            ),
+            Shelf::Mixes => {
+                let scoped = library::offline_view(&grids.mixes, |mix| {
+                    downloads.as_ref().is_some_and(|downloads| {
+                        downloads
+                            .read(cx)
+                            .keeps(&CollectionRef::new(CollectionKind::Mix, mix.id.0.clone()))
+                    })
+                });
+                let downloaded = scoped.len();
+                let cards: Vec<CollectionCard> = if only {
+                    let owned: Vec<model::Mix> = scoped.into_iter().cloned().collect();
+                    library::mix_view(&owned, sort)
+                        .into_iter()
+                        .map(mix_card)
+                        .collect()
+                } else {
+                    library::mix_view(&grids.mixes, sort)
+                        .into_iter()
+                        .map(mix_card)
+                        .collect()
+                };
+                (grids.mixes.len(), downloaded, cards)
+            }
         };
+        if total > 0 {
+            column = column.child(offline_chip(self.section, only, downloaded, tidal, cx));
+        }
         // Com a lista viva na mão, a falha só importa se nada há a mostrar.
         let failure = grids
             .failed
@@ -831,6 +949,8 @@ impl CollectionView {
             }
         } else if total == 0 {
             empty_blank(&id, shelf, tidal)
+        } else if only && cards.is_empty() {
+            offline_empty(&id, downloaded, tidal)
         } else if cards.is_empty() && shelf == Shelf::Playlists {
             with_text_style(
                 div()
@@ -942,7 +1062,7 @@ pub(super) fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionC
 
 /// O card de um vídeo: o clique abre a rota do vídeo, e o play do card
 /// toca e abre (como o Play do menu do card de fileira).
-fn video_card(video: &model::Video) -> CollectionCard {
+pub(super) fn video_card(video: &model::Video) -> CollectionCard {
     CollectionCard {
         cover: video.cover.as_ref().map(cards::cover_url),
         round: false,
@@ -1178,6 +1298,91 @@ fn section_pill(
         })
         .on_click(cx.listener(move |this, _, _, cx| this.select_section(section, cx)))
         .child(with_text_style(div().child(section.label()), PILL_LABEL))
+        .into_any_element()
+}
+
+/// O chip "Offline" da seção, com a contagem de baixados: ligado, a seção
+/// mostra só eles; desligado, tudo de volta.
+fn offline_chip(
+    section: CollectionSection,
+    on: bool,
+    downloaded: usize,
+    tidal: &Palette,
+    cx: &mut Context<CollectionView>,
+) -> AnyElement {
+    let count = messages::OFFLINE_COUNT.fill(downloaded as u64, &[]);
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[2]))
+        .child(
+            h_flex()
+                .id(format!("collection-{}-offline-chip", section.slug()))
+                .test_support()
+                .h(px(32.0))
+                .px(px(space::SCALE[3]))
+                .items_center()
+                .cursor_pointer()
+                .rounded_full()
+                .bg(if on { tidal.fill_30 } else { tidal.window_bg })
+                .text_color(if on { tidal.text_10 } else { tidal.text_20 })
+                .when(!on, |el| {
+                    el.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_offline(section, cx)))
+                .child(with_text_style(
+                    div().child(messages::OFFLINE_FILTER.text()),
+                    PILL_LABEL,
+                )),
+        )
+        .child(
+            with_text_style(
+                div()
+                    .id(format!("collection-{}-offline-count", section.slug()))
+                    .aria_label(count.clone())
+                    .test_support()
+                    .child(count),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_30),
+        )
+        .into_any_element()
+}
+
+/// O vazio do chip "Offline" ligado sem nada baixado: explica com a
+/// contagem, sem confundir com a página de sem-rede.
+fn offline_empty(id: &str, downloaded: usize, tidal: &Palette) -> AnyElement {
+    let body = messages::OFFLINE_COUNT.fill(downloaded as u64, &[]);
+    v_flex()
+        .id(format!("{id}-offline-empty"))
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[4]))
+        .py(px(space::SCALE[11]))
+        .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
+        .child(
+            with_text_style(
+                div()
+                    .id(format!("{id}-offline-empty-title"))
+                    .aria_label(messages::OFFLINE_FILTER.text())
+                    .test_support()
+                    .child(messages::OFFLINE_FILTER.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
+        )
+        .child(
+            with_text_style(
+                div()
+                    .id(format!("{id}-offline-empty-body"))
+                    .aria_label(body.clone())
+                    .test_support()
+                    .child(body),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_30),
+        )
         .into_any_element()
 }
 

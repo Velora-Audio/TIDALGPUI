@@ -184,6 +184,19 @@ fn pages_sort_as_tidals_menu_names_them() {
     );
 }
 
+/// O filtro "Offline" guarda só os baixados, na ordem em que estavam.
+#[test]
+fn offline_view_keeps_only_downloaded_items() {
+    let items = [1, 2, 3, 4];
+    let even = |item: &i32| *item % 2 == 0;
+    let kept: Vec<i32> = offline_view(&items, even).into_iter().copied().collect();
+    assert_eq!(kept, [2, 4]);
+    let none: Vec<&i32> = offline_view(&items, |_| false);
+    assert!(none.is_empty());
+    let all: Vec<&i32> = offline_view(&items, |_| true);
+    assert_eq!(all.len(), items.len());
+}
+
 /// O filtro de vídeos casa título e artista; a ordem A-Z é por título e a
 /// padrão mantém a do TIDAL.
 #[test]

@@ -1486,6 +1486,16 @@ msgctxt "collection.playlists.no-match"
 msgid "No matching playlists"
 msgstr "No matching playlists"
 
+msgctxt "collection.offline"
+msgid "Offline"
+msgstr "Offline"
+
+msgctxt "collection.offline-count"
+msgid "{count} offline"
+msgid_plural "{count} offline"
+msgstr[0] "{count} offline"
+msgstr[1] "{count} offline"
+
 msgctxt "header.play.disabled"
 msgid "No playable tracks in this view"
 msgstr "No playable tracks in this view"
@@ -1637,6 +1647,10 @@ msgstr "You haven't saved any artists for later yet. Choose Save for Later on an
 msgctxt "save-later.empty.playlists"
 msgid "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
 msgstr "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
+
+msgctxt "save-later.empty.videos"
+msgid "You haven't saved any videos for later yet. Choose Save for Later on a video."
+msgstr "You haven't saved any videos for later yet. Choose Save for Later on a video."
 
 msgctxt "save-later.empty.title"
 msgid "Nothing saved for later"

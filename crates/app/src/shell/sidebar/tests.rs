@@ -1149,6 +1149,124 @@ async fn collection_failed_section_retries(cx: &mut TestAppContext) {
     until_label(cx, app.window, &card_title("mixes", 0), "My Mix 1").await;
 }
 
+/// O chip "Offline" filtra cada seção pelos baixados: ligado, só o baixado
+/// ("1 offline"); desligado, tudo de volta; sem baixados, um vazio próprio
+/// (nunca a página de sem-rede).
+#[gpui_kit::test]
+async fn collection_offline_chip_filters_each_section(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    albums(&server);
+    videos(&server);
+    section_playlists(&server);
+    section_tracks(&server);
+    server.on(
+        "GET",
+        "/v1/albums/1/tracks",
+        ScriptedResponse::json(200, &tracks_page(&[11, 12])),
+    );
+    let app = start(cx, server).await;
+    let state = tempfile::tempdir().expect("diretório temporário");
+    let root = state.path().to_path_buf();
+    let session = app.session.clone();
+    let downloads = cx.update(|cx| {
+        crate::shared_library::install(session.clone(), Some(root), cx);
+        let settings = cx.new(|_| Settings::default());
+        crate::downloads::install(session, settings, cx)
+    });
+    wait(cx, "os downloads", |cx| {
+        downloads.read_with(cx, |downloads, _| downloads.ready())
+    })
+    .await;
+
+    // Um álbum baixado (pelo menu, como o usuário faz).
+    open_section(cx, &app, "albums").await;
+    until_label(cx, app.window, &card_title("albums", 0), "Zeta").await;
+    right_click(cx, app.window, "collection-albums-card-0");
+    pick(cx, app.window, "Download").await;
+    until_toast(cx, &app, "Download started").await;
+
+    // Ligado: só o baixado, com a contagem. Desligado: tudo de volta.
+    click(cx, app.window, "collection-albums-offline-chip");
+    until_label(
+        cx,
+        app.window,
+        "collection-albums-offline-count",
+        "1 offline",
+    )
+    .await;
+    assert!(!visible(cx, app.window, &card_title("albums", 1)));
+    click(cx, app.window, "collection-albums-offline-chip");
+    until_label(cx, app.window, &card_title("albums", 1), "alpha").await;
+
+    // Músicas sem nada baixado: ligado esvazia a tabela com "0 offline";
+    // desligado traz as linhas de volta.
+    open_section(cx, &app, "tracks").await;
+    until_visible(cx, app.window, "liked-row-0").await;
+    click(cx, app.window, "collection-tracks-offline-chip");
+    until_label(
+        cx,
+        app.window,
+        "collection-tracks-offline-count",
+        "0 offline",
+    )
+    .await;
+    until_gone(cx, app.window, "liked-row-0").await;
+    click(cx, app.window, "collection-tracks-offline-chip");
+    until_visible(cx, app.window, "liked-row-0").await;
+    // Fora da Coleção, a tabela partilhada volta a mostrar tudo (o chip
+    // não vaza para Curtidas); voltando, o chip está desligado.
+    click(cx, app.window, "collection-tracks-offline-chip");
+    until_gone(cx, app.window, "liked-row-0").await;
+    click(cx, app.window, "playlist-row-liked");
+    until_visible(cx, app.window, "liked-row-0").await;
+    open_section(cx, &app, "tracks").await;
+    until_visible(cx, app.window, "liked-row-0").await;
+
+    // Nas demais seções, sem baixados: o vazio próprio, não o de sem-rede.
+    for (section, first) in [
+        ("videos", "Around the World"),
+        ("artists", "Yara"),
+        ("mixes", "My Mix 1"),
+        ("playlists", "Charlie"),
+    ] {
+        open_section(cx, &app, section).await;
+        until_label(cx, app.window, &card_title(section, 0), first).await;
+        click(
+            cx,
+            app.window,
+            &format!("collection-{section}-offline-chip"),
+        );
+        until_visible(
+            cx,
+            app.window,
+            &format!("collection-{section}-offline-empty"),
+        )
+        .await;
+        assert_eq!(
+            label(
+                cx,
+                app.window,
+                &format!("collection-{section}-offline-empty-body")
+            )
+            .as_deref(),
+            Some("0 offline")
+        );
+        assert!(!visible(
+            cx,
+            app.window,
+            &format!("collection-{section}-offline")
+        ));
+        click(
+            cx,
+            app.window,
+            &format!("collection-{section}-offline-chip"),
+        );
+        until_label(cx, app.window, &card_title(section, 0), first).await;
+    }
+}
+
 /// O submenu "Collection" abre no hover e leva à seção.
 #[gpui_kit::test]
 async fn collection_flyout_opens_sections(cx: &mut TestAppContext) {
