@@ -214,42 +214,118 @@ trait ReadSeek: Read + Seek {}
 
 impl<T: Read + Seek> ReadSeek for T {}
 
-/// Janela do leitor por `Range`: o `HttpFile` em fluxo nunca guarda mais
-/// que isso de cada vez.
+/// Janela do leitor por `Range` (BTS): cada bloco buscado à frente tem no
+/// máximo isso — 8 MiB custam 9 requisições.
 const JANELA_BYTES: u64 = 1024 * 1024;
 /// Espera entre retentativas curtas de um transitório isolado dentro da
 /// mesma janela (o hold com backoff vale para o que persiste).
 const RETRY_CURTA: Duration = Duration::from_millis(100);
+/// Teto por bloco do canal (o `MAX_SEGMENT_BYTES` do Talune): um segmento
+/// DASH além disso nunca entra no canal — vira recusa definitiva.
+const TETO_BLOCO_BYTES: u64 = 64 * 1024 * 1024;
+/// Largura do canal entre a busca e a leitura (o `mpsc(3)` do Talune): a
+/// thread de busca pede blocos à frente e o decoder nunca espera a rede a
+/// cada leitura — só nos saltos para o ainda não buscado.
+const LARGURA_CANAL: usize = 3;
+/// Espera por um bloco no canal antes de rechecar o cancelamento.
+const ESPERA_BLOCO: Duration = Duration::from_millis(20);
 
-/// Leitor seekable de um arquivo HTTP por janelas sobre o
-/// [`Fetch::get_range`]: cada falta busca só o que a leitura atual pede e
-/// guarda a última janela (até [`JANELA_BYTES`]) em cache — idas e vindas
-/// dentro da janela não tocam a rede. Posição além do total conhecido é
-/// fim, sem busca. Erros de rede viajam no slot, como no leitor de DASH.
+/// O que a thread de busca pede à frente: janelas de `Range` (BTS, acesso
+/// aleatório barato) ou segmentos do MPD em série (DASH).
+#[derive(Clone)]
+enum PlanoBusca {
+    /// Arquivo único por URL: blocos `[cursor, cursor + JANELA)`.
+    Janelas { url: String },
+    /// DASH: `urls[k]` na ordem, concatenados após o prefixo.
+    Segmentos { urls: Vec<String> },
+}
+
+/// O próximo bloco que a thread de busca pede.
+enum Proximo {
+    /// BTS: deslocamento absoluto do bloco.
+    Deslocamento(u64),
+    /// DASH: índice do segmento na lista.
+    Segmento(usize),
+}
+
+/// O que a thread de busca entrega no canal, sempre na ordem.
+enum MsgBusca {
+    /// Bloco com o `inicio` absoluto e o total anunciado até aqui (`seg`
+    /// é o índice do segmento; `None` no BTS).
+    Bloco {
+        inicio: u64,
+        total: Option<u64>,
+        seg: Option<usize>,
+        bytes: Vec<u8>,
+    },
+    /// Não há mais blocos (fim do manifesto ou do arquivo).
+    Fim,
+    /// A busca falhou (a classe já está no slot do leitor).
+    Erro,
+}
+
+/// Leitor seekable progressivo sobre o [`Fetch`]: uma thread de busca pede
+/// blocos à frente (janelas de `Range` no BTS, segmentos do MPD no DASH) e
+/// entrega num canal limitado ([`LARGURA_CANAL`], como o `mpsc(3)` do
+/// Talune) — o decoder consome do canal e nunca espera a rede a cada
+/// leitura. O mesmo leitor serve os dois manifestos, sem `read_to_end` do
+/// arquivo todo: o BTS lê janelas, o DASH concatena segmentos.
+///
+/// A memória fica limitada ao canal: o começo retido ([`prefixo`], a 1.ª
+/// janela no BTS e o init (+ o segmento do seek) no DASH, onde o `moov`
+/// mora e para onde o demuxer volta) mais o bloco em consumo. O resto é
+/// descartado ao consumir — um seek para trás no já descartado reinicia a
+/// busca no alvo (BTS pula o furo com `Range`; DASH recomeça no segmento
+/// do alvo pelo [`mapa`]).
 pub struct RangeReader {
     fetch: Arc<dyn Fetch>,
-    url: String,
-    /// Total anunciado pelo servidor, quando ele o disse.
-    total: Option<u64>,
+    plano: PlanoBusca,
+    /// O começo retido (nunca descartado).
+    prefixo: Vec<u8>,
+    /// O bloco em consumo: bytes a partir de `bloco_base`.
+    bloco: Vec<u8>,
+    bloco_base: u64,
+    /// DASH: onde cada segmento buscado começa (`(inicio, índice)`), para
+    /// o seek reiniciar a busca no segmento do alvo.
+    mapa: Vec<(u64, usize)>,
+    /// DASH: o índice do primeiro segmento buscado (o prefixo de um seek
+    /// já contém o segmento do alvo).
+    seg_inicial: usize,
     /// Posição de leitura.
     pos: u64,
-    /// Cache da última janela: bytes a partir de `janela_inicio`.
-    janela: Vec<u8>,
-    janela_inicio: u64,
+    /// Um-passado-do-último byte buscado (prefixo + blocos do canal).
+    fim: u64,
+    /// O manifesto esgotou (não há mais blocos a buscar).
+    eof: bool,
+    /// Total anunciado pelo servidor, quando ele o disse.
+    total: Option<u64>,
+    /// O canal da busca (trocado a cada reinício: a thread velha morre no
+    /// envio para o canal abandonado). O `Mutex` é só para o `Sync` do
+    /// `Opened`: o leitor anda numa thread só.
+    rx: Mutex<Option<std::sync::mpsc::Receiver<MsgBusca>>>,
+    /// A busca ainda não disparada: o fio só nasce na primeira falta
+    /// (`puxar`) ou no primeiro reinício — um seek antes de qualquer
+    /// leitura além do prefixo nunca busca o começo.
+    pendente: Option<(Proximo, u64)>,
+    /// Para a thread de busca no `Drop` sem cancelar a carga.
+    busca_cancelada: Arc<AtomicBool>,
     /// Contabilidade do medidor (só na carga; o teste abre sem).
-    shared: Option<Arc<LoadShared>>,
+    shared: Arc<LoadShared>,
     /// A última falha de busca, para o carregador classificar.
-    slot: Option<Arc<Mutex<Option<FetchError>>>>,
+    slot: Arc<Mutex<Option<FetchError>>>,
 }
 
 impl RangeReader {
     /// Abre o leitor sem carga (testes): aprende o total anunciado e
-    /// aquece o cache com o primeiro pedaço.
+    /// aquece o prefixo com o primeiro pedaço; a thread de busca pede o
+    /// resto à frente num canal limitado.
     pub fn open(fetch: Arc<dyn Fetch>, url: String) -> Result<Self, FetchError> {
-        Self::abrir(fetch, url, None, None)
+        let shared = Arc::new(LoadShared::new(false));
+        let slot = Arc::new(Mutex::new(None));
+        Self::abrir_janelas(fetch, url, &shared, &slot)
     }
 
-    /// Abre o leitor na carga: contabiliza as janelas no medidor e
+    /// Abre o leitor na carga: contabiliza os blocos no medidor e
     /// classifica as falhas no slot, como o leitor de DASH.
     pub(crate) fn open_shared(
         fetch: &Arc<dyn Fetch>,
@@ -257,189 +333,230 @@ impl RangeReader {
         shared: &Arc<LoadShared>,
         slot: &Arc<Mutex<Option<FetchError>>>,
     ) -> Result<Self, LoadError> {
-        Self::abrir(
-            Arc::clone(fetch),
-            url,
-            Some(Arc::clone(shared)),
-            Some(Arc::clone(slot)),
-        )
-        .map_err(fetch_error)
+        Self::abrir_janelas(Arc::clone(fetch), url, shared, slot).map_err(fetch_error)
     }
 
-    fn abrir(
+    /// Abre o BTS: aprende o total anunciado e aquece o prefixo com o
+    /// primeiro pedaço (o `sink` recusa de cara, mas o entregue já fica
+    /// retido); a thread pede o resto à frente.
+    fn abrir_janelas(
         fetch: Arc<dyn Fetch>,
         url: String,
-        shared: Option<Arc<LoadShared>>,
-        slot: Option<Arc<Mutex<Option<FetchError>>>>,
+        shared: &Arc<LoadShared>,
+        slot: &Arc<Mutex<Option<FetchError>>>,
     ) -> Result<Self, FetchError> {
-        let mut leitor = Self {
-            fetch,
-            url,
-            total: None,
-            pos: 0,
-            janela: Vec::new(),
-            janela_inicio: 0,
-            shared,
-            slot,
-        };
         // Aprende o total anunciado e aquece o prefixo: o `sink` recusa de
         // cara, mas o pedaço entregue já fica no cache.
         let comeco = std::time::Instant::now();
         let mut total = None;
-        let mut primeiro = Vec::new();
+        let mut prefixo = Vec::new();
         let mut sink = |data: &[u8], anunciado: Option<u64>| -> bool {
             total = total.or(anunciado);
-            if primeiro.is_empty() {
-                primeiro.extend_from_slice(data);
+            if prefixo.is_empty() {
+                prefixo.extend_from_slice(data);
             }
             false
         };
-        leitor.fetch.get_range(&leitor.url, 0, &mut sink)?;
-        primeiro.truncate(JANELA_BYTES as usize);
-        let servidos = primeiro.len();
-        leitor.total = total;
-        leitor.janela = primeiro;
-        leitor.record(servidos, comeco.elapsed());
-        Ok(leitor)
+        fetch.get_range(&url, 0, &mut sink)?;
+        prefixo.truncate(JANELA_BYTES as usize);
+        let servidos = prefixo.len();
+        shared.record_fetch(servidos, comeco.elapsed());
+        Ok(Self::montar(
+            fetch,
+            PlanoBusca::Janelas { url },
+            prefixo,
+            Proximo::Deslocamento(servidos as u64),
+            total,
+            Vec::new(),
+            0,
+            shared,
+            slot,
+        ))
     }
 
-    /// Contabiliza uma busca no medidor (só na carga).
-    fn record(&self, bytes: usize, duracao: std::time::Duration) {
-        if let Some(shared) = &self.shared {
-            shared.record_fetch(bytes, duracao);
+    /// Monta o leitor DASH: o prefixo (init + segmento do seek, se há) já
+    /// veio na abertura; a thread pede os segmentos seguintes à frente.
+    /// Não faz I/O: o chamador buscou o prefixo.
+    fn abrir_segmentos(
+        fetch: &Arc<dyn Fetch>,
+        prefixo: Vec<u8>,
+        urls: Vec<String>,
+        proximo: usize,
+        mapa: Vec<(u64, usize)>,
+        shared: &Arc<LoadShared>,
+        slot: &Arc<Mutex<Option<FetchError>>>,
+    ) -> Self {
+        Self::montar(
+            Arc::clone(fetch),
+            PlanoBusca::Segmentos { urls },
+            prefixo,
+            Proximo::Segmento(proximo),
+            None,
+            mapa,
+            proximo,
+            shared,
+            slot,
+        )
+    }
+
+    /// Monta o leitor e dispara a thread de busca do `proximo` bloco.
+    #[allow(clippy::too_many_arguments)]
+    fn montar(
+        fetch: Arc<dyn Fetch>,
+        plano: PlanoBusca,
+        prefixo: Vec<u8>,
+        proximo: Proximo,
+        total: Option<u64>,
+        mapa: Vec<(u64, usize)>,
+        seg_inicial: usize,
+        shared: &Arc<LoadShared>,
+        slot: &Arc<Mutex<Option<FetchError>>>,
+    ) -> Self {
+        let fim = prefixo.len() as u64;
+        Self {
+            fetch,
+            plano,
+            prefixo,
+            bloco: Vec::new(),
+            bloco_base: fim,
+            mapa,
+            seg_inicial,
+            pos: 0,
+            fim,
+            eof: false,
+            total,
+            rx: Mutex::new(None),
+            // O fio nasce na primeira falta: um seek antes disso nunca
+            // busca o começo (o seek do `decode` para o alvo, por exemplo).
+            pendente: Some((proximo, fim)),
+            busca_cancelada: Arc::new(AtomicBool::new(false)),
+            shared: Arc::clone(shared),
+            slot: Arc::clone(slot),
         }
+    }
+
+    /// Nasce a thread de busca do `proximo` bloco com um canal novo (a
+    /// thread velha, se há, morre no envio para o canal trocado).
+    fn garantir_fio(&mut self, proximo: Proximo, cursor: u64) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(LARGURA_CANAL);
+        *self.rx.lock().expect("canal envenenado") = Some(rx);
+        self.pendente = None;
+        gerar_busca(
+            &self.fetch,
+            self.plano.clone(),
+            proximo,
+            cursor,
+            self.total,
+            &self.shared,
+            &self.slot,
+            &self.busca_cancelada,
+            tx,
+        );
+    }
+
+    /// Reinicia a busca num novo alvo (o seek): dispara outra thread do
+    /// alvo com um canal novo — o BTS pula o furo com `Range`, o DASH
+    /// recomeça no segmento do alvo.
+    fn reiniciar(&mut self, proximo: Proximo, cursor: u64) {
+        self.bloco.clear();
+        self.bloco_base = cursor;
+        self.fim = cursor;
+        self.eof = false;
+        self.garantir_fio(proximo, cursor);
+    }
+
+    /// DASH: recomeça a busca no segmento que contém a posição (o alvo de
+    /// um seek para trás no já descartado): os blocos até ele são
+    /// descartados na chegada.
+    fn reiniciar_no_segmento(&mut self) {
+        let alvo = self.pos;
+        let (inicio, seg) = self
+            .mapa
+            .iter()
+            .rev()
+            .find(|(comeco, _)| *comeco <= alvo)
+            .copied()
+            .unwrap_or((self.prefixo.len() as u64, self.seg_inicial));
+        self.reiniciar(Proximo::Segmento(seg), inicio);
     }
 
     /// Não há mais bytes a buscar (só na carga).
     fn marca_fim(&self) {
-        if let Some(shared) = &self.shared {
-            shared.mark_fetch_complete();
-        }
+        self.shared.mark_fetch_complete();
     }
 
-    /// Espera a carga sair do estacionamento; cancelada vira erro.
-    fn espera(&self) -> io::Result<()> {
-        match &self.shared {
-            Some(shared) if !shared.wait_unparked() => Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "carga cancelada",
-            )),
-            _ => Ok(()),
-        }
+    /// Bytes vivos em RAM neste leitor, fora o que já foi ao canal (só
+    /// teste): o começo retido mais o bloco em consumo.
+    #[cfg(test)]
+    fn bytes_em_ram(&self) -> usize {
+        self.prefixo.len() + self.bloco.len()
     }
 
-    /// Enche a janela a partir do fim dela; `Ok(false)` é fim (sem mais
-    /// bytes a dar). Um transitório isolado retenta na hora (até duas
-    /// vezes) antes de virar erro da carga; um 200 com deslocamento (o
-    /// servidor ignorou o `Range`) rebusca do zero descartando o que já
-    /// passou — nunca vira fim prematuro.
-    fn busca_para(&mut self) -> io::Result<bool> {
-        self.espera()?;
-        let de = self.janela_inicio + self.janela.len() as u64;
-        if de >= self.total.unwrap_or(u64::MAX) {
-            return Ok(false);
+    /// Espera o próximo bloco do canal: `Ok(true)` entregou, `Ok(false)`
+    /// é o fim do manifesto. Blocos que terminam antes da posição (o
+    /// resto de um reinício DASH) são descartados sem guardar. Na
+    /// primeira falta, nasce aqui a thread de busca.
+    fn puxar(&mut self) -> io::Result<bool> {
+        if let Some((proximo, cursor)) = self.pendente.take() {
+            self.garantir_fio(proximo, cursor);
         }
-        let comeco = std::time::Instant::now();
-        let espaco = (JANELA_BYTES - self.janela.len() as u64) as usize;
-        let mut tentativa = 0u32;
         loop {
-            let mut total = self.total;
-            let mut recebidos = Vec::new();
-            let mut livre = espaco.max(1);
-            let resultado =
-                self.fetch
-                    .get_range(&self.url, de, &mut |data: &[u8], anunciado: Option<u64>| {
-                        total = total.or(anunciado);
-                        let toma = data.len().min(livre);
-                        recebidos.extend_from_slice(&data[..toma]);
-                        livre -= toma;
-                        livre > 0
-                    });
-            match resultado {
-                Err(FetchError::Transient) if tentativa < 2 => {
-                    // Soluço isolado: espera curta e tenta de novo na
-                    // mesma janela, sem acordar o hold.
-                    tentativa += 1;
-                    std::thread::sleep(RETRY_CURTA);
-                    continue;
+            if self.shared.is_cancelled() {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "carga cancelada",
+                ));
+            }
+            let guarda = self.rx.lock().expect("canal envenenado");
+            let rx = guarda.as_ref().expect("o fio nasce antes de puxar");
+            match rx.recv_timeout(ESPERA_BLOCO) {
+                Ok(MsgBusca::Bloco {
+                    inicio,
+                    total,
+                    seg,
+                    bytes,
+                }) => {
+                    self.total = self.total.or(total);
+                    let tamanho = bytes.len() as u64;
+                    if inicio + tamanho <= self.pos {
+                        // Resto do reinício: já passou.
+                        self.fim = inicio + tamanho;
+                        if let Some(seg) = seg {
+                            self.mapa.push((inicio, seg));
+                        }
+                        continue;
+                    }
+                    self.bloco = bytes;
+                    self.bloco_base = inicio;
+                    self.fim = inicio + tamanho;
+                    if let Some(seg) = seg {
+                        self.mapa.push((inicio, seg));
+                    }
+                    return Ok(true);
                 }
-                Err(error) => {
-                    if let Some(slot) = &self.slot
-                        && let Ok(mut slot) = slot.lock()
-                    {
-                        *slot = Some(error);
+                Ok(MsgBusca::Fim) => {
+                    self.eof = true;
+                    return Ok(false);
+                }
+                Ok(MsgBusca::Erro) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "a busca do bloco falhou",
+                    ));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    if self.shared.is_cancelled() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::ConnectionAborted,
+                            "carga cancelada",
+                        ));
                     }
                     return Err(io::Error::new(
                         io::ErrorKind::ConnectionAborted,
-                        "a busca da janela falhou",
+                        "a busca terminou sem entregar o bloco",
                     ));
                 }
-                Ok(feito) => {
-                    self.total = total.or(feito.total);
-                    if !feito.resumed && de > 0 {
-                        // O servidor ignorou o `Range`: o corpo veio do
-                        // zero — rebusca do começo descartando o que já
-                        // passou (ou o transitório, nunca fim).
-                        return self.rebusca_do_zero(de, espaco, comeco);
-                    }
-                    let servidos = recebidos.len();
-                    self.record(servidos, comeco.elapsed());
-                    self.janela.extend_from_slice(&recebidos);
-                    return Ok(!recebidos.is_empty());
-                }
-            }
-        }
-    }
-
-    /// Rebusca do zero descartando `de` bytes no próprio `sink` (o
-    /// servidor ignorou o `Range` e mandou 200): vale o sufixo a partir
-    /// do pedido, até encher a janela.
-    fn rebusca_do_zero(
-        &mut self,
-        de: u64,
-        espaco: usize,
-        comeco: std::time::Instant,
-    ) -> io::Result<bool> {
-        let mut total = self.total;
-        let mut descartar = de;
-        let mut recebidos = Vec::new();
-        let mut livre = espaco.max(1);
-        let resultado =
-            self.fetch
-                .get_range(&self.url, 0, &mut |data: &[u8], anunciado: Option<u64>| {
-                    total = total.or(anunciado);
-                    let mut dados = data;
-                    if descartar > 0 {
-                        let pula = descartar.min(dados.len() as u64) as usize;
-                        dados = &dados[pula..];
-                        descartar -= pula as u64;
-                        if dados.is_empty() {
-                            return true;
-                        }
-                    }
-                    let toma = dados.len().min(livre);
-                    recebidos.extend_from_slice(&dados[..toma]);
-                    livre -= toma;
-                    livre > 0
-                });
-        match resultado {
-            Err(error) => {
-                if let Some(slot) = &self.slot
-                    && let Ok(mut slot) = slot.lock()
-                {
-                    *slot = Some(error);
-                }
-                Err(io::Error::new(
-                    io::ErrorKind::ConnectionAborted,
-                    "a busca da janela falhou",
-                ))
-            }
-            Ok(feito) => {
-                self.total = total.or(feito.total);
-                let servidos = recebidos.len();
-                self.record(servidos, comeco.elapsed());
-                self.janela.extend_from_slice(&recebidos);
-                Ok(!recebidos.is_empty())
             }
         }
     }
@@ -451,30 +568,59 @@ impl Read for RangeReader {
             return Ok(0);
         }
         // Fim conhecido: sem busca.
-        if self.pos >= self.total.unwrap_or(u64::MAX) {
+        if let Some(total) = self.total
+            && self.pos >= total
+        {
             self.marca_fim();
             return Ok(0);
         }
-        let fim = self.janela_inicio + self.janela.len() as u64;
-        if self.pos < self.janela_inicio || self.pos > fim {
-            // Salto para fora: janela nova a partir da posição.
-            self.janela_inicio = self.pos;
-            self.janela.clear();
-        } else if self.pos == fim && self.janela.len() as u64 >= JANELA_BYTES {
-            // Janela cheia e leitura contígua além dela: recomeça aqui.
-            self.janela_inicio = self.pos;
-            self.janela.clear();
+        loop {
+            // O começo retido e o bloco em consumo servem sem rede.
+            if (self.pos as usize) < self.prefixo.len() {
+                let toma = buf.len().min(self.prefixo.len() - self.pos as usize);
+                buf[..toma]
+                    .copy_from_slice(&self.prefixo[self.pos as usize..self.pos as usize + toma]);
+                self.pos += toma as u64;
+                return Ok(toma);
+            }
+            if !self.bloco.is_empty()
+                && self.pos >= self.bloco_base
+                && self.pos < self.bloco_base + self.bloco.len() as u64
+            {
+                let inicio = (self.pos - self.bloco_base) as usize;
+                let toma = buf.len().min(self.bloco.len() - inicio);
+                buf[..toma].copy_from_slice(&self.bloco[inicio..inicio + toma]);
+                self.pos += toma as u64;
+                return Ok(toma);
+            }
+            // Fim do manifesto: sem mais blocos.
+            if self.pos == self.fim && self.eof {
+                self.marca_fim();
+                return Ok(0);
+            }
+            // Salto além do buscado ou furo no já descartado: o BTS pula
+            // o furo com `Range` (acesso aleatório); o DASH para a frente
+            // espera a série chegar, e para trás recomeça no segmento do
+            // alvo.
+            if self.pos != self.fim {
+                match &self.plano {
+                    PlanoBusca::Janelas { .. } => {
+                        self.reiniciar(Proximo::Deslocamento(self.pos), self.pos);
+                        continue;
+                    }
+                    PlanoBusca::Segmentos { .. } if self.pos < self.fim => {
+                        self.reiniciar_no_segmento();
+                        continue;
+                    }
+                    PlanoBusca::Segmentos { .. } => {}
+                }
+            }
+            // O próximo bloco (a thread busca à frente; aqui só espera).
+            if !self.puxar()? {
+                self.marca_fim();
+                return Ok(0);
+            }
         }
-        let fim = self.janela_inicio + self.janela.len() as u64;
-        if self.pos == fim && !self.busca_para()? {
-            self.marca_fim();
-            return Ok(0);
-        }
-        let inicio = (self.pos - self.janela_inicio) as usize;
-        let toma = buf.len().min(self.janela.len() - inicio);
-        buf[..toma].copy_from_slice(&self.janela[inicio..inicio + toma]);
-        self.pos += toma as u64;
-        Ok(toma)
     }
 }
 
@@ -483,12 +629,24 @@ impl Seek for RangeReader {
         let alvo = match posicao {
             SeekFrom::Start(alvo) => Some(alvo),
             SeekFrom::Current(desloca) => self.pos.checked_add_signed(desloca),
-            SeekFrom::End(desloca) => self
-                .total
-                .and_then(|total| total.checked_add_signed(desloca)),
+            SeekFrom::End(desloca) => match &self.plano {
+                // Total desconhecido (DASH): o demuxer usa o teto para
+                // podar a varredura de caixas; as leituras além do fim
+                // real dão EOF quando o manifesto esgota.
+                PlanoBusca::Segmentos { .. } => self
+                    .total
+                    .and_then(|total| total.checked_add_signed(desloca))
+                    .or_else(|| u64::MAX.checked_add_signed(desloca)),
+                PlanoBusca::Janelas { .. } => self
+                    .total
+                    .and_then(|total| total.checked_add_signed(desloca)),
+            },
         };
         match alvo {
             Some(alvo) => {
+                // O reinício é preguiçoso, na próxima leitura: a dança do
+                // `decode` (`End` para o total e volta ao zero) não
+                // rebusca nada.
                 self.pos = alvo;
                 Ok(alvo)
             }
@@ -497,6 +655,255 @@ impl Seek for RangeReader {
                 "posição inválida",
             )),
         }
+    }
+}
+
+impl Drop for RangeReader {
+    fn drop(&mut self) {
+        // Para a thread de busca sem envenenar a carga: acorda a
+        // estacionada e marca o flag próprio — a falha real da carga
+        // segue para o `fail_load` (o `cancel` aqui a esconderia).
+        self.busca_cancelada.store(true, Ordering::SeqCst);
+        self.shared.despertar();
+    }
+}
+
+/// Dispara a thread que pede blocos à frente e alimenta o canal: ela morre
+/// no canal trocado (seek), no cancelamento da carga ou no fim do
+/// manifesto. A leitura nunca toca a rede — só espera o canal.
+#[allow(clippy::too_many_arguments)]
+fn gerar_busca(
+    fetch: &Arc<dyn Fetch>,
+    plano: PlanoBusca,
+    proximo: Proximo,
+    cursor: u64,
+    total: Option<u64>,
+    shared: &Arc<LoadShared>,
+    slot: &Arc<Mutex<Option<FetchError>>>,
+    cancelada: &Arc<AtomicBool>,
+    tx: std::sync::mpsc::SyncSender<MsgBusca>,
+) {
+    let fetch = Arc::clone(fetch);
+    let shared = Arc::clone(shared);
+    let slot = Arc::clone(slot);
+    let cancelada = Arc::clone(cancelada);
+    thread::Builder::new()
+        .name("tidalgpui-engine-busca".to_string())
+        .spawn(move || {
+            fio_busca(
+                fetch, plano, proximo, cursor, total, shared, slot, cancelada, tx,
+            );
+        })
+        .expect("thread da busca");
+}
+
+/// Corpo da thread de busca: pede blocos em série (janelas contíguas no
+/// BTS — o cache grava por janelas contíguas —, segmentos na ordem no
+/// DASH) e empurra no canal limitado. Erros classificam no slot e viajam
+/// como [`MsgBusca::Erro`].
+#[allow(clippy::too_many_arguments)]
+fn fio_busca(
+    fetch: Arc<dyn Fetch>,
+    plano: PlanoBusca,
+    mut proximo: Proximo,
+    mut cursor: u64,
+    mut total: Option<u64>,
+    shared: Arc<LoadShared>,
+    slot: Arc<Mutex<Option<FetchError>>>,
+    cancelada: Arc<AtomicBool>,
+    tx: std::sync::mpsc::SyncSender<MsgBusca>,
+) {
+    let encerra = |shared: &Arc<LoadShared>, tx: &std::sync::mpsc::SyncSender<MsgBusca>| {
+        shared.mark_fetch_complete();
+        let _ = tx.send(MsgBusca::Fim);
+    };
+    let falha = |slot: &Arc<Mutex<Option<FetchError>>>,
+                 tx: &std::sync::mpsc::SyncSender<MsgBusca>,
+                 error: FetchError| {
+        if let Ok(mut slot) = slot.lock() {
+            *slot = Some(error);
+        }
+        let _ = tx.send(MsgBusca::Erro);
+    };
+    loop {
+        if cancelada.load(Ordering::SeqCst) || shared.is_cancelled() {
+            break;
+        }
+        // Estacionado (pausado antes de começar): espera sem CPU nem rede.
+        if !shared.wait_unparked() || cancelada.load(Ordering::SeqCst) {
+            break;
+        }
+        match proximo {
+            Proximo::Deslocamento(desloc) => {
+                let PlanoBusca::Janelas { url } = &plano else {
+                    break;
+                };
+                if desloc >= total.unwrap_or(u64::MAX) {
+                    encerra(&shared, &tx);
+                    break;
+                }
+                let comeco = Instant::now();
+                match busca_janela(&fetch, url, desloc, JANELA_BYTES) {
+                    Err(error) => {
+                        falha(&slot, &tx, error);
+                        break;
+                    }
+                    Ok((bytes, anunciado)) => {
+                        total = total.or(anunciado);
+                        if bytes.is_empty() {
+                            // Além do fim real (o total mentiu): fim.
+                            encerra(&shared, &tx);
+                            break;
+                        }
+                        let tamanho = bytes.len();
+                        shared.record_fetch(tamanho, comeco.elapsed());
+                        let inicio = desloc;
+                        cursor = desloc + tamanho as u64;
+                        if tx
+                            .send(MsgBusca::Bloco {
+                                inicio,
+                                total,
+                                seg: None,
+                                bytes,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        proximo = Proximo::Deslocamento(cursor);
+                    }
+                }
+            }
+            Proximo::Segmento(indice) => {
+                let PlanoBusca::Segmentos { urls } = &plano else {
+                    break;
+                };
+                let Some(url) = urls.get(indice).cloned() else {
+                    encerra(&shared, &tx);
+                    break;
+                };
+                let comeco = Instant::now();
+                match fetch.get_bytes(&url) {
+                    Err(error) => {
+                        falha(&slot, &tx, error);
+                        break;
+                    }
+                    Ok(bytes) => {
+                        if bytes.len() as u64 > TETO_BLOCO_BYTES {
+                            falha(
+                                &slot,
+                                &tx,
+                                FetchError::Permanent(
+                                    "segmento grande demais para o fluxo".to_string(),
+                                ),
+                            );
+                            break;
+                        }
+                        if bytes.is_empty() {
+                            proximo = Proximo::Segmento(indice + 1);
+                            continue;
+                        }
+                        let tamanho = bytes.len();
+                        shared.record_fetch(tamanho, comeco.elapsed());
+                        let inicio = cursor;
+                        cursor += tamanho as u64;
+                        if tx
+                            .send(MsgBusca::Bloco {
+                                inicio,
+                                total,
+                                seg: Some(indice),
+                                bytes,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        proximo = Proximo::Segmento(indice + 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Busca `[desloc, desloc + tamanho)` por [`Fetch::get_range`]: um
+/// transitório isolado retenta na hora (até duas vezes) antes de virar
+/// erro da carga; um 200 com deslocamento (o servidor ignorou o `Range`)
+/// rebusca do zero descartando o que já passou — nunca vira fim
+/// prematuro. Devolve os bytes e o total anunciado — vazio é EOF.
+fn busca_janela(
+    fetch: &Arc<dyn Fetch>,
+    url: &str,
+    desloc: u64,
+    tamanho: u64,
+) -> Result<(Vec<u8>, Option<u64>), FetchError> {
+    let mut tentativa = 0u32;
+    loop {
+        let mut total = None;
+        let mut recebidos = Vec::new();
+        let mut livre = tamanho.max(1) as usize;
+        let resultado = fetch.get_range(url, desloc, &mut |data: &[u8], anunciado: Option<u64>| {
+            total = total.or(anunciado);
+            let toma = data.len().min(livre);
+            recebidos.extend_from_slice(&data[..toma]);
+            livre -= toma;
+            livre > 0
+        });
+        match resultado {
+            Err(FetchError::Transient) if tentativa < 2 => {
+                // Soluço isolado: espera curta e tenta de novo no mesmo
+                // bloco, sem acordar o hold.
+                tentativa += 1;
+                std::thread::sleep(RETRY_CURTA);
+                continue;
+            }
+            Err(error) => return Err(error),
+            Ok(feito) => {
+                let anunciado = total.or(feito.total);
+                if !feito.resumed && desloc > 0 {
+                    // O servidor ignorou o `Range`: o corpo veio do zero
+                    // — rebusca do começo descartando o que já passou (ou
+                    // o transitório, nunca fim).
+                    return rebusca_do_zero(fetch, url, desloc, tamanho, anunciado);
+                }
+                return Ok((recebidos, anunciado));
+            }
+        }
+    }
+}
+
+/// Rebusca do zero descartando `desloc` bytes no próprio `sink` (o
+/// servidor ignorou o `Range` e mandou 200): vale o sufixo a partir do
+/// pedido, até encher a janela.
+fn rebusca_do_zero(
+    fetch: &Arc<dyn Fetch>,
+    url: &str,
+    desloc: u64,
+    tamanho: u64,
+    mut total: Option<u64>,
+) -> Result<(Vec<u8>, Option<u64>), FetchError> {
+    let mut descartar = desloc;
+    let mut recebidos = Vec::new();
+    let mut livre = tamanho.max(1) as usize;
+    let resultado = fetch.get_range(url, 0, &mut |data: &[u8], anunciado: Option<u64>| {
+        total = total.or(anunciado);
+        let mut dados = data;
+        if descartar > 0 {
+            let pula = descartar.min(dados.len() as u64) as usize;
+            dados = &dados[pula..];
+            descartar -= pula as u64;
+            if dados.is_empty() {
+                return true;
+            }
+        }
+        let toma = dados.len().min(livre);
+        recebidos.extend_from_slice(&dados[..toma]);
+        livre -= toma;
+        livre > 0
+    });
+    match resultado {
+        Err(error) => Err(error),
+        Ok(feito) => Ok((recebidos, total.or(feito.total))),
     }
 }
 
@@ -638,6 +1045,12 @@ impl LoadShared {
         let mut gate = self.gate.lock().expect("portão envenenado");
         gate.parked = false;
         drop(gate);
+        self.gate_cond.notify_all();
+    }
+
+    /// Acorda quem espera no portão sem mudar nada (o leitor largado usa
+    /// para soltar a thread de busca estacionada sem cancelar a carga).
+    pub(crate) fn despertar(&self) {
         self.gate_cond.notify_all();
     }
 
@@ -899,213 +1312,23 @@ fn open_dash_segments(
             candidate -= 1; // a linha do tempo errou para a frente
         }
     }
-    // O decode de MP4 pede fonte seekable: os segmentos entram num
-    // spill em arquivo sob demanda (nunca mais que um tampão pequeno em
-    // RAM) e as leituras saem do arquivo — o 1.º PCM sai com init + 1.º
-    // segmento, sem esperar o último. O seek pela linha do tempo do MPD
-    // continua escolhendo o segmento inicial.
-    let leitor = DashSpill::abrir(fetch, prefix, urls, next_index, shared, slot)?;
+    // O decode de MP4 pede fonte seekable: o leitor progressivo serve o
+    // prefixo (init + segmento do seek) retido e os segmentos seguintes
+    // pelo canal da thread de busca — o 1.º PCM sai com init + 1.º
+    // segmento, sem montar o arquivo todo (achado F1.8) nem reter mais que
+    // o canal em RAM. O seek pela linha do tempo do MPD continua
+    // escolhendo o segmento inicial.
+    let mapa = if next_index > 0 {
+        vec![(init.len() as u64, next_index - 1)]
+    } else {
+        Vec::new()
+    };
+    let leitor = RangeReader::abrir_segmentos(fetch, prefix, urls, next_index, mapa, shared, slot);
     Ok(Opened {
         reader: Box::new(leitor),
         container: Container::Mp4,
         discard_secs,
     })
-}
-
-/// Contador dos spills (o nome do temporário é único por carga).
-static SPILL_CONTADOR: AtomicU64 = AtomicU64::new(0);
-
-/// Leitor seekable sobre os segmentos DASH com spill em arquivo
-/// temporário: cada segmento entra no arquivo quando a leitura chega
-/// nele (um tampão pequeno em RAM por vez, nunca o arquivo inteiro) e
-/// as leituras — inclusive as voltas ao `moov` do começo — saem do
-/// arquivo. O decode começa com init + 1.º segmento: o 1.º PCM não
-/// espera o último segmento nem retém 2–3× o arquivo em RAM.
-struct DashSpill {
-    fetch: Arc<dyn Fetch>,
-    urls: Vec<String>,
-    /// Próximo segmento a buscar (os anteriores já estão no arquivo).
-    proximo: usize,
-    /// O spill: leitura + escrita, com a posição de leitura em `pos`.
-    arquivo: std::fs::File,
-    /// O caminho do temporário (sai no `Drop`).
-    caminho: PathBuf,
-    /// Bytes já no arquivo.
-    escrito: u64,
-    /// Posição de leitura.
-    pos: u64,
-    /// O manifesto esgotou (não há mais segmentos a buscar).
-    fim: bool,
-    shared: Arc<LoadShared>,
-    /// A última falha de busca, para o carregador classificar.
-    slot: Arc<Mutex<Option<FetchError>>>,
-}
-
-impl DashSpill {
-    /// Cria o spill com o prefixo (init + segmento do seek, se há) já
-    /// dentro e o resto das URLs por buscar.
-    fn abrir(
-        fetch: &Arc<dyn Fetch>,
-        prefixo: Vec<u8>,
-        urls: Vec<String>,
-        proximo: usize,
-        shared: &Arc<LoadShared>,
-        slot: &Arc<Mutex<Option<FetchError>>>,
-    ) -> Result<Self, LoadError> {
-        let caminho = std::env::temp_dir().join(format!(
-            "tidalgpui-dash-{}-{}.tmp",
-            std::process::id(),
-            SPILL_CONTADOR.fetch_add(1, Ordering::SeqCst)
-        ));
-        let mut arquivo = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&caminho)
-            .map_err(|_| LoadError::Permanent("spill do DASH indisponível".to_string()))?;
-        use std::io::Write as _;
-        arquivo
-            .write_all(&prefixo)
-            .map_err(|_| LoadError::Permanent("spill do DASH indisponível".to_string()))?;
-        let escrito = prefixo.len() as u64;
-        Ok(Self {
-            fetch: Arc::clone(fetch),
-            urls,
-            proximo,
-            arquivo,
-            caminho,
-            escrito,
-            pos: 0,
-            fim: false,
-            shared: Arc::clone(shared),
-            slot: Arc::clone(slot),
-        })
-    }
-
-    /// Bytes vivos em RAM neste leitor, fora o que já foi ao disco (só
-    /// teste: o spill segura os segmentos em arquivo, não aqui).
-    #[cfg(test)]
-    fn bytes_em_ram(&self) -> usize {
-        0
-    }
-
-    /// O caminho do spill (só teste: prova que o disco carrega os bytes).
-    #[cfg(test)]
-    fn caminho_spill(&self) -> &PathBuf {
-        &self.caminho
-    }
-
-    /// Garante `alvo` bytes no arquivo, buscando segmentos em ordem;
-    /// `Ok(false)` é fim (sem mais segmentos).
-    fn garante(&mut self, alvo: u64) -> io::Result<bool> {
-        while self.escrito < alvo && !self.fim {
-            if !self.busca_proximo()? {
-                return Ok(false);
-            }
-        }
-        Ok(self.escrito >= alvo)
-    }
-
-    /// Busca o próximo segmento e anexa ao spill; `Ok(false)` é o fim
-    /// do manifesto.
-    fn busca_proximo(&mut self) -> io::Result<bool> {
-        if !self.shared.wait_unparked() {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "carga cancelada",
-            ));
-        }
-        let Some(url) = self.urls.get(self.proximo).cloned() else {
-            self.fim = true;
-            self.shared.mark_fetch_complete();
-            return Ok(false);
-        };
-        self.proximo += 1;
-        let comeco = Instant::now();
-        let bytes = self.fetch.get_bytes(&url).map_err(|error| {
-            if let Ok(mut slot) = self.slot.lock() {
-                *slot = Some(error);
-            }
-            io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "a busca do segmento falhou",
-            )
-        })?;
-        self.shared.record_fetch(bytes.len(), comeco.elapsed());
-        use std::io::{Seek as _, Write as _};
-        self.arquivo
-            .seek(SeekFrom::Start(self.escrito))
-            .and_then(|_| self.arquivo.write_all(&bytes))
-            .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "o spill falhou"))?;
-        self.escrito += bytes.len() as u64;
-        if self.proximo >= self.urls.len() {
-            // Último segmento dentro: não há mais o que buscar.
-            self.fim = true;
-            self.shared.mark_fetch_complete();
-        }
-        Ok(true)
-    }
-}
-
-impl Drop for DashSpill {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.caminho);
-    }
-}
-
-impl Read for DashSpill {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        if self.pos >= self.escrito && !self.garante(self.pos + 1)? {
-            return Ok(0); // fim do manifesto
-        }
-        use std::io::Seek as _;
-        self.arquivo
-            .seek(SeekFrom::Start(self.pos))
-            .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "o spill falhou"))?;
-        let toma = (self.escrito - self.pos).min(buf.len() as u64) as usize;
-        let mut fatia = &mut buf[..toma];
-        while !fatia.is_empty() {
-            match self.arquivo.read(fatia) {
-                Ok(0) => break,
-                Ok(n) => {
-                    fatia = &mut fatia[n..];
-                    self.pos += n as u64;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(toma - fatia.len())
-    }
-}
-
-impl Seek for DashSpill {
-    fn seek(&mut self, posicao: SeekFrom) -> io::Result<u64> {
-        let alvo = match posicao {
-            SeekFrom::Start(alvo) => alvo,
-            SeekFrom::Current(desloca) => self
-                .pos
-                .checked_add_signed(desloca)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "posição inválida"))?,
-            SeekFrom::End(desloca) => {
-                // O total real só é conhecido quando o manifesto esgota:
-                // buscar tudo aqui traria o último segmento no `open` e
-                // mataria o fluxo. Devolve o teto sem buscar — o demuxer
-                // usa o total para podar a varredura de caixas (com o
-                // parcial, ele encerraria no init e quebraria os pacotes)
-                // e as leituras além do fim real dão EOF como no tampão
-                // cheio, quando o manifesto esgota.
-                u64::MAX.checked_add_signed(desloca).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "posição inválida")
-                })?
-            }
-        };
-        self.pos = alvo;
-        Ok(alvo)
-    }
 }
 
 /// Abre o HLS de um clipe: resolve mestre e mídia e devolve o leitor
@@ -1342,6 +1565,7 @@ mod tests {
         falha_na: Mutex<Option<(u32, FetchError)>>,
         ignora_range: bool,
         entregues: Mutex<u64>,
+        deslocamentos: Mutex<Vec<u64>>,
     }
 
     impl Fatiado {
@@ -1353,6 +1577,7 @@ mod tests {
                 falha_na: Mutex::new(None),
                 ignora_range: false,
                 entregues: Mutex::new(0),
+                deslocamentos: Mutex::new(Vec::new()),
             }
         }
 
@@ -1362,6 +1587,10 @@ mod tests {
 
         fn entregues(&self) -> u64 {
             *self.entregues.lock().expect("entregues")
+        }
+
+        fn deslocamentos(&self) -> Vec<u64> {
+            self.deslocamentos.lock().expect("deslocamentos").clone()
         }
     }
 
@@ -1381,6 +1610,10 @@ mod tests {
                 *chamadas += 1;
                 *chamadas
             };
+            self.deslocamentos
+                .lock()
+                .expect("deslocamentos")
+                .push(offset);
             if self
                 .falha_na
                 .lock()
@@ -1504,10 +1737,10 @@ mod tests {
             .to_string()
     }
 
-    /// O spill alimenta o `decode`: MP4 sobre o spill decodifica o PCM
-    /// inteiro igual à referência.
+    /// O leitor progressivo alimenta o `decode`: MP4 sobre o canal
+    /// decodifica o PCM inteiro igual à referência montada de uma vez.
     #[test]
-    fn dash_spill_alimenta_o_decode() {
+    fn dash_leitor_decodifica_igual_ao_integral() {
         use std::collections::HashMap;
         use std::io::Cursor;
 
@@ -1539,15 +1772,9 @@ mod tests {
         let rede: Arc<dyn Fetch> = Arc::clone(&fetch) as Arc<dyn Fetch>;
         let compartilhado = Arc::new(LoadShared::new(false));
         let slot = Arc::new(Mutex::new(None));
-        let leitor = DashSpill::abrir(
-            &rede,
-            init,
-            urls.iter().map(|url| url.to_string()).collect(),
-            0,
-            &compartilhado,
-            &slot,
-        )
-        .expect("o spill abre");
+        let manifesto = DashManifest::parse(&dash_mpd_tres()).expect("MPD");
+        let aberto =
+            open_dash_segments(&manifesto, 0.0, &rede, &compartilhado, &slot).expect("o DASH abre");
         // Referência: o mesmo MP4 montado decodificado de uma vez.
         let mut montado = Vec::new();
         montado.extend_from_slice(
@@ -1566,15 +1793,15 @@ mod tests {
             pcm_esperado.extend_from_slice(&pedaco.bytes);
         }
         let mut fluxo =
-            crate::decode::decode(leitor, Container::Mp4).expect("o spill abre no decode");
+            crate::decode::decode(aberto.reader, Container::Mp4).expect("o fluxo abre no decode");
         let mut pcm = Vec::new();
-        while let Some(pedaco) = fluxo.next_pcm().expect("decodifica do spill") {
+        while let Some(pedaco) = fluxo.next_pcm().expect("decodifica do fluxo") {
             pcm.extend_from_slice(&pedaco.bytes);
             if pcm.len() > pcm_esperado.len() + 1024 * 1024 {
-                panic!("o spill decodifica além da referência");
+                panic!("o fluxo decodifica além da referência");
             }
         }
-        assert_eq!(pcm, pcm_esperado, "o spill decodifica igual ao tampão");
+        assert_eq!(pcm, pcm_esperado, "o fluxo decodifica igual ao tampão");
     }
 
     /// O DASH em fluxo serve o 1.º PCM antes do último segmento: com o
@@ -1711,9 +1938,9 @@ mod tests {
         assert!(total_pcm > 0, "o DASH toca até o fim");
     }
 
-    /// O leitor DASH retém no máximo migalhas: o arquivo viaja pelo
-    /// spill em disco (verificado aqui), não pela RAM — mesmo com os 3
-    /// segmentos, os bytes vivos ficam abaixo de 2 segmentos.
+    /// O leitor DASH retém no máximo migalhas: os segmentos viajam pelo
+    /// canal limitado, não pela RAM — mesmo com os 3 segmentos, os bytes
+    /// vivos ficam abaixo de 2 segmentos.
     #[test]
     fn dash_memoria_limitada() {
         use std::collections::HashMap;
@@ -1755,26 +1982,21 @@ mod tests {
         let rede: Arc<dyn Fetch> = Arc::clone(&fetch) as Arc<dyn Fetch>;
         let compartilhado = Arc::new(LoadShared::new(false));
         let slot = Arc::new(Mutex::new(None));
-        let mut leitor = DashSpill::abrir(
+        let mut leitor = RangeReader::abrir_segmentos(
             &rede,
             init,
             urls.iter().map(|url| url.to_string()).collect(),
             0,
+            Vec::new(),
             &compartilhado,
             &slot,
-        )
-        .expect("o spill abre");
-        // O spill existe em disco: é ele que carrega os bytes, não a RAM.
-        assert!(
-            leitor.caminho_spill().exists(),
-            "o spill em arquivo segura os segmentos"
         );
         let mut lido = Vec::new();
         leitor.read_to_end(&mut lido).expect("o fluxo lê até o fim");
         if lido != esperado {
             let primeiro = lido.iter().zip(esperado.iter()).position(|(a, b)| a != b);
             panic!(
-                "spill diverge: lido={} esperado={} primeira_diferenca={:?}",
+                "fluxo diverge: lido={} esperado={} primeira_diferenca={:?}",
                 lido.len(),
                 esperado.len(),
                 primeiro
@@ -1789,9 +2011,180 @@ mod tests {
             compartilhado.fetch_stat().complete,
             "o fim do manifesto marca a busca completa"
         );
-        let caminho = leitor.caminho_spill().clone();
-        drop(leitor);
-        assert!(!caminho.exists(), "o spill sai do disco com o leitor");
+    }
+
+    /// O DASH toca sem montar tudo: MPD com 20 segmentos, o 1.º PCM sai
+    /// com no máximo 3 segmentos buscados e a memória do leitor fica
+    /// limitada ao canal; largar o leitor para a thread de busca (como a
+    /// troca de faixa faz com a carga).
+    #[test]
+    fn dash_toca_sem_montar_tudo() {
+        use std::collections::HashMap;
+
+        /// Serve os segmentos com 50 ms por pedido e conta os pedidos.
+        struct Lento {
+            arquivos: HashMap<String, Vec<u8>>,
+            pedidos: Mutex<Vec<String>>,
+        }
+
+        impl Fetch for Lento {
+            fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+                self.pedidos.lock().expect("pedidos").push(url.to_string());
+                thread::sleep(Duration::from_millis(50));
+                self.arquivos
+                    .get(url)
+                    .cloned()
+                    .ok_or_else(|| FetchError::Permanent("HTTP 404".into()))
+            }
+        }
+
+        const SEGMENTOS: usize = 20;
+        let (init, partes) = dash_partes();
+        assert_eq!(partes.len(), 3, "o fixture tem 3 fragmentos");
+        let mpd = r#"<MPD mediaPresentationDuration="PT60.6S"><Period><AdaptationSet>
+<Representation id="audio" codecs="mp4a.40.2" audioSamplingRate="44100" bandwidth="128000">
+<SegmentTemplate initialization="https://dash.test/init.mp4" media="https://dash.test/$Number$.m4s" startNumber="1" timescale="44100">
+<SegmentTimeline><S t="0" d="89088" r="19"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+            .to_string();
+        let manifesto = DashManifest::parse(&mpd).expect("MPD com 20 segmentos");
+        let urls = manifesto.segment_urls();
+        assert_eq!(urls.len(), SEGMENTOS, "o MPD tem 20 segmentos");
+        let mut arquivos = HashMap::new();
+        arquivos.insert("https://dash.test/init.mp4".to_string(), init);
+        for (indice, url) in urls.iter().enumerate() {
+            arquivos.insert(url.clone(), partes[indice % partes.len()].clone());
+        }
+        let fetch = Arc::new(Lento {
+            arquivos,
+            pedidos: Mutex::new(Vec::new()),
+        });
+        let rede: Arc<dyn Fetch> = Arc::clone(&fetch) as Arc<dyn Fetch>;
+        let compartilhado = Arc::new(LoadShared::new(false));
+        let slot = Arc::new(Mutex::new(None));
+        // O prefixo como o `open_dash_segments` monta: init + 1.º
+        // segmento (contados como buscados), com o resto na fila da
+        // thread.
+        let init = rede.get_bytes("https://dash.test/init.mp4").expect("init");
+        let mut prefixo = init.clone();
+        prefixo.extend_from_slice(&rede.get_bytes(&urls[0]).expect("1.º segmento"));
+        let leitor = RangeReader::abrir_segmentos(
+            &rede,
+            prefixo,
+            urls.clone(),
+            1,
+            vec![(init.len() as u64, 0)],
+            &compartilhado,
+            &slot,
+        );
+        assert!(
+            leitor.bytes_em_ram() <= 256 * 1024,
+            "o leitor retém no máximo o prefixo: {}",
+            leitor.bytes_em_ram()
+        );
+        let mut fluxo = crate::decode::decode(leitor, Container::Mp4).expect("decodifica em fluxo");
+        fluxo
+            .next_pcm()
+            .expect("next_pcm")
+            .expect("primeiro chunk não vazio");
+        let pedidos = fetch.pedidos.lock().expect("pedidos").len();
+        assert!(
+            pedidos <= 3,
+            "o 1.º PCM precisou de {pedidos} segmentos (teto 3)"
+        );
+        assert!(slot.lock().expect("slot").is_none(), "sem falha de busca");
+        drop(fluxo);
+        // A thread morre no canal largado: depois de uma folga para a
+        // busca em voo pousar, nada mais é pedido.
+        thread::sleep(Duration::from_millis(150));
+        let parados = fetch.pedidos.lock().expect("pedidos").clone();
+        thread::sleep(Duration::from_millis(300));
+        let depois = fetch.pedidos.lock().expect("pedidos").clone();
+        assert_eq!(
+            parados, depois,
+            "a thread largada seguiu buscando: {depois:?}"
+        );
+        for pedido in &parados {
+            let vale =
+                pedido == "https://dash.test/init.mp4" || urls[..4].iter().any(|url| url == pedido);
+            assert!(vale, "a busca foi longe demais antes de largar: {pedido}");
+        }
+    }
+
+    /// O seek reinicia a busca no alvo: com a carga estacionada (a thread
+    /// não busca nada), o salto para 6 MiB pede exatamente a janela do
+    /// alvo — nada entre o prefixo e ele — e a leitura dali entrega os
+    /// bytes certos até o fim.
+    #[test]
+    fn seek_reinicia_a_busca_no_alvo() {
+        let corpo: Vec<u8> = (0..8 * 1024 * 1024u32)
+            .map(|valor| (valor.wrapping_mul(2_654_435_761) >> 8) as u8)
+            .collect();
+        let fatiado = Arc::new(Fatiado::novo(corpo.clone(), 8 * 1024));
+        let fetch: Arc<dyn Fetch> = Arc::clone(&fatiado) as Arc<dyn Fetch>;
+        let compartilhado = Arc::new(LoadShared::new(true));
+        let slot = Arc::new(Mutex::new(None));
+        let mut leitor = RangeReader::open_shared(
+            &fetch,
+            "https://cdn-teste/grande.flac".to_string(),
+            &compartilhado,
+            &slot,
+        )
+        .expect("o leitor abre");
+        assert_eq!(
+            fatiado.deslocamentos(),
+            vec![0],
+            "só a abertura buscou: {:?}",
+            fatiado.deslocamentos()
+        );
+        let mut cabeca = [0u8; 1024];
+        leitor
+            .read_exact(&mut cabeca)
+            .expect("o começo sai do prefixo");
+        assert_eq!(&cabeca, &corpo[..1024], "o começo é o do arquivo");
+        leitor
+            .seek(SeekFrom::Start(6 * 1024 * 1024))
+            .expect("o seek posiciona");
+        // A thread segue estacionada: nada foi buscado a mais.
+        assert_eq!(
+            fatiado.deslocamentos(),
+            vec![0],
+            "o seek sozinho não busca: {:?}",
+            fatiado.deslocamentos()
+        );
+        compartilhado.unpark();
+        let alvo = 6 * 1024 * 1024;
+        let mut pedaco = vec![0u8; 4096];
+        leitor
+            .read_exact(&mut pedaco)
+            .expect("o alvo chega na busca reiniciada");
+        assert_eq!(
+            &pedaco,
+            &corpo[alvo..alvo + 4096],
+            "os bytes do alvo são os do arquivo"
+        );
+        // A busca recomeçou no alvo (o resto da série — a janela
+        // seguinte — pode já ter vindo junto: é a busca à frente).
+        let desloc = fatiado.deslocamentos();
+        assert!(
+            desloc.len() >= 2 && desloc[0] == 0 && desloc[1] == alvo as u64,
+            "a busca recomeçou no alvo: {desloc:?}"
+        );
+        assert!(
+            desloc[2..].iter().all(|desloc| *desloc >= alvo as u64),
+            "nada antes do alvo depois do salto: {desloc:?}"
+        );
+        let mut resto = Vec::new();
+        leitor
+            .read_to_end(&mut resto)
+            .expect("o fim chega na série");
+        assert_eq!(resto, corpo[alvo + 4096..], "o resto é o fim do arquivo");
+        assert_eq!(
+            fatiado.chamadas(),
+            3,
+            "abertura + alvo + resto: {}",
+            fatiado.chamadas()
+        );
     }
 
     /// Um transitório isolado no meio da janela retenta na hora: a

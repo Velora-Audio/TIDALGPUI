@@ -114,7 +114,7 @@ fn mp4_trim_follows_itunswmpb() {
 /// que o teto antigo de 256 MiB.
 struct ContagemFetch {
     bytes: Vec<u8>,
-    servidos: AtomicU64,
+    chamadas: AtomicU64,
     total_anunciado: Option<u64>,
 }
 
@@ -125,13 +125,9 @@ impl ContagemFetch {
     fn novo(bytes: Vec<u8>) -> Self {
         Self {
             bytes,
-            servidos: AtomicU64::new(0),
+            chamadas: AtomicU64::new(0),
             total_anunciado: None,
         }
-    }
-
-    fn servidos(&self) -> u64 {
-        self.servidos.load(Ordering::SeqCst)
     }
 }
 
@@ -146,14 +142,13 @@ impl Fetch for ContagemFetch {
         offset: u64,
         sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
     ) -> Result<RangeDone, FetchError> {
+        self.chamadas.fetch_add(1, Ordering::SeqCst);
         let total = self.total_anunciado.unwrap_or(self.bytes.len() as u64);
         let mut at = offset.min(self.bytes.len() as u64);
         let mut completo = true;
         while at < self.bytes.len() as u64 {
             let fim = (at + PEDACO).min(self.bytes.len() as u64);
             let pedaco = &self.bytes[at as usize..fim as usize];
-            self.servidos
-                .fetch_add(pedaco.len() as u64, Ordering::SeqCst);
             if !sink(pedaco, Some(total)) {
                 completo = false;
                 break;
@@ -203,12 +198,12 @@ fn mp4_grande_decodifica_em_fluxo() {
         !primeiro.bytes.is_empty(),
         "primeiro chunk vazio: nada decodificou"
     );
-    let teto = bytes.len() as u64 / 4;
+    // A busca anda à frente numa thread: o 1.º PCM sai com a abertura e
+    // no máximo mais uma janela — o resto chega em segundo plano.
+    let chamadas = fetch.chamadas.load(Ordering::SeqCst);
     assert!(
-        fetch.servidos() < teto,
-        "fluxo não é fluxo: o 1.º PCM serviu {} de {} bytes (teto {teto})",
-        fetch.servidos(),
-        bytes.len(),
+        chamadas <= 2,
+        "fluxo não é fluxo: o 1.º PCM precisou de {chamadas} requisições (teto 2)"
     );
 
     let mut pcm = primeiro.bytes.clone();
@@ -226,7 +221,7 @@ fn mp4_acima_de_256mib_nao_e_recusado() {
 
     let fetch = Arc::new(ContagemFetch {
         bytes,
-        servidos: AtomicU64::new(0),
+        chamadas: AtomicU64::new(0),
         total_anunciado: Some(300 * 1024 * 1024),
     });
     let mut fluxo = abre_fluxo(&fetch);
@@ -331,5 +326,130 @@ fn primeiro_pcm_antes_do_arquivo_inteiro() {
     assert!(
         servidos <= 1024 * 1024,
         "o 1.º PCM precisou de {servidos} bytes: o resto chegou antes dele"
+    );
+}
+
+/// Fetch lento: cada `get_range` dorme 50 ms (a rede) e conta chamadas e
+/// bytes servidos. O `get_bytes` inteiro existe, mas o caminho em fluxo
+/// nunca o usa.
+struct Lento {
+    bytes: Vec<u8>,
+    chamadas: AtomicU64,
+    servidos: AtomicU64,
+}
+
+impl Lento {
+    fn novo(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            chamadas: AtomicU64::new(0),
+            servidos: AtomicU64::new(0),
+        }
+    }
+
+    fn chamadas(&self) -> u64 {
+        self.chamadas.load(Ordering::SeqCst)
+    }
+}
+
+impl Fetch for Lento {
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        self.chamadas.fetch_add(1, Ordering::SeqCst);
+        Ok(self.bytes.clone())
+    }
+
+    fn get_range(
+        &self,
+        _url: &str,
+        offset: u64,
+        sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+    ) -> Result<RangeDone, FetchError> {
+        self.chamadas.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let total = Some(self.bytes.len() as u64);
+        let mut at = offset.min(self.bytes.len() as u64);
+        let mut completo = true;
+        while at < self.bytes.len() as u64 {
+            let fim = (at + PEDACO).min(self.bytes.len() as u64);
+            let pedaco = &self.bytes[at as usize..fim as usize];
+            self.servidos
+                .fetch_add(pedaco.len() as u64, Ordering::SeqCst);
+            if !sink(pedaco, total) {
+                completo = false;
+                break;
+            }
+            at = fim;
+        }
+        Ok(RangeDone {
+            resumed: true,
+            complete: completo,
+            total,
+        })
+    }
+}
+
+/// Corpo determinístico de 8 MiB para a contagem de janelas.
+fn corpo_oito_mib() -> Vec<u8> {
+    (0..8 * 1024 * 1024u32)
+        .map(|valor| (valor.wrapping_mul(2_654_435_761) >> 8) as u8)
+        .collect()
+}
+
+/// O BTS busca à frente sem bloquear o decoder: com 50 ms por requisição,
+/// o 1.º PCM sai após no máximo 2 requisições, as seguintes acontecem em
+/// segundo plano enquanto ninguém lê, e 8 MiB custam no máximo 10
+/// requisições (janelas de 1 MiB).
+#[test]
+fn bts_busca_a_frente_sem_bloquear_o_decoder() {
+    use std::io::Read as _;
+
+    // Fase 1: o 1.º PCM de áudio real sai com no máximo 2 requisições.
+    let lento = Arc::new(Lento::novo(fixture_bytes("long.mp4")));
+    let leitor = RangeReader::open(
+        Arc::clone(&lento) as Arc<dyn Fetch>,
+        "http://exemplo/faixa.m4a".to_string(),
+    )
+    .expect("abre o leitor por janelas");
+    let mut fluxo = decode(leitor, Container::Mp4).expect("decodifica MP4 em fluxo");
+    fluxo
+        .next_pcm()
+        .expect("next_pcm")
+        .expect("primeiro chunk não vazio");
+    assert!(
+        lento.chamadas() <= 2,
+        "o 1.º PCM precisou de {} requisições (teto 2)",
+        lento.chamadas()
+    );
+
+    // Fase 2: a busca anda sozinha — sem nenhuma leitura nova, 400 ms de
+    // espera têm de render mais janelas em voo.
+    let corpo = corpo_oito_mib();
+    let lento = Arc::new(Lento::novo(corpo.clone()));
+    let mut leitor = RangeReader::open(
+        Arc::clone(&lento) as Arc<dyn Fetch>,
+        "http://exemplo/faixa.m4a".to_string(),
+    )
+    .expect("abre o leitor por janelas");
+    let mut comeco = vec![0u8; 16 * 1024];
+    leitor
+        .read_exact(&mut comeco)
+        .expect("o começo sai do prefixo");
+    assert_eq!(&comeco, &corpo[..16 * 1024], "o começo é o do arquivo");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(
+        lento.chamadas() >= 3,
+        "a busca não andou sozinha: {} requisições após 400 ms sem ler",
+        lento.chamadas()
+    );
+    let mut resto = Vec::new();
+    leitor
+        .read_to_end(&mut resto)
+        .expect("a leitura completa entrega o arquivo");
+    comeco.extend_from_slice(&resto);
+    assert_eq!(comeco, corpo, "os bytes lidos são o arquivo inteiro");
+    assert!(
+        lento.chamadas() <= 10,
+        "8 MiB em janelas de 1 MiB: {} requisições (teto 10)",
+        lento.chamadas()
     );
 }
