@@ -419,7 +419,7 @@ impl FeedStore {
 /// uma recusa é definitiva.
 fn tell_again(error: &ApiError) -> bool {
     match error {
-        ApiError::Network(_) | ApiError::Offline | ApiError::RateLimited => true,
+        ApiError::Network(_) | ApiError::Offline | ApiError::RateLimited(_) => true,
         ApiError::Status { status, .. } => *status == 429 || *status >= 500,
         _ => false,
     }

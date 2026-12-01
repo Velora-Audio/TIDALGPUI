@@ -19,7 +19,7 @@ pub fn api_error_text(error: &ApiError) -> String {
     let message = match error {
         ApiError::NotSignedIn => messages::ERROR_NOT_SIGNED_IN,
         ApiError::SignInExpired => messages::ERROR_SIGN_IN_EXPIRED,
-        ApiError::RateLimited => messages::ERROR_RATE_LIMITED,
+        ApiError::RateLimited(_) => messages::ERROR_RATE_LIMITED,
         ApiError::Network(_) => messages::ERROR_NETWORK,
         ApiError::Offline => messages::ERROR_OFFLINE,
         ApiError::Decode(_) => messages::ERROR_DECODE,

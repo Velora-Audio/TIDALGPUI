@@ -1088,6 +1088,75 @@ fn the_download_fetcher_asks_for_ranges_and_types_refusals() {
     );
     assert_eq!(
         fetch.get_range(&url("/busy"), 0, &mut ignore),
-        Err(FetchError::RateLimited)
+        Err(FetchError::RateLimited(None))
     );
+}
+
+/// O 429 com `Retry-After` recua a fila pelo recuo do servidor, não pela
+/// escada fixa — e sem enxurrada: três faixas levam 429 com
+/// `Retry-After: 2`, nenhuma retenta antes de ~2 s, e com o recuo
+/// cumprido cada uma retenta UMA vez e baixa.
+#[gpui_kit::test]
+async fn rate_limit_obedece_retry_after_sem_enxurrada(cx: &mut TestAppContext) {
+    let server = server();
+    for id in [1, 2, 3] {
+        server.on("GET", &info_path(id), info(&server, id, "LOSSLESS", "flac"));
+        // O primeiro áudio de cada faixa é 429 com `Retry-After: 2`; o
+        // seguinte baixa de verdade.
+        server.on(
+            "GET",
+            &audio_path(id),
+            status(429).with_header("Retry-After", "2"),
+        );
+        server.on("GET", &audio_path(id), audio(id));
+    }
+    let rig = Rig::new(cx, &server).await;
+    rig.change_settings(cx, |settings| settings.download_concurrency = 3);
+    rig.download(cx, &[1, 2, 3]);
+
+    // A fila falha com rate-limit e arma o recuo do servidor, não a
+    // escada fixa de 20 s.
+    rig.until(cx, |downloads| {
+        downloads.cooldown() == Some(Duration::from_secs(2)) && downloads.quiet()
+    })
+    .await;
+    for id in [1, 2, 3] {
+        assert_eq!(
+            rig.job(cx, id),
+            Some((JobState::Waiting, 0, Some(JobError::RateLimited))),
+            "a faixa {id} espera o recuo do servidor"
+        );
+    }
+    let sent: usize = [1, 2, 3]
+        .iter()
+        .map(|id| hits(&server, &audio_path(*id)))
+        .sum();
+    // Antes de ~2 s nada reenvia...
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        [1, 2, 3]
+            .iter()
+            .map(|id| hits(&server, &audio_path(*id)))
+            .sum::<usize>(),
+        sent,
+        "nenhum reenvio antes do Retry-After"
+    );
+    // ...e com o recuo cumprido a fila retenta (a escada fixa esperaria
+    // 20 s) e baixa tudo, com exatamente uma retentativa por faixa.
+    cx.executor().advance_clock(Duration::from_secs(2));
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1, 2, 3]);
+    for id in [1, 2, 3] {
+        assert_eq!(
+            hits(&server, &audio_path(id)),
+            2,
+            "uma retentativa no áudio, sem enxurrada"
+        );
+        assert_eq!(
+            hits(&server, &info_path(id)),
+            2,
+            "o manifesto volta uma vez só"
+        );
+    }
 }

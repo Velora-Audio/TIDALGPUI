@@ -82,7 +82,11 @@ impl TidalApi {
         // Só método, status e ms no log: nunca a URL (assinatura na query).
         log::debug!("TIDAL download respondeu {status}");
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(ApiError::RateLimited);
+            // O recuo que o servidor pediu viaja no erro, como no
+            // `get_json` — a fila de downloads o honra.
+            return Err(ApiError::RateLimited(crate::api::retry_after(
+                response.headers(),
+            )));
         }
         if !status.is_success() {
             return Err(ApiError::Status {
@@ -300,7 +304,7 @@ mod tests {
             .download_range(&url, 0, IDLE_TIMEOUT, &mut sink)
             .await
             .expect_err("429 é RateLimited");
-        assert_eq!(error, ApiError::RateLimited);
+        assert_eq!(error, ApiError::RateLimited(Some(Duration::from_secs(1))));
         let text = format!("{error} {error:?}");
         assert!(!text.contains("segredo-do-stream"), "{text}");
     }

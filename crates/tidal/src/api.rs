@@ -240,17 +240,15 @@ impl TidalApi {
                 }
                 429 => {
                     drop(permit);
+                    // O recuo que o servidor pediu vale até depois das
+                    // tentativas: quem recebe o erro o honra (a fila de
+                    // downloads espera ele, não a escada fixa).
+                    let retry_after = retry_after(&headers);
                     if attempt >= MAX_ATTEMPTS {
-                        return Err(ApiError::RateLimited);
+                        return Err(ApiError::RateLimited(retry_after));
                     }
                     attempt += 1;
-                    let wait = headers
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|value| value.trim().parse::<u64>().ok())
-                        .map(Duration::from_secs)
-                        .unwrap_or_else(|| backoff(attempt - 1))
-                        .min(MAX_RETRY_AFTER);
+                    let wait = retry_after.unwrap_or_else(|| backoff(attempt - 1));
                     log::debug!("TIDAL GET {bare} 429; esperando {wait:?}");
                     self.arm_cooldown(wait);
                     continue;
@@ -530,17 +528,14 @@ impl TidalApi {
                 }
                 429 => {
                     drop(permit);
+                    // O recuo que o servidor pediu vale até depois das
+                    // tentativas (ver o GET acima).
+                    let retry_after = retry_after(&reply_headers);
                     if attempt >= MAX_ATTEMPTS {
-                        return Err(ApiError::RateLimited);
+                        return Err(ApiError::RateLimited(retry_after));
                     }
                     attempt += 1;
-                    let wait = reply_headers
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|value| value.trim().parse::<u64>().ok())
-                        .map(Duration::from_secs)
-                        .unwrap_or_else(|| backoff(attempt - 1))
-                        .min(MAX_RETRY_AFTER);
+                    let wait = retry_after.unwrap_or_else(|| backoff(attempt - 1));
                     log::debug!("TIDAL {method} {bare} 429; esperando {wait:?}");
                     self.arm_cooldown(wait);
                     continue;
@@ -621,6 +616,17 @@ pub(crate) enum WriteBody {
 /// Recuo exponencial: 500 ms * 2^(n-1), `n` a tentativa seguinte.
 fn backoff(attempt: u32) -> Duration {
     FIRST_BACKOFF * 2u32.pow(attempt.saturating_sub(1))
+}
+
+/// O `Retry-After` que o TIDAL mandou (segundos), com o teto: `None`
+/// quando ele não disse nada que dê para ler.
+pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .map(|wait| wait.min(MAX_RETRY_AFTER))
 }
 
 /// O erro `Status` com a mensagem legível do corpo.
@@ -987,7 +993,7 @@ mod tests {
             .get_json::<Value>(Base::V1, "limited", &[])
             .await
             .expect_err("429 para sempre");
-        assert_eq!(error, ApiError::RateLimited);
+        assert_eq!(error, ApiError::RateLimited(Some(Duration::from_secs(2))));
         assert!(
             start.elapsed() >= Duration::from_secs(4),
             "duas esperas de 2 s: {:?}",
@@ -1010,7 +1016,7 @@ mod tests {
             .get_json::<Value>(Base::V1, "capped", &[])
             .await
             .expect_err("429");
-        assert_eq!(error, ApiError::RateLimited);
+        assert_eq!(error, ApiError::RateLimited(Some(Duration::from_secs(30))));
         assert!(
             start.elapsed() >= Duration::from_secs(60),
             "duas esperas de 30 s no máximo: {:?}",

@@ -50,7 +50,7 @@ impl From<ApiError> for Halt {
         log::debug!("o upload falhou: {error}");
         Self::Failed(match error {
             ApiError::Network(_) | ApiError::Offline => UploadFault::Network,
-            ApiError::RateLimited => UploadFault::RateLimited,
+            ApiError::RateLimited(_) => UploadFault::RateLimited,
             ApiError::NotSignedIn | ApiError::SignInExpired => UploadFault::SignedOut,
             _ => UploadFault::Refused,
         })

@@ -22,8 +22,9 @@ use audio_out::fake::{FakeOutput, FakeStats};
 use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
 
 use super::{
-    Clock, Command, EngineHandle, EngineSnapshot, Event, POSITION_MAX_FRAMES, POSITION_RATE_MASK,
-    PositionShared, apply_volume, hold_backoff, limiter_needed, start_engine_with_clock,
+    Clock, Command, EngineHandle, EngineSnapshot, Event, MAX_HOLD_RETRIES, POSITION_MAX_FRAMES,
+    POSITION_RATE_MASK, PositionShared, apply_volume, hold_backoff, limiter_needed,
+    start_engine_with_clock,
 };
 use crate::adaptive::SuggestedQuality;
 use crate::crossfade::{MAX_CROSSFADE_MS, gains};
@@ -3351,4 +3352,45 @@ fn local_manifest_debug_hides_the_path() {
         debug.contains("Flac"),
         "o container continua visível: {debug}"
     );
+}
+
+/// `Expired`/`RateLimited` repetidos não seguram para sempre: após 5
+/// tentativas o hold desiste e a faixa é pulada com aviso (`Skipped` com
+/// o motivo) — a fila anda em vez de girar no mesmo lugar.
+#[test]
+fn hold_desiste_apos_teto_de_tentativas() {
+    for (id, error, palavra) in [
+        (5u64, FetchError::RateLimited(None), "limitando"),
+        (7u64, FetchError::Expired, "expirado"),
+    ] {
+        let bytes = fixture("gapless.mp4");
+        let fetch = Arc::new(FakeFetch::new().with_file(URL_A, bytes));
+        let resolver = FakeResolver::new()
+            .mp4s(&[id, id + 1], URL_A)
+            .with_error(id, error, 10);
+        let (harness, _stats) = Harness::on_fake(fetch, resolver);
+        harness.send(load(&[id, id + 1]));
+        for attempt in 1u32..=MAX_HOLD_RETRIES {
+            wait_for(
+                &harness.events,
+                |event| matches!(event, Event::Held { id: seen, attempt: got } if *seen == id && *got == attempt),
+            );
+            harness.clock.advance(hold_backoff(attempt));
+        }
+        // O teto: em vez do 6.º hold, a faixa é pulada com o aviso e a
+        // próxima toca.
+        let skipped = wait_for(
+            &harness.events,
+            |event| matches!(event, Event::Skipped { id: seen, .. } if *seen == id),
+        );
+        match skipped {
+            Event::Skipped { reason, .. } => assert!(
+                reason.contains(palavra),
+                "o aviso diz por que a faixa {id} foi pulada: {reason}"
+            ),
+            _ => unreachable!("já conferido no wait_for"),
+        }
+        wait_for(&harness.events, started(id + 1));
+        wait_for(&harness.events, queue_ended);
+    }
 }

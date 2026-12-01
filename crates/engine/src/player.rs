@@ -59,6 +59,10 @@ const PRELOAD_REMAINING_SECS: f64 = 15.0;
 const HOLD_BACKOFF_BASE: Duration = Duration::from_secs(2);
 /// …com teto de 15 s (porta do TidalFast).
 const HOLD_BACKOFF_MAX: Duration = Duration::from_secs(15);
+/// Teto de holds seguidos por link expirado ou limite de requisições:
+/// depois dele a faixa é pulada com aviso em vez de segurar para sempre.
+/// O transitório de rede segue sem teto.
+const MAX_HOLD_RETRIES: u32 = 5;
 /// Quantas linhas de *Next up* o retrato da fila carrega (o painel é a
 /// Task 10; 100 casa com o máximo de History dele).
 const QUEUE_VIEW_LIMIT: usize = 100;
@@ -1508,8 +1512,20 @@ impl Engine {
         match error {
             // Rede, link expirado e limite de requisições seguram: o hold
             // resolve de novo (a URL nova vem no manifesto novo).
-            FetchError::Transient | FetchError::Expired | FetchError::RateLimited => {
+            FetchError::Transient | FetchError::Expired | FetchError::RateLimited(_) => {
                 let attempt = attempts + 1;
+                // Expirado ou limitado repetidos desistem após o teto:
+                // segurar para sempre é a enxurrada de 429 repetidos.
+                if attempt > MAX_HOLD_RETRIES
+                    && matches!(error, FetchError::Expired | FetchError::RateLimited(_))
+                {
+                    let reason = match error {
+                        FetchError::Expired => "o link do stream segue expirado".to_string(),
+                        _ => "o TIDAL segue limitando as requisições".to_string(),
+                    };
+                    self.give_up_hold(track.id, reason);
+                    return;
+                }
                 self.hold = Some(Hold {
                     track: track.clone(),
                     manifest: None,
@@ -2558,6 +2574,12 @@ impl Engine {
             // novo (manifesto novo, URL nova).
             LoadError::Expired(_) => {
                 let attempt = attempts + 1;
+                // Expirado repetido desiste após o teto, como na
+                // resolução (ver `on_resolve_failed`).
+                if attempt > MAX_HOLD_RETRIES {
+                    self.give_up_hold(track.id, "o link do stream segue expirado".to_string());
+                    return;
+                }
                 let heard = self.position.position_secs().unwrap_or(base_secs.max(0.0));
                 let id = track.id;
                 self.hold = Some(Hold {
@@ -2637,6 +2659,17 @@ impl Engine {
                 let _ = tx.send(Msg::Tick);
             }),
         );
+    }
+
+    /// O hold esgotou o teto para a faixa: o aviso (`Skipped` com o
+    /// motivo) pula para a próxima — e a política de recusas em série
+    /// vale (5 pulos seguidos param a reprodução).
+    fn give_up_hold(&mut self, id: u64, reason: String) {
+        if self.register_skip(id, reason) {
+            self.stop_after_skips();
+        } else {
+            self.advance_play(false);
+        }
     }
 
     /// Registra uma recusa definitiva; `true` quando a série manda parar.

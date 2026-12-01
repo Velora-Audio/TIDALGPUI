@@ -1186,7 +1186,7 @@ impl Downloads {
                     self.disk_full(cx);
                 } else {
                     self.queue[at].state = JobState::Active;
-                    self.failed(&id, JobError::Network, cx);
+                    self.failed(&id, JobError::Network, None, cx);
                 }
                 return false;
             }
@@ -1215,7 +1215,10 @@ impl Downloads {
         }));
         let era = self.era;
         cx.spawn(async move |this, cx| {
-            let outcome = run.await.unwrap_or(job::Outcome::Failed(JobError::Network));
+            let outcome = run.await.unwrap_or(job::Outcome::Failed {
+                error: JobError::Network,
+                retry_after: None,
+            });
             let mut outcome = Some(outcome);
             let _ = this.update(cx, |this, cx| {
                 if this.era == era
@@ -1279,9 +1282,9 @@ impl Downloads {
         match outcome {
             job::Outcome::Ready(fetched) => self.commit(&id, fetched),
             job::Outcome::Covered => self.finished(&id, cx),
-            job::Outcome::Failed(error) => self.failed(&id, error, cx),
+            job::Outcome::Failed { error, retry_after } => self.failed(&id, error, retry_after, cx),
             // Só uma parada cancela, e ela saiu acima.
-            job::Outcome::Cancelled => self.failed(&id, JobError::Network, cx),
+            job::Outcome::Cancelled => self.failed(&id, JobError::Network, None, cx),
         }
         self.pump(cx);
     }
@@ -1315,7 +1318,7 @@ impl Downloads {
                     }
                     Err(error) => {
                         log::warn!("a faixa {id} não foi guardada: {error}");
-                        this.failed(&id, JobError::Network, cx);
+                        this.failed(&id, JobError::Network, None, cx);
                     }
                 }
                 this.pump(cx);
@@ -1352,8 +1355,15 @@ impl Downloads {
         self.settle(cx);
     }
 
-    /// O que fazer com uma tentativa que falhou.
-    fn failed(&mut self, id: &str, error: JobError, cx: &mut Context<Self>) {
+    /// O que fazer com uma tentativa que falhou. `retry_after` é o recuo
+    /// que o servidor pediu (`None` é a escada fixa).
+    fn failed(
+        &mut self,
+        id: &str,
+        error: JobError,
+        retry_after: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
         let now = cx.background_executor().now();
         let Some(job) = self
             .queue
@@ -1369,9 +1379,26 @@ impl Downloads {
             JobError::DiskFull => job.state = JobState::Waiting,
             JobError::RateLimited => {
                 job.state = JobState::Waiting;
-                self.cool = (self.cool.max(COOL_FIRST / 2) * 2).clamp(COOL_FIRST, COOL_LONGEST);
-                self.cool_until = Some(now + self.cool);
-                wait = Some(self.cool);
+                // Um aviso por episódio de 429: com o recuo armado,
+                // repetir o aviso a cada tentativa é a enxurrada de 429 repetidos
+                // (as tentativas seguem em `debug` no `job`).
+                if self.cool_until.is_none_or(|until| now >= until) {
+                    log::warn!("o TIDAL está limitando as requisições; downloads em espera");
+                }
+                match retry_after {
+                    // O recuo que o servidor pediu vale, não a escada.
+                    Some(asked) => {
+                        self.cool = asked.min(COOL_LONGEST);
+                        self.cool_until = Some(now + self.cool);
+                        wait = Some(self.cool);
+                    }
+                    None => {
+                        self.cool =
+                            (self.cool.max(COOL_FIRST / 2) * 2).clamp(COOL_FIRST, COOL_LONGEST);
+                        self.cool_until = Some(now + self.cool);
+                        wait = Some(self.cool);
+                    }
+                }
             }
             JobError::Network | JobError::Expired if job.attempts < AUTO_RETRIES => {
                 job.state = JobState::Waiting;

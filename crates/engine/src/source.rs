@@ -186,8 +186,9 @@ pub enum FetchError {
     #[error("o link do stream expirou")]
     Expired,
     /// O TIDAL está limitando as requisições: tenta de novo com recuo.
+    /// O recuo que o servidor pediu (`Retry-After`), quando ele o disse.
     #[error("o TIDAL está limitando as requisições; aguarde um pouco")]
-    RateLimited,
+    RateLimited(Option<std::time::Duration>),
     /// Recusa definitiva (4xx, DRM, manifesto protegido): a razão, sem URL.
     #[error("{0}")]
     Permanent(String),
@@ -566,7 +567,7 @@ fn fetch_error(error: FetchError) -> LoadError {
     match error {
         FetchError::Transient => LoadError::Transient("falha de rede".to_string()),
         FetchError::Expired => LoadError::Expired("o link do stream expirou".to_string()),
-        FetchError::RateLimited => {
+        FetchError::RateLimited(_) => {
             LoadError::Transient("o TIDAL está limitando as requisições".to_string())
         }
         FetchError::Permanent(reason) => LoadError::Permanent(reason),
@@ -739,7 +740,7 @@ mod tests {
         assert_eq!(transient, "falha de rede");
         let expired = FetchError::Expired.to_string();
         assert_eq!(expired, "o link do stream expirou");
-        let limited = FetchError::RateLimited.to_string();
+        let limited = FetchError::RateLimited(None).to_string();
         assert!(limited.contains("limitando"), "{limited}");
         let permanent = FetchError::Permanent("HTTP 404".to_string()).to_string();
         assert_eq!(permanent, "HTTP 404");

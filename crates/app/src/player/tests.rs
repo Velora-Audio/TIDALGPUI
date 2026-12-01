@@ -4950,3 +4950,68 @@ async fn cache_controles_do_player_valem_na_hora(cx: &mut TestAppContext) {
         "religou, serve de novo"
     );
 }
+
+/// Duas resoluções concorrentes da mesma faixa partilham UMA requisição
+/// de `playbackinfo` em vez de enxurradar o TIDAL.
+#[gpui_kit::test]
+async fn resolve_concorrente_da_mesma_faixa_dedup(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    const ID: u64 = 99;
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}"),
+        ScriptedResponse::json(200, &track_json(ID)),
+    );
+    // Lenta para as duas resoluções se sobreporem com certeza.
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(ID, "https://cdn-teste/dup.mp4?token=t1~x"),
+        )
+        .with_delay(Duration::from_millis(300)),
+    );
+    let api = test_api(&server);
+    let manifests = super::ManifestCache::default();
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    // No runtime do app (como a fase 1 e a fase 2 fazem): o executor do
+    // teste não é um runtime tokio e o HTTP precisa de um.
+    // O mesmo mapa nas duas: sem partilha não há dedupe.
+    let inflight = super::ResolveInflight::default();
+    let run = || {
+        let api = api.clone();
+        let manifests = manifests.clone();
+        let pending = pending.clone();
+        let inflight = inflight.clone();
+        crate::runtime::spawn(async move {
+            super::resolve_one(
+                &api,
+                AudioQuality::High,
+                ContentFilter::default(),
+                TrackId(ID),
+                None,
+                &manifests,
+                None,
+                pending,
+                inflight,
+            )
+            .await
+        })
+    };
+    let (first, second) = tokio::join!(run(), run());
+    first
+        .expect("a tarefa acaba")
+        .expect("a primeira resolução passa");
+    second
+        .expect("a tarefa acaba")
+        .expect("a segunda resolução passa");
+    let info_path = format!("/v1/tracks/{ID}/playbackinfopostpaywall");
+    let info = server
+        .requests()
+        .iter()
+        .filter(|request| request.path.split('?').next() == Some(info_path.as_str()))
+        .count();
+    assert_eq!(info, 1, "uma resolução em voo partilhada, sem reenvio");
+}
