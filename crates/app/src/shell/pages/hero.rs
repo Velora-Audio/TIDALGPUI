@@ -14,8 +14,8 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, BoxShadow, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, img, point, px,
+    AnyElement, BoxShadow, Entity, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, point, px,
 };
 use tidalgpui_model as model;
 
@@ -193,6 +193,7 @@ fn cover_element(id: &str, cover: Option<&str>, size: f32, tidal: &Palette) -> A
         Some(url) => img(url.to_string())
             .w_full()
             .h_full()
+            .object_fit(ObjectFit::Cover)
             .rounded(px(COVER_RADIUS))
             .into_any_element(),
         None => div()
@@ -208,6 +209,7 @@ fn cover_element(id: &str, cover: Option<&str>, size: f32, tidal: &Palette) -> A
         .w(px(size))
         .h(px(size))
         .flex_shrink_0()
+        .overflow_hidden()
         .shadow(vec![BoxShadow {
             color: media::black().opacity(0.4),
             offset: point(px(0.0), px(16.0)),
@@ -318,6 +320,7 @@ fn byline_element(
             img(avatar.to_string())
                 .w_full()
                 .h_full()
+                .object_fit(ObjectFit::Cover)
                 .rounded(px(radius::FULL))
                 .into_any_element()
         };
@@ -328,6 +331,8 @@ fn byline_element(
                 .w(px(HERO_AVATAR))
                 .h(px(HERO_AVATAR))
                 .flex_shrink_0()
+                .overflow_hidden()
+                .rounded(px(radius::FULL))
                 .child(photo),
         );
     }
@@ -488,6 +493,29 @@ mod tests {
             assert!(
                 (side - HERO_AVATAR).abs() < 1.0,
                 "avatar {side:?}, esperado {HERO_AVATAR:?} (fonte + 12)"
+            );
+        })
+        .unwrap();
+    }
+
+    /// O avatar é um círculo recortado: mede HERO_AVATAR nos dois eixos
+    /// (quadrado com o raio total, o recorte da foto).
+    #[gpui_kit::test]
+    fn byline_avatar_is_cropped_circle(cx: &mut TestAppContext) {
+        let (window, _) = probe_window(cx, sample(), 1000.0);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let size = window
+                .try_find("probe-avatar")
+                .expect("o herói tem foto")
+                .bounds()
+                .size;
+            let (wide, high) = (f32::from(size.width), f32::from(size.height));
+            assert!(
+                (wide - HERO_AVATAR).abs() < 1.0
+                    && (high - HERO_AVATAR).abs() < 1.0
+                    && (wide - high).abs() < 1.0,
+                "avatar {wide:?}x{high:?}, esperado {HERO_AVATAR:?}x{HERO_AVATAR:?} (quadrado)"
             );
         })
         .unwrap();

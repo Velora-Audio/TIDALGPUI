@@ -303,6 +303,61 @@ async fn back_forward_reuses_page_without_refetch(cx: &mut TestAppContext) {
     );
 }
 
+/// O álbum sem foto do artista cai para a foto do artista buscado: o
+/// `v1/albums/{id}` a omite em vários discos, e o herói precisa dela
+/// (`Hero.avatar` é `Some`, vindo da foto completada).
+#[gpui_kit::test]
+async fn album_byline_falls_back_to_artist_picture(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // O álbum traz o artista SEM foto, como o v1 faz em vários discos.
+    script_album(&server, 1, "Album Um");
+    server.on(
+        "GET",
+        "/v1/artists/8847",
+        ScriptedResponse::json(
+            200,
+            r#"{"id":8847,"name":"Daft Punk","picture":"aaaaaaaa-1111-4222-8333-444444444444"}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+    let router = cx.new(|cx| Router::new(Route::Home, cx));
+
+    let route = Route::Album(model::AlbumId(1));
+    router.update(cx, |router, cx| router.open(route.clone(), cx));
+    ensure_current(cx, &router, &pages);
+    wait_ready(cx, &pages, &route).await;
+
+    assert!(
+        !gets_to(&server, "/v1/artists/8847").is_empty(),
+        "o artista foi buscado para completar a foto"
+    );
+    pages.read_with(cx, |pages, _| {
+        let Some(Loadable::Ready {
+            data: PageData::Album(data),
+            ..
+        }) = pages.page(&route)
+        else {
+            panic!("o álbum ficou pronto");
+        };
+        assert!(
+            data.album
+                .artists
+                .first()
+                .expect("o álbum tem artista")
+                .picture
+                .is_some(),
+            "a foto do artista completada alimenta o Hero.avatar"
+        );
+    });
+}
+
 /// A troca de idioma refaz as páginas em cache já no idioma novo: a
 /// pronta fica até a nova chegar, e o pedido leva o `locale` novo.
 #[gpui_kit::test]

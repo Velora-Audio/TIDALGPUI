@@ -107,6 +107,17 @@ pub fn cover_backdrop(
     cover_backdrop_url(Some(&cover.url(320, 320)), style, blurred, cx)
 }
 
+/// O corpo sobre o fundo: o contêiner relativo com o fundo em absoluto
+/// no topo e o conteúdo por cima — o fundo não ocupa altura de layout e
+/// não empurra a página para baixo. Sem fundo, só o conteúdo.
+pub fn over_backdrop(backdrop: Option<AnyElement>, content: AnyElement) -> AnyElement {
+    let mut stack = div().relative().w_full();
+    if let Some(backdrop) = backdrop {
+        stack = stack.child(div().absolute().top_0().left_0().right_0().child(backdrop));
+    }
+    stack.child(content).into_any_element()
+}
+
 /// O fundo de capa a partir de um URL pronto (mix e rádio: a capa do
 /// TIDAL já vem em URL, sem uuid de `model::Image`). Vale o mesmo que o
 /// [`cover_backdrop`]: `None` sem capa ou no tema claro.
@@ -165,6 +176,27 @@ mod tests {
         AppContext, Context, IntoElement, Render, TestAppContext, Window, WindowOptions, div,
     };
 
+    /// A vista mínima que desenha o corpo sobre o fundo (o teste lê os
+    /// dois ids e compara as alturas).
+    struct OverProbe {
+        cover: Option<model::Image>,
+    }
+
+    impl Render for OverProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let backdrop = cover_backdrop(self.cover.as_ref(), BackdropStyle::Sharp, None, cx);
+            over_backdrop(
+                backdrop,
+                div()
+                    .id("over-body")
+                    .test_support()
+                    .w_full()
+                    .h(px(100.0))
+                    .into_any_element(),
+            )
+        }
+    }
+
     /// A vista mínima que desenha o fundo de capa (o teste lê o id).
     struct Probe {
         cover: Option<model::Image>,
@@ -202,6 +234,43 @@ mod tests {
             .expect("janela de teste")
         });
         window
+    }
+
+    /// O corpo começa no topo do fundo, não 450 px abaixo dele.
+    #[gpui_kit::test]
+    fn content_renders_over_backdrop(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| OverProbe {
+                    cover: Some(model::Image("aaaaaaaa-1111-4222-8333-444444444444".into())),
+                })
+            })
+            .expect("janela de teste")
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let top = window
+                .try_find("cover-backdrop")
+                .expect("o fundo existe")
+                .bounds()
+                .origin
+                .y;
+            let body = window
+                .try_find("over-body")
+                .expect("o corpo existe")
+                .bounds()
+                .origin
+                .y;
+            assert!(
+                (f32::from(body) - f32::from(top)).abs() < 1.0,
+                "o corpo começa no topo do fundo, não 450 px abaixo: fundo {top:?}, corpo {body:?}"
+            );
+        })
+        .unwrap();
     }
 
     /// Com capa no tema escuro, o fundo existe com 450 px de altura.
