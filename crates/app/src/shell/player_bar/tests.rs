@@ -1638,6 +1638,57 @@ async fn quality_pill_button_metrics(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// Com o stream tocando, a pílula da barra mostra o formato real que o
+/// motor decodificou (o fixture é AAC 16-bit 44.1kHz), não o tier.
+#[gpui_kit::test]
+async fn quality_pill_shows_stream_format(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    let (window, _shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. }) && player.stream_format().is_some()
+    })
+    .await;
+    assert_eq!(
+        player.read_with(cx, |player, _| player.stream_format()),
+        Some(crate::player::StreamFormat {
+            bit_depth: 16,
+            sample_rate: 44_100,
+        }),
+        "o formato do stream chega ao player"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("quality-pill-hit").label(),
+            Some("16-bit 44.1kHz"),
+            "a pílula mostra o formato real"
+        );
+    })
+    .unwrap();
+}
+
 /// `quality_pill_keyboard_opens_modal`: com a pílula focada, o Enter
 /// abre o modal (o Espaço vale o mesmo).
 #[gpui_kit::test]

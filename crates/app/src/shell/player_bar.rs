@@ -1197,6 +1197,7 @@ impl PlayerBar {
         tidal: &Palette,
         actual: AudioQuality,
     ) -> impl IntoElement {
+        let format = self.player.read(cx).stream_format();
         let requested = self.settings.read(cx).tidal_quality;
         let this = cx.entity();
         let weak = this.downgrade();
@@ -1208,7 +1209,7 @@ impl PlayerBar {
                 let _ = weak.update(cx, |bar, _| bar.quality_anchor_bounds = Some(bounds));
             })
             .child(
-                quality_pill_button("quality-pill-hit", actual, tidal)
+                quality_pill_button("quality-pill-hit", actual, format, tidal)
                     .track_focus(&self.quality_pill_focus)
                     .on_key_down(window.listener_for(
                         &this,
