@@ -1531,6 +1531,33 @@ async fn collection_label_click_opens_no_route(cx: &mut TestAppContext) {
     assert_eq!(route(cx, &app), Route::Collection);
 }
 
+/// `collection_flyout_closes_on_outside_click`: com o submenu fixado pelo
+/// clique, clicar numa linha fora dele (Feed) navega e o submenu some; o
+/// Escape com o foco na âncora fecha sem navegar.
+#[gpui_kit::test]
+async fn collection_flyout_closes_on_outside_click(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "nav-collection").await;
+
+    // Fixa pelo clique e sai pelo Feed: o submenu fecha junto da rota.
+    click(cx, app.window, "nav-collection");
+    until_visible(cx, app.window, "collection-flyout-mixes").await;
+    click(cx, app.window, "nav-feed");
+    assert_eq!(route(cx, &app), Route::Feed);
+    until_gone(cx, app.window, "collection-flyout").await;
+
+    // De volta à Home, fixa de novo e fecha no Escape sem navegar.
+    go(cx, &app, Route::Home);
+    click(cx, app.window, "nav-collection");
+    until_visible(cx, app.window, "collection-flyout-mixes").await;
+    press(cx, app.window, "escape");
+    until_gone(cx, app.window, "collection-flyout").await;
+    assert_eq!(route(cx, &app), Route::Home, "o Escape não navega");
+}
+
 /// `collection_flyout_is_opaque_and_matches_player_bar`: o submenu da
 /// Coleção abre opaco, no fundo da barra do player — o valor que o render
 /// preenche no `collection-flyout` é o `player_bar_bg` (alfa 1.0 nos dois
