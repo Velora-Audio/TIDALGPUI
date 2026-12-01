@@ -37,7 +37,7 @@ use crate::pages::store::Loadable;
 use crate::player::{PlayContext, Player};
 use crate::playlists::Playlists;
 use crate::router::{Route, Router};
-use crate::settings::Settings;
+use crate::settings::{Settings, ThemeChoice};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::media;
 use crate::theme::palette::Palette;
@@ -91,7 +91,7 @@ pub(crate) const RAIL_WIDTH: f32 = 72.0;
 const RAIL_TILE: f32 = 52.0;
 const FLYOUT_ROW: (f32, f32) = (190.0, 40.0);
 /// Quantas linhas esqueleto enquanto as playlists carregam.
-const SIDEBAR_KEY: &str = if cfg!(target_os = "macos") {
+pub(crate) const SIDEBAR_KEY: &str = if cfg!(target_os = "macos") {
     "Cmd+B"
 } else {
     "Ctrl+B"
@@ -135,6 +135,21 @@ impl Render for SidebarDrag {
             .text_color(tidal.text_10)
             .truncate()
     }
+}
+
+/// O losango da marca (branco no tema escuro, preto no claro): o traço
+/// vem com fill fixo, sem o `currentColor` que os outros ícones usam para
+/// o `text_color` — por isso um arquivo por tema.
+pub(crate) fn brand_icon(settings: &Entity<Settings>, cx: &App, size: f32) -> Icon {
+    let dark = settings.read(cx).theme == ThemeChoice::Dark;
+    icon(
+        if dark {
+            "sidebar-toggle-dark"
+        } else {
+            "sidebar-toggle-light"
+        },
+        size,
+    )
 }
 
 /// A sidebar da janela.
@@ -299,6 +314,21 @@ impl Sidebar {
         }
     }
 
+    /// O botão que recolhe/expande a sidebar (o Ctrl+B chama o mesmo
+    /// toggle pela shell): persiste em `Settings`. Recolher fecha o
+    /// submenu, mesmo o fixado pelo clique.
+    fn collapse_button(&self, tidal: &Palette, cx: &mut Context<Self>) -> Button {
+        Button::new("collapse-sidebar")
+            .ghost()
+            .tooltip(messages::HIDE_SIDEBAR.fill(&[("key", &SIDEBAR_KEY)]))
+            .icon(icon("arrow-left-to-line", 16.0).text_color(tidal.text_30))
+            .h(px(28.0))
+            .w(px(28.0))
+            .p_0()
+            .rounded_full()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx)))
+    }
+
     /// Recolhe/expande a sidebar (o botão dela; o Ctrl+B chama o mesmo
     /// toggle pela shell): persiste em `Settings`. Recolher fecha o
     /// submenu, mesmo o fixado pelo clique.
@@ -342,8 +372,11 @@ impl Render for Sidebar {
 }
 
 impl Sidebar {
-    /// O painel expandido (240px): marca + botão recolher, navegação viva
-    /// e a lista rolável.
+    /// O painel expandido (240px): o botão recolher e a marca (o
+    /// losango). No macOS os semáforos ficam sobre a sidebar, então o
+    /// botão vem à esquerda, depois deles, com a marca ao lado; nas
+    /// outras, marca à esquerda e o botão à direita. Navegação viva e
+    /// lista rolável.
     fn render_panel(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.router.read(cx).current().clone();
         let unseen = unseen(cx);
@@ -359,42 +392,43 @@ impl Sidebar {
             .bg(tidal.window_bg)
             .border_r_1()
             .border_color(tidal.divider_20)
-            // Topo: marca à esquerda e, à direita, o botão recolher. No
-            // macOS os semáforos ficam sobre a sidebar e a marca começa em
-            // x=80. A linha inteira arrasta a janela.
+            // Topo: o botão recolher (`<|`) e a marca (o losango). No
+            // macOS os semáforos ficam sobre a sidebar, então o botão
+            // vem à esquerda, depois deles, com a marca ao lado; nas
+            // outras, marca à esquerda e o botão à direita. A linha
+            // inteira arrasta a janela.
             .child(
                 h_flex()
                     .id("sidebar-header")
                     .h(px(HEAD_HEIGHT))
                     .flex_shrink_0()
                     .items_center()
-                    .justify_between()
                     .pt(px(2.0))
                     .pl(px(24.0))
                     .pr(px(20.0))
                     .when(cfg!(target_os = "macos"), |row| {
-                        row.pl(px(MAC_SIDEBAR_INSET))
+                        row.pl(px(MAC_SIDEBAR_INSET)).gap(px(space::SCALE[2]))
                     })
                     .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
                         if !window.default_prevented() {
                             window.start_window_move();
                         }
                     })
-                    .child(with_text_style(
-                        div().child("TIDAL"),
-                        typography::SMALL_HEADER_TITLE,
-                    ))
-                    .child(
-                        Button::new("collapse-sidebar")
-                            .ghost()
-                            .tooltip(messages::HIDE_SIDEBAR.fill(&[("key", &SIDEBAR_KEY)]))
-                            .icon(icon("arrow-left-to-line", 16.0).text_color(tidal.text_30))
-                            .h(px(28.0))
-                            .w(px(28.0))
-                            .p_0()
-                            .rounded_full()
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
-                    ),
+                    .when(!cfg!(target_os = "macos"), |row| row.justify_between())
+                    .child(if cfg!(target_os = "macos") {
+                        self.collapse_button(tidal, cx).into_any_element()
+                    } else {
+                        div()
+                            .child(brand_icon(&self.settings, cx, 20.0))
+                            .into_any_element()
+                    })
+                    .child(if cfg!(target_os = "macos") {
+                        div()
+                            .child(brand_icon(&self.settings, cx, 20.0))
+                            .into_any_element()
+                    } else {
+                        self.collapse_button(tidal, cx).into_any_element()
+                    }),
             )
             // Grupo de navegação: x16, itens de 40 (passo 40). Cada linha
             // abre a rota no roteador; a selecionada segue a rota corrente.
@@ -1071,29 +1105,36 @@ impl Sidebar {
                     .items_center()
                     .justify_center()
                     .gap(px(2.0))
-                    // Marca genérica (glifo de música, sem logo da TIDAL).
-                    .child(
-                        div()
-                            .id("sidebar-rail-mark")
-                            .test_support()
-                            .child(icon("music", 18.0).text_color(tidal.text_10)),
-                    )
-                    .child(
-                        Button::new("expand-sidebar")
-                            .ghost()
-                            .tooltip(if narrow {
-                                messages::SIDEBAR_NEEDS_ROOM.text().to_string()
-                            } else {
-                                messages::SHOW_SIDEBAR.fill(&[("key", &SIDEBAR_KEY)])
-                            })
-                            .disabled(narrow)
-                            .icon(icon("arrow-right-to-line", 20.0).text_color(tidal.text_30))
-                            .h(px(40.0))
-                            .w(px(40.0))
-                            .p_0()
-                            .rounded(px(12.0))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
-                    ),
+                    // No macOS essa faixa é dos semáforos: nada clicável
+                    // aqui; o expandir mora na top bar, depois deles (como
+                    // o Talune). Nas outras, a marca (o losango) ao lado
+                    // do expandir (`<|`).
+                    .when(!cfg!(target_os = "macos"), |row| {
+                        row.child(
+                            div()
+                                .id("sidebar-rail-mark")
+                                .test_support()
+                                .child(brand_icon(&self.settings, cx, 18.0)),
+                        )
+                    })
+                    .when(!cfg!(target_os = "macos"), |row| {
+                        row.child(
+                            Button::new("expand-sidebar")
+                                .ghost()
+                                .tooltip(if narrow {
+                                    messages::SIDEBAR_NEEDS_ROOM.text().to_string()
+                                } else {
+                                    messages::SHOW_SIDEBAR.fill(&[("key", &SIDEBAR_KEY)])
+                                })
+                                .disabled(narrow)
+                                .icon(icon("arrow-right-to-line", 20.0).text_color(tidal.text_30))
+                                .h(px(40.0))
+                                .w(px(40.0))
+                                .p_0()
+                                .rounded(px(12.0))
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
+                        )
+                    }),
             )
             // A mesma ordem do painel: Música, Feed, Explorar, Upload e
             // Coleção.

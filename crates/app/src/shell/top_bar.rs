@@ -42,15 +42,18 @@ use crate::messages;
 use crate::player::Player;
 use crate::router::{self, Route, Router};
 use crate::session::{AuthState, Session};
+use crate::settings::Settings;
 use crate::shared_library;
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{layout, radius, space, typography};
 use crate::theme::tracked_caps;
 
+use super::ToggleSidebar;
 use super::item_menu::{ItemMenu, Subject};
 use super::pages::cards::{cover_image, cover_url};
 use super::pages::feed::explicit_badge;
+use super::sidebar::{SIDEBAR_KEY, brand_icon};
 use super::track_menu::{self, TrackMenu};
 use super::{icon, with_text_style};
 
@@ -85,6 +88,8 @@ pub struct TopBar {
     session: Entity<Session>,
     router: Entity<Router>,
     search: Entity<SearchBar>,
+    settings: Entity<Settings>,
+    narrow: bool,
 }
 
 impl TopBar {
@@ -92,11 +97,15 @@ impl TopBar {
         session: Entity<Session>,
         router: Entity<Router>,
         search: Entity<SearchBar>,
+        settings: Entity<Settings>,
+        narrow: bool,
     ) -> Self {
         Self {
             session,
             router,
             search,
+            settings,
+            narrow,
         }
     }
 }
@@ -109,6 +118,12 @@ impl RenderOnce for TopBar {
             .w_full()
             .items_center()
             .pr(px(space::SCALE[3]))
+            // No macOS com o rail, o expandir mora aqui, depois dos
+            // semáforos (como o Talune): o topo do rail é zona deles.
+            .when(cfg!(target_os = "macos") && self.rail_shown(cx), |bar| {
+                bar.child(expand_sidebar(&self.settings, self.narrow, cx))
+                    .child(div().w(px(space::SCALE[2])).flex_shrink_0())
+            })
             .child(nav_pill(&self.router, &tidal, cx))
             .child(div().flex_1().min_w_0())
             .child(self.search.clone())
@@ -118,6 +133,35 @@ impl RenderOnce for TopBar {
             .child(div().w(px(space::SCALE[3])).flex_shrink_0())
             .child(account(&self.session, &self.router, cx))
     }
+}
+
+impl TopBar {
+    /// O rail está visível: janela estreita ou a preferência recolhida.
+    fn rail_shown(&self, cx: &App) -> bool {
+        self.narrow || self.settings.read(cx).sidebar_collapsed
+    }
+}
+
+/// O expandir da sidebar no macOS com o rail: o losango da marca (branco
+/// no escuro, preto no claro), depois dos semáforos — a mesma posição do
+/// recolher no painel. Despacha o `ToggleSidebar` da shell.
+fn expand_sidebar(settings: &Entity<Settings>, narrow: bool, cx: &mut App) -> AnyElement {
+    Button::new("expand-sidebar")
+        .ghost()
+        .tooltip(if narrow {
+            messages::SIDEBAR_NEEDS_ROOM.text().to_string()
+        } else {
+            messages::SHOW_SIDEBAR.fill(&[("key", &SIDEBAR_KEY)])
+        })
+        .icon(brand_icon(settings, cx, 20.0))
+        .h(px(28.0))
+        .w(px(28.0))
+        .p_0()
+        .rounded_full()
+        .when(!narrow, |button| {
+            button.on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
+        })
+        .into_any_element()
 }
 
 /// O indicador offline: aparece quando a sessão está guardada.

@@ -57,7 +57,8 @@ pub(super) fn title_for(player: &Player) -> String {
 /// sidebar, centrado na linha de 56 da janela.
 const TRAFFIC_LIGHTS: [f32; 2] = [16., 20.];
 
-/// O recuo da marca da sidebar no macOS, depois dos semáforos.
+/// O recuo do topo da sidebar no macOS, depois dos semáforos: o botão
+/// recolher (`<|`) e a marca (o losango).
 pub(super) const MAC_SIDEBAR_INSET: f32 = 80.;
 
 /// A decoração que a preferência de barra própria pede: a do cliente (sem a
