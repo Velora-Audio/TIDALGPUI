@@ -188,6 +188,46 @@ async fn recent_rows_reachable_by_scroll(cx: &mut TestAppContext) {
     assert_eq!(search.route(cx), Route::Artist(ArtistId(209)));
 }
 
+/// As buscas recentes mostram a capa (ou o placeholder sem capa), como as
+/// sugestões: cada linha tem o `recent-{i}-cover`.
+#[gpui_kit::test]
+async fn recent_searches_show_cover(cx: &mut TestAppContext) {
+    let search = search(cx, 3).await;
+    let bar = search
+        .shell
+        .read_with(cx, |shell, _| shell.search().clone());
+    // Campo vazio; sem banco no teste, as recentes entram direto.
+    search.press(cx, "backspace");
+    bar.update(cx, |bar, cx| {
+        bar.recents = vec![
+            RecentSearch {
+                kind: RecentKind::Album,
+                id: "300".to_string(),
+                title: "Com capa".to_string(),
+                subtitle: "Artista".to_string(),
+                cover: Some("https://cdn.tidal.com/capa.jpg".to_string()),
+            },
+            RecentSearch {
+                kind: RecentKind::Artist,
+                id: "301".to_string(),
+                title: "Sem capa".to_string(),
+                subtitle: String::new(),
+                cover: None,
+            },
+        ];
+        bar.open = true;
+        cx.notify();
+    });
+    assert!(
+        search.shows(cx, "recent-0-cover"),
+        "a recente com capa não mostra a capa"
+    );
+    assert!(
+        search.shows(cx, "recent-1-cover"),
+        "a recente sem capa não mostra o placeholder"
+    );
+}
+
 #[gpui_kit::test]
 async fn enter_opens_highlighted_hit(cx: &mut TestAppContext) {
     let search = search(cx, 3).await;
