@@ -419,6 +419,17 @@ fn click(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: &'stati
     cx.run_until_parked();
 }
 
+/// Digita no campo com o id (o clique foca; a troca repinta).
+fn typed(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: &'static str, text: &str) {
+    click(cx, window, id);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 async fn shuffle_button_toggles_shuffle(cx: &mut TestAppContext) {
     let server = local_server();
@@ -1326,4 +1337,185 @@ async fn quality_modal_applies_choice(cx: &mut TestAppContext) {
     router.read_with(cx, |router, _| {
         assert_eq!(router.current(), &Route::Settings)
     });
+}
+
+/// `quality_modal_link_opens_playback_tab`: com um filtro velho nos
+/// Ajustes, o rodapé do modal abre os Ajustes na aba Reprodução com a
+/// busca limpa (a seção de qualidade à vista).
+#[gpui_kit::test]
+async fn quality_modal_link_opens_playback_tab(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings {
+            tidal_quality: AudioQuality::High,
+            ..Settings::default()
+        },
+        dirs,
+        (1200., 800.),
+    );
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+
+    // Um filtro velho nos Ajustes: a qualidade some da vista.
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    typed(cx, window, "settings-filter-input", "xyz");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-section-quality").is_none(),
+            "o filtro velho esconde a qualidade"
+        );
+    })
+    .unwrap();
+
+    // A pílula abre o modal e o rodapé leva à Reprodução limpa.
+    click(cx, window, "quality-pill-hit");
+    click(cx, window, "quality-modal-settings");
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::Settings)
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-section-quality").is_some(),
+            "o rodapé abre a Reprodução sem filtro"
+        );
+    })
+    .unwrap();
+}
+
+/// `quality_pill_click_toggles_closed`: com o modal aberto, clicar de
+/// novo na pílula fecha (o aperto nela não reabre pelo toggle).
+#[gpui_kit::test]
+async fn quality_pill_click_toggles_closed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    let (window, _shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+
+    click(cx, window, "quality-pill-hit");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_some(),
+            "a pílula abre o modal"
+        );
+    })
+    .unwrap();
+
+    // O segundo clique na pílula fecha e não reabre.
+    click(cx, window, "quality-pill-hit");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_none(),
+            "clicar na pílula com o modal aberto fecha"
+        );
+    })
+    .unwrap();
+
+    // E a pílula segue abrindo.
+    click(cx, window, "quality-pill-hit");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_some(),
+            "a pílula reabre o modal"
+        );
+    })
+    .unwrap();
+}
+
+/// `quality_pill_keyboard_opens_modal`: com a pílula focada, o Enter
+/// abre o modal (o Espaço vale o mesmo).
+#[gpui_kit::test]
+async fn quality_pill_keyboard_opens_modal(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+
+    let bar = shell.read_with(cx, |shell, _| shell.player_bar_for_test().clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quality-modal").is_none());
+        bar.update(cx, |bar, cx| bar.focus_pill(window, cx));
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_some(),
+            "o Enter na pílula abre o modal"
+        );
+    })
+    .unwrap();
 }

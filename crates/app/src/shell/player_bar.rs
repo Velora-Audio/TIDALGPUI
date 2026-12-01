@@ -55,6 +55,7 @@ use crate::theme::tokens::{layout, radius, space, typography};
 use super::ToggleCompact;
 use super::audio_output::{AudioOutputMenu, output_button};
 use super::now_playing::backdrop::{self, BlurredImage};
+use super::pages::settings::{SettingsTab, SettingsView};
 use super::quality_pill::{quality_options, quality_pill_button, quality_pill_label};
 use super::queue_panel::{QueueDrag, QueuePanel};
 use super::track_menu::{self, TrackMenu};
@@ -151,9 +152,18 @@ pub struct PlayerBar {
     /// usam o atalho que o foca).
     quality_open: bool,
     quality_focus: FocusHandle,
+    /// O foco da pílula: o Enter/Espaço nela abrem o modal (teclado).
+    quality_pill_focus: FocusHandle,
+    /// Os Ajustes, para o rodapé do modal abrir direto na Reprodução; a
+    /// shell o entrega depois de criar a página (sem ele, o rodapé só
+    /// abre a rota).
+    settings_page: Option<Entity<SettingsView>>,
     /// O painel abriu/fechou: o ícone Queue (accent quando aberto)
     /// re-renderiza junto.
     _queue_panel: Subscription,
+    /// Os bounds da âncora da pílula (o clique nela com o modal aberto
+    /// fecha pelo toggle: o `mouse_down_out` do modal o ignora).
+    quality_anchor_bounds: Option<Bounds<Pixels>>,
     /// O coração segue os favoritos.
     _favorites: Option<Subscription>,
     /// A capa atual desfocada (preparada fora da UI quando a faixa muda).
@@ -228,6 +238,9 @@ impl PlayerBar {
             volume_focus: cx.focus_handle(),
             quality_open: false,
             quality_focus: cx.focus_handle(),
+            quality_pill_focus: cx.focus_handle(),
+            quality_anchor_bounds: None,
+            settings_page: None,
             _queue_panel: queue_panel_subscription,
             _favorites: favorites::observe(cx),
             blur: None,
@@ -1127,13 +1140,26 @@ impl PlayerBar {
     ) -> impl IntoElement {
         let requested = self.settings.read(cx).tidal_quality;
         let this = cx.entity();
+        let weak = this.downgrade();
         div()
             .id("quality-anchor")
             .test_support()
             .relative()
+            .on_prepaint(move |bounds, _, cx| {
+                let _ = weak.update(cx, |bar, _| bar.quality_anchor_bounds = Some(bounds));
+            })
             .child(
-                quality_pill_button("quality-pill-hit", actual, tidal).on_click(
-                    window.listener_for(&this, |this, _, window, cx| {
+                quality_pill_button("quality-pill-hit", actual, tidal)
+                    .track_focus(&self.quality_pill_focus)
+                    .on_key_down(window.listener_for(
+                        &this,
+                        |this, event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                                this.open_quality(window, cx);
+                            }
+                        },
+                    ))
+                    .on_click(window.listener_for(&this, |this, _, window, cx| {
                         this.quality_open = !this.quality_open;
                         // Abrindo com o mouse, o foco cai no modal para o
                         // Escape alcançar o `on_key_down` dele.
@@ -1141,8 +1167,7 @@ impl PlayerBar {
                             window.focus(&this.quality_focus, cx);
                         }
                         cx.notify();
-                    }),
-                ),
+                    })),
             )
             .when(self.quality_open, |anchor| {
                 anchor.child(self.quality_modal(window, cx, tidal, actual, requested))
@@ -1176,7 +1201,20 @@ impl PlayerBar {
             .border_color(tidal.divider_20)
             .occlude()
             .track_focus(&self.quality_focus)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_quality(cx)))
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                // O aperto na pílula não fecha aqui: o toggle do clique
+                // decide (senão o fechar do mouse-down e o abrir do
+                // clique se alternam e o modal pisca).
+                let inside = this.quality_anchor_bounds.is_some_and(|bounds| {
+                    event.position.x >= bounds.origin.x
+                        && event.position.x <= bounds.origin.x + bounds.size.width
+                        && event.position.y >= bounds.origin.y
+                        && event.position.y <= bounds.origin.y + bounds.size.height
+                });
+                if !inside {
+                    this.close_quality(cx);
+                }
+            }))
             .on_key_down(
                 window.listener_for(&this, |bar, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
@@ -1236,10 +1274,16 @@ impl PlayerBar {
                 .rounded(px(radius::PILL))
                 .ghost()
                 .label(messages::SETTINGS.text())
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(window.listener_for(&this, |this, _, window, cx| {
                     this.close_quality(cx);
-                    this.router
-                        .update(cx, |router, cx| router.open(Route::Settings, cx));
+                    if let Some(page) = this.settings_page.clone() {
+                        page.update(cx, |page, cx| {
+                            page.open_settings_tab(SettingsTab::Playback, window, cx)
+                        });
+                    } else {
+                        this.router
+                            .update(cx, |router, cx| router.open(Route::Settings, cx));
+                    }
                 })),
         )
     }
@@ -1257,6 +1301,23 @@ impl PlayerBar {
         self.player
             .update(cx, |player, cx| player.set_quality(quality, cx));
         self.close_quality(cx);
+    }
+
+    /// Guarda os Ajustes para o rodapé do modal (a shell chama depois de
+    /// criar a página, que nasce depois da barra).
+    pub(crate) fn set_settings_page(&mut self, page: Entity<SettingsView>, cx: &mut Context<Self>) {
+        self.settings_page = Some(page);
+        cx.notify();
+    }
+
+    /// Abre o modal da qualidade (o Enter/Espaço na pílula); o foco cai
+    /// no modal para o Escape alcançar o `on_key_down` dele.
+    fn open_quality(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.quality_open {
+            self.quality_open = true;
+            window.focus(&self.quality_focus, cx);
+            cx.notify();
+        }
     }
 
     /// Fecha o modal da qualidade (clique fora, Escape, escolha, Ajustes).
@@ -1279,6 +1340,13 @@ impl PlayerBar {
     #[cfg(test)]
     pub(crate) fn focus_quality(&self, window: &mut Window, cx: &mut gpui_kit::App) {
         window.focus(&self.quality_focus, cx);
+    }
+
+    /// Foca a pílula (o teste do teclado): o Enter/Espaço nela abrem o
+    /// modal.
+    #[cfg(test)]
+    pub(crate) fn focus_pill(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        window.focus(&self.quality_pill_focus, cx);
     }
 
     /// A capa desfocada vinda de fora (só testes): injeta o preparo sem

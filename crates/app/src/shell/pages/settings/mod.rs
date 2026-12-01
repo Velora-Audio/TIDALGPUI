@@ -208,13 +208,17 @@ impl SettingsView {
     }
 
     /// Abre os Ajustes na aba pedida (a pílula de qualidade da barra usa
-    /// a Reprodução); a busca aberta segue valendo.
-    #[allow(dead_code)] // só a pílula e os testes usam, por enquanto
-    pub(crate) fn open_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+    /// a Reprodução) e limpa a busca, como a troca de aba: um filtro velho
+    /// não pode esconder a seção pedida.
+    pub(crate) fn open_settings_tab(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.router
             .update(cx, |router, cx| router.open(Route::Settings, cx));
-        self.tab = tab;
-        cx.notify();
+        self.set_tab(tab, window, cx);
     }
 
     /// O campo de busca (o texto de ajuda segue o idioma).

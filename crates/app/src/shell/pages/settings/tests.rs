@@ -315,46 +315,6 @@ async fn language_lives_inside_appearance(cx: &mut TestAppContext) {
     );
 }
 
-/// A pílula de qualidade abre os Ajustes direto na Reprodução, com a
-/// qualidade no topo.
-#[gpui_kit::test]
-async fn quality_pill_opens_settings_on_playback(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    i18n::set_current(Locale::English);
-    let server = local_server();
-    server.on(
-        "GET",
-        "/v1/users/12345678",
-        ScriptedResponse::json(200, USER_JSON),
-    );
-    let session = signed_in_session(cx, &server).await;
-    let player = test_player(cx, &session);
-    let (_dir, dirs) = test_dirs();
-    let (window, shell) = open_shell_with(
-        cx,
-        session,
-        player,
-        Settings::default(),
-        dirs,
-        (1200., 3600.),
-    );
-    shell.update(cx, |shell, cx| {
-        shell.settings_page_for_test().update(cx, |view, cx| {
-            view.open_settings_tab(super::SettingsTab::Playback, cx)
-        })
-    });
-    cx.run_until_parked();
-
-    let router = shell.read_with(cx, |shell, _| shell.router().clone());
-    router.read_with(cx, |router, _| {
-        assert_eq!(router.current(), &Route::Settings)
-    });
-    assert!(
-        shown(cx, window, "settings-section-quality"),
-        "a qualidade abre no topo"
-    );
-}
-
 fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     let id = id.to_string();
     cx.update_window(window, |_, window, cx| {
