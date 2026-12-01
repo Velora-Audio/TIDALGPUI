@@ -648,6 +648,37 @@ async fn a_failed_download_tries_twice_more_then_waits_for_retry(cx: &mut TestAp
     assert_eq!(rig.downloaded(cx), [1]);
 }
 
+/// `offline_ready_waits_for_the_queue`: a coleção pedida é mantida na
+/// hora (`keeps`), mas só fica pronta offline quando a fila dela
+/// esvazia — com o job pendente, o chip conta 0.
+#[gpui_kit::test]
+async fn offline_ready_waits_for_the_queue(cx: &mut TestAppContext) {
+    let server = server();
+    for id in [1, 2] {
+        serve(&server, id);
+    }
+    server.on(
+        "GET",
+        &playlist_path(),
+        page(&[1], 0, 1, 2).with_delay(Duration::from_millis(800)),
+    );
+    server.on("GET", &playlist_path(), page(&[2], 1, 1, 2));
+    let rig = Rig::new(cx, &server).await;
+    rig.act(cx, |downloads, cx| {
+        downloads.download_collection(playlist(), "Road trip".into(), cx)
+    });
+    // Mantida na hora, mas com o pedido na fila: ainda não pronta.
+    assert!(rig.read(cx, |downloads| downloads.keeps(&playlist())));
+    rig.until(cx, |downloads| !downloads.queue().is_empty())
+        .await;
+    assert!(!rig.read(cx, |downloads| downloads.offline_ready(&playlist())));
+    // Baixadas as faixas e a fila esvaziada: pronta.
+    rig.until(cx, |downloads| downloads.downloaded().len() == 2)
+        .await;
+    rig.settled(cx).await;
+    assert!(rig.read(cx, |downloads| downloads.offline_ready(&playlist())));
+}
+
 #[gpui_kit::test]
 async fn a_kept_playlist_follows_its_changes(cx: &mut TestAppContext) {
     let server = server();

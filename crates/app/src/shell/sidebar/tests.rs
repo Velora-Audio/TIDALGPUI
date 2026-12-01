@@ -1185,6 +1185,11 @@ async fn collection_offline_chip_filters_each_section(cx: &mut TestAppContext) {
         ScriptedResponse::json(200, &tracks_page(&[11, 12])),
     );
     playlist_items(&server, CHARLIE, &[41, 42]);
+    // O áudio de verdade das faixas baixadas: o chip Offline só conta a
+    // coleção pronta, sem jobs na fila.
+    for id in [11, 12, 41, 42] {
+        serve_track_audio(&server, id);
+    }
     let app = start(cx, server).await;
     let state = tempfile::tempdir().expect("diretório temporário");
     let root = state.path().to_path_buf();
@@ -1205,6 +1210,14 @@ async fn collection_offline_chip_filters_each_section(cx: &mut TestAppContext) {
     right_click(cx, app.window, "collection-albums-card-0");
     pick(cx, app.window, "Download").await;
     until_toast(cx, &app, "Download started").await;
+
+    // O chip só conta a coleção pronta: espera os jobs concluírem.
+    wait(cx, "o álbum baixa", |cx| {
+        downloads.read_with(cx, |downloads, _| {
+            downloads.downloaded().contains(&11) && downloads.downloaded().contains(&12)
+        })
+    })
+    .await;
 
     // Ligado: só o baixado, com a contagem. Desligado: tudo de volta.
     click(cx, app.window, "collection-albums-offline-chip");
@@ -1228,6 +1241,12 @@ async fn collection_offline_chip_filters_each_section(cx: &mut TestAppContext) {
     until_toast(cx, &app, "Download started").await;
     let charlie = CollectionRef::new(CollectionKind::Playlist, CHARLIE);
     assert!(downloads.read_with(cx, |downloads, _| downloads.keeps(&charlie)));
+    wait(cx, "a playlist baixa", |cx| {
+        downloads.read_with(cx, |downloads, _| {
+            downloads.downloaded().contains(&41) && downloads.downloaded().contains(&42)
+        })
+    })
+    .await;
     click(cx, app.window, "collection-playlists-offline-chip");
     until_label(
         cx,
@@ -1707,6 +1726,38 @@ fn menu_labels(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> 
             .collect()
     })
     .unwrap()
+}
+
+/// O `playbackinfo` e o áudio de uma faixa para os downloads a baixarem
+/// de verdade (o chip Offline só conta a coleção pronta, sem jobs na fila).
+fn serve_track_audio(server: &TestServer, id: u64) {
+    use base64::Engine as _;
+    let bts = format!(
+        r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{}{}?token=segredo"]}}"#,
+        server.base_url(),
+        format!("/audio/{id}")
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"trackId":{id},"assetPresentation":"FULL","audioQuality":"LOSSLESS","manifestMimeType":"application/vnd.tidal.bts","manifest":"{}"}}"#,
+                base64::engine::general_purpose::STANDARD.encode(bts)
+            ),
+        ),
+    );
+    server.on(
+        "GET",
+        &format!("/audio/{id}"),
+        ScriptedResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: format!("audio da faixa {id}").into_bytes(),
+            delay: None,
+        },
+    );
 }
 
 fn tracks_page(ids: &[u64]) -> String {
