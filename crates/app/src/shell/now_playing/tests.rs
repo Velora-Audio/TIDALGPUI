@@ -540,3 +540,180 @@ fn cover_placement_matches_tidals_measured_rects() {
     assert!(narrow.cover.is_none());
     assert_eq!(narrow.content.expect("coluna").x, 58.0);
 }
+
+/// O uuid da capa animada, com os traços que viram barras na URL.
+const VIDEO_UUID: &str = "6878308-7758431-95eb42915fdd9c";
+
+/// Um quadro 2x2 de cor sólida para o decodificador falso.
+fn solid_frame(red: u8, green: u8, blue: u8) -> tidalgpui_engine::h264::Frame {
+    tidalgpui_engine::h264::Frame {
+        width: 2,
+        height: 2,
+        rgb: vec![
+            red, green, blue, red, green, blue, red, green, blue, red, green, blue,
+        ],
+    }
+}
+
+/// O álbum com `videoCover`: a fixa vem da faixa, o uuid do loop, do álbum.
+fn album_with_video() -> model::Album {
+    model::Album {
+        id: AlbumId(9),
+        title: "Album Nine".into(),
+        artists: Vec::new(),
+        cover: None,
+        release_date: None,
+        number_of_tracks: 1,
+        duration_secs: 200,
+        explicit: false,
+        quality: None,
+        copyright: None,
+        copyrights: Vec::new(),
+        quality_tags: Vec::new(),
+        video_cover: Some(VIDEO_UUID.into()),
+    }
+}
+
+#[gpui_kit::test]
+async fn capa_animada_pinta_quadros(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    // Sem API: o loop não depende do catálogo (o álbum entra direto).
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (window, now) = open_now_playing(cx, session, router, player);
+
+    // A fixa precisa da capa da faixa para o `np-cover` pintar por baixo.
+    let capa = model::AlbumRef {
+        id: AlbumId(9),
+        title: "Album Nine".into(),
+        cover: Some(model::Image("9abc-def0".into())),
+    };
+    now.update(cx, |now, cx| {
+        now.show_track_for_test(track(WORDS, "Words", Some(capa)), cx)
+    });
+    // Gate ligada + decodificador por perto, ainda sem álbum: o observador
+    // de ajustes não tem o que baixar (sem rede no teste).
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+    });
+    // O uuid entra depois, direto (a produção o recebe do álbum da API).
+    now.update(cx, |now, _| {
+        now.album = Some(album_with_video());
+    });
+
+    // O mp4 falso: três NALs de fatia; o falso devolve um quadro por NAL
+    // pelo caminho real (agrupa por access unit e converte para imagem).
+    let mp4_falso = [
+        [0u8, 0, 0, 1, 0x65, 0xaa].as_slice(),
+        [0, 0, 0, 1, 0x65, 0xbb].as_slice(),
+        [0, 0, 1, 0x61, 0xcc].as_slice(),
+    ]
+    .concat();
+    let mut devolvidos = vec![
+        solid_frame(255, 0, 0),
+        solid_frame(0, 255, 0),
+        solid_frame(0, 0, 255),
+    ]
+    .into_iter();
+    let decodificados = super::video_cover::decode_loop_frames(
+        |_: &[u8]| {
+            Ok::<Option<tidalgpui_engine::h264::Frame>, tidalgpui_engine::h264::H264Error>(
+                devolvidos.next(),
+            )
+        },
+        &mp4_falso,
+    );
+    assert_eq!(decodificados.len(), 3, "o falso devolve 3 quadros");
+    let imagens = super::video_cover::loop_images(decodificados);
+    assert_eq!(imagens.len(), 3, "os 3 quadros viram imagem");
+
+    let url = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do loop");
+    let sobra = imagens.clone();
+    now.update(cx, |now, cx| now.apply_cover_loop(url.clone(), imagens, cx));
+
+    // O loop pinta sobre a fixa.
+    until_visible(cx, window, "now-playing-cover-loop").await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("np-cover").is_some(),
+            "a fixa pinta por baixo do loop"
+        );
+    })
+    .unwrap();
+
+    // O quadro avança no timer.
+    let antes = now.read_with(cx, |now, _| {
+        now.cover_loop.as_ref().map(|loop_| loop_.index)
+    });
+    let mut avancou = false;
+    for _ in 0..400 {
+        let mudou = now.read_with(cx, |now, _| {
+            now.cover_loop.as_ref().map(|loop_| loop_.index) != antes && now.cover_loop.is_some()
+        });
+        if mudou {
+            avancou = true;
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(avancou, "o quadro do loop não avançou");
+
+    // Reaplicar aposenta o timer antigo pelo token: ele sai sem tocar na
+    // tira (aqui simulado). Sem timer vivo, desligar o gate não limpa nada
+    // — com dois timers acumulados, o velho limparia a tira alheia.
+    now.update(cx, |now, _| {
+        now.cover_loop_timer = now.cover_loop_timer.wrapping_add(100);
+    });
+    cx.executor().timer(Duration::from_millis(300)).await;
+    now.update(cx, |now, cx| {
+        now.cover_decoder = Some(false);
+        cx.notify();
+    });
+    cx.executor().timer(Duration::from_millis(150)).await;
+    now.read_with(cx, |now, _| {
+        assert!(
+            now.cover_loop.is_some(),
+            "o timer aposentado sai sem limpar a tira"
+        );
+    });
+    now.update(cx, |now, _| {
+        now.cover_decoder = Some(true);
+    });
+
+    // Sem decodificador: a resposta é descartada e só a fixa pinta.
+    now.update(cx, |now, cx| {
+        now.cover_decoder = Some(false);
+        now.cover_loop = None;
+        now.cover_loop_loading = None;
+        now.apply_cover_loop(url.clone(), sobra, cx);
+        cx.notify();
+    });
+    now.read_with(cx, |now, _| {
+        assert!(now.cover_loop.is_none(), "sem decoder o loop é descartado");
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("now-playing-cover-loop").is_none(),
+            "sem decoder não há overlay"
+        );
+        assert!(
+            window.try_find("np-cover").is_some(),
+            "sem decoder só a fixa"
+        );
+    })
+    .unwrap();
+}
