@@ -10,7 +10,7 @@
 //! fica livre de novo. Isto segura o nome enquanto o TidalGPUI toca
 //! bit-perfect.
 //!
-//! Portado do `reserve.rs` do TidalFast (~verbatim, ruling da F5): mesma
+//! Portado do `reserve.rs` (~verbatim, ruling da F5): mesma
 //! dança em duas fases, mesma prioridade, mesmo `RequestRelease` sempre falso
 //! (seguramos até o drop, os outros esperam o nome), mesma thread própria com
 //! runtime current-thread e mesmo timeout.
@@ -44,7 +44,7 @@ pub(super) enum Outcome {
 
 /// A reserva da placa, segurada até o drop.
 ///
-/// `pub(crate)` (em vez do `pub(super)` do TidalFast): o backend real da
+/// `pub(crate)` (em vez de `pub(super)`): o backend real da
 /// saída exclusiva a carrega no seu tipo associado.
 #[derive(Debug)]
 pub(crate) struct Reservation {

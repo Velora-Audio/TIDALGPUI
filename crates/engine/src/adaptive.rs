@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(meter.observe(fast), Some(SuggestedQuality::Up));
     }
 
-    /// (T34) Desligado, o medidor nunca sugere — nem no stall, nem com
+    /// Desligado, o medidor nunca sugere — nem no stall, nem com
     /// folga para subir; religar recomeça a contagem do zero.
     #[test]
     fn adaptive_disabled_suggests_nothing() {
@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(meter.observe(fast), Some(SuggestedQuality::Up));
     }
 
-    /// (T34) O reset zera as medidas, mas a escolha do ouvinte atravessa.
+    /// O reset zera as medidas, mas a escolha do ouvinte atravessa.
     #[test]
     fn adaptive_reset_keeps_enabled_choice() {
         let mut meter = Meter::new();

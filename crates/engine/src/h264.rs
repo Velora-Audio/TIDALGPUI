@@ -1,7 +1,7 @@
 //! Decodificação H.264 das capas animadas e dos trechos de vídeo.
 //!
-//! Reescrita a partir do comportamento do TidalFast (`video_cover.rs` —
-//! nunca copiada): no Linux e no macOS o decodificador é a OpenH264 da
+//! Implementação própria (nada copiado de outro projeto): no Linux e no
+//! macOS o decodificador é a OpenH264 da
 //! Cisco aberta em tempo de execução; sem ela, quem chama segue pintando
 //! a capa estática (o aviso traduzido mora no app, chave
 //! `player.video.decoder-missing`).

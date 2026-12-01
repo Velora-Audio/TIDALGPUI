@@ -50,7 +50,7 @@ const LEAD_CAP_MS: u64 = 150;
 const OPEN_ATTEMPTS: usize = 3;
 /// Pausa entre tentativas de abrir a saída.
 const OPEN_RETRY: Duration = Duration::from_millis(80);
-/// `Prev` além disso recomeça a faixa atual (porta do TidalFast).
+/// `Prev` além disso recomeça a faixa atual.
 const PREVIOUS_RESTART_SECS: f64 = 3.0;
 /// Recusas definitivas em série param a reprodução (porta do MAX_FAILURES).
 const MAX_CONSECUTIVE_SKIPS: u32 = 5;
@@ -58,7 +58,7 @@ const MAX_CONSECUTIVE_SKIPS: u32 = 5;
 const PRELOAD_REMAINING_SECS: f64 = 15.0;
 /// Backoff do hold: 2 s dobrando a cada tentativa…
 const HOLD_BACKOFF_BASE: Duration = Duration::from_secs(2);
-/// …com teto de 15 s (porta do TidalFast).
+/// …com teto de 15 s.
 const HOLD_BACKOFF_MAX: Duration = Duration::from_secs(15);
 /// Teto de holds seguidos por link expirado ou limite de requisições:
 /// depois dele a faixa é pulada com aviso em vez de segurar para sempre.
@@ -408,7 +408,7 @@ enum Msg {
     FullView(Sender<QueueView>),
     /// O relógio acordou a thread (prazo do hold).
     Tick,
-    /// Uma resolução de manifesto em voo terminou (T43): o `id`
+    /// Uma resolução de manifesto em voo terminou: o `id`
     /// casa com o pendente vigente; respostas de ids mortos — a faixa
     /// que um Next/Stop/Load já invalidou — são ignoradas.
     ResolveDone {
@@ -677,7 +677,7 @@ enum NextSlot {
     },
 }
 
-/// (T43) O que uma resolução de manifesto em voo vai virar quando
+/// O que uma resolução de manifesto em voo vai virar quando
 /// voltar: a corrente (vira `Current`) ou a pré-carga (vira `NextSlot`).
 #[derive(Clone)]
 enum ResolveKind {
@@ -694,7 +694,7 @@ enum ResolveKind {
     Preload,
 }
 
-/// (T43) Uma resolução de manifesto em voo, FORA da thread de comandos
+/// Uma resolução de manifesto em voo, FORA da thread de comandos
 /// (como o Talune resolve no runtime e consome por `loads_rx`): a thread
 /// do motor segue drenando comandos — Next/Stop respondem antes de uma
 /// resolução lenta terminar — e a resposta volta por
@@ -802,11 +802,11 @@ struct Engine {
     current: Option<Current>,
     /// Pré-carga da próxima faixa (gapless).
     next: Option<NextSlot>,
-    /// (T43) Resoluções de manifesto em voo, fora da thread de comandos:
+    /// Resoluções de manifesto em voo, fora da thread de comandos:
     /// a corrente que vai começar (ou o retry do hold) e a pré-carga.
     pending_current: Option<PendingResolve>,
     pending_preload: Option<PendingResolve>,
-    /// (T43) O próximo id único de resolução (respostas de ids que já
+    /// O próximo id único de resolução (respostas de ids que já
     /// saíram das pendências acima são ignoradas).
     next_resolve_id: u64,
     pending_finished: Option<PendingFinish>,
@@ -994,7 +994,7 @@ impl Engine {
                 let _ = reply.send(self.queue.view(usize::MAX, &self.blocked));
             }
             Msg::Tick => {} // o hold reavalia o prazo no seu ramo do run()
-            // (T43) Uma resolução em voo terminou: vira corrente ou
+            // Uma resolução em voo terminou: vira corrente ou
             // pré-carga — ou morre, se um comando já a invalidou.
             Msg::ResolveDone { id, track, result } => self.on_resolve_done(id, track, result),
             Msg::Shutdown => {}
@@ -1362,7 +1362,7 @@ impl Engine {
     /// `Resume` abre o som. Transitória segura (o hold mantém o pausar:
     /// inacessível NÃO pula — regra 9); definitiva pula.
     ///
-    /// (T43) O manifesto resolve FORA da thread de comandos (como o
+    /// O manifesto resolve FORA da thread de comandos (como o
     /// Talune resolve no runtime e consome por `loads_rx`): este método
     /// só ancora o estado e despacha a resolução — Next/Stop/Load que
     /// chegarem antes da resposta invalidam o pendente pelo id, sem
@@ -1626,7 +1626,7 @@ impl Engine {
                     id: track.id,
                     attempt,
                 });
-                // (T43) A resposta é assíncrona: o retrato do despacho já
+                // A resposta é assíncrona: o retrato do despacho já
                 // saiu sem a corrente — publica o de depois do hold, como
                 // o caminho síncrono antigo fazia no fim do `begin`.
                 self.queue_changed();
@@ -1643,7 +1643,7 @@ impl Engine {
     }
     /// Cancela a carga corrente, a fronteira pendente e o hold (a saída
     /// fica; a pré-carga é decisão de quem chama). Uma resolução em voo
-    /// (T43) morre junto: a resposta que chegar depois tem id morto e é
+    /// morre junto: a resposta que chegar depois tem id morto e é
     /// ignorada.
     fn abandon_current(&mut self) {
         if let Some(current) = self.current.take() {
@@ -1988,7 +1988,7 @@ impl Engine {
     /// na decodificação; Dash começa no segmento certo (via `tfdt`).
     /// Vale para a faixa corrente e para a que está segurada em hold.
     fn seek(&mut self, secs: f64) {
-        // (T43) A faixa ainda resolve: o alvo entra na pendência e vale
+        // A faixa ainda resolve: o alvo entra na pendência e vale
         // quando a resposta chegar (antes o seek corria na hora porque o
         // resolve bloqueava junto).
         if let Some(pending) = self.pending_current.as_mut()
@@ -2168,7 +2168,7 @@ impl Engine {
     /// Faltando ≤ 15 s para o fim, pré-carrega o que a fila diz que vem
     /// num segundo anel (gapless).
     ///
-    /// (T43) O manifesto da pré-carga também resolve fora da thread de
+    /// O manifesto da pré-carga também resolve fora da thread de
     /// comandos: despacha numa thread própria e instala o anel em
     /// [`Self::adopt_preloaded`] quando a resposta volta — a bomba nunca
     /// bloqueia na rede no meio da faixa.
@@ -2217,7 +2217,7 @@ impl Engine {
                 return;
             }
         };
-        // (T43) Despacha a resolução e instala o anel na volta: sem
+        // Despacha a resolução e instala o anel na volta: sem
         // pré-carga agora, o avanço real resolve e trata a falha.
         self.next_resolve_id += 1;
         let id = self.next_resolve_id;
@@ -2484,7 +2484,7 @@ impl Engine {
         }
     }
 
-    /// (crossfade, porta do TidalFast) A faixa corrente está a ≤ crossfade
+    /// (crossfade) A faixa corrente está a ≤ crossfade
     /// do fim natural dela: a PRÓXIMA pré-carga (pronta, nos MESMOS
     /// params) vira a tocando AGORA e a antiga fica no `outgoing`, no anel
     /// DELA — o decodificador da antiga continua enchendo esse anel até o
@@ -2540,7 +2540,7 @@ impl Engine {
         let remaining = match current.shared.total_frames() {
             // a faixa inteira decodificada: o que resta dela é exato
             Some(total) => total.saturating_sub(position),
-            // ainda decodificando: a duração do manifesto (como o TidalFast)
+            // ainda decodificando: a duração do manifesto
             None => u64::from(current.track.duration_secs)
                 .saturating_mul(rate)
                 .saturating_sub(position),
@@ -2659,7 +2659,7 @@ impl Engine {
                 self.emit(Event::Held { id, attempt });
                 // o status não muda: a thread espera o prazo no run()
             }
-            // (T42) O link do stream expirou: o manifesto guardado não
+            // O link do stream expirou: o manifesto guardado não
             // vale mais — o hold volta SEM ele para o retry resolver de
             // novo (manifesto novo, URL nova).
             LoadError::Expired(_) => {
@@ -2697,7 +2697,7 @@ impl Engine {
 
     /// O prazo do hold chegou: recarrega a mesma faixa na posição ouvida.
     /// Com manifesto guardado, reabre direto; sem ele (nem resolveu, ou
-    /// expirou), resolve de novo — (T43) fora da thread de comandos, com
+    /// expirou), resolve de novo — fora da thread de comandos, com
     /// a resposta voltando por [`Msg::ResolveDone`].
     fn retry_hold(&mut self) {
         let Some(hold) = self.hold.take() else {
@@ -3123,8 +3123,7 @@ fn step_from(queue: &mut Queue, blocked: &BlockedSet, from: &Track, steps: i32) 
     Some(track)
 }
 
-/// Backoff do hold: 2 s dobrando a cada tentativa, teto 15 s (porta do
-/// TidalFast).
+/// Backoff do hold: 2 s dobrando a cada tentativa, teto 15 s.
 fn hold_backoff(attempt: u32) -> Duration {
     let shift = attempt.saturating_sub(1).min(3);
     HOLD_BACKOFF_BASE

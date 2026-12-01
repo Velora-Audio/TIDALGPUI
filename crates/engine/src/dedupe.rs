@@ -3,15 +3,15 @@
 //! por título normalizado + primeiro artista com duração a menos de
 //! dois segundos — `explicit` e `clean` contam como uma (queue.md
 //! §67-71). Cada conferência é busca em hash de chaves feitas uma vez
-//! por faixa (porta do `TidalFast/tidal_engine/dedupe.rs`).
+//! por faixa.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::queue::Track;
 
-/// Durações assim próximas são a mesma gravação. A janela do TidalFast
-/// é em milissegundos; a nossa faixa guarda segundos, então vale por
-/// segundos inteiros (± 2 s).
+/// Durações assim próximas são a mesma gravação. A janela é em
+/// milissegundos; a nossa faixa guarda segundos, então vale por segundos
+/// inteiros (± 2 s).
 pub const SAME_LENGTH_MS: u32 = 2_000;
 
 /// Chave de ISRC: maiúsculas — as comparações (aqui e na memória de

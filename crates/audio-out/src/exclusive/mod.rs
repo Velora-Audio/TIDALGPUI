@@ -1,13 +1,13 @@
 //! Lógica pura da saída exclusiva ALSA (`hw:`): o que pedir ao dispositivo,
 //! como empacotar as amostras e como mover o volume de hardware.
 //!
-//! Portado do `tidal_engine::exclusive` do TidalFast (ruling da F5 — bitwise
-//! idêntico onde importa): candidatos por profundidade, `encode` bit-perfect
+//! Portado do `tidal_engine::exclusive` (ruling da F5 — bitwise idêntico
+//! onde importa): candidatos por profundidade, `encode` bit-perfect
 //! com zero-pad-up e clamp, `relative_db` (o controle do dispositivo só desce
 //! do nível do sistema, nunca acima) e as 8 [`PROBED_RATES`].
 //!
 //! O que NÃO veio (adaptação documentada): o fio com thread de render, o
-//! `Device` e o `ExclusiveSink` do TidalFast. O nosso contrato
+//! `Device` e o `ExclusiveSink` originais. O nosso contrato
 //! [`crate::Output`] é push síncrono — o motor empurra chunks de ~100 ms e a
 //! saída devolve os bytes ao dispositivo com `snd_pcm_writei` em loop, como o
 //! backend compartilhado. O anel ([`ring`]) e a reserva ([`reserve`]) vêm
@@ -22,8 +22,8 @@ use crate::output::StreamParams;
 pub(crate) mod alsa_hw;
 /// A reserva de dispositivo do desktop (`org.freedesktop.ReserveDevice1`).
 pub(crate) mod reserve;
-/// A fila entre o motor e a thread de render do TidalFast, portada verbatim
-/// como primitiva (com seus testes). O fio síncrono desta fase escreve
+/// A fila entre o motor e a thread de render, portada verbatim como
+/// primitiva (com seus testes). O fio síncrono desta fase escreve
 /// direto no PCM — o anel fica para o caminho com thread futura.
 #[allow(dead_code)]
 mod ring;

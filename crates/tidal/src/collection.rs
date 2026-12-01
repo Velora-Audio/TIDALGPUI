@@ -31,7 +31,7 @@ const MIXES_LIMIT_CAP: u32 = 50;
 /// O `limit` de cada página das listas de bloqueio.
 const BLOCKS_PAGE_LIMIT: u32 = 100;
 /// Teto de ids lidos de uma lista de bloqueio (uma resposta patológica não
-/// prende o cliente — o mesmo teto do TidalFast).
+/// prende o cliente).
 const BLOCKS_ITEMS_CAP: usize = 5_000;
 /// A pasta raiz do v2.
 const ROOT_FOLDER: &str = "root";
@@ -46,7 +46,7 @@ pub(crate) struct FavoriteCache {
 
 impl TidalApi {
     /// A página crua dos favoritos de um tipo, do mais recente ao mais
-    /// antigo (`order=DATE&orderDirection=DESC`, como o TidalFast pede).
+    /// antigo (`order=DATE&orderDirection=DESC`).
     async fn favorites_raw<T: DeserializeOwned>(
         &self,
         kind: &str,
@@ -287,7 +287,7 @@ impl TidalApi {
     }
 
     /// POST do form de um favorito. O campo vai no plural (`trackIds`…); um
-    /// 400 repete uma vez com o singular (`trackId`…), como no TidalFast.
+    /// 400 repete uma vez com o singular (`trackId`…).
     async fn post_favorite_form(
         &self,
         path: &str,
@@ -428,7 +428,7 @@ impl TidalApi {
     /// Apaga uma pasta. As playlists dela vão para a raiz antes, para que
     /// apagar a pasta nunca tire uma playlist da coleção. A pasta só sai
     /// se a leitura de volta mostrar que ficou vazia (o endpoint de mover
-    /// não é verificado, como no TidalFast): com sub-pasta dentro, `409`
+    /// não é verificado): com sub-pasta dentro, `409`
     /// e nada removido.
     pub async fn delete_folder(
         &self,
@@ -669,7 +669,7 @@ impl TidalApi {
 
     /// (regra 13) Bloqueia uma faixa: `POST users/{id}/blocks/tracks` com
     /// o form `trackId` — o campo SINGULAR (o `trackIds` responde 404,
-    /// como o TidalFast viu ao vivo em 2026-10-17).
+    /// observado ao vivo em 2026-10-17).
     pub async fn block_track(&self, id: model::TrackId) -> Result<(), ApiError> {
         let user = self.tokens().user_id();
         self.send_write(
@@ -758,33 +758,33 @@ mod tests {
     use crate::api::testing;
     use crate::test_server::{ScriptedResponse, TestServer};
 
-    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/favorites_tracks.json`
+    /// Captura da API do TIDAL (`fixtures/favorites_tracks.json`
     /// (dados).
     const FAVORITES_TRACKS: &str = include_str!("../tests/fixtures/favorites_tracks.json");
-    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/favorites_albums.json`
+    /// Captura da API do TIDAL (`fixtures/favorites_albums.json`
     /// (dados).
     const FAVORITES_ALBUMS: &str = include_str!("../tests/fixtures/favorites_albums.json");
-    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/favorites_ids.json`
+    /// Captura da API do TIDAL (`fixtures/favorites_ids.json`
     /// (dados).
     const FAVORITES_IDS: &str = include_str!("../tests/fixtures/favorites_ids.json");
-    /// Sintética (o TidalFast não tem fixture de `users/{id}/playlists`):
+    /// Sintética (sem captura de `users/{id}/playlists`):
     /// uma página v1 de playlists próprias, com criador com e sem nome.
     const USER_PLAYLISTS: &str = include_str!("../tests/fixtures/user_playlists.json");
     const COLLECTION_PLAYLISTS: &str = include_str!("../tests/fixtures/collection_playlists.json");
-    /// Sintética (o TidalFast só tem a página enlatada nos testes de
+    /// Sintética (só há captura de a página enlatada nos testes de
     /// pasta): a página raiz de `my-collection/playlists/folders`, com
     /// duas pastas e uma playlist solta.
     const FOLDERS_ROOT: &str = include_str!("../tests/fixtures/folders.json");
-    /// Sintética (o TidalFast não chama o endpoint de verdade): a
+    /// Sintética (sem captura do endpoint): a
     /// resposta de `me/player/recently-played` na forma `{itemType,
     /// playedAt, data}`, com um de cada tipo que este cliente mostra e um
     /// mix, que deve ser pulado.
     const RECENTLY_PLAYED: &str = include_str!("../tests/fixtures/recently_played.json");
-    /// Sintética (o TidalFast não tem fixture do `me/toptracks`): a
+    /// Sintética (sem captura do `me/toptracks`): a
     /// página v1 das faixas mais ouvidas da conta.
     const TOP_TRACKS_USER: &str = include_str!("../tests/fixtures/top_tracks_user.json");
 
-    /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/favorites_mixes.json`
+    /// Captura da API do TIDAL (`fixtures/favorites_mixes.json`
     /// (dados): um mix em cada uma das duas formas.
     const FAVORITES_MIXES: &str = include_str!("../tests/fixtures/favorites_mixes.json");
     /// Sintética: a página v1 dos vídeos favoritados, embrulhados em
@@ -915,7 +915,7 @@ mod tests {
     #[tokio::test]
     async fn favorite_artists_page() {
         let server = TestServer::start().await;
-        // Sintética (o TidalFast não tem fixture de favoritos de
+        // Sintética (sem captura de favoritos de
         // artistas): a página embrulhada `{created, item}`.
         server.on(
             "GET",
@@ -1366,7 +1366,7 @@ mod tests {
     }
 
     /// Favoritar faixa: POST em `users/{id}/favorites/tracks` com o form
-    /// `trackIds` (plural, como o TidalFast manda), no escopo do usuário.
+    /// `trackIds` (plural), no escopo do usuário.
     #[tokio::test]
     async fn add_favorite_track_posts_user_scope() {
         let server = TestServer::start().await;
@@ -1450,7 +1450,7 @@ mod tests {
     }
 
     /// Um 400 no favoritar repete uma vez com o campo singular (`trackId`,
-    /// `albumId`, `artistId`), como o TidalFast faz para os deployments
+    /// `albumId`, `artistId`), para os deployments
     /// que ainda só aceitam ele.
     #[tokio::test]
     async fn save_retries_with_the_singular_field_on_400() {

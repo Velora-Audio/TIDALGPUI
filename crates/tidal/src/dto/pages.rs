@@ -227,7 +227,7 @@ fn card_of(kind: &str, value: &Value) -> Option<model::ShelfCard> {
 }
 
 /// A capa do cabeçalho "Porque…": a do disco ouvido, seja qual for a
-/// entidade (faixa usa a do álbum); sem capa, só o texto (T26).
+/// entidade (faixa usa a do álbum); sem capa, só o texto.
 fn header_image(item: &model::ShelfItem) -> Option<model::Image> {
     match item {
         model::ShelfItem::Track(track) => {
@@ -381,7 +381,7 @@ fn shortcut(value: &Value) -> Option<model::ShelfCard> {
 fn promotion(value: &Value) -> Option<model::ShelfCard> {
     let promo: PromotionDto = decode(value)?;
     let title = present(&promo.short_header).or_else(|| present(&promo.header));
-    // O kicker em maiúsculas e a linha de texto, como o TidalFast guarda
+    // O kicker em maiúsculas e a linha de texto, como a API guarda
     // (`magazine`): ausente ou em branco vale ausente.
     let kicker = present(&promo.header).map(|header| header.to_uppercase());
     let text = present(&promo.short_sub_header);
@@ -865,7 +865,7 @@ mod tests {
         );
         assert_eq!(shelves[1].title.as_deref(), Some("Because you listened"));
         assert_eq!(shelves[1].header_title.as_deref(), Some("Bare Record"));
-        assert_eq!(shelves[1].header_cover, None, "sem capa, só o texto (T26)");
+        assert_eq!(shelves[1].header_cover, None, "sem capa, só o texto");
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! contextos) e as últimas [`ALL`] no total. Lê-se uma vez, quando
 //! precisar pela primeira vez, e grava-se atomicamente alguns
 //! segundos depois da última mudança, numa thread própria — nunca no
-//! caminho do áudio (porta do `TidalFast/tidal_engine/recent.rs`).
+//! caminho do áudio.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -241,8 +241,8 @@ impl Recent {
     }
 }
 
-/// Grava `bytes` em `path` por um arquivo temporário, para um leitor
-/// nunca ver pela metade (porta do `write_atomically` do TidalFast).
+/// Grava `bytes` em `path` por um arquivo temporário com rename, para um
+/// leitor nunca ver pela metade.
 fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let temporary = path.with_extension("part");
     std::fs::write(&temporary, bytes)

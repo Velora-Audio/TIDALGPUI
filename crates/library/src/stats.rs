@@ -1,6 +1,5 @@
-//! Estatísticas de escuta: porta de `play_stats::report` do TidalFast, sobre
-//! as linhas da tabela `listens` (todas as escutas contam no tempo ouvido;
-//! só os streams contam como plays).
+//! Estatísticas de escuta sobre as linhas da tabela `listens` (todas as
+//! escutas contam no tempo ouvido; só os streams contam como plays).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -368,7 +367,7 @@ mod tests {
 
     #[test]
     fn report_totals_tops_buckets_hours_and_streaks() {
-        // O relógio do teste é uma segunda-feira, como no TidalFast.
+        // O relógio do teste é uma segunda-feira.
         let date = jiff::Timestamp::from_millisecond(MONDAY)
             .unwrap()
             .to_zoned_datetime(TimeZone::UTC)

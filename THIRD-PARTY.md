@@ -120,10 +120,10 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
 
 - Projeto TidalFast (do mesmo autor), licença MIT — cópia local em
   `labs/TidalFast/` com a licença em `labs/TidalFast/LICENSE`.
-- Fixtures da API em `crates/tidal/tests/fixtures/*.json`: dados capturados
-  da API do TIDAL, copiados do repositório do TidalFast. As duas
-  `activity_*.json` são montadas à mão sobre os modelos e os JSONs de teste de
-  `src/api/tidal/activity.rs` (não são captura de conta).
+- Fixtures da API em `crates/tidal/tests/fixtures/*.json`: dados da API do
+  TIDAL (o TIDAL é o autor desses dados, não o TidalFast), guardados antes
+  neste repositório. As duas `activity_*.json` são montadas à mão sobre os
+  modelos da API (não são captura de conta).
 - A tela de login (`crates/app/src/shell/login.rs`) segue a estrutura da
   tela de login do TidalFast (`src/ui/login.rs`): mesmos estados, textos e
   ordem; o código egui foi reescrito para GPUI.
@@ -131,6 +131,14 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
   `assets/i18n/pt-BR.po` do TidalFast, e a lista de idiomas é a de lá.
 - Comportamentos da API (mapeamento de erros, regras de requisição) foram
   reimplementados a partir da documentação e do código do TidalFast.
+- Motor, biblioteca e saída exclusiva (`crates/engine/src/crossfade.rs`,
+  `dedupe.rs`, `download.rs`, `limiter.rs`, `queue.rs`, `recent.rs`, o `tfdt`
+  em `dash.rs`/`source.rs` e as regras de `Prev`/hold em `player.rs`;
+  `crates/library/src/stats.rs` e `listens.rs`;
+  `crates/audio-out/src/exclusive/`): estrutura, constantes e regras
+  portadas do TidalFast (mesmo autor), adaptadas aos tipos e contratos
+  daqui. `h264.rs`/`video.rs` da engine são implementação própria, sem
+  código copiado.
 - Aviso exigido pela licença MIT: o código acima é fornecido "AS IS", sem
   garantias de qualquer tipo; os textos completos da licença estão em
   `labs/TidalFast/LICENSE`.
