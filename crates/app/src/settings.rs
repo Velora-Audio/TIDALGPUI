@@ -100,9 +100,9 @@ pub struct Settings {
     /// aqui). Arquivos antigos, sem o campo, carregam com `false`.
     pub sidebar_collapsed: bool,
     /// O "Hide Uploads tab" do TIDAL: escondida, a linha Upload sai da
-    /// sidebar. Padrão LIGADO; arquivos antigos, sem o campo,
-    /// carregam com `true`.
-    #[serde(default = "default_true")]
+    /// sidebar e a aba Uploads some da Início. Padrão DESLIGADO;
+    /// arquivos antigos, sem o campo, carregam com `false`.
+    #[serde(default)]
     pub hide_uploads_tab: bool,
     /// Reportar o que tocou ao TIDAL (play report para o `ec.tidal.com`).
     /// Padrão LIGADO; arquivos antigos, sem o campo, carregam com `true`.
@@ -343,7 +343,7 @@ impl Default for Settings {
             proxy_port: None,
             proxy_username: None,
             sidebar_collapsed: false,
-            hide_uploads_tab: true,
+            hide_uploads_tab: false,
             report_plays: true,
             allow_explicit: true,
             allow_ai: true,
@@ -1397,21 +1397,30 @@ mod tests {
         assert!(sem_dirs.sidebar_collapsed);
     }
 
-    /// O Upload nasce escondido (como no TIDAL, com a aba oculta):
-    /// arquivo antigo sem o campo usa o padrão, e mostrar grava.
+    /// O Upload nasce à mostra (as 3 abas da Início): arquivo antigo
+    /// sem o campo usa o padrão `false`, e esconder grava `true`.
     #[test]
-    fn hide_uploads_tab_defaults_on_and_persists() {
+    fn settings_default_shows_uploads_tab() {
         let root = tempfile::tempdir().unwrap();
         let dirs = dirs(root.path());
         assert!(
-            Settings::default().hide_uploads_tab,
-            "o padrão esconde o Upload"
+            !Settings::default().hide_uploads_tab,
+            "o padrão mostra o Upload"
         );
         fs::create_dir_all(&dirs.config).unwrap();
         fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
         assert!(
-            Settings::load(&dirs).hide_uploads_tab,
+            !Settings::load(&dirs).hide_uploads_tab,
             "arquivo antigo (sem o campo) usa o padrão"
+        );
+        fs::write(
+            Settings::path(&dirs),
+            r#"{"version":1,"hide_uploads_tab":true}"#,
+        )
+        .unwrap();
+        assert!(
+            Settings::load(&dirs).hide_uploads_tab,
+            "o valor gravado volta"
         );
         let mut settings = Settings::load(&dirs);
         settings.set_hide_uploads_tab(false, Some(&dirs)).unwrap();
