@@ -1990,3 +1990,7 @@ msgid "{count} track couldn't be played: {reason}"
 msgid_plural "{count} tracks couldn't be played: {reason}"
 msgstr[0] ""
 msgstr[1] ""
+
+msgctxt "album.info-tab"
+msgid "Info"
+msgstr "Informação"

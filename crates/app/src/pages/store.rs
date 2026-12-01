@@ -1189,8 +1189,22 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
                 api.album_tracks(*id, 0, WINDOW),
                 api.album_page(*id),
             );
+            let mut album = album?;
+            // O v1 omite a foto do artista em vários discos: completa com
+            // a chamada de artista (o cliente já a tem); sem ela, o herói
+            // desenha o círculo do placeholder.
+            if album
+                .artists
+                .first()
+                .is_some_and(|artist| artist.picture.is_none())
+                && let Some(held) = album.artists.first().map(|artist| artist.id)
+                && let Ok(artist) = api.artist(held).await
+                && let Some(held) = album.artists.first_mut()
+            {
+                held.picture = artist.picture;
+            }
             Ok(PageData::Album(AlbumData {
-                album: album?,
+                album,
                 tracks: windowed(tracks?),
                 // O rodapé é esforço melhor: sem shelves, a página segue.
                 shelves: shelves.unwrap_or_default(),

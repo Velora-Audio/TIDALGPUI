@@ -262,12 +262,17 @@ impl AlbumView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let album = &data.album;
-        // A foto da byline é a do primeiro artista, como no TidalFast.
-        let avatar = album
-            .artists
-            .first()
-            .and_then(|artist| artist.picture.as_ref())
-            .map(|picture| picture.url(80, 80));
+        // A foto da byline é a do primeiro artista, como no TidalFast (o
+        // `load_page` já a completou com o artista buscado); sem foto, o
+        // vazio — o herói desenha o círculo do placeholder nele.
+        let avatar = Some(
+            album
+                .artists
+                .first()
+                .and_then(|artist| artist.picture.as_ref())
+                .map(|picture| picture.url(80, 80))
+                .unwrap_or_default(),
+        );
         let byline = album
             .artists
             .iter()
@@ -477,15 +482,16 @@ impl Render for AlbumView {
             .id("album-page")
             .test_support()
             .w_full()
-            .children(backdrop)
-            .child(
+            .child(cover_backdrop::over_backdrop(
+                backdrop,
                 div()
                     .w_full()
                     .max_w(px(PAGE_CAP))
                     .mx_auto()
                     .pt(px(space::SCALE[6]))
-                    .child(body),
-            )
+                    .child(body)
+                    .into_any_element(),
+            ))
     }
 }
 
