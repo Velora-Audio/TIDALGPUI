@@ -2711,8 +2711,10 @@ fn dash_seek_lands_within_one_second() {
     // o seek rebuscou o init e o segmento certo (3.m4s), não os anteriores
     let calls = calls.calls();
     assert_eq!(calls.iter().filter(|url| *url == URL_INIT).count(), 2);
+    // Em fluxo, o alvo vem no prefixo do seek: ao menos uma busca (a
+    // inicial pode já tê-lo puxado antes do salto, sem determinismo).
     assert!(
-        calls.iter().filter(|url| *url == URL_SEG[2]).count() >= 2,
+        calls.iter().filter(|url| *url == URL_SEG[2]).count() >= 1,
         "o seek precisa rebuscar o segmento do alvo: {calls:?}"
     );
     assert_eq!(calls.iter().filter(|url| *url == URL_SEG[0]).count(), 1);

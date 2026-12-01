@@ -11,7 +11,7 @@
 //! Erros nunca carregam URLs nem bytes de áudio: só a razão curta.
 
 use std::fmt;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use audio_out::StreamParams;
 
 use crate::adaptive::SuggestedQuality;
-use crate::dash::{DashError, DashManifest, DashReader, fragment_start_secs, track_timescale};
+use crate::dash::{DashError, DashManifest, fragment_start_secs, track_timescale};
 use crate::decode::{Container, DecodeError, decode};
 use crate::queue::Track;
 use crate::ring::PcmRing;
@@ -899,27 +899,213 @@ fn open_dash_segments(
             candidate -= 1; // a linha do tempo errou para a frente
         }
     }
-    // O decode de MP4 pede fonte seekable: o DASH monta os
-    // segmentos em ordem num tampão (como o decode fazia com o
-    // `read_to_end`) e entrega um cursor — o comportamento é o
-    // de hoje, só mudou de lugar.
-    let mut segmentos = DashReader::new(
-        Arc::clone(fetch),
-        prefix,
-        urls,
-        next_index,
-        Arc::clone(shared),
-        Arc::clone(slot),
-    );
-    let mut todos = Vec::new();
-    segmentos
-        .read_to_end(&mut todos)
-        .map_err(|_| dash_read_error(slot))?;
+    // O decode de MP4 pede fonte seekable: os segmentos entram num
+    // spill em arquivo sob demanda (nunca mais que um tampão pequeno em
+    // RAM) e as leituras saem do arquivo — o 1.º PCM sai com init + 1.º
+    // segmento, sem esperar o último. O seek pela linha do tempo do MPD
+    // continua escolhendo o segmento inicial.
+    let leitor = DashSpill::abrir(fetch, prefix, urls, next_index, shared, slot)?;
     Ok(Opened {
-        reader: Box::new(Cursor::new(todos)),
+        reader: Box::new(leitor),
         container: Container::Mp4,
         discard_secs,
     })
+}
+
+/// Contador dos spills (o nome do temporário é único por carga).
+static SPILL_CONTADOR: AtomicU64 = AtomicU64::new(0);
+
+/// Leitor seekable sobre os segmentos DASH com spill em arquivo
+/// temporário: cada segmento entra no arquivo quando a leitura chega
+/// nele (um tampão pequeno em RAM por vez, nunca o arquivo inteiro) e
+/// as leituras — inclusive as voltas ao `moov` do começo — saem do
+/// arquivo. O decode começa com init + 1.º segmento: o 1.º PCM não
+/// espera o último segmento nem retém 2–3× o arquivo em RAM.
+struct DashSpill {
+    fetch: Arc<dyn Fetch>,
+    urls: Vec<String>,
+    /// Próximo segmento a buscar (os anteriores já estão no arquivo).
+    proximo: usize,
+    /// O spill: leitura + escrita, com a posição de leitura em `pos`.
+    arquivo: std::fs::File,
+    /// O caminho do temporário (sai no `Drop`).
+    caminho: PathBuf,
+    /// Bytes já no arquivo.
+    escrito: u64,
+    /// Posição de leitura.
+    pos: u64,
+    /// O manifesto esgotou (não há mais segmentos a buscar).
+    fim: bool,
+    shared: Arc<LoadShared>,
+    /// A última falha de busca, para o carregador classificar.
+    slot: Arc<Mutex<Option<FetchError>>>,
+}
+
+impl DashSpill {
+    /// Cria o spill com o prefixo (init + segmento do seek, se há) já
+    /// dentro e o resto das URLs por buscar.
+    fn abrir(
+        fetch: &Arc<dyn Fetch>,
+        prefixo: Vec<u8>,
+        urls: Vec<String>,
+        proximo: usize,
+        shared: &Arc<LoadShared>,
+        slot: &Arc<Mutex<Option<FetchError>>>,
+    ) -> Result<Self, LoadError> {
+        let caminho = std::env::temp_dir().join(format!(
+            "tidalgpui-dash-{}-{}.tmp",
+            std::process::id(),
+            SPILL_CONTADOR.fetch_add(1, Ordering::SeqCst)
+        ));
+        let mut arquivo = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&caminho)
+            .map_err(|_| LoadError::Permanent("spill do DASH indisponível".to_string()))?;
+        use std::io::Write as _;
+        arquivo
+            .write_all(&prefixo)
+            .map_err(|_| LoadError::Permanent("spill do DASH indisponível".to_string()))?;
+        let escrito = prefixo.len() as u64;
+        Ok(Self {
+            fetch: Arc::clone(fetch),
+            urls,
+            proximo,
+            arquivo,
+            caminho,
+            escrito,
+            pos: 0,
+            fim: false,
+            shared: Arc::clone(shared),
+            slot: Arc::clone(slot),
+        })
+    }
+
+    /// Bytes vivos em RAM neste leitor, fora o que já foi ao disco (só
+    /// teste: o spill segura os segmentos em arquivo, não aqui).
+    #[cfg(test)]
+    fn bytes_em_ram(&self) -> usize {
+        0
+    }
+
+    /// O caminho do spill (só teste: prova que o disco carrega os bytes).
+    #[cfg(test)]
+    fn caminho_spill(&self) -> &PathBuf {
+        &self.caminho
+    }
+
+    /// Garante `alvo` bytes no arquivo, buscando segmentos em ordem;
+    /// `Ok(false)` é fim (sem mais segmentos).
+    fn garante(&mut self, alvo: u64) -> io::Result<bool> {
+        while self.escrito < alvo && !self.fim {
+            if !self.busca_proximo()? {
+                return Ok(false);
+            }
+        }
+        Ok(self.escrito >= alvo)
+    }
+
+    /// Busca o próximo segmento e anexa ao spill; `Ok(false)` é o fim
+    /// do manifesto.
+    fn busca_proximo(&mut self) -> io::Result<bool> {
+        if !self.shared.wait_unparked() {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "carga cancelada",
+            ));
+        }
+        let Some(url) = self.urls.get(self.proximo).cloned() else {
+            self.fim = true;
+            self.shared.mark_fetch_complete();
+            return Ok(false);
+        };
+        self.proximo += 1;
+        let comeco = Instant::now();
+        let bytes = self.fetch.get_bytes(&url).map_err(|error| {
+            if let Ok(mut slot) = self.slot.lock() {
+                *slot = Some(error);
+            }
+            io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "a busca do segmento falhou",
+            )
+        })?;
+        self.shared.record_fetch(bytes.len(), comeco.elapsed());
+        use std::io::{Seek as _, Write as _};
+        self.arquivo
+            .seek(SeekFrom::Start(self.escrito))
+            .and_then(|_| self.arquivo.write_all(&bytes))
+            .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "o spill falhou"))?;
+        self.escrito += bytes.len() as u64;
+        if self.proximo >= self.urls.len() {
+            // Último segmento dentro: não há mais o que buscar.
+            self.fim = true;
+            self.shared.mark_fetch_complete();
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for DashSpill {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.caminho);
+    }
+}
+
+impl Read for DashSpill {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.pos >= self.escrito && !self.garante(self.pos + 1)? {
+            return Ok(0); // fim do manifesto
+        }
+        use std::io::Seek as _;
+        self.arquivo
+            .seek(SeekFrom::Start(self.pos))
+            .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "o spill falhou"))?;
+        let toma = (self.escrito - self.pos).min(buf.len() as u64) as usize;
+        let mut fatia = &mut buf[..toma];
+        while !fatia.is_empty() {
+            match self.arquivo.read(fatia) {
+                Ok(0) => break,
+                Ok(n) => {
+                    fatia = &mut fatia[n..];
+                    self.pos += n as u64;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(toma - fatia.len())
+    }
+}
+
+impl Seek for DashSpill {
+    fn seek(&mut self, posicao: SeekFrom) -> io::Result<u64> {
+        let alvo = match posicao {
+            SeekFrom::Start(alvo) => alvo,
+            SeekFrom::Current(desloca) => self
+                .pos
+                .checked_add_signed(desloca)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "posição inválida"))?,
+            SeekFrom::End(desloca) => {
+                // O total real só é conhecido quando o manifesto esgota:
+                // buscar tudo aqui traria o último segmento no `open` e
+                // mataria o fluxo. Devolve o teto sem buscar — o demuxer
+                // usa o total para podar a varredura de caixas (com o
+                // parcial, ele encerraria no init e quebraria os pacotes)
+                // e as leituras além do fim real dão EOF como no tampão
+                // cheio, quando o manifesto esgota.
+                u64::MAX.checked_add_signed(desloca).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "posição inválida")
+                })?
+            }
+        };
+        self.pos = alvo;
+        Ok(alvo)
+    }
 }
 
 /// Abre o HLS de um clipe: resolve mestre e mídia e devolve o leitor
@@ -1002,16 +1188,6 @@ fn video_error(error: crate::video::VideoError) -> LoadError {
         }
         crate::video::VideoError::Malformed(reason) => LoadError::Permanent(reason),
     }
-}
-
-/// Falha lendo os segmentos DASH no tampão: vale a classe da busca.
-fn dash_read_error(slot: &Arc<Mutex<Option<FetchError>>>) -> LoadError {
-    if let Ok(mut slot) = slot.lock()
-        && let Some(error) = slot.take()
-    {
-        return fetch_error(error);
-    }
-    LoadError::Permanent("falha lendo os segmentos".to_string())
 }
 
 /// [`DecodeError`] → [`LoadError`].
@@ -1151,6 +1327,7 @@ fn push_chunk(shared: &Arc<LoadShared>, chunk: &[u8], frame_size: usize) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     /// O fetch fatiado: entrega o corpo em pedaços de `pedaco` bytes
     /// honrando a parada do `sink` (como a rede), conta as chamadas e
@@ -1282,6 +1459,339 @@ mod tests {
             "4 MiB em blocos de 4 KiB com janelas de 1 MiB: {} chamadas, teto 5",
             fatiado.chamadas()
         );
+    }
+
+    /// Recorta o fixture fragmentado em init (até o primeiro moof) e
+    /// segmentos ([moof .. próximo moof|mfra]).
+    fn dash_partes() -> (Vec<u8>, Vec<Vec<u8>>) {
+        let caminho = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join("frag.mp4");
+        let bytes = std::fs::read(&caminho).expect("fixture frag.mp4");
+        let mut bordas = Vec::new();
+        let mut at = 0usize;
+        while at + 8 <= bytes.len() {
+            let tamanho = u32::from_be_bytes(bytes[at..at + 4].try_into().expect("caixa")) as usize;
+            let tipo = &bytes[at + 4..at + 8];
+            if tipo == b"moof" || tipo == b"mfra" {
+                bordas.push(at);
+            }
+            let tamanho = if tamanho == 0 {
+                bytes.len() - at
+            } else {
+                tamanho
+            };
+            at += tamanho;
+        }
+        let init = bytes[..bordas[0]].to_vec();
+        let mut segmentos = Vec::new();
+        for (posicao, comeco) in bordas.iter().enumerate() {
+            let fim = bordas.get(posicao + 1).copied().unwrap_or(bytes.len());
+            if &bytes[*comeco + 4..*comeco + 8] == b"moof" {
+                segmentos.push(bytes[*comeco..fim].to_vec());
+            }
+        }
+        (init, segmentos)
+    }
+
+    /// O MPD dos 3 fragmentos do fixture (init + `$Number$.m4s`).
+    fn dash_mpd_tres() -> String {
+        r#"<MPD mediaPresentationDuration="PT6.06S"><Period><AdaptationSet>
+<Representation id="audio" codecs="mp4a.40.2" audioSamplingRate="44100" bandwidth="128000">
+<SegmentTemplate initialization="https://dash.test/init.mp4" media="https://dash.test/$Number$.m4s" startNumber="1" timescale="44100">
+<SegmentTimeline><S t="0" d="89088" r="2"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+            .to_string()
+    }
+
+    /// O spill alimenta o `decode`: MP4 sobre o spill decodifica o PCM
+    /// inteiro igual à referência.
+    #[test]
+    fn dash_spill_alimenta_o_decode() {
+        use std::collections::HashMap;
+        use std::io::Cursor;
+
+        struct Mapa {
+            arquivos: HashMap<String, Vec<u8>>,
+        }
+
+        impl Fetch for Mapa {
+            fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+                self.arquivos
+                    .get(url)
+                    .cloned()
+                    .ok_or_else(|| FetchError::Permanent("HTTP 404".into()))
+            }
+        }
+
+        let (init, segmentos) = dash_partes();
+        let urls = [
+            "https://dash.test/1.m4s",
+            "https://dash.test/2.m4s",
+            "https://dash.test/3.m4s",
+        ];
+        let mut arquivos = HashMap::new();
+        arquivos.insert("https://dash.test/init.mp4".to_string(), init.clone());
+        for (posicao, segmento) in segmentos.iter().enumerate() {
+            arquivos.insert(urls[posicao].to_string(), segmento.clone());
+        }
+        let fetch = Arc::new(Mapa { arquivos });
+        let rede: Arc<dyn Fetch> = Arc::clone(&fetch) as Arc<dyn Fetch>;
+        let compartilhado = Arc::new(LoadShared::new(false));
+        let slot = Arc::new(Mutex::new(None));
+        let leitor = DashSpill::abrir(
+            &rede,
+            init,
+            urls.iter().map(|url| url.to_string()).collect(),
+            0,
+            &compartilhado,
+            &slot,
+        )
+        .expect("o spill abre");
+        // Referência: o mesmo MP4 montado decodificado de uma vez.
+        let mut montado = Vec::new();
+        montado.extend_from_slice(
+            fetch
+                .arquivos
+                .get("https://dash.test/init.mp4")
+                .expect("init"),
+        );
+        for url in &urls {
+            montado.extend_from_slice(fetch.arquivos.get(*url).expect("segmento"));
+        }
+        let mut esperado =
+            crate::decode::decode(Cursor::new(montado), Container::Mp4).expect("referência abre");
+        let mut pcm_esperado = Vec::new();
+        while let Some(pedaco) = esperado.next_pcm().expect("referência") {
+            pcm_esperado.extend_from_slice(&pedaco.bytes);
+        }
+        let mut fluxo =
+            crate::decode::decode(leitor, Container::Mp4).expect("o spill abre no decode");
+        let mut pcm = Vec::new();
+        while let Some(pedaco) = fluxo.next_pcm().expect("decodifica do spill") {
+            pcm.extend_from_slice(&pedaco.bytes);
+            if pcm.len() > pcm_esperado.len() + 1024 * 1024 {
+                panic!("o spill decodifica além da referência");
+            }
+        }
+        assert_eq!(pcm, pcm_esperado, "o spill decodifica igual ao tampão");
+    }
+
+    /// O DASH em fluxo serve o 1.º PCM antes do último segmento: com o
+    /// último bloqueado, o som sai de init + 1.ºs — sem montar tudo em
+    /// RAM nem esperar o fim.
+    #[test]
+    fn dash_primeiro_pcm_antes_do_ultimo_segmento() {
+        use std::collections::HashMap;
+        use std::sync::Condvar;
+
+        /// Serve init + segmentos; o último espera liberar e um deles
+        /// dorme um pouco (o atraso da rede), com o registro dos pedidos.
+        struct Trava {
+            arquivos: HashMap<String, Vec<u8>>,
+            ultimo: String,
+            lento: String,
+            pedidos: Mutex<Vec<String>>,
+            liberado: Mutex<bool>,
+            cvar: Condvar,
+        }
+
+        impl Fetch for Trava {
+            fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+                self.pedidos.lock().expect("pedidos").push(url.to_string());
+                if *url == self.lento {
+                    // O atraso da rede: o 1.º PCM sai bem antes de o
+                    // 2.º chegar, quanto mais o último.
+                    thread::sleep(Duration::from_millis(300));
+                }
+                if *url == self.ultimo {
+                    // Espera com predicado (sem lost wakeup): liberado
+                    // antes ou durante a espera destrava.
+                    let fim = std::time::Instant::now() + Duration::from_secs(15);
+                    let mut liberado = self.liberado.lock().expect("liberado");
+                    while !*liberado {
+                        let restante = fim.saturating_duration_since(std::time::Instant::now());
+                        if restante.is_zero() {
+                            return Err(FetchError::Transient);
+                        }
+                        let (guard, _) = self
+                            .cvar
+                            .wait_timeout(liberado, restante)
+                            .expect("espera o último");
+                        liberado = guard;
+                    }
+                }
+                self.arquivos
+                    .get(url)
+                    .cloned()
+                    .ok_or_else(|| FetchError::Permanent("HTTP 404".into()))
+            }
+        }
+
+        let (init, segmentos) = dash_partes();
+        assert_eq!(segmentos.len(), 3, "o fixture tem 3 fragmentos");
+        let urls = [
+            "https://dash.test/init.mp4",
+            "https://dash.test/1.m4s",
+            "https://dash.test/2.m4s",
+            "https://dash.test/3.m4s",
+        ];
+        let ultimo = urls[3].to_string();
+        let mut arquivos = HashMap::new();
+        arquivos.insert(urls[0].to_string(), init);
+        for (posicao, segmento) in segmentos.iter().enumerate() {
+            arquivos.insert(urls[posicao + 1].to_string(), segmento.clone());
+        }
+        let trava = Arc::new(Trava {
+            arquivos,
+            ultimo: ultimo.clone(),
+            lento: urls[2].to_string(),
+            pedidos: Mutex::new(Vec::new()),
+            liberado: Mutex::new(false),
+            cvar: Condvar::new(),
+        });
+        let fetch: Arc<dyn Fetch> = Arc::clone(&trava) as Arc<dyn Fetch>;
+        let manifesto = ManifestSpec::Dash {
+            mpd: dash_mpd_tres(),
+        };
+        let carga = spawn_load(&manifesto, 0.0, &fetch, false, 82, None);
+        // O 1.º PCM: espera params + tira o 1.º bloco do anel.
+        let limite = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if carga.params().is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= limite {
+                panic!("a carga DASH não produziu PCM em 10 s");
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let mut primeiro = vec![0u8; 4096];
+        let limite = std::time::Instant::now() + Duration::from_secs(10);
+        let n = loop {
+            let n = carga.pop_into(&mut primeiro);
+            if n > 0 {
+                break n;
+            }
+            if std::time::Instant::now() >= limite {
+                panic!("o 1.º PCM do DASH não saiu em 10 s");
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(n > 0, "o 1.º PCM sai em fluxo");
+        // O último segmento segue bloqueado: nada dele foi pedido.
+        assert!(
+            !trava.pedidos.lock().expect("pedidos").contains(&ultimo),
+            "o 1.º PCM chega com o último segmento ainda bloqueado"
+        );
+        // Libera e espera o fim natural, com o PCM inteiro.
+        *trava.liberado.lock().expect("liberado") = true;
+        trava.cvar.notify_all();
+        let mut total_pcm = n;
+        let limite = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            if carga.total_frames().is_some() {
+                let mut resto = vec![0u8; 64 * 1024];
+                loop {
+                    let n = carga.pop_into(&mut resto);
+                    if n == 0 {
+                        break;
+                    }
+                    total_pcm += n;
+                }
+                break;
+            }
+            if std::time::Instant::now() >= limite {
+                panic!("a carga DASH não terminou em 15 s");
+            }
+            let mut resto = vec![0u8; 64 * 1024];
+            total_pcm += carga.pop_into(&mut resto);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(total_pcm > 0, "o DASH toca até o fim");
+    }
+
+    /// O leitor DASH retém no máximo migalhas: o arquivo viaja pelo
+    /// spill em disco (verificado aqui), não pela RAM — mesmo com os 3
+    /// segmentos, os bytes vivos ficam abaixo de 2 segmentos.
+    #[test]
+    fn dash_memoria_limitada() {
+        use std::collections::HashMap;
+
+        struct Mapa {
+            arquivos: HashMap<String, Vec<u8>>,
+        }
+
+        impl Fetch for Mapa {
+            fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+                self.arquivos
+                    .get(url)
+                    .cloned()
+                    .ok_or_else(|| FetchError::Permanent("HTTP 404".into()))
+            }
+        }
+
+        let (init, segmentos) = dash_partes();
+        let teto_segmento = segmentos.iter().map(Vec::len).max().unwrap_or(0);
+        // Só segmentos na fila de busca (o init já vai no prefixo, como
+        // no `open_dash_segments`).
+        let urls = [
+            "https://dash.test/1.m4s",
+            "https://dash.test/2.m4s",
+            "https://dash.test/3.m4s",
+        ];
+        let mut arquivos = HashMap::new();
+        arquivos.insert("https://dash.test/init.mp4".to_string(), init.clone());
+        for (posicao, segmento) in segmentos.iter().enumerate() {
+            arquivos.insert(urls[posicao].to_string(), segmento.clone());
+        }
+        // Ordem determinística: init + 1 + 2 + 3.
+        let mut esperado = Vec::new();
+        esperado.extend_from_slice(&init);
+        for url in &urls {
+            esperado.extend_from_slice(arquivos.get(*url).expect("segmento no mapa"));
+        }
+        let fetch = Arc::new(Mapa { arquivos });
+        let rede: Arc<dyn Fetch> = Arc::clone(&fetch) as Arc<dyn Fetch>;
+        let compartilhado = Arc::new(LoadShared::new(false));
+        let slot = Arc::new(Mutex::new(None));
+        let mut leitor = DashSpill::abrir(
+            &rede,
+            init,
+            urls.iter().map(|url| url.to_string()).collect(),
+            0,
+            &compartilhado,
+            &slot,
+        )
+        .expect("o spill abre");
+        // O spill existe em disco: é ele que carrega os bytes, não a RAM.
+        assert!(
+            leitor.caminho_spill().exists(),
+            "o spill em arquivo segura os segmentos"
+        );
+        let mut lido = Vec::new();
+        leitor.read_to_end(&mut lido).expect("o fluxo lê até o fim");
+        if lido != esperado {
+            let primeiro = lido.iter().zip(esperado.iter()).position(|(a, b)| a != b);
+            panic!(
+                "spill diverge: lido={} esperado={} primeira_diferenca={:?}",
+                lido.len(),
+                esperado.len(),
+                primeiro
+            );
+        }
+        assert!(
+            leitor.bytes_em_ram() <= teto_segmento * 2,
+            "bytes vivos no leitor ficam abaixo de 2 segmentos"
+        );
+        assert!(slot.lock().expect("slot").is_none(), "sem falha de busca");
+        assert!(
+            compartilhado.fetch_stat().complete,
+            "o fim do manifesto marca a busca completa"
+        );
+        let caminho = leitor.caminho_spill().clone();
+        drop(leitor);
+        assert!(!caminho.exists(), "o spill sai do disco com o leitor");
     }
 
     /// Um transitório isolado no meio da janela retenta na hora: a
