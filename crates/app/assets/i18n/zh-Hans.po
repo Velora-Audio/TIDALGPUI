@@ -350,10 +350,6 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "制作人员"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "复制链接"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "链接已复制"

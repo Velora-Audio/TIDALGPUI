@@ -626,10 +626,6 @@ msgctxt "common.copy"
 msgid "Copy"
 msgstr "Copiar"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "Copiar link"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "Link copiado"
