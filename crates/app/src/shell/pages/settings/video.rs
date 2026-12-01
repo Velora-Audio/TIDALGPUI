@@ -27,12 +27,18 @@ impl SettingsView {
             .update(cx, |player, cx| player.set_video_quality(quality, cx));
     }
 
-    /// A qualidade de vídeo: um rádio por opção, gravado ao clicar.
+    /// A qualidade de vídeo: um rádio por opção, gravado ao clicar (o
+    /// Auto é traduzido; o resto é número e não muda de idioma).
     pub(super) fn video(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let current = self.offline.settings.read(cx).video_quality;
         let options = VideoQuality::ALL.map(|quality| {
+            let name = if quality == VideoQuality::Auto {
+                messages::VIDEO_QUALITY_AUTO.text().to_string()
+            } else {
+                quality.label().to_string()
+            };
             Radio::new(format!("settings-video-{}", quality.label().to_lowercase()))
-                .label(quality.label())
+                .label(name)
                 .checked(quality == current)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_video_quality(quality, cx)))
         });
