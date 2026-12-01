@@ -1565,6 +1565,17 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Põe o ponteiro sobre o elemento com o id dado (revela o play do card).
+    fn hover(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.hover(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
     /// `collection_videos_grid_shows_favorites`: a seção Videos lista os
     /// vídeos favoritados em cards, e o clique no card abre a rota do vídeo.
     #[gpui_kit::test]
@@ -1611,7 +1622,7 @@ mod tests {
         let session = signed_in_session(cx, &server).await;
         let player = test_player(cx, &session);
         let (_dir, dirs) = test_dirs();
-        let (window, shell) = open_shell(cx, session, player, dirs);
+        let (window, shell) = open_shell(cx, session, player.clone(), dirs);
         let router = shell.read_with(cx, |shell, _| shell.router().clone());
 
         router.update(cx, |router, cx| router.open(Route::Collection, cx));
@@ -1639,6 +1650,26 @@ mod tests {
                 *router.current(),
                 Route::Video(model::VideoId(113_264)),
                 "o card de vídeo abre a rota do vídeo"
+            );
+        });
+
+        // De volta à Coleção: o play do card toca o vídeo e abre a rota dele.
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-videos-card-1").await;
+        hover(cx, window, "collection-videos-card-1");
+        click(cx, window, "collection-videos-card-1-play");
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Video(model::VideoId(208_625)),
+                "o play do card abre a rota do vídeo"
+            );
+        });
+        player.read_with(cx, |player, _| {
+            assert_eq!(
+                player.current_video(),
+                Some(model::VideoId(208_625)),
+                "o play do card marca o vídeo corrente"
             );
         });
     }

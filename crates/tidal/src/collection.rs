@@ -787,8 +787,8 @@ mod tests {
     /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/favorites_mixes.json`
     /// (dados): um mix em cada uma das duas formas.
     const FAVORITES_MIXES: &str = include_str!("../tests/fixtures/favorites_mixes.json");
-    /// Sintética (o TidalFast não tem fixture de `users/{id}/favorites/videos`):
-    /// a página v1 dos vídeos favoritados, embrulhados em `{created, item}`.
+    /// Sintética: a página v1 dos vídeos favoritados, embrulhados em
+    /// `{created, item}`.
     const FAVORITES_VIDEOS: &str = include_str!("../tests/fixtures/favorite_videos.json");
 
     /// O caminho do usuário das fixtures.

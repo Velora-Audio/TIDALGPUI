@@ -553,8 +553,23 @@ pub(crate) fn collection_card(
         .clone()
         .map(|subject| ItemMenu::new(subject, player, router));
     let router = router.clone();
-    let video_router = router.clone();
     let route = card.route.clone();
+    // No canto de baixo; no retrato redondo, no centro.
+    let (left, top) = if card.round {
+        ((width - 40.0) / 2.0, (width - 40.0) / 2.0)
+    } else {
+        (16.0, width - 16.0 - 40.0)
+    };
+    let play_button = match video {
+        Some(video) => {
+            video_play_button(format!("{id}-play"), id, left, top, video, &router, player)
+        }
+        None => play
+            .button(format!("{id}-play"), id)
+            .left(px(left))
+            .top(px(top))
+            .into_any_element(),
+    };
     let line = |text: String| with_text_style(div().w_full().child(text), COLLECTION_LINE);
     v_flex()
         .id(id.to_string())
@@ -593,30 +608,7 @@ pub(crate) fn collection_card(
                             }
                         }),
                 )
-                .child({
-                    // No canto de baixo; no retrato redondo, no centro.
-                    let (left, top) = if card.round {
-                        ((width - 40.0) / 2.0, (width - 40.0) / 2.0)
-                    } else {
-                        (16.0, width - 16.0 - 40.0)
-                    };
-                    match video {
-                        Some(video) => video_play_button(
-                            format!("{id}-play"),
-                            id,
-                            left,
-                            top,
-                            video,
-                            &video_router,
-                            player,
-                        ),
-                        None => play
-                            .button(format!("{id}-play"), id)
-                            .left(px(left))
-                            .top(px(top))
-                            .into_any_element(),
-                    }
-                })
+                .child(play_button)
                 .children(item.map(|menu| {
                     // No canto de baixo à direita; no retrato redondo, sob
                     // o play.
