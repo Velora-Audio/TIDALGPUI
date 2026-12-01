@@ -17,12 +17,14 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::dash::DashManifest;
-use crate::source::Fetch;
+use crate::h264::Frame;
+use crate::source::{Fetch, FetchError, LoadShared};
 
 /// Tamanho do pacote TS (MPEG-TS).
 pub const TS_PACKET: usize = 188;
@@ -337,7 +339,12 @@ pub struct VideoSample {
 /// As amostras H.264 de um segmento TS, com o tempo em ms: a âncora é o
 /// menor PTS do segmento (som ou vídeo) valendo `start_ms`.
 pub fn video_samples(segment: &[u8], start_ms: u32) -> Vec<VideoSample> {
-    let demuxed = crate::ts::demux(segment);
+    samples_of(&crate::ts::demux(segment), start_ms)
+}
+
+/// As amostras H.264 de um segmento JÁ demuxado, com o tempo em ms: a
+/// âncora é o menor PTS do segmento (som ou vídeo) valendo `start_ms`.
+pub fn samples_of(demuxed: &crate::ts::Demuxed, start_ms: u32) -> Vec<VideoSample> {
     let ancora = demuxed
         .first_audio_pts()
         .into_iter()
@@ -346,13 +353,13 @@ pub fn video_samples(segment: &[u8], start_ms: u32) -> Vec<VideoSample> {
         .unwrap_or(0);
     demuxed
         .video
-        .into_iter()
+        .iter()
         .map(|pes| VideoSample {
             pts_ms: pes.pts.map_or(start_ms, |pts| {
                 let delta = pts as i64 - ancora as i64;
                 (start_ms as i64 + delta * 1000 / crate::ts::TS_CLOCK as i64).max(0) as u32
             }),
-            bytes: pes.data,
+            bytes: pes.data.clone(),
         })
         .collect()
 }
@@ -516,6 +523,352 @@ impl ViewGate {
         self.last_painted_ms
             .is_some_and(|last| now_ms.saturating_sub(last) <= HIDDEN_AFTER_MS)
     }
+}
+
+/// Um quadro decodificado com o seu tempo no relógio do áudio: os
+/// milissegundos desde o começo do clipe. É o que a página pinta.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimedFrame {
+    /// Onde o quadro aparece, em milissegundos desde o começo do clipe.
+    pub pts_ms: u32,
+    /// O quadro decodificado (RGB, 3 bytes por pixel).
+    pub frame: Frame,
+}
+
+/// A hora atual em milissegundos: a época que a página e a carga usam
+/// na [`VideoGate`].
+pub fn now_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duracao| duracao.as_millis())
+            .unwrap_or(0),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+/// A guarda partilhada da vista: a página carimba cada pintura e a carga
+/// só decodifica com pintura recente — sem vista, só o som decodifica.
+#[derive(Debug, Default)]
+pub struct VideoGate {
+    inner: Mutex<ViewGate>,
+}
+
+impl VideoGate {
+    /// A guarda aberta: a carga nova decodifica até a página pintar (ou
+    /// não — sem pintura, ela fecha sozinha em [`HIDDEN_AFTER_MS`]).
+    pub fn primed() -> Self {
+        let gate = Self::default();
+        gate.painted();
+        gate
+    }
+
+    /// A vista está viva e drenando: a decodificação pode correr. A
+    /// página carimba a cada batida da bomba (esteja ou não mostrando
+    /// quadro novo) — sem carimbo, a guarda fecha sozinha.
+    pub fn painted(&self) {
+        self.inner
+            .lock()
+            .expect("vista envenenada")
+            .painted(now_ms());
+    }
+
+    /// Se há quem veja o quadro: só decodifica com pintura recente.
+    pub fn should_decode(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("vista envenenada")
+            .should_decode(now_ms())
+    }
+}
+
+/// Quantos quadros a carga segura no máximo esperando a página: o
+/// bastante para o descompasso carga/pintura, sem estourar a RAM.
+pub(crate) const FRAME_QUEUE: usize = 8;
+/// Quanto a carga cochila com o canal cheio antes de tentar de novo:
+/// vista aberta e página drenando passam direto; vista fechada ou carga
+/// cancelada saem no próximo giro.
+const FRAME_RETRY_WAIT: Duration = Duration::from_millis(5);
+
+/// O coletor do vídeo de uma carga HLS: para onde vão os quadros e quem
+/// diz se há vista. O motor o cria por carga e a página lê o receptor.
+#[derive(Clone)]
+pub(crate) struct VideoSink {
+    pub(crate) sender: std::sync::mpsc::SyncSender<TimedFrame>,
+    pub(crate) gate: Arc<VideoGate>,
+}
+
+/// O canal de quadros de uma carga HLS: o coletor (carga) e o receptor
+/// (página). A guarda nasce aberta: a carga nova decodifica até a
+/// página pintar (ou não).
+pub(crate) fn video_channel() -> (VideoSink, std::sync::mpsc::Receiver<TimedFrame>) {
+    let (sender, rx) = std::sync::mpsc::sync_channel(FRAME_QUEUE);
+    (
+        VideoSink {
+            sender,
+            gate: Arc::new(VideoGate::primed()),
+        },
+        rx,
+    )
+}
+
+/// Erro da carga HLS. Nunca carrega URL nem bytes: só a razão — e a
+/// busca carrega a classe ([`FetchError`]), para o retentar do motor.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub(crate) enum HlsError {
+    /// O manifesto declara proteção (DRM): recusado antes de qualquer segmento.
+    #[error("manifesto de vídeo protegido (DRM)")]
+    Protected,
+    /// Manifesto malformado ou sem o que a reprodução precisa.
+    #[error("{0}")]
+    Malformed(String),
+    /// A busca falhou: a classe (transitória, expirado…) viaja junto.
+    #[error("{0}")]
+    Fetch(#[from] FetchError),
+}
+
+/// O decodificador de um segmento: alimenta as amostras em série e
+/// devolve o quadro pronto (ou nada, quando precisa de mais dados).
+/// O objeto é local ao segmento — nunca atravessa threads.
+pub(crate) trait SegmentDecode {
+    /// Decodifica a amostra; `None` quando consumiu e precisa de mais.
+    fn decode(&mut self, bytes: &[u8]) -> Option<Frame>;
+}
+
+/// O decodificador de verdade: abre a OpenH264 (se há) e alimenta as
+/// amostras em série — o objeto junta as referências dos P-frames dentro
+/// do segmento (todo HLS abre o segmento com IDR). Sem a biblioteca, só
+/// o som decodifica e a página mostra a capa.
+pub(crate) struct H264Decode {
+    inner: Option<crate::h264::Decoder>,
+}
+
+impl H264Decode {
+    /// Abre a OpenH264; sem ela, o `decode` só devolve `None`.
+    pub(crate) fn load() -> Self {
+        Self {
+            inner: crate::h264::Decoder::load(),
+        }
+    }
+}
+
+impl SegmentDecode for H264Decode {
+    fn decode(&mut self, bytes: &[u8]) -> Option<Frame> {
+        self.inner.as_mut()?.decode(bytes).ok().flatten()
+    }
+}
+
+/// A fábrica do decodificador de um segmento: um por segmento, criado e
+/// usado na thread da carga (o objeto nunca atravessa threads, então a
+/// fábrica pode ser partilhada).
+pub(crate) type DecodeFactory = Arc<dyn Fn() -> Box<dyn SegmentDecode> + Send + Sync>;
+
+/// O leitor HLS: mestre → variante ([`VideoQuality::max_height`]) →
+/// mídia → segmentos TS, puxados sob demanda pelo `decode` (o som sai
+/// cedo, como no DASH progressivo). A recusa DRM sai antes de qualquer
+/// segmento (mestre com `EXT-X-SESSION-KEY`, mídia com `EXT-X-KEY`). O
+/// som de cada segmento sai como ADTS; as amostras de vídeo passam no
+/// decodificador da fábrica e os quadros viajam pelo coletor da carga,
+/// no ritmo da vista (sem vista, só o som). `from_ms` pula os segmentos
+/// inteiros antes dele (o seek carrega daqui) e cala os quadros antes
+/// dele. A classe da busca viaja no `slot`, como no DASH — o retentar
+/// do motor vale igual.
+pub(crate) struct HlsReader {
+    fetch: Arc<dyn Fetch>,
+    segments: Vec<HlsSegment>,
+    index: usize,
+    from_ms: u32,
+    audio_start_ms: u32,
+    audio: VecDeque<u8>,
+    shared: Arc<LoadShared>,
+    slot: Arc<Mutex<Option<FetchError>>>,
+    factory: DecodeFactory,
+}
+
+/// Abre o fluxo HLS: resolve mestre e mídia (duas buscas, com a recusa
+/// DRM antes de qualquer segmento) e devolve o leitor no segmento do
+/// `from_ms`, com a variante escolhida pelo ajuste.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_hls_stream(
+    fetch: &Arc<dyn Fetch>,
+    master_url: &str,
+    quality: VideoQuality,
+    shared: &Arc<LoadShared>,
+    slot: &Arc<Mutex<Option<FetchError>>>,
+    from_ms: u32,
+    factory: DecodeFactory,
+) -> Result<(HlsReader, Variant), HlsError> {
+    let master = timed_get(fetch, master_url, shared)?;
+    let master_text =
+        String::from_utf8(master).map_err(|_| HlsError::Malformed("mestre HLS ilegível".into()))?;
+    let variants = parse_master(&master_text, master_url).map_err(|error| match error {
+        VideoError::Protected => HlsError::Protected,
+        VideoError::Malformed(reason) => HlsError::Malformed(reason),
+    })?;
+    let variant = choose(&variants, quality, 0)
+        .cloned()
+        .ok_or_else(|| HlsError::Malformed("mestre HLS sem variante".into()))?;
+    let media = timed_get(fetch, &variant.url, shared)?;
+    let media_text =
+        String::from_utf8(media).map_err(|_| HlsError::Malformed("mídia HLS ilegível".into()))?;
+    let playlist = parse_media(&media_text, &variant.url).map_err(|error| match error {
+        VideoError::Protected => HlsError::Protected,
+        VideoError::Malformed(reason) => HlsError::Malformed(reason),
+    })?;
+    let index = playlist
+        .segments
+        .iter()
+        .position(|segment| segment.start_ms.saturating_add(segment.duration_ms) > from_ms)
+        .ok_or_else(|| HlsError::Malformed("seek além do fim do vídeo".into()))?;
+    let reader = HlsReader {
+        fetch: Arc::clone(fetch),
+        audio_start_ms: playlist.segments[index].start_ms,
+        segments: playlist.segments,
+        index,
+        from_ms,
+        audio: VecDeque::new(),
+        shared: Arc::clone(shared),
+        slot: Arc::clone(slot),
+        factory,
+    };
+    Ok((reader, variant))
+}
+
+impl HlsReader {
+    /// Onde o som começa, em milissegundos (o seek carrega daqui).
+    pub(crate) fn audio_start_ms(&self) -> u32 {
+        self.audio_start_ms
+    }
+
+    /// Uma busca contabilizada no medidor (bytes + tempo), como as do DASH.
+    fn timed_get(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+        let comeco = Instant::now();
+        let bytes = self.fetch.get_bytes(url)?;
+        self.shared.record_fetch(bytes.len(), comeco.elapsed());
+        Ok(bytes)
+    }
+
+    /// A falha de busca: a classe no `slot` e um erro de leitura (como o
+    /// leitor de `Range` faz) — o `feed` classifica pelo `slot`.
+    fn fail(&self, error: FetchError) -> std::io::Error {
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = Some(error);
+        }
+        std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "a busca do segmento falhou",
+        )
+    }
+
+    /// O cancelamento vira erro de leitura: o `feed` morre e o `fail_load`
+    /// ignora (a carga cancelada não relata).
+    fn cancelled() -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "carga cancelada")
+    }
+
+    /// Puxa o próximo segmento: o som vai para o tampão e o vídeo passa
+    /// no decodificador do segmento, com os quadros no coletor. `Ok(false)`
+    /// é fim; sem coletor ou sem vista, só o som.
+    fn load_next(&mut self) -> std::io::Result<bool> {
+        let Some(segment) = self.segments.get(self.index) else {
+            return Ok(false);
+        };
+        self.index += 1;
+        if self.shared.is_cancelled() {
+            return Err(Self::cancelled());
+        }
+        let bytes = self
+            .timed_get(&segment.url)
+            .map_err(|error| self.fail(error))?;
+        let demuxed = crate::ts::demux(&bytes);
+        if let Some(ref coletor) = self.shared.video_target() {
+            let mut decoder = (self.factory)();
+            for sample in samples_of(&demuxed, segment.start_ms) {
+                if self.shared.is_cancelled() {
+                    return Err(Self::cancelled());
+                }
+                if !coletor.gate.should_decode() {
+                    break; // a vista fechou: o resto do vídeo deste segmento cai
+                }
+                if sample.pts_ms < self.from_ms {
+                    continue;
+                }
+                if let Some(quadro) = decoder.decode(&sample.bytes) {
+                    self.send_frame(
+                        coletor,
+                        TimedFrame {
+                            pts_ms: sample.pts_ms,
+                            frame: quadro,
+                        },
+                    )?;
+                }
+            }
+        }
+        self.audio
+            .extend(demuxed.audio.into_iter().flat_map(|pes| pes.data));
+        Ok(true)
+    }
+
+    /// Entrega um quadro no coletor, no ritmo da página: com vista, cochila
+    /// com o canal cheio e tenta de novo; sem vista ou com a carga
+    /// cancelada, o quadro cai.
+    fn send_frame(&self, coletor: &VideoSink, quadro: TimedFrame) -> std::io::Result<()> {
+        let mut pendente = Some(quadro);
+        while let Some(atual) = pendente.take() {
+            if self.shared.is_cancelled() {
+                return Err(Self::cancelled());
+            }
+            if !coletor.gate.should_decode() {
+                return Ok(());
+            }
+            match coletor.sender.try_send(atual) {
+                Ok(()) => return Ok(()),
+                Err(std::sync::mpsc::TrySendError::Full(devolvido)) => {
+                    pendente = Some(devolvido);
+                    std::thread::sleep(FRAME_RETRY_WAIT);
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl std::io::Read for HlsReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.audio.is_empty() {
+            if !self.load_next()? {
+                return Ok(0);
+            }
+        }
+        let take = buf.len().min(self.audio.len());
+        for (slot, byte) in buf[..take].iter_mut().zip(self.audio.drain(..take)) {
+            *slot = byte;
+        }
+        Ok(take)
+    }
+}
+
+impl std::io::Seek for HlsReader {
+    fn seek(&mut self, _pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        // O HLS lê para a frente (o ADTS do motor não volta): o seek do
+        // clipe reabre o fluxo no alvo, como o DASH progressivo.
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "o HLS lê para a frente",
+        ))
+    }
+}
+
+/// Uma busca contabilizada no medidor (bytes + tempo), como as do DASH.
+fn timed_get(fetch: &Arc<dyn Fetch>, url: &str, shared: &LoadShared) -> Result<Vec<u8>, HlsError> {
+    let comeco = Instant::now();
+    let bytes = fetch.get_bytes(url)?;
+    shared.record_fetch(bytes.len(), comeco.elapsed());
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -817,5 +1170,226 @@ mod tests {
         assert!(vista.should_decode(10_000 + super::HIDDEN_AFTER_MS));
         // Passou do limite sem pintar: a decodificação para.
         assert!(!vista.should_decode(10_000 + super::HIDDEN_AFTER_MS + 1));
+    }
+
+    /// O fetch roteirizado do teste HLS: serve os bytes por URL e conta
+    /// as chamadas — a recusa DRM não pode buscar segmentos.
+    struct RouteFetch {
+        files: std::collections::HashMap<String, Vec<u8>>,
+        calls: AtomicUsize,
+    }
+
+    impl Fetch for RouteFetch {
+        fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.files
+                .get(url)
+                .cloned()
+                .ok_or_else(|| FetchError::Permanent("HTTP 404".into()))
+        }
+    }
+
+    /// Um segmento HLS do teste: `frames` quadros de vídeo (25 fps) e som
+    /// que cobre o vídeo — 44 ADTS silenciosos (~1 s) por segmento de 1 s.
+    fn hls_segment(start_pts: u64, frames: u64) -> Vec<u8> {
+        let mut saida = crate::ts::fixture::pat();
+        saida.extend(crate::ts::fixture::pmt());
+        for quadro in 0..frames {
+            let unidade = [0, 0, 0, 1, 0x65, quadro as u8, 0xaa, 0xbb];
+            saida.extend(crate::ts::fixture::pes(
+                crate::ts::fixture::VIDEO_PID,
+                0xe0,
+                start_pts + quadro * 3600,
+                &unidade,
+            ));
+        }
+        for quadro in 0..44 {
+            saida.extend(crate::ts::fixture::pes(
+                crate::ts::fixture::AUDIO_PID,
+                0xc0,
+                start_pts + quadro * 2090,
+                &crate::ts::fixture::adts(&crate::ts::fixture::silent_aac()),
+            ));
+        }
+        saida
+    }
+
+    /// O decodificador falso do teste HLS: só aceita Annex B com fatia
+    /// de vídeo e devolve o quadro no tamanho da variante.
+    struct Falso {
+        largura: u32,
+        altura: u32,
+        contador: Arc<AtomicUsize>,
+    }
+
+    impl super::SegmentDecode for Falso {
+        fn decode(&mut self, bytes: &[u8]) -> Option<crate::h264::Frame> {
+            let nals = crate::h264::split_annex_b(bytes);
+            assert!(
+                nals.iter().any(|nal| nal.is_slice()),
+                "a amostra tem que ter fatia de vídeo"
+            );
+            self.contador.fetch_add(1, Ordering::SeqCst);
+            Some(crate::h264::Frame {
+                width: self.largura,
+                height: self.altura,
+                rgb: vec![0x80; self.largura as usize * self.altura as usize * 3],
+            })
+        }
+    }
+
+    /// O fluxo HLS de verdade, de ponta a ponta no motor: mestre →
+    /// variante (`VideoQuality::max_height`) → mídia → segmentos; o som
+    /// sai como ADTS que o `decode` toca e cada amostra de vídeo vira um
+    /// quadro com o tempo no relógio do áudio (nunca à frente dele).
+    #[test]
+    fn hls_toca_som_e_entrega_quadro() {
+        use std::io::{Cursor, Read};
+
+        use crate::decode::{Container, decode};
+
+        let base = "https://video-teste";
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1280x720\nhigh.m3u8\n";
+        let media = "#EXTM3U\n#EXTINF:1.0,\nseg0.ts\n#EXTINF:1.0,\nseg1.ts\n";
+        let mut files = std::collections::HashMap::new();
+        files.insert(format!("{base}/master.m3u8"), master.as_bytes().to_vec());
+        files.insert(format!("{base}/low.m3u8"), media.as_bytes().to_vec());
+        files.insert(format!("{base}/high.m3u8"), media.as_bytes().to_vec());
+        files.insert(format!("{base}/seg0.ts"), hls_segment(0, 3));
+        files.insert(format!("{base}/seg1.ts"), hls_segment(90_000, 3));
+        let fetch = Arc::new(RouteFetch {
+            files,
+            calls: AtomicUsize::new(0),
+        });
+        let rede: Arc<dyn Fetch> = fetch.clone();
+
+        let shared = Arc::new(crate::source::LoadShared::new(false));
+        let (coletor, quadros_rx) = super::video_channel();
+        shared.set_video_sink(coletor);
+        let slot = Arc::new(std::sync::Mutex::new(None));
+
+        // Trava em 360p: a variante baixa; o falso conta as amostras.
+        let decodificados = Arc::new(AtomicUsize::new(0));
+        let conta = Arc::clone(&decodificados);
+        let factory: super::DecodeFactory = Arc::new(move || {
+            Box::new(Falso {
+                largura: 640,
+                altura: 360,
+                contador: Arc::clone(&conta),
+            }) as Box<dyn super::SegmentDecode>
+        });
+        let (mut leitor, variante) = super::open_hls_stream(
+            &rede,
+            &format!("{base}/master.m3u8"),
+            super::VideoQuality::P360,
+            &shared,
+            &slot,
+            0,
+            factory,
+        )
+        .expect("HLS limpo");
+        assert_eq!(
+            (variante.width, variante.height),
+            (640, 360),
+            "a trava de 360p escolhe a variante baixa"
+        );
+        assert_eq!(leitor.audio_start_ms(), 0);
+
+        // O som sai em fluxo, segmento a segmento.
+        let mut adts = Vec::new();
+        leitor.read_to_end(&mut adts).expect("o fluxo lê até o fim");
+        assert_eq!(
+            fetch.calls.load(Ordering::SeqCst),
+            4,
+            "só mestre + mídia + 2 segmentos"
+        );
+
+        // O som: o ADTS do demux toca no `decode` do motor.
+        assert!(!adts.is_empty(), "sem ADTS não há som");
+        let mut fluxo = decode(Cursor::new(adts), Container::Adts).expect("ADTS do HLS");
+        let params = fluxo.params();
+        assert_eq!(params.sample_rate, 44_100);
+        assert_eq!(params.channels, 2);
+        let mut pcm_bytes = 0usize;
+        while let Some(pedaco) = fluxo.next_pcm().expect("decodifica o som") {
+            pcm_bytes += pedaco.bytes.len();
+        }
+        assert!(pcm_bytes > 0, "silêncio também é PCM");
+        let audio_secs =
+            pcm_bytes as f64 / params.frame_size() as f64 / f64::from(params.sample_rate);
+
+        // Os quadros: um por amostra, com a altura da variante e o vídeo
+        // nunca à frente do áudio.
+        let quadros: Vec<super::TimedFrame> = quadros_rx.try_iter().collect();
+        assert_eq!(quadros.len(), 6, "3 amostras por segmento");
+        assert_eq!(decodificados.load(Ordering::SeqCst), 6);
+        let tempos: Vec<u32> = quadros.iter().map(|quadro| quadro.pts_ms).collect();
+        assert_eq!(tempos, vec![0, 40, 80, 1000, 1040, 1080]);
+        for quadro in &quadros {
+            assert_eq!(
+                (quadro.frame.width, quadro.frame.height),
+                (640, 360),
+                "o quadro tem a altura da variante"
+            );
+            let relogio = super::AvClock {
+                audio_secs,
+                video_secs: f64::from(quadro.pts_ms) / 1000.0,
+            };
+            assert!(
+                relogio.follows_audio(),
+                "a apresentação segue o áudio: {relogio:?}"
+            );
+            assert!(
+                !relogio.video_leads(),
+                "o vídeo nunca passa do áudio: {relogio:?}"
+            );
+        }
+    }
+
+    /// Protegido (`EXT-X-KEY`) recusa antes de baixar qualquer segmento.
+    #[test]
+    fn hls_protegido_recusa_antes_dos_segmentos() {
+        let base = "https://video-teste";
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n";
+        let protegida = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://chave.teste/k\"\n#EXTINF:1.0,\nseg0.ts\n";
+        let mut files = std::collections::HashMap::new();
+        files.insert(format!("{base}/master.m3u8"), master.as_bytes().to_vec());
+        files.insert(format!("{base}/low.m3u8"), protegida.as_bytes().to_vec());
+        files.insert(format!("{base}/seg0.ts"), hls_segment(0, 3));
+        let fetch = Arc::new(RouteFetch {
+            files,
+            calls: AtomicUsize::new(0),
+        });
+        let rede: Arc<dyn Fetch> = fetch.clone();
+
+        let shared = Arc::new(crate::source::LoadShared::new(false));
+        let (coletor, _rx) = super::video_channel();
+        shared.set_video_sink(coletor);
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let conta = Arc::new(AtomicUsize::new(0));
+        let factory: super::DecodeFactory = Arc::new(move || {
+            Box::new(Falso {
+                largura: 640,
+                altura: 360,
+                contador: Arc::clone(&conta),
+            }) as Box<dyn super::SegmentDecode>
+        });
+        let Err(erro) = super::open_hls_stream(
+            &rede,
+            &format!("{base}/master.m3u8"),
+            super::VideoQuality::P360,
+            &shared,
+            &slot,
+            0,
+            factory,
+        ) else {
+            panic!("DRM recusa");
+        };
+        assert_eq!(erro, super::HlsError::Protected);
+        assert_eq!(
+            fetch.calls.load(Ordering::SeqCst),
+            2,
+            "só mestre + mídia: nenhum segmento baixa"
+        );
     }
 }

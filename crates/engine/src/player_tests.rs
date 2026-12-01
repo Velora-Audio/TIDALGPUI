@@ -696,6 +696,7 @@ impl Harness {
             // como o app: o crossfade das configurações vai no começo
             let (tx, rx) = mpsc::channel();
             let position = Arc::new(PositionShared::default());
+            let video_slot = Arc::new(Mutex::new(super::VideoSlot::default()));
             let mut engine = super::Engine::new(
                 factory,
                 fetch,
@@ -705,6 +706,7 @@ impl Harness {
                 state_dir,
                 tx.clone(),
                 Arc::clone(&position),
+                Arc::clone(&video_slot),
             );
             engine.command(Command::SetCrossfade(crossfade_secs as f32));
             let join = thread::Builder::new()
@@ -715,6 +717,7 @@ impl Harness {
                 handle: EngineHandle {
                     tx,
                     position,
+                    video_slot,
                     join: Some(join),
                 },
                 events,

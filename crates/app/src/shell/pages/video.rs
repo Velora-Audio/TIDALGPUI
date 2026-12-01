@@ -8,20 +8,25 @@
 //! do player (marcado pelo card que tocou) atrás de geração — como o now
 //! playing faz com a faixa.
 
+use std::collections::VecDeque;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, Render, Styled, StyledImage, Subscription, WeakEntity,
-    Window, WindowBounds, WindowKind, WindowOptions, div, img, px, size,
+    IntoElement, ObjectFit, ParentElement, Render, RenderImage, Styled, StyledImage, Subscription,
+    Task, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, div, img, px, size,
 };
+use tidalgpui_engine::video::{TimedFrame, VideoGate, due};
 use tidalgpui_model as model;
 
 use super::cards;
 use crate::messages;
-use crate::player::Player;
-use crate::router::Router;
+use crate::player::{Player, PlayerState};
+use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
@@ -36,6 +41,8 @@ const PIP_WIDTH: f32 = 400.0;
 const PIP_HEIGHT: f32 = 225.0;
 const PIP_MIN: f32 = 240.0;
 const PIP_MIN_HEIGHT: f32 = 135.0;
+/// O ritmo da bomba de quadros: 25 por segundo, como o clipe.
+const FRAME_POLL: Duration = Duration::from_millis(40);
 
 /// O título do vídeo: 27/32 w700 (o título da página de vídeos).
 const VIDEO_TITLE: typography::TextStyle = typography::TextStyle {
@@ -150,6 +157,20 @@ pub struct VideoView {
     pip_window: Option<AnyWindowHandle>,
     _player: Subscription,
     _session: Subscription,
+    /// O receptor dos quadros do clipe (`None` fora do HLS ou antes de tomar).
+    frames_rx: Option<mpsc::Receiver<TimedFrame>>,
+    /// A guarda da vista do clipe (a bomba carimba enquanto drena).
+    frame_gate: Option<Arc<VideoGate>>,
+    /// Os quadros na espera, em ordem (os mais velhos primeiro).
+    pending: VecDeque<TimedFrame>,
+    /// Se algum quadro já mostrou (o primeiro vale como espera).
+    shown_any: bool,
+    /// O quadro à mostra, pronto para o `img`.
+    image: Option<Arc<RenderImage>>,
+    /// O dono da bomba de quadros: cada vídeo gera um token novo e a
+    /// bomba velha sai na próxima batida.
+    frames_token: u64,
+    tasks: Vec<Task<()>>,
 }
 
 impl VideoView {
@@ -172,6 +193,13 @@ impl VideoView {
             pip_window: None,
             _player,
             _session,
+            frames_rx: None,
+            frame_gate: None,
+            pending: VecDeque::new(),
+            shown_any: false,
+            image: None,
+            frames_token: 0,
+            tasks: Vec::new(),
         };
         this.sync_player(cx);
         this
@@ -199,6 +227,11 @@ impl VideoView {
             if !self.pip.is_open() {
                 self.close_pip_window(cx);
             }
+            self.take_video_stream(cx);
+            cx.notify();
+        } else if self.drain_frames(cx) {
+            // Sem trocar de vídeo, ainda drena: a posição andou e pode
+            // haver quadro devido.
             cx.notify();
         }
         if self.pip.is_open() {
@@ -254,6 +287,141 @@ impl VideoView {
                 window.remove_window();
             });
         }
+    }
+
+    /// Toma o canal do clipe novo (uso único) e liga a bomba de quadros.
+    fn take_video_stream(&mut self, cx: &mut Context<Self>) {
+        self.frames_rx = self.player.read(cx).video_frames();
+        self.frame_gate = self.player.read(cx).video_gate();
+        self.pending.clear();
+        self.shown_any = false;
+        if let Some(velha) = self.image.take() {
+            cx.drop_image(velha, None);
+        }
+        self.frames_token = self.frames_token.wrapping_add(1);
+        let token = self.frames_token;
+        // Só a bomba vigente vive: as aposentadas já saíram pelo token —
+        // soltar aqui evita acumular uma `Task` morta por clipe.
+        self.tasks.clear();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FRAME_POLL).await;
+                let continua = this
+                    .update(cx, |view, cx| {
+                        if view.frames_token != token {
+                            return false;
+                        }
+                        view.tick_frames(cx)
+                    })
+                    .unwrap_or(false);
+                if !continua {
+                    break;
+                }
+            }
+        });
+        self.tasks.push(task);
+    }
+
+    /// Uma batida da bomba: fora da rota do vídeo não drena (a guarda
+    /// fecha e a carga poupa o vídeo); no clipe, drena e pinta o devido.
+    /// Devolve `false` quando o vídeo saiu de cena (a bomba para).
+    fn tick_frames(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(video) = self.video.as_ref().map(|video| video.id) else {
+            return false;
+        };
+        let na_rota = matches!(self.router.read(cx).current(), Route::Video(id) if *id == video);
+        if !na_rota {
+            return true;
+        }
+        // Sem canal e fora de resolução (DASH, recusa, fim): a bomba para
+        // em vez de girar para sempre. Em resolução (`Loading`), segue
+        // tentando — o canal do HLS nasce no `adopt` do motor.
+        if self.frames_rx.is_none()
+            && self.frame_gate.is_none()
+            && !matches!(self.player.read(cx).state(), PlayerState::Loading { .. })
+        {
+            return false;
+        }
+        // Na rota e com clipe: a vista está viva — carimba para a carga
+        // seguir decodificando (sem carimbo, a guarda fecha e só o som
+        // decodifica).
+        if let Some(guarda) = &self.frame_gate {
+            guarda.painted();
+        }
+        if self.frames_rx.is_none() {
+            // O seek e a troca de clipe publicam um canal novo; o velho
+            // desconecta.
+            self.frames_rx = self.player.read(cx).video_frames();
+            self.frame_gate = self.player.read(cx).video_gate();
+            if self.frames_rx.is_none() {
+                return true;
+            }
+            self.pending.clear();
+            self.shown_any = false;
+        }
+        if self.drain_frames(cx) {
+            cx.notify();
+        }
+        true
+    }
+
+    /// Drena o canal e pinta o quadro devido no relógio do som: o último
+    /// vencido mostra, os anteriores caem como atrasados. Sem nada
+    /// vencido e sem nada à mostra, o primeiro vale como espera.
+    fn drain_frames(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(rx) = &self.frames_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(quadro) => self.pending.push_back(quadro),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.frames_rx = None;
+                        self.frame_gate = None;
+                        break;
+                    }
+                }
+            }
+        }
+        let clock_ms = (self.player.read(cx).position_secs() * 1000.0).max(0.0) as u32;
+        let tempos: Vec<u32> = self.pending.iter().map(|quadro| quadro.pts_ms).collect();
+        let vencidos = due(tempos, clock_ms);
+        let take = if vencidos == 0 && !self.shown_any {
+            usize::from(!self.pending.is_empty())
+        } else {
+            vencidos
+        };
+        let mut devido = None;
+        for _ in 0..take {
+            devido = self.pending.pop_front();
+        }
+        let Some(quadro) = devido else { return false };
+        self.shown_any = true;
+        let Some(imagem) = frame_image(&quadro) else {
+            return false;
+        };
+        if let Some(guarda) = &self.frame_gate {
+            guarda.painted();
+        }
+        if let Some(velha) = self.image.replace(imagem) {
+            cx.drop_image(velha, None);
+        }
+        true
+    }
+
+    /// O receptor falso, para os testes: toma o canal e a guarda dados.
+    #[cfg(test)]
+    fn inject_frames(
+        &mut self,
+        rx: mpsc::Receiver<TimedFrame>,
+        gate: Arc<VideoGate>,
+        cx: &mut Context<Self>,
+    ) {
+        self.frames_rx = Some(rx);
+        self.frame_gate = Some(gate);
+        self.pending.clear();
+        self.shown_any = false;
+        self.image = None;
+        cx.notify();
     }
 
     /// Volta (o X da referência fecha a tela cheia).
@@ -326,8 +494,31 @@ impl VideoView {
             .into_any_element()
     }
 
-    /// O quadro 16:9: a capa do vídeo (o GPUI não decodifica o quadro).
+    /// O quadro 16:9: o quadro decodificado, quando há; senão, a capa
+    /// do vídeo (o GPUI não decodifica o quadro — o motor manda pronto).
     fn screen(&self, tidal: &Palette) -> AnyElement {
+        if let Some(imagem) = &self.image {
+            return div()
+                .id("video-screen")
+                .test_support()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("video-frame")
+                        .test_support()
+                        .w(px(SCREEN_WIDTH))
+                        .max_w_full()
+                        .child(
+                            img(imagem.clone())
+                                .w(px(SCREEN_WIDTH))
+                                .h(px(SCREEN_HEIGHT))
+                                .object_fit(ObjectFit::Cover),
+                        ),
+                )
+                .into_any_element();
+        }
         let art: AnyElement = match self
             .video
             .as_ref()
@@ -447,6 +638,9 @@ impl VideoView {
 
 impl Render for VideoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drena o canal a cada pintura: o quadro devido aparece sem
+        // esperar a bomba (a bomba só repinta quando ele muda).
+        self.drain_frames(cx);
         let tidal = cx.tidal().clone();
         v_flex()
             .id("video-page")
@@ -599,6 +793,26 @@ impl Render for PipView {
 /// A duração em `m:ss`.
 fn format_duration(total_secs: u32) -> String {
     format!("{}:{:02}", total_secs / 60, total_secs % 60)
+}
+
+/// Vira um quadro decodificado em imagem pronta para o `img`: RGB vira
+/// RGBA opaco; dimensão zerada ou tamanho que não fecha cai fora (em vez
+/// de derrubar a página).
+fn frame_image(quadro: &TimedFrame) -> Option<Arc<RenderImage>> {
+    let largura = quadro.frame.width as usize;
+    let altura = quadro.frame.height as usize;
+    if largura == 0 || altura == 0 {
+        return None;
+    }
+    if quadro.frame.rgb.len() != largura * altura * 3 {
+        return None;
+    }
+    let mut rgba = image::RgbaImage::new(quadro.frame.width, quadro.frame.height);
+    let (trios, _) = quadro.frame.rgb.as_chunks::<3>();
+    for (pixel, rgb) in rgba.pixels_mut().zip(trios) {
+        pixel.0 = [rgb[0], rgb[1], rgb[2], 255];
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
 }
 
 #[cfg(test)]
@@ -1190,5 +1404,49 @@ mod tests {
             assert_eq!(view.video(), Some(video.id));
             assert!(!view.pip().is_open(), "o PiP nasce fechado");
         });
+    }
+
+    /// A página pinta o quadro que chega no canal: com o receptor falso
+    /// alimentado, o `video-frame` aparece no lugar da capa.
+    #[gpui_kit::test]
+    async fn video_view_paints_frames(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let video = test_video();
+
+        player.update(cx, |player, cx| player.play_video(&video, cx));
+        let view = shell.read_with(cx, |shell, _| shell.video_view().clone());
+        cx.condition(&view, |view, _| view.video() == Some(video.id))
+            .await;
+        // Na rota do vídeo: fora dela a bomba não drena (a carga poupa
+        // o vídeo).
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| router.open(Route::Video(video.id), cx));
+        until_visible(cx, window, "video-page").await;
+
+        // O canal falso com um quadro 2x2: a página o drena e pinta.
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        tx.send(tidalgpui_engine::video::TimedFrame {
+            pts_ms: 0,
+            frame: tidalgpui_engine::h264::Frame {
+                width: 2,
+                height: 2,
+                rgb: vec![0x99; 2 * 2 * 3],
+            },
+        })
+        .expect("canal de teste");
+        let gate = std::sync::Arc::new(tidalgpui_engine::video::VideoGate::primed());
+        view.update(cx, |view, cx| view.inject_frames(rx, gate, cx));
+
+        until_visible(cx, window, "video-frame").await;
     }
 }

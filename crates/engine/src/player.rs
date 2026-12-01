@@ -21,9 +21,9 @@
 //! nunca a fila inteira de uma vez (ruling da F4).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,7 @@ use crate::queue::{Advance, BlockedSet, Origin, Queue, QueueView, RepeatMode, St
 use crate::source::{
     Fetch, FetchError, LoadError, LoadPhase, LoadShared, ManifestSpec, Resolver, spawn_load,
 };
+use crate::video::{TimedFrame, VideoGate, VideoSink, video_channel};
 use serde::{Deserialize, Serialize};
 
 /// Espera da thread do motor quando não há o que escrever (decodificando).
@@ -425,6 +426,7 @@ enum Msg {
 pub struct EngineHandle {
     tx: Sender<Msg>,
     position: Arc<PositionShared>,
+    video_slot: Arc<Mutex<VideoSlot>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -437,6 +439,23 @@ impl EngineHandle {
     /// Posição ouvida da faixa corrente em segundos (`None` sem faixa).
     pub fn position_secs(&self) -> Option<f64> {
         self.position.position_secs()
+    }
+
+    /// O receptor dos quadros do clipe corrente (`None` fora do HLS):
+    /// uso único — a página o toma quando o vídeo troca (o seek e a
+    /// troca de clipe publicam um canal novo; o velho desconecta).
+    pub fn video_frames(&self) -> Option<Receiver<TimedFrame>> {
+        self.video_slot.lock().expect("quadros de vídeo").rx.take()
+    }
+
+    /// A guarda da vista do clipe corrente: a página a carimba enquanto
+    /// drena e a carga só decodifica com carimbo recente.
+    pub fn video_gate(&self) -> Option<Arc<VideoGate>> {
+        self.video_slot
+            .lock()
+            .expect("quadros de vídeo")
+            .gate
+            .clone()
     }
 
     /// (regra 9) O retrato exato da sessão: a fila como está e a
@@ -528,6 +547,7 @@ fn start_with(
 ) -> EngineHandle {
     let (tx, rx) = mpsc::channel();
     let position = Arc::new(PositionShared::default());
+    let video_slot = Arc::new(Mutex::new(VideoSlot::default()));
     let engine = Engine::new(
         factory,
         fetch,
@@ -537,6 +557,7 @@ fn start_with(
         state_dir,
         tx.clone(),
         Arc::clone(&position),
+        Arc::clone(&video_slot),
     );
     let join = thread::Builder::new()
         .name("tidalgpui-engine".to_string())
@@ -545,6 +566,7 @@ fn start_with(
     EngineHandle {
         tx,
         position,
+        video_slot,
         join: Some(join),
     }
 }
@@ -745,6 +767,15 @@ struct LoadingWindow {
     pages: Vec<Track>,
 }
 
+/// O canal de vídeo da carga corrente: o receptor (a página o toma UMA
+/// vez por clipe) e a guarda da vista (a página a carimba a cada
+/// pintura). Só carga HLS de vídeo preenche; o resto limpa.
+#[derive(Default)]
+struct VideoSlot {
+    rx: Option<Receiver<TimedFrame>>,
+    gate: Option<Arc<VideoGate>>,
+}
+
 /// O motor: mora na thread de comandos.
 struct Engine {
     factory: Box<dyn OutputFactory>,
@@ -783,6 +814,8 @@ struct Engine {
     hold: Option<Hold>,
     consecutive_skips: u32,
     position: Arc<PositionShared>,
+    /// O canal de vídeo da carga corrente, partilhado com o handle.
+    video_slot: Arc<Mutex<VideoSlot>>,
     /// Bloco de trabalho reutilizado entre writes.
     scratch: Vec<u8>,
     /// O autoplay desta exaustão já foi pedido (o `NeedAutoplay` não se
@@ -838,6 +871,7 @@ impl Engine {
         state_dir: Option<PathBuf>,
         tx: Sender<Msg>,
         position: Arc<PositionShared>,
+        video_slot: Arc<Mutex<VideoSlot>>,
     ) -> Self {
         let mut queue = Queue::new();
         // a memória de recentes mora no dir de state (queue.md §71-73)
@@ -869,6 +903,7 @@ impl Engine {
             hold: None,
             consecutive_skips: 0,
             position,
+            video_slot,
             scratch: Vec::new(),
             need_autoplay_asked: false,
             loading: None,
@@ -1451,6 +1486,29 @@ impl Engine {
         // Id morto: um comando mais novo já tomou a fila — ignora.
     }
 
+    /// Publica o canal de vídeo da carga que vai nascer: HLS cria
+    /// receptor + guarda novos (a página toma); o resto limpa o slot
+    /// (a página volta para a capa). Devolve o coletor da carga.
+    fn begin_video_stream(&mut self, manifest: &ManifestSpec) -> Option<VideoSink> {
+        let mut slot = self.video_slot.lock().expect("quadros de vídeo");
+        match manifest {
+            ManifestSpec::Video {
+                hls_master: Some(_),
+                ..
+            } => {
+                let (sink, rx) = video_channel();
+                slot.rx = Some(rx);
+                slot.gate = Some(Arc::clone(&sink.gate));
+                Some(sink)
+            }
+            _ => {
+                slot.rx = None;
+                slot.gate = None;
+                None
+            }
+        }
+    }
+
     /// O manifesto da corrente voltou: abre o anel dela. Pausada, a carga
     /// nasce estacionada (só corre no `Resume`); o `play` vale do estado
     /// VIVO — um Pause/Resume no meio da resolução é respeitado.
@@ -1466,7 +1524,8 @@ impl Engine {
             return; // um Stop passou no meio do voo: nada a adotar
         }
         let play = self.status == Status::Playing;
-        let shared = spawn_load(&manifest, base_secs, &self.fetch, !play, track.id);
+        let sink = self.begin_video_stream(&manifest);
+        let shared = spawn_load(&manifest, base_secs, &self.fetch, !play, track.id, sink);
         self.current = Some(Current {
             track,
             manifest,
@@ -1505,7 +1564,17 @@ impl Engine {
         if wanted.id != track.id {
             return;
         }
-        let shared = spawn_load(&manifest, 0.0, &self.fetch, false, track.id);
+        if matches!(
+            manifest,
+            ManifestSpec::Video {
+                hls_master: Some(_),
+                ..
+            }
+        ) {
+            return; // o vídeo HLS não pré-carrega: os quadros nascem com
+            // a carga corrente (canal único) e a troca resolve de novo
+        }
+        let shared = spawn_load(&manifest, 0.0, &self.fetch, false, track.id, None);
         self.next = Some(NextSlot::Loading {
             track,
             manifest,
@@ -1580,6 +1649,9 @@ impl Engine {
         if let Some(current) = self.current.take() {
             current.shared.cancel();
         }
+        // Sem limpar o canal aqui: o seek publica o novo na mesma tacada
+        // e a página retoma pelo disconnect — limpar no meio criaria uma
+        // janela onde a bomba da página pararia sem motivo.
         self.pending_current = None;
         self.pending_finished = None;
         self.hold = None;
@@ -1968,7 +2040,8 @@ impl Engine {
             None => self.position.set_secs(target),
         }
         let parked = self.status == Status::Paused;
-        let shared = spawn_load(&manifest, target, &self.fetch, parked, track.id);
+        let sink = self.begin_video_stream(&manifest);
+        let shared = spawn_load(&manifest, target, &self.fetch, parked, track.id, sink);
         self.current = Some(Current {
             track,
             manifest,
@@ -2532,6 +2605,8 @@ impl Engine {
         params: StreamParams,
         origin: u64,
     ) {
+        // A pré-carga nunca é HLS (o `adopt_preloaded` pula): o canal
+        // que vale é o publicado no `begin_video_stream` de cada carga.
         self.current = Some(Current {
             track,
             manifest,
@@ -2642,7 +2717,8 @@ impl Engine {
         };
         let hold_id = track.id;
         let parked = self.status == Status::Paused;
-        let shared = spawn_load(&manifest, base_secs, &self.fetch, parked, hold_id);
+        let sink = self.begin_video_stream(&manifest);
+        let shared = spawn_load(&manifest, base_secs, &self.fetch, parked, hold_id, sink);
         self.current = Some(Current {
             track,
             manifest,

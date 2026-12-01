@@ -453,9 +453,10 @@ mod tests {
             .await
             .expect("mestre HLS");
         assert_eq!(
-            stream.urls,
-            vec!["https://video.tidal.com/master.m3u8?token=segredo-video"]
+            stream.hls_master.as_deref(),
+            Some("https://video.tidal.com/master.m3u8?token=segredo-video")
         );
+        assert!(stream.urls.is_empty(), "o mestre vai no hls_master");
         assert_eq!(stream.container, "hls");
         assert_eq!(stream.codec, "hls");
         assert!(stream.mpd.is_none());
