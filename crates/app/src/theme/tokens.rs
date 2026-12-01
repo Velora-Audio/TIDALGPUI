@@ -30,7 +30,7 @@ pub mod color {
         pub const DIVIDER_10: u32 = 0xffffff4d;
         pub const FROSTED_NAV: u32 = 0x0000008c;
         pub const FLOATING_SURFACE: u32 = 0x282828bf;
-        /// O fundo da barra do player: opaco (o `#1e1e1e` do TidalFast).
+        /// O fundo da barra do player: opaco (`#1e1e1e`).
         pub const PLAYER_BAR_BG: u32 = 0x1e1e1eff;
         /// O painel da fila é totalmente opaco: TIDAL desktop's #171717.
         pub const QUEUE_PANEL: u32 = 0x171717ff;

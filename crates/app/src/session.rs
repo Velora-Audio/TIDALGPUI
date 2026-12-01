@@ -367,7 +367,7 @@ impl Session {
         self.api.clone()
     }
 
-    /// Logado sem rede: a sessão resolve do que está guardado (F6/T9).
+    /// Logado sem rede: a sessão resolve do que está guardado.
     pub fn is_offline(&self) -> bool {
         matches!(self.state, AuthState::SignedIn { offline: true, .. })
     }

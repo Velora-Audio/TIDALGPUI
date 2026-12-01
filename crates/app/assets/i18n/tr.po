@@ -1,7 +1,6 @@
-# Semeado de assets/i18n/tr.po do TidalFast (MIT, do mesmo autor) por
-# msgid exato; o que ele não tem fica com msgstr vazio e mostra o inglês.
-# Antes de oferecer o idioma (OFFERED em src/i18n.rs), completar o catálogo
-# e pôr a regra de plural dele em src/i18n.rs.
+# Catálogo parcial por msgid exato; o que falta fica com msgstr vazio e
+# mostra o inglês. Antes de oferecer o idioma (OFFERED em src/i18n.rs),
+# completar o catálogo e pôr a regra de plural do idioma em src/i18n.rs.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"

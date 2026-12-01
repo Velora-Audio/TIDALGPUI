@@ -61,8 +61,8 @@ fn liked_songs_lead_the_sidebar_without_a_pin() {
     assert_eq!(shape(&entries)[1], "a");
 }
 
-/// O menu da prateleira de playlists do TidalFast: "Library order" fica
-/// fora dela e "Recently added" não a suporta (o modelo também não traz a
+/// O menu da prateleira de playlists: "Library order" fica fora dela
+/// e "Recently added" não a suporta (o modelo também não traz a
 /// data em que a playlist entrou na biblioteca).
 #[test]
 fn sidebar_sort_lists_all_supported_orders() {

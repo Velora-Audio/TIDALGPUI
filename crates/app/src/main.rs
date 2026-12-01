@@ -160,7 +160,7 @@ fn main() {
             // O dir de state alimenta a memória de recentes do shuffle
             // (queue.md §71-73).
             let state_dir = dirs.as_ref().map(|dirs| dirs.state.clone());
-            // (T45) O áudio guardado: a 2.ª reprodução não paga rede.
+            // O áudio guardado: a 2.ª reprodução não paga rede.
             let cache_dir = dirs.as_ref().map(settings::Settings::audio_cache_dir);
             // A biblioteca da conta: uma só para o app, antes do player (que
             // segue o banco dela) e da shell (que o favorito lê).

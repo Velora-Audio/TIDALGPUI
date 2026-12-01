@@ -9,9 +9,9 @@
 //! envelope: o arquivo de outra conta (ou de outro formato) é ignorado —
 //! uma conta nunca vê o que a outra guardou. O logout purga os arquivos
 //! da conta ([`AccountCache::purge`]), chamado por quem observa a
-//! sessão (o armazenamento de páginas, T8).
+//! sessão (o armazenamento de páginas).
 //!
-//! A coleção (playlists do usuário) chega com os endpoints dela (T6);
+//! A coleção (playlists do usuário) chega com os endpoints dela;
 //! gravar e ler já existem — quem chama vem com a sidebar.
 
 use std::io;
@@ -132,7 +132,7 @@ impl AccountCache {
     }
 
     /// Grava o snapshot da coleção desta conta — a chamada chega com a
-    /// lista de playlists do usuário (T6), quando ela inteira carrega.
+    /// lista de playlists do usuário, quando ela inteira carrega.
     pub fn save_library(&self, library: &[model::Playlist]) {
         Self::launch_write(
             self.snapshot_path("library"),

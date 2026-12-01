@@ -746,7 +746,7 @@ async fn each_route_kind_loads_its_page(cx: &mut TestAppContext) {
         other => panic!("a página de top tracks não ficou pronta: {other:?}"),
     });
 
-    // Mix: o cabeçalho (`pages/mix`, T4) e as faixas de `mix_items`.
+    // Mix: o cabeçalho (`pages/mix`) e as faixas de `mix_items`.
     let mix = Route::Mix(model::MixId("mix-0001".into()));
     pages.update(cx, |pages, cx| pages.ensure_loaded(&mix, cx));
     wait_ready(cx, &pages, &mix).await;
@@ -866,11 +866,11 @@ async fn home_cache_renders_offline(cx: &mut TestAppContext) {
     drop(dir);
 }
 
-/// `artist_page_sections_render` (T12): a página do artista carrega o
+/// `artist_page_sections_render`: a página do artista carrega o
 /// herói (artista, seguidores, bio) e as seções — a discografia pelos
-/// TRÊS filtros que o v1 tem (ruling da revisão do T3: `ALBUMS`,
-/// `EPSANDSINGLES` e `COMPILATIONS` — o v1 NÃO tem `APPEARS_ON`; o
-/// `COMPILATIONS` é a lista "Appears On"), os similares e os vídeos.
+/// TRÊS filtros que o v1 tem (`ALBUMS`, `EPSANDSINGLES` e `COMPILATIONS`;
+/// o v1 NÃO tem `APPEARS_ON` e o `COMPILATIONS` é a lista "Appears On"),
+/// os similares e os vídeos.
 #[gpui_kit::test]
 async fn artist_page_sections_render(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1005,8 +1005,8 @@ async fn artist_page_sections_render(cx: &mut TestAppContext) {
 }
 
 /// Os módulos da página do artista (`pages/artist`) que alimentam as
-/// seções de tipo (T23): ao vivo, coletâneas, aparece-em e playlists —
-/// cada tipo no seu módulo (`ARTIST_*` no `more`), como no TidalFast.
+/// seções de tipo: ao vivo, coletâneas, aparece-em e playlists —
+/// cada tipo no seu módulo (`ARTIST_*` no `more`).
 fn artist_modules_json() -> String {
     let live = r#"{"type":"ALBUM_LIST","title":"Live albums","showMore":{"title":"View all","apiPath":"v2/artist/ARTIST_LIVE_ALBUMS/view-all?artistId=5&limit=50&offset=0"},"pagedList":{"limit":10,"offset":0,"totalNumberOfItems":1,"items":[{"id":20,"title":"Alive 2007","artists":[{"id":5,"name":"Daft Punk"}]}]}}"#;
     let compilations = r#"{"type":"ALBUM_LIST","title":"Compilations","showMore":{"title":"View all","apiPath":"v2/artist/ARTIST_COMPILATIONS/view-all?artistId=5&limit=50&offset=0"},"pagedList":{"limit":10,"offset":0,"totalNumberOfItems":1,"items":[{"id":21,"title":"Musique Vol. 1","artists":[{"id":5,"name":"Daft Punk"}]}]}}"#;
@@ -1072,7 +1072,7 @@ fn script_artist_core(server: &TestServer) {
     );
 }
 
-/// `artist_page_modules_feed_sections` (T23): as playlists vêm dos módulos
+/// `artist_page_modules_feed_sections`: as playlists vêm dos módulos
 /// da página do artista (`artist_page()`), e o ao vivo, as coletâneas e o
 /// aparece-em saem cada um do seu módulo (`ARTIST_*` no `more`) — a seção
 /// sem módulo some (lista vazia).
@@ -1122,10 +1122,9 @@ async fn artist_page_modules_feed_sections(cx: &mut TestAppContext) {
     });
 }
 
-/// Sem os módulos (o `pages/artist` falha), a página segue só com o v1
-/// (T23, esforço melhor): sem playlists, sem ao vivo e sem coletâneas de
-/// módulo — e o aparece-em cai para o grupo COMPILATIONS do v1 (o ruling
-/// do T3: o v1 não tem `APPEARS_ON`).
+/// Sem os módulos (o `pages/artist` falha), a página segue só com o v1:
+/// sem playlists, sem ao vivo e sem coletâneas de módulo — e o aparece-em
+/// cai para o grupo COMPILATIONS do v1 (o v1 não tem `APPEARS_ON`).
 #[gpui_kit::test]
 async fn artist_page_without_modules_falls_back(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1163,7 +1162,7 @@ async fn artist_page_without_modules_falls_back(cx: &mut TestAppContext) {
     });
 }
 
-/// A página de uma seção do artista (T24): cada variante renderiza os seus
+/// A página de uma seção do artista: cada variante renderiza os seus
 /// itens, e o fim da grade pede a janela seguinte (álbuns e vídeos).
 #[gpui_kit::test]
 async fn artist_section_pages_paginate(cx: &mut TestAppContext) {
@@ -1514,7 +1513,7 @@ fn script_credits_album(server: &TestServer, review: ScriptedResponse) {
     );
 }
 
-/// A T17: o rodapé do álbum traz as shelves de `pages/album`.
+/// O rodapé do álbum traz as shelves de `pages/album`.
 #[gpui_kit::test]
 async fn album_footer_shelves_come_from_album_page(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1552,7 +1551,7 @@ async fn album_footer_shelves_come_from_album_page(cx: &mut TestAppContext) {
     assert_eq!(gets_to(&server, "/v1/pages/album").len(), 1);
 }
 
-/// A T17: a `album_page` que falha não derruba a página do álbum.
+/// A `album_page` que falha não derruba a página do álbum.
 #[gpui_kit::test]
 async fn album_page_error_keeps_album_page(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1581,7 +1580,7 @@ async fn album_page_error_keeps_album_page(cx: &mut TestAppContext) {
     });
 }
 
-/// A T19: a página de créditos junta a resenha, os créditos gerais e um
+/// A página de créditos junta a resenha, os créditos gerais e um
 /// card por faixa (três na fixture).
 #[gpui_kit::test]
 async fn album_credits_loads_review_and_track_cards(cx: &mut TestAppContext) {
@@ -1616,7 +1615,7 @@ async fn album_credits_loads_review_and_track_cards(cx: &mut TestAppContext) {
     });
 }
 
-/// A T19: a resenha que falta (404) deixa a Info só com os créditos gerais.
+/// A resenha que falta (404) deixa a Info só com os créditos gerais.
 #[gpui_kit::test]
 async fn album_credits_review_404_keeps_general_credits(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1644,7 +1643,7 @@ async fn album_credits_review_404_keeps_general_credits(cx: &mut TestAppContext)
     });
 }
 
-/// O "Show all" das top tracks completa em 300 (T22): além do teto, o
+/// O "Show all" das top tracks completa em 300: além do teto, o
 /// total é cortado e os itens fora dele caem; abaixo dele, nada muda.
 #[test]
 fn artist_top_tracks_window_stops_at_three_hundred() {

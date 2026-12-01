@@ -1002,7 +1002,7 @@ async fn the_listen_ended_by_logout_still_reaches_the_library() {
 
 /// Aposentado o log antigo, sem biblioteca a listen não o ressuscita: um
 /// `listens.jsonl` novo só poderia ser resto de outra conta e a próxima
-/// conta o importaria como seu (I4). O envio ao TIDAL segue normal.
+/// conta o importaria como seu. O envio ao TIDAL segue normal.
 #[tokio::test]
 async fn no_library_after_retirement_does_not_resurrect_the_log() {
     let server = TestServer::start().await;

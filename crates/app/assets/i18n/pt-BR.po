@@ -1,6 +1,4 @@
-# Tradução completa para o português do Brasil. Onde o TidalFast (MIT, do
-# mesmo autor) tem o mesmo msgid vale a frase de assets/i18n/pt-BR.po dele,
-# salvo downloads.toast.done.
+# Tradução completa para o português do Brasil.
 msgid ""
 msgstr ""
 "Project-Id-Version: TidalGPUI\n"

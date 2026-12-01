@@ -31,8 +31,8 @@ pub enum SidebarSort {
 }
 
 impl SidebarSort {
-    /// O que o menu oferece, na ordem do menu de playlists do TidalFast. Lá,
-    /// "Library order" não aparece na prateleira de playlists e "Recently
+    /// O que o menu oferece, nesta ordem. "Library order" não aparece
+    /// na prateleira de playlists e "Recently
     /// added" não a suporta (nem o `model::Playlist` traz a data de entrada).
     pub const CHOICES: [Self; 4] = [Self::RecentlyPlayed, Self::Name, Self::Custom, Self::Tidal];
 
@@ -116,8 +116,7 @@ pub struct LibraryPrefs {
 }
 
 impl LibraryPrefs {
-    /// A escolhida; sem escolha, a arrumada à mão quando existe, como o
-    /// TidalFast.
+    /// A escolhida; sem escolha, a arrumada à mão quando existe.
     pub fn sort(&self) -> SidebarSort {
         match self.sidebar_sort {
             Some(sort) => sort,
@@ -285,7 +284,7 @@ pub fn sidebar_entries<'a>(
     prefs: &LibraryPrefs,
 ) -> Vec<Entry<'a>> {
     let mut rest = sorted(playlists, history, prefs);
-    // As curtidas abrem a lista, como no TidalFast, fixadas ou não.
+    // As curtidas abrem a lista, fixadas ou não.
     let mut entries = vec![Entry::Liked {
         pinned: prefs.is_pinned(LIKED_KEY),
     }];
