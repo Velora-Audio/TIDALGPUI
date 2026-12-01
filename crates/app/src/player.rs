@@ -4404,11 +4404,19 @@ pub(crate) struct DashAssembly {
 /// resolver (que registra) e o fetch (que guarda).
 pub(crate) type PendingAudio = Arc<Mutex<HashMap<String, PendingAudioEntry>>>;
 
+/// Fluxos em voo do cache: quantos arquivos incompletos por janelas de
+/// `Range` ficam na memória por vez. Quem passa disso é abandono (pulo
+/// no meio de outra faixa) e a entrada mais antiga cai — só a guarda no
+/// disco é afetada, nunca a reprodução.
+const FLUXOS_EM_VOO: usize = 8;
+
 /// (T45) O fetch que alimenta o cache de áudio: envolve o fetch real e,
 /// quando os bytes de um stream registrado chegam INTEIROS, os guarda
-/// por (faixa, qualidade). Parcial nunca chega aqui (o `get_bytes` só
-/// volta com o corpo concluído). Sem lado dos metadados não há guarda:
-/// sem eles o filtro não pode ser conferido. (FIX-DASH) O DASH monta por
+/// por (faixa, qualidade). O BTS em fluxo acumula as janelas do
+/// `get_range` a partir do zero — só o arquivo completo (tudo que o
+/// total anunciado diz) entra; seek (furo no deslocamento) ou pulo no
+/// meio abandona sem guardar. Sem lado dos metadados não há guarda: sem
+/// eles o filtro não pode ser conferido. (FIX-DASH) O DASH monta por
 /// segmentos: cada `get_bytes` (init + segmentos, na ordem em que a
 /// decodificação os puxa) preenche o seu índice — quando todos chegam, o
 /// arquivo montado (init + segmentos, sempre MP4) entra no cache.
@@ -4416,6 +4424,8 @@ pub(crate) struct CachingFetch {
     inner: Arc<dyn Fetch>,
     cache: Option<AudioCache>,
     pending: PendingAudio,
+    /// BTS em fluxo por URL: os bytes contíguos desde o zero.
+    fluxos: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 impl CachingFetch {
@@ -4429,6 +4439,61 @@ impl CachingFetch {
             inner,
             cache,
             pending,
+            fluxos: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Junta a janela entregue nesta chamada ao fluxo da URL: deslocamento
+    /// fora do fim abandona (seek) e o completo entra no disco.
+    fn junta_janela(&self, url: &str, deslocamento: u64, colhido: Vec<u8>, total: Option<u64>) {
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
+        if colhido.is_empty() && total.is_none() {
+            return;
+        }
+        let mut fluxos = self.fluxos.lock().expect("fluxos do cache");
+        if deslocamento == 0 {
+            // Recomeço: a entrada velha (retry com a mesma URL) sai.
+            fluxos.remove(url);
+        }
+        let Some(total) = total else {
+            // Sem total anunciado não há como provar o completo: parcial
+            // nunca entra no disco.
+            fluxos.remove(url);
+            return;
+        };
+        let Ok(total) = usize::try_from(total) else {
+            fluxos.remove(url);
+            return;
+        };
+        if deslocamento != fluxos.get(url).map(Vec::len).unwrap_or(0) as u64 {
+            // Furo no deslocamento (seek): este play não guarda.
+            fluxos.remove(url);
+            self.pending.lock().expect("áudio pendente").remove(url);
+            return;
+        }
+        if deslocamento == 0 && fluxos.len() >= FLUXOS_EM_VOO {
+            // Teto dos incompletos: um abandono velho cai (só a guarda é
+            // afetada, nunca a reprodução).
+            if let Some(velha) = fluxos.keys().next().cloned() {
+                fluxos.remove(&velha);
+            }
+        }
+        let fluxo = fluxos.entry(url.to_string()).or_default();
+        let cabe = total.saturating_sub(fluxo.len());
+        fluxo.extend_from_slice(&colhido[..colhido.len().min(cabe)]);
+        if fluxo.len() == total {
+            // Completo: entra no disco como o `get_bytes` guardava.
+            if let Some(PendingAudioEntry::Bts {
+                track,
+                quality,
+                container,
+            }) = self.pending.lock().expect("áudio pendente").remove(url)
+            {
+                let _ = cache.store(track, &quality, container, fluxo);
+            }
+            fluxos.remove(url);
         }
     }
 }
@@ -4491,10 +4556,38 @@ impl Fetch for CachingFetch {
         offset: u64,
         sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
     ) -> Result<RangeDone, FetchError> {
-        // A reprodução progressiva do motor usa `get_bytes` (o DASH monta
-        // lá); o `get_range` é o caminho do baixador da biblioteca, que
-        // não passa por este fetch — repassa sem cache.
-        self.inner.get_range(url, offset, sink)
+        // Só o BTS em fluxo acumula: sem registro, ou sem cache, o
+        // `get_range` é o caminho do baixador da biblioteca, que não passa
+        // por este fetch — repassa sem guardar.
+        let acumula = self.cache.is_some()
+            && matches!(
+                self.pending.lock().expect("áudio pendente").get(url),
+                Some(PendingAudioEntry::Bts { .. })
+            );
+        if !acumula {
+            return self.inner.get_range(url, offset, sink);
+        }
+        // Colhe o entregue nesta chamada e junta sob o lock: o `sink`
+        // original decide quando parar, como antes.
+        let mut colhido = Vec::new();
+        let mut total_visto = None;
+        let feito = self.inner.get_range(url, offset, &mut |data: &[u8],
+                                                             anunciado: Option<u64>|
+         -> bool {
+            total_visto = total_visto.or(anunciado);
+            colhido.extend_from_slice(data);
+            sink(data, anunciado)
+        })?;
+        // 200 com deslocamento é Range ignorado: o corpo veio do zero, como
+        // no leitor do motor — o que vale é a cauda a partir do pedido.
+        let colhido = if !feito.resumed && offset > 0 {
+            let corta = usize::try_from(offset).unwrap_or(usize::MAX);
+            colhido.into_iter().skip(corta).collect()
+        } else {
+            colhido
+        };
+        self.junta_janela(url, offset, colhido, feito.total.or(total_visto));
+        Ok(feito)
     }
 }
 
