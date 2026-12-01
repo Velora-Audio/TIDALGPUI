@@ -1,8 +1,12 @@
 //! O dropdown da busca numa janela real: rolagem, Enter no destacado, linhas
 //! e clique fora. Rede só contra o servidor HTTP local.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gpui_kit::http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Entity, ScrollDelta, TestAppContext, Window, point, px,
@@ -188,11 +192,41 @@ async fn recent_rows_reachable_by_scroll(cx: &mut TestAppContext) {
     assert_eq!(search.route(cx), Route::Artist(ArtistId(209)));
 }
 
+/// O cliente das imagens que grava as URLs pedidas e recusa todas (sem
+/// rede no teste; o pedido prova que o `img` renderizou com aquela URL).
+#[derive(Clone, Default)]
+struct RecordingImages(Arc<Mutex<Vec<String>>>);
+
+impl HttpClient for RecordingImages {
+    fn user_agent(&self) -> Option<&HeaderValue> {
+        None
+    }
+
+    fn proxy(&self) -> Option<&Url> {
+        None
+    }
+
+    fn send(
+        &self,
+        request: Request<AsyncBody>,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Response<AsyncBody>>> + Send>> {
+        self.0
+            .lock()
+            .expect("as urls pedidas")
+            .push(request.uri().to_string());
+        Box::pin(async { Err(anyhow::anyhow!("sem rede no teste")) })
+    }
+}
+
 /// As buscas recentes mostram a capa (ou o placeholder sem capa), como as
-/// sugestões: cada linha tem o `recent-{i}-cover`.
+/// sugestões: cada linha tem o `recent-{i}-cover`, e a capa com URL sai
+/// para a rede (o `img` renderizou com ela).
 #[gpui_kit::test]
 async fn recent_searches_show_cover(cx: &mut TestAppContext) {
+    const COVER: &str = "https://cdn.tidal.com/capa-recents-0.jpg";
     let search = search(cx, 3).await;
+    let images = RecordingImages::default();
+    cx.update(|cx| cx.set_http_client(Arc::new(images.clone())));
     let bar = search
         .shell
         .read_with(cx, |shell, _| shell.search().clone());
@@ -205,7 +239,7 @@ async fn recent_searches_show_cover(cx: &mut TestAppContext) {
                 id: "300".to_string(),
                 title: "Com capa".to_string(),
                 subtitle: "Artista".to_string(),
-                cover: Some("https://cdn.tidal.com/capa.jpg".to_string()),
+                cover: Some(COVER.to_string()),
             },
             RecentSearch {
                 kind: RecentKind::Artist,
@@ -218,6 +252,15 @@ async fn recent_searches_show_cover(cx: &mut TestAppContext) {
         bar.open = true;
         cx.notify();
     });
+    // O pedido da imagem é assíncrono: espera o `img` da recente ir à rede.
+    for _ in 0..500 {
+        cx.run_until_parked();
+        search.frame(cx, |_, _| {});
+        if !images.0.lock().expect("as urls pedidas").is_empty() {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
     assert!(
         search.shows(cx, "recent-0-cover"),
         "a recente com capa não mostra a capa"
@@ -225,6 +268,11 @@ async fn recent_searches_show_cover(cx: &mut TestAppContext) {
     assert!(
         search.shows(cx, "recent-1-cover"),
         "a recente sem capa não mostra o placeholder"
+    );
+    assert_eq!(
+        *images.0.lock().expect("as urls pedidas"),
+        vec![COVER.to_string()],
+        "só a capa da recente com cover sai para a rede"
     );
 }
 
