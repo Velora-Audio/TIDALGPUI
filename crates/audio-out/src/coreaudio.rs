@@ -27,6 +27,9 @@ const BUFFER_SECONDS: usize = 2;
 const FULL_WAIT: Duration = Duration::from_millis(2);
 /// Teto da drenagem na pausa e na troca de formato.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Teto sem consumir nada antes de declarar o dispositivo morto (o `write`
+/// não pode travar o motor em silêncio).
+const STALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// O dispositivo sumiu no meio da reprodução.
 const DEVICE_REMOVED: &str = "dispositivo removido";
 
@@ -179,21 +182,35 @@ impl CoreAudioOutput {
         self.open = None;
     }
 
-    /// Empurra amostras do bloco para o anel, esperando caber.
-    fn push(&mut self, bytes: &[u8], params: &StreamParams) {
+    /// Empurra amostras do bloco para o anel, esperando caber. Se o
+    /// dispositivo morrer no meio (o callback para de consumir), devolve
+    /// `NoDevice` em vez de travar o motor em silêncio.
+    fn push(&mut self, bytes: &[u8], params: &StreamParams) -> Result<(), OutputError> {
         let frame_bytes = params.frame_size();
         let channels = usize::from(params.channels.max(1));
         let Some(open) = self.open.as_mut() else {
-            return;
+            return Err(OutputError::Failed("write sem fluxo ativo".to_string()));
         };
         let mut rest = bytes;
+        let mut stalled_since: Option<Instant> = None;
         while !rest.is_empty() {
+            if !open.alive.is_alive() {
+                return Err(OutputError::NoDevice(DEVICE_REMOVED.to_string()));
+            }
             let slots = match &open.sink {
                 Sink::I16(producer) => producer.slots(),
                 Sink::I32(producer) => producer.slots(),
             };
             let frames = (rest.len() / frame_bytes).min(slots / channels);
             if frames == 0 {
+                if stalled_since.is_none() {
+                    stalled_since = Some(Instant::now());
+                }
+                if stalled_since.is_some_and(|since| since.elapsed() > STALL_TIMEOUT) {
+                    return Err(OutputError::NoDevice(
+                        "dispositivo parou de consumir áudio".to_string(),
+                    ));
+                }
                 std::thread::sleep(FULL_WAIT);
                 continue;
             }
@@ -225,9 +242,11 @@ impl CoreAudioOutput {
                 std::thread::sleep(FULL_WAIT);
                 continue;
             }
+            stalled_since = None;
             self.enqueued += pushed as u64 / channels as u64;
             rest = &rest[pushed * frame_bytes / channels..];
         }
+        Ok(())
     }
 }
 
@@ -285,8 +304,7 @@ impl Output for CoreAudioOutput {
         if !alive {
             return Err(OutputError::NoDevice(DEVICE_REMOVED.to_string()));
         }
-        self.push(&buf.bytes, &ativos);
-        Ok(())
+        self.push(&buf.bytes, &ativos)
     }
 
     fn pause(&mut self) -> Result<(), OutputError> {

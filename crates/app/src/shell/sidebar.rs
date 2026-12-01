@@ -876,7 +876,7 @@ impl Sidebar {
             menu.min_w(px(240.0))
                 .item(
                     PopupMenuItem::new(messages::RENAME.text())
-                        .icon(lucide("pencil"))
+                        .icon(icon("pencil", 16.0))
                         .on_click(move |_, window, cx| {
                             let id = renamed.clone();
                             dialogs::show(Request::RenameFolder { id }, window, cx);
@@ -884,7 +884,7 @@ impl Sidebar {
                 )
                 .item(
                     PopupMenuItem::new(messages::DELETE_FOLDER.text())
-                        .icon(lucide("trash"))
+                        .icon(icon("trash", 16.0))
                         .on_click(move |_, _, cx| {
                             playlists.update(cx, |playlists, cx| {
                                 playlists.delete_folder(deleted.clone(), cx)
@@ -1316,20 +1316,13 @@ impl Sidebar {
                                 .justify_center()
                                 .rounded(px(2.0))
                                 .bg(media::scrim(150.0 / 255.0))
-                                .child(lucide("volume-2").text_color(media::accent())),
+                                .child(icon("volume-2", 16.0).text_color(media::accent())),
                         )
                     }),
             )
             .context_menu(move |popup, window, cx| menu(popup, window, cx))
             .into_any_element()
     }
-}
-
-/// Um ícone do conjunto do GPUI-KIT, 16px.
-fn lucide(name: &str) -> Icon {
-    Icon::empty()
-        .path(format!("icons/{name}.svg"))
-        .with_size(px(16.0))
 }
 
 fn pin_item(sidebar: &Entity<Sidebar>, key: &str, pinned: bool) -> PopupMenuItem {
@@ -1340,7 +1333,7 @@ fn pin_item(sidebar: &Entity<Sidebar>, key: &str, pinned: bool) -> PopupMenuItem
     } else {
         messages::PIN_TO_TOP.text()
     })
-    .icon(lucide(if pinned { "pin-off" } else { "pin" }))
+    .icon(icon(if pinned { "pin-off" } else { "pin" }, 16.0))
     .on_click(move |_, _, cx| {
         sidebar.update(cx, |sidebar, cx| {
             sidebar.edit_prefs(cx, |prefs| prefs.toggle_pin(&key));
@@ -1479,7 +1472,7 @@ fn library_row(
                     .absolute()
                     .right(px(8.0))
                     .top(px((ROW_HEIGHT - 16.0) / 2.0))
-                    .child(lucide("volume-2").text_color(tidal.accent)),
+                    .child(icon("volume-2", 16.0).text_color(tidal.accent)),
             )
         })
         .when(!row.playing && row.pinned, |el| {
@@ -1490,7 +1483,7 @@ fn library_row(
                     .absolute()
                     .right(px(9.5))
                     .top(px((ROW_HEIGHT - 13.0) / 2.0))
-                    .child(lucide("pin").with_size(px(13.0)).text_color(tidal.text_20)),
+                    .child(icon("pin", 13.0).text_color(tidal.text_20)),
             )
         })
         .test_support()

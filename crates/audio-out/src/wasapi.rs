@@ -15,6 +15,9 @@ const EXCLUSIVE_NOT_ALLOWED: u32 = 0x8889_000E;
 const ELEMENT_NOT_FOUND: u32 = 0x8007_0490;
 const EVENT_WAIT_MS: u32 = 50;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Teto sem aceitar nada antes de declarar o dispositivo morto (o `write`
+/// não pode girar em silêncio).
+const STALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn output_error(context: &str, error: WasapiError) -> OutputError {
     let message = format!("{context}: {error}");
@@ -250,9 +253,23 @@ impl Output for WasapiOutput {
         }
         let mut offset = 0;
         let mut reopened = false;
+        let mut stalled_since: Option<Instant> = None;
         while offset < buf.bytes.len() {
             match self.write_available(&buf.bytes[offset..]) {
-                Ok(frames) => offset += frames * self.blockalign,
+                Ok(0) => {
+                    if stalled_since.is_none() {
+                        stalled_since = Some(Instant::now());
+                    }
+                    if stalled_since.is_some_and(|since| since.elapsed() > STALL_TIMEOUT) {
+                        return Err(OutputError::NoDevice(
+                            "dispositivo parou de consumir áudio".to_string(),
+                        ));
+                    }
+                }
+                Ok(frames) => {
+                    stalled_since = None;
+                    offset += frames * self.blockalign;
+                }
                 Err(OutputError::NoDevice(_)) if !reopened => {
                     reopened = true;
                     self.reopen_shared_default()?;
