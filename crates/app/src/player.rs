@@ -3855,10 +3855,17 @@ impl Player {
         cx.notify();
     }
 
-    /// (regra 10) Reordena *Playing next* (só ele; *Next up* nunca é
-    /// alvo).
+    /// (regra 10) Reordena *Playing next* (só ele; *Next up* usa
+    /// [`Player::reorder_upcoming`]).
     pub fn reorder_queued(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         self.handle.send(Command::ReorderQueued { from, to });
+        cx.notify();
+    }
+
+    /// (C5) Reordena *Next up* (só ele), na mesma semântica de espaços de
+    /// [`Player::reorder_queued`], nas linhas visíveis do contexto.
+    pub fn reorder_upcoming(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.handle.send(Command::ReorderNextUp { from, to });
         cx.notify();
     }
 

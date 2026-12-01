@@ -25,7 +25,7 @@ use crate::player::{Player, PlayerState};
 use crate::router::Route;
 use crate::session::tests::{USER_JSON, endpoints, local_server};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
-use crate::settings::{ProxyMode, Settings, ThemeChoice};
+use crate::settings::{PlayerBackground, ProxyMode, Settings, ThemeChoice};
 use crate::shell::Shell;
 use crate::shell::tests::{open_shell_with, signed_in_session, test_dirs, test_player};
 use crate::theme::ActiveTidalTheme;
@@ -1025,5 +1025,305 @@ async fn pip_vive_na_rota_de_video(cx: &mut TestAppContext) {
             shell.video_view().read(cx).pip().is_open(),
             "o PiP abriu na tela de vídeo"
         );
+    });
+}
+
+/// Uma capa sintética (metade vermelha, metade azul): o `prepare_blur`
+/// aceita e o desfoque sai opaco.
+fn blur_cover_bytes() -> Vec<u8> {
+    use image::{ImageFormat, Rgba, RgbaImage};
+    let mut image = RgbaImage::from_pixel(64, 64, Rgba([255, 0, 0, 255]));
+    for y in 0..64 {
+        for x in 0..64 {
+            if x > 32 {
+                image.put_pixel(x, y, Rgba([0, 0, 255, 255]));
+            }
+        }
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut png, ImageFormat::Png)
+        .expect("png");
+    png.into_inner()
+}
+
+/// `bar_background_follows_preference`: Blur com a capa preparada vira o
+/// fundo desfocado; sem imagem (ou com Color) cai no chapado opaco.
+#[test]
+fn bar_background_follows_preference() {
+    use crate::shell::now_playing::backdrop::prepare_blur;
+
+    let blurred = prepare_blur(&blur_cover_bytes()).expect("capa desfocada");
+    assert!(
+        matches!(
+            super::bar_background(PlayerBackground::Blur, Some(&blurred)),
+            super::BarBackground::Blur(_)
+        ),
+        "Blur com imagem pinta o desfoque"
+    );
+    assert!(
+        matches!(
+            super::bar_background(PlayerBackground::Blur, None),
+            super::BarBackground::Solid
+        ),
+        "Blur sem imagem cai no chapado"
+    );
+    assert!(
+        matches!(
+            super::bar_background(PlayerBackground::Color, Some(&blurred)),
+            super::BarBackground::Solid
+        ),
+        "Color ignora a imagem"
+    );
+}
+
+/// `player_bar_paints_blurred_cover`: com Blur e a capa preparada, a barra
+/// pinta o desfoque (`player-bar-blur`) sob o véu; com Color, a camada não
+/// existe mesmo com a capa preparada.
+#[gpui_kit::test]
+async fn player_bar_paints_blurred_cover(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let bytes = blur_cover_bytes();
+
+    // Blur (o padrão) com a capa preparada: o desfoque está no quadro.
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    cx.run_until_parked();
+    let bar = shell.read_with(cx, |shell, _| shell.player_bar_for_test().clone());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("player-bar-blur").is_none(),
+            "sem capa não há desfoque"
+        );
+    })
+    .unwrap();
+    bar.update(cx, |bar, cx| {
+        bar.set_blur_for_test(&bytes, cx);
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("player-bar-blur").is_some(),
+            "com Blur e capa, o desfoque pinta"
+        );
+    })
+    .unwrap();
+
+    // Color com a capa preparada: sem camada de desfoque.
+    let color_server = local_server();
+    color_server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let color_session = signed_in_session(cx, &color_server).await;
+    let color_player = test_player(cx, &color_session);
+    let (_color_dir, color_dirs) = test_dirs();
+    let (color_window, color_shell) = open_shell_with(
+        cx,
+        color_session,
+        color_player,
+        Settings {
+            player_background: PlayerBackground::Color,
+            ..Settings::default()
+        },
+        color_dirs,
+        (1200., 800.),
+    );
+    cx.run_until_parked();
+    let color_bar = color_shell.read_with(cx, |shell, _| shell.player_bar_for_test().clone());
+    color_bar.update(cx, |bar, cx| {
+        bar.set_blur_for_test(&bytes, cx);
+    });
+    cx.update_window(color_window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("player-bar-blur").is_none(),
+            "com Color não há desfoque"
+        );
+    })
+    .unwrap();
+}
+
+/// `options_cover_every_tier_in_order`: o modal oferece os quatro tiers em
+/// ordem crescente (Low → High → Lossless → HiResLossless).
+#[test]
+fn options_cover_every_tier_in_order() {
+    assert_eq!(
+        crate::shell::quality_pill::quality_options(),
+        [
+            AudioQuality::Low,
+            AudioQuality::High,
+            AudioQuality::Lossless,
+            AudioQuality::HiResLossless,
+        ]
+    );
+}
+
+/// `quality_modal_applies_choice`: clicar na pílula abre o modal com o
+/// título da qualidade REAL e a pedida marcada; Escape e o clique fora
+/// fecham sem trocar; clicar numa opção grava nos Ajustes, manda ao
+/// `Player` e fecha; o rodapé abre a rota dos Ajustes.
+#[gpui_kit::test]
+async fn quality_modal_applies_choice(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    // A pedida começa em Alta para os cliques provarem cada troca.
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings {
+            tidal_quality: AudioQuality::High,
+            ..Settings::default()
+        },
+        dirs,
+        (1200., 800.),
+    );
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+
+    // Fechado: sem modal na barra.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quality-modal").is_none());
+    })
+    .unwrap();
+
+    // Abre na pílula: o título mostra a REAL (HIGH) e a pedida (Alta) vem
+    // marcada.
+    click(cx, window, "quality-pill-hit");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quality-modal").is_some(), "o modal abriu");
+        assert!(
+            window.try_find_by_label("Now playing in HIGH").is_some(),
+            "o título mostra a real"
+        );
+        assert!(
+            window.try_find_by_label("✓ High").is_some(),
+            "a pedida vem marcada"
+        );
+    })
+    .unwrap();
+
+    // Escape fecha sem trocar nada.
+    let bar = shell.read_with(cx, |shell, _| shell.player_bar_for_test().clone());
+    cx.update_window(window, |_, window, cx| {
+        bar.update(cx, |bar, cx| bar.focus_quality(window, cx));
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_none(),
+            "Escape fechou o modal"
+        );
+    })
+    .unwrap();
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings().read(cx).tidal_quality,
+            AudioQuality::High,
+            "Escape não troca a pedida"
+        );
+    });
+
+    // Reabre e o clique fora fecha sem trocar.
+    click(cx, window, "quality-pill-hit");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quality-modal").is_some());
+        let bar = window.find("player-bar").bounds();
+        let at = point(bar.origin.x + px(10.0), bar.origin.y + px(10.0));
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_none(),
+            "o clique fora fechou o modal"
+        );
+    })
+    .unwrap();
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings().read(cx).tidal_quality,
+            AudioQuality::High,
+            "o clique fora não troca a pedida"
+        );
+    });
+
+    // Máxima: grava e resolve no player (a troca real prova o `set_quality`).
+    click(cx, window, "quality-pill-hit");
+    click(cx, window, "quality-option-max");
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings().read(cx).tidal_quality,
+            AudioQuality::HiResLossless
+        );
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.quality(), AudioQuality::HiResLossless)
+    });
+
+    // Sem perdas: grava, manda ao player e fecha o modal.
+    click(cx, window, "quality-pill-hit");
+    click(cx, window, "quality-option-lossless");
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings().read(cx).tidal_quality,
+            AudioQuality::Lossless
+        );
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.quality(), AudioQuality::Lossless)
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_none(),
+            "aplicou e fechou"
+        );
+    })
+    .unwrap();
+
+    // O rodapé abre a rota dos Ajustes.
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    click(cx, window, "quality-pill-hit");
+    click(cx, window, "quality-modal-settings");
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::Settings)
     });
 }

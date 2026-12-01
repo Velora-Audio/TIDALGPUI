@@ -1956,6 +1956,10 @@ msgctxt "player.volume"
 msgid "Volume"
 msgstr "Volume"
 
+msgctxt "player.quality.now"
+msgid "Now playing in {quality}"
+msgstr "Tocando em {quality}"
+
 msgctxt "player.pip-back"
 msgid "Back to app"
 msgstr "Voltar ao app"

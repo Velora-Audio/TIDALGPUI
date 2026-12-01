@@ -121,8 +121,18 @@ pub enum Command {
         occurrence: usize,
     },
     /// (regra 10) Move uma linha de *Playing next*: `from`/`to` são os
-    /// espaços do painel (só a fila manual; *Next up* nunca é alvo).
+    /// espaços do painel (só a fila manual; *Next up* usa
+    /// `ReorderNextUp`).
     ReorderQueued {
+        /// A linha que sai.
+        from: usize,
+        /// O espaço de entrada, antes da linha `to` depois da saída.
+        to: usize,
+    },
+    /// (C5) Move uma linha de *Next up*: `from`/`to` são os espaços do
+    /// painel nas linhas visíveis do contexto (a mesma semântica de
+    /// `ReorderQueued`).
+    ReorderNextUp {
         /// A linha que sai.
         from: usize,
         /// O espaço de entrada, antes da linha `to` depois da saída.
@@ -1019,6 +1029,11 @@ impl Engine {
             Command::ReorderQueued { from, to } => {
                 // (regra 10 — só a fila manual)
                 self.queue.reorder_queued(from, to, &self.blocked);
+                self.queue_changed();
+            }
+            Command::ReorderNextUp { from, to } => {
+                // (C5 — as linhas visíveis do contexto)
+                self.queue.reorder_upcoming(from, to, &self.blocked);
                 self.queue_changed();
             }
             Command::SkipToNextUp { id, occurrence } => {
