@@ -11,8 +11,11 @@ use std::sync::{
 };
 
 use gpui_kit::RenderImage;
-use tidalgpui_engine::h264::{Frame, H264Error, split_annex_b};
+use tidalgpui_engine::h264::{Frame, H264Error};
 use tidalgpui_model::{video_cover_size, video_cover_url};
+
+/// Os parâmetros do `avcC`: SPS, PPS e o tamanho do prefixo dos NALs.
+type ParametrosAvcc = (Vec<Vec<u8>>, Vec<Vec<u8>>, usize);
 
 /// A capa grande que o loop mudo pede, em pixels (a fixa do now playing
 /// pinta com 640).
@@ -171,7 +174,7 @@ fn interior<'a>(tipo: &[u8; 4], corpo: &'a [u8]) -> Option<&'a [u8]> {
 
 /// O `avcC` do trak de vídeo: os SPS/PPS do `moov` e o tamanho do prefixo
 /// de cada NAL nas amostras (`lengthSizeMinusOne + 1`).
-fn avcc_do_moov(moov: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>, usize)> {
+fn avcc_do_moov(moov: &[u8]) -> Option<ParametrosAvcc> {
     for (tipo, trak) in caixas(moov, 0, moov.len()) {
         if &tipo != b"trak" {
             continue;
@@ -264,8 +267,10 @@ fn amostras_do_moov(moov: &[u8]) -> Option<Vec<(usize, usize)>> {
                     pilha.push((filho, neto));
                 }
             }
-            if desta.0.is_some() && desta.1.is_some() && desta.2.is_some() && tabelas.is_none() {
-                tabelas = Some((desta.0.unwrap(), desta.1.unwrap(), desta.2.unwrap()));
+            if tabelas.is_none()
+                && let (Some(stsc), Some(stsz), Some(pontos)) = desta
+            {
+                tabelas = Some((stsc, stsz, pontos));
             }
         }
         if !video {
@@ -528,6 +533,7 @@ pub(super) fn loop_images(frames: Vec<Frame>) -> Vec<Arc<RenderImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tidalgpui_engine::h264::split_annex_b;
 
     /// O uuid da fixture, com os traços que viram barras na URL.
     const UUID: &str = "6878308-7758431-95eb42915fdd9c";

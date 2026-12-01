@@ -341,10 +341,16 @@ pub struct NowPlaying {
     /// enquanto o gate pedir a mesma — cada `notify` do `Settings`
     /// baixava e decodificava o mp4 outra vez.
     cover_loop_failed: Option<String>,
+    /// O último gate visto (`None` sem URL): mudou, a falha sai e a URL
+    /// nova pode tentar de novo.
+    cover_loop_gate: Option<String>,
     /// O dono do timer do loop: cada `apply` gera um token novo e só o
     /// timer com o token atual avança; o antigo sai sem tocar na tira nova
     /// (sem isso, dois timers dobrariam a cadência a cada reaplicação).
     cover_loop_timer: u64,
+    /// O timer em task própria: fechou ou pausou, a task sai (em vez de
+    /// notificar 30×/s à toa); abriu e tocou, o `refresh` recria.
+    cover_loop_timer_task: Option<Task<()>>,
     /// O seguidor das letras da aba.
     tab_lyrics: LyricsFollower,
     /// O seguidor do painel lateral de letras (rola e pausa por conta
@@ -439,8 +445,11 @@ impl NowPlaying {
     ) -> Self {
         let player_subscription = cx.observe(&player, |this, _, cx| this.sync_player(cx));
         let settings_subscription = cx.observe(&settings, |this, _, cx| {
-            // Ligar "Capas animadas" com o álbum parado baixa o loop.
+            // Ligar "Capas animadas" com o álbum parado baixa o loop; a
+            // URL que falhou segue bloqueada (o gate igual não tenta de
+            // novo) e o timer respeita a vitrine.
             this.maybe_load_cover_loop(cx);
+            this.refresh_cover_loop_timer(cx);
             cx.notify();
         });
         let mut this = Self {
@@ -473,7 +482,9 @@ impl NowPlaying {
             cover_loop: None,
             cover_loop_loading: None,
             cover_loop_failed: None,
+            cover_loop_gate: None,
             cover_loop_timer: 0,
+            cover_loop_timer_task: None,
             tab_lyrics: LyricsFollower::new(),
             panel_lyrics: LyricsFollower::new(),
             lyrics_panel_open: false,
@@ -541,6 +552,8 @@ impl NowPlaying {
                 self.load_track(id, cx);
             }
         }
+        // O play/pause e o abrir/fechar ligam e desligam o timer do loop.
+        self.refresh_cover_loop_timer(cx);
         cx.notify();
     }
 
@@ -768,9 +781,14 @@ impl NowPlaying {
 
     /// Baixa o mp4 do loop e decodifica fora da thread da UI; a resposta de
     /// uma geração velha ou com o gate mudado é descartada no `apply`. A URL
-    /// que já falhou não tenta de novo (a falha sai quando o gate mudar).
+    /// que já falhou não tenta de novo enquanto o gate pedir a mesma.
     fn maybe_load_cover_loop(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self.cover_loop_url(cx) else {
+        let gate = self.cover_loop_url(cx);
+        if gate != self.cover_loop_gate {
+            self.cover_loop_failed = None;
+        }
+        self.cover_loop_gate = gate.clone();
+        let Some(url) = gate else {
             return;
         };
         if self.cover_loop_failed.as_deref() == Some(url.as_str()) {
@@ -855,17 +873,33 @@ impl NowPlaying {
             release_cover_loop(old, cx);
         }
         self.cover_loop = Some(video_cover::CoverLoop::new(url, images));
-        // Token novo: o timer antigo sai na próxima batida sem tocar na
-        // tira nova; só o timer deste `apply` avança.
-        self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
-        let timer = self.cover_loop_timer;
-        self.spawn_cover_loop_timer(cx, timer);
+        // A tira nova pede o timer (só com a vitrine aberta e tocando).
+        self.refresh_cover_loop_timer(cx);
         cx.notify();
     }
 
-    /// O timer do loop: a cada 1/fps avança um quadro e repinta; quando o
-    /// gate some ou a tira sai de cena, solta tudo e para. O timer sem o
-    /// token atual sai sem tocar em nada (é o de uma tira já trocada).
+    /// Deixa o timer do jeito que a vitrine pede: com a tira, aberto e
+    /// tocando, uma task roda; senão, a task sai e nada notifica (antes,
+    /// cada batida repintava a janela inteira 30×/s até fechada).
+    fn refresh_cover_loop_timer(&mut self, cx: &mut Context<Self>) {
+        let quer =
+            self.cover_loop.is_some() && self.playing && self.player.read(cx).now_playing_open();
+        if quer && self.cover_loop_timer_task.is_none() {
+            // Token novo: o timer antigo sai na próxima batida sem tocar
+            // na tira nova; só o timer deste `refresh` avança.
+            self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
+            let timer = self.cover_loop_timer;
+            self.spawn_cover_loop_timer(cx, timer);
+        } else if !quer {
+            self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
+            self.cover_loop_timer_task = None;
+        }
+    }
+
+    /// O timer do loop: a cada 1/fps avança um quadro e repinta, só com a
+    /// vitrine aberta e tocando (fechou ou pausou, descansa sem notificar;
+    /// o `refresh` aposenta a task). O timer sem o token atual sai sem
+    /// tocar em nada (é o de uma tira já trocada).
     fn spawn_cover_loop_timer(&mut self, cx: &mut Context<Self>, timer: u64) {
         let task = cx.spawn(async move |this, cx| {
             loop {
@@ -877,40 +911,48 @@ impl NowPlaying {
                         if now.cover_loop_timer != timer {
                             return false;
                         }
-                        let wanted = now.cover_loop_url(cx);
-                        let matches = match (&now.cover_loop, &wanted) {
-                            (Some(loop_), Some(url)) => loop_.url() == url,
-                            _ => false,
-                        };
-                        if matches {
-                            if let Some(loop_) = now.cover_loop.as_mut() {
-                                loop_.advance();
-                            }
-                            cx.notify();
-                            true
-                        } else {
-                            now.clear_cover_loop(cx);
-                            cx.notify();
-                            false
+                        if now.cover_loop.is_none() {
+                            return false;
                         }
+                        // Fora da vitrine, descansa sem notificar (a troca
+                        // de álbum no meio resolve: mantém ou solta a tira).
+                        if !now.playing || !now.player.read(cx).now_playing_open() {
+                            return true;
+                        }
+                        let tira_url = now.cover_loop.as_ref().map(|tira| tira.url().to_string());
+                        let wanted = now.cover_loop_url(cx);
+                        if wanted.as_deref() != tira_url.as_deref() {
+                            return true;
+                        }
+                        if let Some(tira) = now.cover_loop.as_mut() {
+                            tira.advance();
+                        }
+                        cx.notify();
+                        true
                     })
                     .unwrap_or(false);
                 if !keep {
                     break;
                 }
             }
+            let _ = this.update(cx, |now, _| {
+                if now.cover_loop_timer == timer {
+                    now.cover_loop_timer_task = None;
+                }
+            });
         });
-        self._tasks.push(task);
+        self.cover_loop_timer_task = Some(task);
     }
 
     /// Solta a tira do loop (as texturas saem do atlas como no backdrop) e
-    /// aposenta o timer atual na próxima batida.
+    /// aposenta o timer.
     fn clear_cover_loop(&mut self, cx: &mut Context<Self>) {
         if let Some(loop_) = self.cover_loop.take() {
             release_cover_loop(loop_, cx);
         }
         self.cover_loop_loading = None;
         self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
+        self.cover_loop_timer_task = None;
     }
 
     /// O atalho das letras: abre o now playing na aba Lyrics, ou o fecha se
@@ -2166,9 +2208,9 @@ impl NowPlaying {
     pub(crate) fn show_track_for_test(&mut self, track: model::Track, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         self.track_id = Some(track.id);
+        self.clear_cover_loop(cx);
         self.track = Some(track);
         self.track_error = None;
-        self.clear_cover_loop(cx);
         self.album = None;
         self.lyrics = DataState::Loading;
         self.credits = DataState::Loading;

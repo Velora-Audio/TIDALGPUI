@@ -3,6 +3,8 @@
 //! rádio e os créditos com links de artista. A rede é só o servidor HTTP
 //! local do `tidal`, no runtime real do app.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -654,6 +656,14 @@ async fn capa_animada_pinta_quadros(cx: &mut TestAppContext) {
     })
     .unwrap();
 
+    // O timer só anda com a vitrine aberta e tocando.
+    let player = now.read_with(cx, |now, _| now.player.clone());
+    player.update(cx, |player, cx| player.set_now_playing_open(true, cx));
+    now.update(cx, |now, cx| {
+        now.playing = true;
+        now.refresh_cover_loop_timer(cx);
+    });
+
     // O quadro avança no timer.
     let antes = now.read_with(cx, |now, _| {
         now.cover_loop.as_ref().map(|loop_| loop_.index)
@@ -716,6 +726,78 @@ async fn capa_animada_pinta_quadros(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+async fn loop_nao_notifica_fechado(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (_window, now) = open_now_playing(cx, session, router, player.clone());
+    player.read_with(cx, |player, _| {
+        assert!(!player.now_playing_open(), "o teste começa fechado");
+    });
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+        now.album = Some(album_with_video());
+    });
+    let url = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do loop");
+    let imagens =
+        super::video_cover::loop_images(vec![solid_frame(255, 0, 0), solid_frame(0, 255, 0)]);
+    assert_eq!(imagens.len(), 2);
+    now.update(cx, |now, cx| now.apply_cover_loop(url, imagens, cx));
+    // Conta as notificações do NowPlaying daqui em diante.
+    let avisos = Rc::new(Cell::new(0u32));
+    let conta = avisos.clone();
+    let _assinatura = cx.update(|cx| {
+        cx.observe(&now, move |_, _| {
+            conta.set(conta.get() + 1);
+        })
+    });
+    // Fechado: 1 s de relógio sem notificar nem andar o quadro.
+    cx.executor().timer(Duration::from_secs(1)).await;
+    now.read_with(cx, |now, _| {
+        assert_eq!(
+            now.cover_loop.as_ref().map(|tira| tira.index),
+            Some(0),
+            "o quadro andou com o now playing fechado"
+        );
+    });
+    assert_eq!(
+        avisos.get(),
+        0,
+        "o timer notificou com o now playing fechado"
+    );
+    // Abrir + tocando retoma: o índice volta a andar.
+    player.update(cx, |player, cx| player.set_now_playing_open(true, cx));
+    now.update(cx, |now, cx| {
+        now.playing = true;
+        now.refresh_cover_loop_timer(cx);
+    });
+    let mut andou = false;
+    for _ in 0..200 {
+        let mudou = now.read_with(cx, |now, _| {
+            now.cover_loop.as_ref().is_some_and(|tira| tira.index != 0)
+        });
+        if mudou {
+            andou = true;
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(andou, "abrir não retomou o loop");
 }
 
 #[gpui_kit::test]
