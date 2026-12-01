@@ -218,6 +218,22 @@ impl PanelInteractions {
     }
 }
 
+/// A seção que pinta o realce de alvo de soltura.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropSection {
+    PlayingNext,
+    NextUp,
+}
+
+/// O realce de alvo vale quando o arraste vem da mesma seção (o `on_drop`
+/// da outra o recusa: soltar lá não move nada).
+fn accepts(section: DropSection, drag: &QueueDrag) -> bool {
+    match section {
+        DropSection::PlayingNext => drag.from.is_some(),
+        DropSection::NextUp => drag.next_up_from.is_some(),
+    }
+}
+
 /// O arraste de uma faixa da fila: `from` é a linha em *Playing next*
 /// quando o arraste começou nela, `next_up_from` a linha em *Next up*;
 /// `None` nos dois para uma faixa vinda de fora (a única que o botão
@@ -607,7 +623,13 @@ impl QueuePanel {
                     occurrence,
                 };
                 row = row
-                    .drag_over::<QueueDrag>(move |style, _, _, _| style.bg(drop_highlight))
+                    .drag_over::<QueueDrag>(move |style, drag: &QueueDrag, _, _| {
+                        if accepts(DropSection::PlayingNext, drag) {
+                            style.bg(drop_highlight)
+                        } else {
+                            style
+                        }
+                    })
                     .on_drag(
                         QueueDrag {
                             track: track.clone(),
@@ -649,7 +671,13 @@ impl QueuePanel {
                 };
                 let id = track.id;
                 row = row
-                    .drag_over::<QueueDrag>(move |style, _, _, _| style.bg(drop_highlight))
+                    .drag_over::<QueueDrag>(move |style, drag: &QueueDrag, _, _| {
+                        if accepts(DropSection::NextUp, drag) {
+                            style.bg(drop_highlight)
+                        } else {
+                            style
+                        }
+                    })
                     .on_drag(
                         QueueDrag {
                             track: track.clone(),
@@ -947,6 +975,7 @@ impl Render for QueuePanel {
                 section = section.child(row);
             }
             // O espaço depois da última linha: soltar ali põe no fim.
+            let drop_highlight = tidal.fill_30;
             section = section.child(
                 div()
                     .id("queue-playing-next-end")
@@ -954,6 +983,13 @@ impl Render for QueuePanel {
                     .w_full()
                     .h(px(10.0))
                     .flex_shrink_0()
+                    .drag_over::<QueueDrag>(move |style, drag: &QueueDrag, _, _| {
+                        if accepts(DropSection::PlayingNext, drag) {
+                            style.bg(drop_highlight)
+                        } else {
+                            style
+                        }
+                    })
                     .on_drop(cx.listener(move |this, drag: &QueueDrag, _, cx| {
                         if let Some(from) = drag.from {
                             this.interactions.drag_started(from);
@@ -995,6 +1031,7 @@ impl Render for QueuePanel {
                 section = section.child(row);
             }
             // O espaço depois da última linha: soltar ali põe no fim.
+            let drop_highlight = tidal.fill_30;
             section = section.child(
                 div()
                     .id("queue-next-up-end")
@@ -1002,6 +1039,13 @@ impl Render for QueuePanel {
                     .w_full()
                     .h(px(10.0))
                     .flex_shrink_0()
+                    .drag_over::<QueueDrag>(move |style, drag: &QueueDrag, _, _| {
+                        if accepts(DropSection::NextUp, drag) {
+                            style.bg(drop_highlight)
+                        } else {
+                            style
+                        }
+                    })
                     .on_drop(cx.listener(move |this, drag: &QueueDrag, _, cx| {
                         if let Some(from) = drag.next_up_from {
                             this.interactions.drag_started_next_up(from);

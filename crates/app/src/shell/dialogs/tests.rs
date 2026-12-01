@@ -219,6 +219,17 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     cx.run_until_parked();
 }
 
+/// Estaciona o mouse fora de qualquer menu (o submenu abre no hover:
+/// sem isso o `menu_index` vê dois popups).
+fn park(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("queue", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
 fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -1192,6 +1203,7 @@ async fn queue_panel_row_menu_removes_from_queue(cx: &mut TestAppContext) {
 
     // *Playing next*: sai a ocorrência da linha; a outra cópia fica.
     click(cx, app.window, "queue-playing-next-2-menu-button");
+    park(cx, app.window);
     pick(cx, app.window, "popup-menu", "Remove from queue").await;
     wait(cx, "a segunda cópia fora", |cx| {
         section(cx, &app, |view| &view.queued) == [7, 9]
@@ -1200,6 +1212,7 @@ async fn queue_panel_row_menu_removes_from_queue(cx: &mut TestAppContext) {
 
     // *Next up*, pelo clique direito: sai só a segunda 1001.
     right_click(cx, app.window, "queue-next-up-2");
+    park(cx, app.window);
     pick(cx, app.window, "popup-menu", "Remove from queue").await;
     wait(cx, "a linha de Next up fora", |cx| {
         section(cx, &app, |view| &view.next_up) == [1001, 1002]
@@ -1208,6 +1221,7 @@ async fn queue_panel_row_menu_removes_from_queue(cx: &mut TestAppContext) {
 
     // Abrir o `…` de uma linha de *Next up* não pula para ela.
     click(cx, app.window, "queue-next-up-1-menu-button");
+    park(cx, app.window);
     wait(cx, "o menu", |cx| {
         menu_index(cx, app.window, "popup-menu", "Add to queue").is_some()
     })
@@ -1219,6 +1233,7 @@ async fn queue_panel_row_menu_removes_from_queue(cx: &mut TestAppContext) {
 
     // A tocando tem o menu, sem "Remove from queue".
     click(cx, app.window, "queue-current-menu-button");
+    park(cx, app.window);
     wait(cx, "o menu da tocando", |cx| {
         menu_index(cx, app.window, "popup-menu", "Add to queue").is_some()
     })
@@ -1234,6 +1249,7 @@ async fn queue_panel_row_menu_removes_from_queue(cx: &mut TestAppContext) {
     app.player.update(cx, |player, cx| player.next(cx));
     until_visible(cx, app.window, "queue-history-0").await;
     right_click(cx, app.window, "queue-history-0");
+    park(cx, app.window);
     wait(cx, "o menu do History", |cx| {
         menu_index(cx, app.window, "popup-menu", "Add to queue").is_some()
     })

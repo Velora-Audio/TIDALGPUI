@@ -238,6 +238,7 @@ impl MixView {
                 id: id.clone(),
                 title: title.to_string(),
                 subtitle: None,
+                cover: None,
             }),
             _ => None,
         };

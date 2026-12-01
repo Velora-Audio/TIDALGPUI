@@ -55,6 +55,7 @@ use crate::theme::tokens::{layout, radius, space, typography};
 use super::ToggleCompact;
 use super::audio_output::{AudioOutputMenu, output_button};
 use super::now_playing::backdrop::{self, BlurredImage};
+use super::pages::settings::{SettingsTab, SettingsView};
 use super::quality_pill::{quality_options, quality_pill_button, quality_pill_label};
 use super::queue_panel::{QueueDrag, QueuePanel};
 use super::track_menu::{self, TrackMenu};
@@ -151,17 +152,35 @@ pub struct PlayerBar {
     /// usam o atalho que o foca).
     quality_open: bool,
     quality_focus: FocusHandle,
+    /// O foco da pílula: o Enter/Espaço nela abrem o modal (teclado).
+    quality_pill_focus: FocusHandle,
+    /// Os Ajustes, para o rodapé do modal abrir direto na Reprodução; a
+    /// shell o entrega depois de criar a página (sem ele, o rodapé só
+    /// abre a rota).
+    settings_page: Option<Entity<SettingsView>>,
     /// O painel abriu/fechou: o ícone Queue (accent quando aberto)
     /// re-renderiza junto.
     _queue_panel: Subscription,
+    /// Os bounds da âncora da pílula (o clique nela com o modal aberto
+    /// fecha pelo toggle: o `mouse_down_out` do modal o ignora).
+    quality_anchor_bounds: Option<Bounds<Pixels>>,
     /// O coração segue os favoritos.
     _favorites: Option<Subscription>,
+    /// A preferência Blur/Color (o preparo segue ela).
+    _settings: Subscription,
     /// A capa atual desfocada (preparada fora da UI quando a faixa muda).
     blur: Option<BlurredImage>,
     /// A capa para a qual o preparo vale (a troca dispara o próximo).
     blur_url: Option<String>,
     /// A geração do preparo em voo: resposta velha é descartada.
     blur_generation: u64,
+    /// Quantas texturas o teste viu soltas (só testes: o `drop_image`).
+    #[cfg(test)]
+    released_for_test: usize,
+    /// Quantos preparos o teste viu começar (só testes: o gate da
+    /// preferência).
+    #[cfg(test)]
+    prepares_for_test: usize,
     /// A faixa troca: o desfoque acompanha.
     _player: Subscription,
 }
@@ -211,6 +230,9 @@ impl PlayerBar {
     ) -> Self {
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
         let player_subscription = cx.observe(&player, |this, _, cx| this.sync_blur(cx));
+        // A preferência (Blur/Color) também rege o preparo: trocar
+        // Color→Blur prepara a capa atual; Blur→Color solta.
+        let settings_subscription = cx.observe(&settings, |this, _, cx| this.sync_blur(cx));
         let output_menu =
             cx.new(|_| AudioOutputMenu::new(player.clone(), settings.clone(), dirs.clone()));
         let mut this = Self {
@@ -228,11 +250,19 @@ impl PlayerBar {
             volume_focus: cx.focus_handle(),
             quality_open: false,
             quality_focus: cx.focus_handle(),
+            quality_pill_focus: cx.focus_handle(),
+            quality_anchor_bounds: None,
+            settings_page: None,
             _queue_panel: queue_panel_subscription,
             _favorites: favorites::observe(cx),
             blur: None,
             blur_url: None,
             blur_generation: 0,
+            #[cfg(test)]
+            released_for_test: 0,
+            #[cfg(test)]
+            prepares_for_test: 0,
+            _settings: settings_subscription,
             _player: player_subscription,
         };
         this.sync_blur(cx);
@@ -290,9 +320,11 @@ impl PlayerBar {
 
     /// A capa mudou: prepara o desfoque da atual fora da UI (o mesmo
     /// desfoque do now playing) e pinta quando chegar; a resposta de uma
-    /// geração velha é descartada. Sem capa, volta ao chapado. O desfoque
-    /// velho fica até o novo chegar (sem clarão na troca).
+    /// geração velha é descartada. A troca solta a anterior na hora (sem o
+    /// desfoque da faixa velha sob a nova) e só prepara com a preferência
+    /// Blur — com Color, nada sai para a rede.
     fn sync_blur(&mut self, cx: &mut Context<Self>) {
+        let preference = self.settings.read(cx).player_background;
         let url = self
             .player
             .read(cx)
@@ -301,15 +333,47 @@ impl PlayerBar {
             .and_then(|album| album.cover)
             .map(|cover| cover.url(256, 256));
         if url == self.blur_url {
+            // Mesma capa: só garante o invariante da preferência (Color
+            // solta; voltar a Blur com a mesma capa prepara de novo).
+            if preference != PlayerBackground::Blur {
+                self.drop_blur(cx);
+            } else if self.blur.is_none() && url.is_some() {
+                self.prepare_blur(url, cx);
+            }
             return;
         }
         self.blur_url = url.clone();
+        self.drop_blur(cx);
+        if preference == PlayerBackground::Blur {
+            self.prepare_blur(url, cx);
+        }
+    }
+
+    /// Solta a capa desfocada do atlas e zera (na troca de capa e na
+    /// preferência Color): a textura velha não vaza.
+    fn drop_blur(&mut self, cx: &mut Context<Self>) {
+        if let Some(old) = self.blur.take() {
+            cx.drop_image(old.image().clone(), None);
+            #[cfg(test)]
+            {
+                self.released_for_test += 1;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Começa o preparo da capa `url` fora da UI; a resposta de uma
+    /// geração velha é descartada e a falha não ressuscita o desfoque
+    /// velho (ele já caiu na troca).
+    fn prepare_blur(&mut self, url: Option<String>, cx: &mut Context<Self>) {
         self.blur_generation = self.blur_generation.wrapping_add(1);
         let Some(url) = url else {
-            self.blur = None;
-            cx.notify();
             return;
         };
+        #[cfg(test)]
+        {
+            self.prepares_for_test += 1;
+        }
         let generation = self.blur_generation;
         cx.spawn(async move |this, cx| {
             let prepared = runtime::spawn(async move {
@@ -325,10 +389,18 @@ impl PlayerBar {
                 if bar.blur_generation != generation {
                     return;
                 }
-                if let Some(prepared) = prepared {
-                    bar.blur = Some(prepared);
+                let Some(prepared) = prepared else {
                     cx.notify();
+                    return;
+                };
+                if let Some(old) = bar.blur.replace(prepared) {
+                    cx.drop_image(old.image().clone(), None);
+                    #[cfg(test)]
+                    {
+                        bar.released_for_test += 1;
+                    }
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -1127,13 +1199,26 @@ impl PlayerBar {
     ) -> impl IntoElement {
         let requested = self.settings.read(cx).tidal_quality;
         let this = cx.entity();
+        let weak = this.downgrade();
         div()
             .id("quality-anchor")
             .test_support()
             .relative()
+            .on_prepaint(move |bounds, _, cx| {
+                let _ = weak.update(cx, |bar, _| bar.quality_anchor_bounds = Some(bounds));
+            })
             .child(
-                quality_pill_button("quality-pill-hit", actual, tidal).on_click(
-                    window.listener_for(&this, |this, _, window, cx| {
+                quality_pill_button("quality-pill-hit", actual, tidal)
+                    .track_focus(&self.quality_pill_focus)
+                    .on_key_down(window.listener_for(
+                        &this,
+                        |this, event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                                this.open_quality(window, cx);
+                            }
+                        },
+                    ))
+                    .on_click(window.listener_for(&this, |this, _, window, cx| {
                         this.quality_open = !this.quality_open;
                         // Abrindo com o mouse, o foco cai no modal para o
                         // Escape alcançar o `on_key_down` dele.
@@ -1141,8 +1226,7 @@ impl PlayerBar {
                             window.focus(&this.quality_focus, cx);
                         }
                         cx.notify();
-                    }),
-                ),
+                    })),
             )
             .when(self.quality_open, |anchor| {
                 anchor.child(self.quality_modal(window, cx, tidal, actual, requested))
@@ -1176,7 +1260,20 @@ impl PlayerBar {
             .border_color(tidal.divider_20)
             .occlude()
             .track_focus(&self.quality_focus)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_quality(cx)))
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                // O aperto na pílula não fecha aqui: o toggle do clique
+                // decide (senão o fechar do mouse-down e o abrir do
+                // clique se alternam e o modal pisca).
+                let inside = this.quality_anchor_bounds.is_some_and(|bounds| {
+                    event.position.x >= bounds.origin.x
+                        && event.position.x <= bounds.origin.x + bounds.size.width
+                        && event.position.y >= bounds.origin.y
+                        && event.position.y <= bounds.origin.y + bounds.size.height
+                });
+                if !inside {
+                    this.close_quality(cx);
+                }
+            }))
             .on_key_down(
                 window.listener_for(&this, |bar, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
@@ -1236,10 +1333,16 @@ impl PlayerBar {
                 .rounded(px(radius::PILL))
                 .ghost()
                 .label(messages::SETTINGS.text())
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(window.listener_for(&this, |this, _, window, cx| {
                     this.close_quality(cx);
-                    this.router
-                        .update(cx, |router, cx| router.open(Route::Settings, cx));
+                    if let Some(page) = this.settings_page.clone() {
+                        page.update(cx, |page, cx| {
+                            page.open_settings_tab(SettingsTab::Playback, window, cx)
+                        });
+                    } else {
+                        this.router
+                            .update(cx, |router, cx| router.open(Route::Settings, cx));
+                    }
                 })),
         )
     }
@@ -1257,6 +1360,23 @@ impl PlayerBar {
         self.player
             .update(cx, |player, cx| player.set_quality(quality, cx));
         self.close_quality(cx);
+    }
+
+    /// Guarda os Ajustes para o rodapé do modal (a shell chama depois de
+    /// criar a página, que nasce depois da barra).
+    pub(crate) fn set_settings_page(&mut self, page: Entity<SettingsView>, cx: &mut Context<Self>) {
+        self.settings_page = Some(page);
+        cx.notify();
+    }
+
+    /// Abre o modal da qualidade (o Enter/Espaço na pílula); o foco cai
+    /// no modal para o Escape alcançar o `on_key_down` dele.
+    fn open_quality(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.quality_open {
+            self.quality_open = true;
+            window.focus(&self.quality_focus, cx);
+            cx.notify();
+        }
     }
 
     /// Fecha o modal da qualidade (clique fora, Escape, escolha, Ajustes).
@@ -1281,12 +1401,37 @@ impl PlayerBar {
         window.focus(&self.quality_focus, cx);
     }
 
+    /// Foca a pílula (o teste do teclado): o Enter/Espaço nela abrem o
+    /// modal.
+    #[cfg(test)]
+    pub(crate) fn focus_pill(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        window.focus(&self.quality_pill_focus, cx);
+    }
+
     /// A capa desfocada vinda de fora (só testes): injeta o preparo sem
     /// rede, para a UI provar a camada de desfoque.
     #[cfg(test)]
     pub(crate) fn set_blur_for_test(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.blur = backdrop::prepare_blur(bytes);
         cx.notify();
+    }
+
+    /// Há desfoque pintável agora (só testes).
+    #[cfg(test)]
+    pub(crate) fn has_blur_for_test(&self) -> bool {
+        self.blur.is_some()
+    }
+
+    /// Quantos preparos começaram (só testes: o gate da preferência).
+    #[cfg(test)]
+    pub(crate) fn prepares_for_test(&self) -> usize {
+        self.prepares_for_test
+    }
+
+    /// Quantas texturas foram soltas (só testes: o `drop_image`).
+    #[cfg(test)]
+    pub(crate) fn released_for_test(&self) -> usize {
+        self.released_for_test
     }
 }
 

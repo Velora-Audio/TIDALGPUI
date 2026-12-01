@@ -88,7 +88,7 @@ use desktop_platform::paths::AppDirs;
 use dialogs::Dialogs;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::base::{InteractiveElementExt, ScrollBounce};
-use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -121,6 +121,10 @@ actions!(shell, [ToggleSidebar, ToggleCompact]);
 /// Quantos handles de rolagem ficam retidos (o teto do histórico: um
 /// handle por rota visitada, o mais antigo cai).
 const SCROLL_HANDLES_CAP: usize = 60;
+
+/// Quantos quadros o pedido do "About" espera a rolagem alcançar o alvo
+/// antes de ser consumido de qualquer forma (a bio curta nunca alcança).
+const ABOUT_SCROLL_ATTEMPTS: u32 = 3;
 
 /// Liga as teclas da shell: o Ctrl+B (recolher a sidebar), o modo compacto
 /// e os atalhos globais ([`keys`]). Chame uma vez ao abrir o app, depois de
@@ -183,6 +187,9 @@ pub struct Shell {
     /// O topo da página rolada no último quadro (o `y` na janela): com o
     /// fim medido do cabeçalho, diz quando a barra fixa entra.
     page_top: Rc<Cell<Option<f32>>>,
+    /// Quantos quadros o pedido do "About" já esperou a rolagem pegar (o
+    /// teto consome o pedido mesmo sem alcançar o alvo).
+    about_attempts: u32,
     /// O player (o now playing observa e o botão da capa da barra alterna).
     player: Entity<Player>,
     /// A player bar viva, que renderiza do estado do `Player`.
@@ -704,6 +711,10 @@ impl Shell {
                 cx,
             )
         });
+        // O rodapé do modal da pílula abre os Ajustes na Reprodução.
+        player_bar.update(cx, |bar, cx| {
+            bar.set_settings_page(settings_page.clone(), cx)
+        });
         let profile_page = cx.new(|cx| ProfileView::new(router.clone(), session.clone(), cx));
         let blocked_page =
             cx.new(|cx| BlockedView::new(router.clone(), player.clone(), session.clone(), cx));
@@ -749,6 +760,7 @@ impl Shell {
             main_bounds: None,
             focus: cx.focus_handle(),
             page_top: Rc::default(),
+            about_attempts: 0,
             _focus_lost: None,
             title: String::new(),
             shortcuts_open: false,
@@ -848,10 +860,11 @@ impl Shell {
         &self.player_bar
     }
 
-    /// Os Ajustes (o teste da pílula abre a aba Reprodução por ela).
+    /// Há um "About" pedido para o artista que a rolagem ainda não levou
+    /// à vista (só testes).
     #[cfg(test)]
-    pub fn settings_page_for_test(&self) -> &Entity<SettingsView> {
-        &self.settings_page
+    pub fn about_pending_for_test(&self, id: tidalgpui_model::ArtistId, cx: &App) -> bool {
+        self.artist.read(cx).about_pending(id, cx)
     }
 
     /// O armazenamento de páginas da shell (os testes conferem por ele).
@@ -1059,6 +1072,9 @@ impl Shell {
         if let Route::Artist(id) = route {
             self.about_scroll(*id, &handle, cx);
         }
+        // A altura real do overlay (com o banner offline quando há): o
+        // recuo da página, o topo da barra fixa e a régua usam a mesma.
+        let overlay = self.overlay_height(cx);
         let sticky = self.sticky_bar(route, &handle, inset, cx);
         let page_top = self.page_top.clone();
         let page: AnyElement = match route {
@@ -1112,12 +1128,12 @@ impl Shell {
                     .on_children_prepainted(move |children, _, _| {
                         // O topo da coluna: o recuo do overlay é interno e
                         // fica fora da medida do cabeçalho (par do `.pt()`
-                        // na `page-column` abaixo: ambos usam
-                        // `HEADER_HEIGHT` e mudam juntos).
+                        // na `page-column` abaixo: ambos usam o overlay e
+                        // mudam juntos).
                         page_top.set(
                             children
                                 .first()
-                                .map(|bounds| f32::from(bounds.top()) - layout::HEADER_HEIGHT),
+                                .map(|bounds| f32::from(bounds.top()) - overlay),
                         );
                     })
                     .id("page-column")
@@ -1131,8 +1147,8 @@ impl Shell {
                     .w_full()
                     // O recuo do overlay: a página nasce abaixo da barra e
                     // rola por baixo dela (par do desconto no `page_top`
-                    // acima: ambos usam `HEADER_HEIGHT` e mudam juntos).
-                    .pt(px(layout::HEADER_HEIGHT))
+                    // acima: ambos usam o overlay e mudam juntos).
+                    .pt(px(overlay))
                     .px(px(inset))
                     .pb(px(layout::CONTENT_BOTTOM_PADDING))
                     .child(page),
@@ -1148,19 +1164,47 @@ impl Shell {
             // faz no wrapper dele).
             .overflow_hidden()
             .child(ScrollBounce::new("content-bounce", &handle, area))
-            .vertical_scrollbar(&handle)
+            // A régua começa abaixo do overlay (o polegar não fica sob a
+            // barra): o trilho é o do kit, só que insetado no overlay.
+            .child(
+                div()
+                    .id("content-scrollbar")
+                    .test_support()
+                    .absolute()
+                    .top(px(overlay))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .child(
+                        Scrollbar::vertical(&handle)
+                            .id("content-scrollbar-bar")
+                            .viewport_from_layout(),
+                    ),
+            )
             // A barra fixa encaixa abaixo do overlay: o topo da coluna é
             // dele (com o clique dele), então a barra nasceria embaixo.
             .children(sticky.map(|bar| {
                 div()
                     .absolute()
-                    .top(px(layout::HEADER_HEIGHT))
+                    .top(px(overlay))
                     .left_0()
                     .right_0()
                     .child(bar)
                     .into_any_element()
             }))
             .into_any_element()
+    }
+
+    /// A altura que o overlay ocupa no topo da coluna: a barra fixa mais
+    /// o banner offline quando a sessão está sem rede (o recuo da página
+    /// e a régua usam a mesma).
+    fn overlay_height(&self, cx: &App) -> f32 {
+        layout::HEADER_HEIGHT
+            + if self.offline.session.read(cx).is_offline() {
+                offline::OFFLINE_BANNER_HEIGHT
+            } else {
+                0.0
+            }
     }
 
     /// Onde o cabeçalho da página termina, a contar do topo dela, pela
@@ -1184,17 +1228,27 @@ impl Shell {
             .artist
             .read_with(cx, |artist, cx| artist.about_pending(id, cx))
         {
+            self.about_attempts = 0;
             return;
         }
         let Some(tabs) = self.header_height(self.artist.read(cx).tabs_end()) else {
             return;
         };
         let offset = (tabs + space::SCALE[6] - pages::header::STICKY_HEIGHT).max(0.);
-        if handle.offset().y == px(-offset) {
+        // Com a bio curta, o máximo rolável fica abaixo do pedido: mira o
+        // mínimo entre os dois, com tolerância de 1 px — e um teto de
+        // quadros consome o pedido de qualquer forma.
+        let max = f32::from(handle.max_offset().y);
+        let target = offset.min(max);
+        self.about_attempts += 1;
+        if (f32::from(handle.offset().y) + target).abs() < 1.0
+            || self.about_attempts >= ABOUT_SCROLL_ATTEMPTS
+        {
             self.artist
                 .update(cx, |artist, cx| artist.take_about(id, cx));
+            self.about_attempts = 0;
         } else {
-            handle.set_offset(point(px(0.), px(-offset)));
+            handle.set_offset(point(px(0.), px(-target)));
         }
     }
 
@@ -1220,7 +1274,10 @@ impl Shell {
             _ => return None,
         };
         let header = self.header_height(end)?;
-        if !pages::header::sticky_visible(-f32::from(handle.offset().y), header) {
+        // O cabeçalho some sob o overlay: a barra entra quando o fim dele
+        // passa da base do overlay (não do topo da coluna).
+        let overlay = self.overlay_height(cx);
+        if !pages::header::sticky_visible(-f32::from(handle.offset().y), header - overlay) {
             return None;
         }
         let sticky = match route {

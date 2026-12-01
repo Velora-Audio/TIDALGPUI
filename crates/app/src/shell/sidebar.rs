@@ -12,7 +12,7 @@
 //! clique/Enter na linha fixam o submenu, sem navegar.
 
 use desktop_platform::paths::AppDirs;
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -20,9 +20,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, StatefulInteractiveElement,
-    Styled, StyledImage, Subscription, Window, anchored, deferred, div, img, px,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ObjectFit, ParentElement,
+    Pixels, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
+    anchored, deferred, div, img, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::PlaylistId;
@@ -153,6 +154,9 @@ pub struct Sidebar {
     over_flyout: bool,
     /// O clique/Enter na linha "Collection": fixa o submenu aberto.
     collection_open: bool,
+    /// Os bounds do submenu aberto (o aperto fora da âncora mas dentro
+    /// dele é nas linhas dele: não fecha no mouse-down).
+    flyout_bounds: Option<Bounds<Pixels>>,
     /// O foco da âncora "Collection" (o Enter alterna o submenu).
     collection_focus: FocusHandle,
     _subscriptions: [Subscription; 4],
@@ -171,7 +175,7 @@ impl Sidebar {
     ) -> Self {
         let _subscriptions = [
             cx.observe(&playlists, |this, _, cx| this.playlists_changed(cx)),
-            cx.observe(&router, |_, _, cx| cx.notify()),
+            cx.observe(&router, |this, _, cx| this.route_changed(cx)),
             cx.observe(&settings, |_, _, cx| cx.notify()),
             cx.observe(&player, |this, _, cx| this.player_changed(cx)),
         ];
@@ -189,6 +193,7 @@ impl Sidebar {
             over_collection: false,
             over_flyout: false,
             collection_open: false,
+            flyout_bounds: None,
             collection_focus: cx.focus_handle(),
             _subscriptions,
             _feed,
@@ -274,6 +279,24 @@ impl Sidebar {
         let id = PlaylistId(key.to_string());
         self.playlists
             .update(cx, |playlists, cx| playlists.move_to_folder(id, folder, cx));
+    }
+
+    /// A rota mudou por outra linha (ou fora da sidebar): o submenu não
+    /// fica aberto por cima da página nova — o roteador só avisa quando a
+    /// rota corrente muda.
+    fn route_changed(&mut self, cx: &mut Context<Self>) {
+        self.close_flyout(cx);
+        cx.notify();
+    }
+
+    /// Fecha o submenu da Coleção (o clique fora, o Escape, a navegação).
+    fn close_flyout(&mut self, cx: &mut Context<Self>) {
+        if self.collection_open || self.over_collection || self.over_flyout {
+            self.collection_open = false;
+            self.over_collection = false;
+            self.over_flyout = false;
+            cx.notify();
+        }
     }
 
     /// Recolhe/expande a sidebar (o botão dela; o Ctrl+B chama o mesmo
@@ -907,6 +930,26 @@ impl Sidebar {
         div()
             .id("collection-menu-anchor")
             .relative()
+            // O aperto fora da âncora fecha o submenu — menos nas linhas
+            // dele (o flyout é um portal fora dos bounds da âncora: sem
+            // isso o submenu sumiria no mouse-down e o clique não
+            // chegaria).
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                let in_flyout = this.flyout_bounds.is_some_and(|bounds| {
+                    event.position.x >= bounds.origin.x
+                        && event.position.x <= bounds.origin.x + bounds.size.width
+                        && event.position.y >= bounds.origin.y
+                        && event.position.y <= bounds.origin.y + bounds.size.height
+                });
+                if !in_flyout {
+                    this.close_flyout(cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_flyout(cx);
+                }
+            }))
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 this.over_collection = *inside;
                 cx.notify();
@@ -924,6 +967,7 @@ impl Sidebar {
     }
 
     fn flyout(&self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
         let rows = [
             CollectionSection::Mixes,
             CollectionSection::Playlists,
@@ -976,6 +1020,9 @@ impl Sidebar {
         v_flex()
             .id("collection-flyout")
             .test_support()
+            .on_prepaint(move |bounds, _, cx| {
+                let _ = weak.update(cx, |sidebar, _| sidebar.flyout_bounds = Some(bounds));
+            })
             .occlude()
             .p(px(4.0))
             .rounded(px(12.0))
