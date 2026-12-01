@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use audio_out::fake::{FakeOutput, FakeStats};
-use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, StreamParams};
+use audio_out::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
 use super::{
     Clock, Command, EngineHandle, EngineSnapshot, Event, MAX_HOLD_RETRIES, POSITION_MAX_FRAMES,
@@ -31,7 +31,7 @@ use crate::crossfade::{MAX_CROSSFADE_MS, gains};
 use crate::dash::DashManifest;
 use crate::decode::{Container, decode};
 use crate::queue::{BlockedSet, Origin, Queue, QueueView, RepeatMode, Start, Track};
-use crate::source::{Fetch, FetchError, ManifestSpec, RangeDone, Resolver};
+use crate::source::{Fetch, FetchError, LoadShared, ManifestSpec, RangeDone, Resolver};
 
 /// Prazo padrão de espera por eventos do motor.
 const WAIT: Duration = Duration::from_secs(5);
@@ -1287,7 +1287,7 @@ fn preload_hls_resolve_uma_vez() {
     let log = resolver.call_log();
     let (harness, _stats) = Harness::on_slow_fake(fetch, resolver);
     harness.send(load(&[1, 2]));
-    // A pré-carga despacha na janela de 15 s do fim (a faixa tem 1 s):
+    // A pré-carga despacha na janela de 30 s do fim (a faixa tem 1 s):
     // espera o id do clipe no diário…
     let limite = Instant::now() + WAIT;
     loop {
@@ -2443,7 +2443,7 @@ fn append_next_plays_after_current() {
 
 // ======================== Unidades do player ==============================
 
-/// Gapless: a próxima faixa é pré-carregada (≤ 15 s restando) e a troca
+/// Gapless: a próxima faixa é pré-carregada (≤ 30 s restando) e a troca
 /// natural NÃO reinicia a saída — um único `start`, frames contínuos,
 /// `Finished` e depois `Started`.
 #[test]
@@ -2464,7 +2464,7 @@ fn gapless_swap_does_not_restart_output() {
     let (harness, stats) = Harness::on_fake(fetch, resolver);
     harness.send(load_tracks(vec![track(1), long_track(2)]));
     wait_for(&harness.events, started(1));
-    // a pré-carga acontece ENQUANTO a faixa 1 toca (faltam ≤ 15 s)
+    // a pré-carga acontece ENQUANTO a faixa 1 toca (faltam ≤ 30 s)
     wait_until(|| calls.calls().iter().any(|url| url == URL_LONG));
     wait_for(&harness.events, finished(1));
     wait_for(&harness.events, started(2));
@@ -3789,4 +3789,75 @@ fn attempts_zera_apos_voltar_a_tocar() {
             .any(|event| matches!(event, Event::Skipped { .. })),
         "soluços com recuperação nunca pulam"
     );
+}
+
+/// (R7-7) A pré-carga dispara a 30 s do fim: com 29 s restantes a
+/// próxima já resolve; com 31 s, ainda não.
+#[test]
+fn prefetch_a_30s_inclui_capa() {
+    // Uma faixa longa fingida (100 s declarados — é o declarado que
+    // agenda a pré-carga) com a posição real vindo dos frames da saída.
+    fn engine_at(position_secs: u64) -> super::Engine {
+        let fetch: Arc<dyn Fetch> = Arc::new(FakeFetch::new());
+        let resolver: Arc<dyn Resolver> = Arc::new(FakeResolver::new().mp4s(&[2], URL_B));
+        let (tx, _rx) = mpsc::channel();
+        let position = Arc::new(PositionShared::default());
+        let video_slot = Arc::new(Mutex::new(super::VideoSlot::default()));
+        let (output, _stats) = FakeOutput::shared();
+        let clock = MockClock::new();
+        let mut engine = super::Engine::new(
+            Box::new(FakeFactory {
+                slot: Mutex::new(None),
+            }),
+            fetch,
+            resolver,
+            Box::new(|_| {}),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            None,
+            tx,
+            position,
+            video_slot,
+        );
+        let first = Track {
+            duration_secs: 100,
+            ..track(1)
+        };
+        let second = track(2);
+        engine.queue.load(
+            "list:1,2".into(),
+            vec![first.clone(), second],
+            Start::Beginning,
+            &engine.blocked,
+        );
+        engine.output = Some(output);
+        engine.current = Some(super::Current {
+            track: first,
+            manifest: ManifestSpec::HttpFile {
+                url: URL_A.into(),
+                container: Container::Mp4,
+            },
+            shared: Arc::new(LoadShared::new(false)),
+            params: Some(StreamParams::new(44_100, 2, PcmFormat::S16Le)),
+            origin: 0,
+            base: position_secs * 44_100,
+            base_secs: position_secs as f64,
+            written: 0,
+            ended: false,
+            announce_at_ready: false,
+            ever_started: true,
+            attempts: 0,
+            starved: false,
+        });
+        engine.maybe_preload();
+        engine
+    }
+
+    let early = engine_at(69);
+    assert!(
+        early.pending_preload.is_none(),
+        "a 31 s do fim, nada despacha"
+    );
+    let late = engine_at(71);
+    let pending = late.pending_preload.expect("a 29 s do fim, despacha");
+    assert_eq!(pending.track.id, 2, "a pré-carga é a próxima faixa");
 }

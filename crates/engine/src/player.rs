@@ -54,8 +54,9 @@ const OPEN_RETRY: Duration = Duration::from_millis(80);
 const PREVIOUS_RESTART_SECS: f64 = 3.0;
 /// Recusas definitivas em série param a reprodução (porta do MAX_FAILURES).
 const MAX_CONSECUTIVE_SKIPS: u32 = 5;
-/// Faltando isso para o fim, a próxima faixa é pré-carregada (gapless).
-const PRELOAD_REMAINING_SECS: f64 = 15.0;
+/// Faltando isso para o fim, a próxima faixa é pré-carregada (gapless):
+/// 30 s cobrem manifesto + início em rede lenta (como o Talune).
+const PRELOAD_REMAINING_SECS: f64 = 30.0;
 /// Backoff do hold: 2 s dobrando a cada tentativa…
 const HOLD_BACKOFF_BASE: Duration = Duration::from_secs(2);
 /// …com teto de 15 s.
@@ -2196,7 +2197,7 @@ impl Engine {
         }
     }
 
-    /// Faltando ≤ 15 s para o fim, pré-carrega o que a fila diz que vem
+    /// Faltando ≤ 30 s para o fim, pré-carrega o que a fila diz que vem
     /// num segundo anel (gapless).
     ///
     /// O manifesto da pré-carga também resolve fora da thread de
