@@ -5126,3 +5126,201 @@ async fn resolver_nao_reconfere_catalogo_com_manifesto_valido(cx: &mut TestAppCo
         "o resolver reconferiu o catálogo com o manifesto válido"
     );
 }
+
+/// O BTS em fluxo alimenta o cache de áudio: janelas contíguas a partir
+/// do zero guardam o arquivo completo; seek (furo) abandona sem guardar;
+/// Range ignorado monta da cauda e guarda.
+#[test]
+fn cache_fluxo_bts_acumula_janelas_e_abandona_seek() {
+    use tidalgpui_engine::RangeDone;
+    use tidalgpui_engine::cache::{AudioCache, CacheMeta};
+    use tidalgpui_engine::decode::Container;
+
+    /// Serve em pedaços de 1 KiB; com `resumed: false`, ignora o
+    /// deslocamento e devolve o corpo do zero (como o `TidalApi` num 200).
+    struct Fatiado {
+        bytes: Vec<u8>,
+        resumed: bool,
+    }
+    impl Fetch for Fatiado {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            panic!("o fluxo usa janelas, não o corpo inteiro");
+        }
+
+        fn get_range(
+            &self,
+            _url: &str,
+            offset: u64,
+            sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+        ) -> Result<RangeDone, FetchError> {
+            let total = self.bytes.len() as u64;
+            let from = if !self.resumed && offset > 0 {
+                0
+            } else {
+                offset as usize
+            };
+            let mut completo = true;
+            for pedaco in self.bytes[from..].chunks(1024) {
+                if !sink(pedaco, Some(total)) {
+                    completo = false;
+                    break;
+                }
+            }
+            Ok(RangeDone {
+                resumed: self.resumed || offset == 0,
+                complete: completo,
+                total: Some(total),
+            })
+        }
+    }
+
+    /// Baixa a URL pelo fetch em janelas: cada chamada consome `passo`
+    /// bytes (como o leitor do motor) e avança o deslocamento pelo que
+    /// foi entregue.
+    fn baixa(fetch: &super::CachingFetch, url: &str, passo: u64, total: u64) {
+        let mut at = 0u64;
+        while at < total {
+            let mut vistos = 0u64;
+            fetch
+                .get_range(url, at, &mut |data: &[u8], _| {
+                    vistos += data.len() as u64;
+                    vistos < passo
+                })
+                .expect("janela");
+            assert!(vistos > 0, "a janela não entregou nada");
+            at += vistos;
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("dir temporário do teste");
+    let cache = AudioCache::new(tmp.path().join("audio"), 64 * 1024 * 1024);
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let total = bytes.len() as u64;
+    // O lado dos metadados, sem o qual nada entra no disco (a fase 1 o
+    // grava junto do registro — o `prune` limpa lado órfão de passagem).
+    fn lado(cache: &AudioCache, track: u64) {
+        cache
+            .store_meta(
+                track,
+                &CacheMeta {
+                    title: format!("Faixa {track}"),
+                    artist: "Artista".to_string(),
+                    duration_secs: 369,
+                    explicit: false,
+                    ai: false,
+                },
+            )
+            .expect("lado");
+    }
+    lado(&cache, 7);
+
+    // Completo em janelas: guarda com os bytes idênticos e limpa o voo.
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let fetch = super::CachingFetch::new(
+        Arc::new(Fatiado {
+            bytes: bytes.clone(),
+            resumed: true,
+        }),
+        Some(cache.clone()),
+        pending.clone(),
+    );
+    pending.lock().expect("áudio pendente").insert(
+        "https://cdn-teste/inteira.mp4?token=t1~a".to_string(),
+        super::PendingAudioEntry::Bts {
+            track: 7,
+            quality: "HIGH".to_string(),
+            container: Container::Mp4,
+        },
+    );
+    baixa(
+        &fetch,
+        "https://cdn-teste/inteira.mp4?token=t1~a",
+        5000,
+        total,
+    );
+    let hit = cache
+        .find(7, "HIGH")
+        .expect("o fluxo completo entra no disco");
+    assert_eq!(
+        std::fs::read(&hit.path).expect("bytes guardados"),
+        bytes,
+        "o guardado diverge do stream"
+    );
+    assert!(
+        !pending
+            .lock()
+            .expect("áudio pendente")
+            .contains_key("https://cdn-teste/inteira.mp4?token=t1~a"),
+        "o voo sai do mapa ao guardar"
+    );
+
+    // Seek no meio: o furo abandona — nem o resto completo guarda.
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let fetch = super::CachingFetch::new(
+        Arc::new(Fatiado {
+            bytes: bytes.clone(),
+            resumed: true,
+        }),
+        Some(cache.clone()),
+        pending.clone(),
+    );
+    let url = "https://cdn-teste/seek.mp4?token=t1~b";
+    pending.lock().expect("áudio pendente").insert(
+        url.to_string(),
+        super::PendingAudioEntry::Bts {
+            track: 8,
+            quality: "HIGH".to_string(),
+            container: Container::Mp4,
+        },
+    );
+    lado(&cache, 8);
+    // Primeira janela curta, depois um salto (furo), depois o resto.
+    fetch
+        .get_range(url, 0, &mut |_, _| false)
+        .expect("primeira janela");
+    fetch
+        .get_range(url, 20_000, &mut |_, _| true)
+        .expect("janela do salto");
+    baixa(&fetch, url, 5000, total);
+    assert!(
+        cache.find(8, "HIGH").is_none(),
+        "o fluxo com seek não entra no disco"
+    );
+
+    // Range ignorado: o corpo vem do zero e a cauda monta o completo.
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let fetch = super::CachingFetch::new(
+        Arc::new(Fatiado {
+            bytes: bytes.clone(),
+            resumed: false,
+        }),
+        Some(cache.clone()),
+        pending.clone(),
+    );
+    let url = "https://cdn-teste/ignorado.mp4?token=t1~c";
+    pending.lock().expect("áudio pendente").insert(
+        url.to_string(),
+        super::PendingAudioEntry::Bts {
+            track: 9,
+            quality: "HIGH".to_string(),
+            container: Container::Mp4,
+        },
+    );
+    lado(&cache, 9);
+    // Como o leitor do motor: abre com a primeira janela e puxa o resto
+    // de uma vez — o corpo vem do zero e a cauda monta o completo.
+    fetch
+        .get_range(url, 0, &mut |_, _| false)
+        .expect("primeira janela");
+    fetch
+        .get_range(url, 1024, &mut |_, _| true)
+        .expect("o resto de uma vez");
+    let hit = cache
+        .find(9, "HIGH")
+        .expect("o Range ignorado monta o completo");
+    assert_eq!(
+        std::fs::read(&hit.path).expect("bytes guardados"),
+        bytes,
+        "o montado diverge do stream"
+    );
+}
