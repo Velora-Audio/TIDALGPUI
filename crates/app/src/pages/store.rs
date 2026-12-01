@@ -49,19 +49,19 @@ const EXPLORE_PATH: &str = "pages/explore";
 const WINDOW: u32 = 100;
 
 /// Quantas faixas e créditos por faixa a página de créditos lê, no máximo
-/// (como o TidalFast: cem por página, até mil).
+/// (cem por página, até mil).
 const MAX_CREDITS_TRACKS: u32 = 1000;
 
 /// Quantos itens de discografia/vídeos a página do artista traz de cada
 /// grupo (o teto do `artists/{id}/albums` do v1): as grades de cards não
-/// são janeladas nesta fase — a primeira página de cada filtro basta.
+/// são janeladas — a primeira página de cada filtro basta.
 const ARTIST_ITEMS: u32 = 100;
 
 /// Quantos resultados a busca v2 pede de cada tipo (como a página de
 /// resultados do player web).
 const SEARCH_LIMIT: u32 = 50;
 
-/// Onde o "Show all" das top tracks do artista completa (T22): o TIDAL
+/// Onde o "Show all" das top tracks do artista completa: o TIDAL
 /// lista até 300 — a página corta o total e os itens além dele, na carga
 /// e em cada janela, e o scroll fundo para aí.
 pub const ARTIST_TOP_TRACKS_CAP: u32 = 300;
@@ -238,17 +238,17 @@ pub struct ArtistData {
     /// módulo — a seção some.
     pub module_compilations: Vec<model::Album>,
     /// Onde o artista aparece: o módulo `ARTIST_APPEARS_ON`, ou o grupo
-    /// COMPILATIONS do v1 quando os módulos não trazem (o ruling do T3: o
-    /// v1 não tem `APPEARS_ON`, e o COMPILATIONS dele é esta lista).
+    /// COMPILATIONS do v1 quando os módulos não trazem (o v1 não tem
+    /// `APPEARS_ON`, e o COMPILATIONS dele é esta lista).
     pub appears_on: Vec<model::Album>,
     pub similar: Vec<model::Artist>,
     pub videos: Vec<model::Video>,
 }
 
-/// A discografia do artista pelos TRÊS filtros que o v1 tem (ruling da
-/// revisão do T3): o v1 não tem `APPEARS_ON` — o `COMPILATIONS` dele é a
-/// lista "Appears On". São os três grupos que já vêm carregados com a
-/// página (T23 os mostra como carrosséis de tipo).
+/// A discografia do artista pelos TRÊS filtros que o v1 tem: o v1 não
+/// tem `APPEARS_ON` — o `COMPILATIONS` dele é a lista "Appears On". São
+/// os três grupos que já vêm carregados com a página, mostrados como
+/// carrosséis de tipo.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Discography {
     pub albums: Vec<model::Album>,
@@ -256,7 +256,7 @@ pub struct Discography {
     pub compilations: Vec<model::Album>,
 }
 
-/// A página de busca (T5): os resultados da busca v2 — o primeiro hit
+/// A página de busca: os resultados da busca v2 — o primeiro hit
 /// ranqueado, uma página por tipo e a correção sugerida.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchData {
@@ -280,7 +280,7 @@ pub struct ArtistTopTracksData {
     pub tracks: WindowedList<model::Track>,
 }
 
-/// Uma seção do artista em tamanho cheio (T24): o "Ver tudo" de um
+/// Uma seção do artista em tamanho cheio: o "Ver tudo" de um
 /// carrossel da página. As listas de lançamento e de vídeo são janeladas
 /// (o scroll fundo pede as próximas por [`Pages::request_window`]); as de
 /// playlists e similares vêm de uma vez (módulos e `similarArtists`) —
@@ -511,7 +511,7 @@ impl Pages {
     }
 
     /// A janela da lista de lançamentos da seção, se ela é janelada
-    /// (T24): o que já é conhecido não pede nada; a janela que falta é
+    /// O que já é conhecido não pede nada; a janela que falta é
     /// pedida UMA vez, como nas faixas.
     fn request_section_albums(
         &mut self,
@@ -538,7 +538,7 @@ impl Pages {
         self.request_section_window(route, offset, limit, cx);
     }
 
-    /// A janela da lista de vídeos da seção, se ela é janelada (T24).
+    /// A janela da lista de vídeos da seção, se ela é janelada.
     fn request_section_videos(
         &mut self,
         route: &Route,
@@ -603,7 +603,7 @@ impl Pages {
     /// scroll fundo. O que já é conhecido não pede nada; a janela que
     /// falta é pedida UMA vez — o pedido em voo cobre a mesma visão
     /// pedida de novo, e a resposta só entra na geração que a pediu.
-    /// Numa seção do artista, a lista é a da seção (T24).
+    /// Numa seção do artista, a lista é a da seção.
     pub fn request_window(
         &mut self,
         route: &Route,
@@ -1179,7 +1179,7 @@ impl Pages {
         );
     }
 
-    /// Busca a janela de lançamentos ou vídeos da seção no runtime (T24);
+    /// Busca a janela de lançamentos ou vídeos da seção no runtime;
     /// a resposta volta pela geração da página que a pediu.
     fn fetch_section_window(
         &mut self,
@@ -1207,7 +1207,7 @@ impl Pages {
     }
 
     /// A janela da seção chegou: entra na lista dela SE a página ainda for
-    /// a geração que a pediu (T24) — a mesma guarda das faixas.
+    /// a geração que a pediu — a mesma guarda das faixas.
     fn apply_section_window(
         &mut self,
         route: Route,
@@ -1361,7 +1361,7 @@ async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiE
             // O herói e as top tracks são o núcleo; as seções são esforço
             // melhor: o que falhar soma a seção vazia (como o cabeçalho
             // do mix), e a página segue viva. Os módulos (`pages/artist`)
-            // dão as playlists e os tipos de lançamento (T23).
+            // dão as playlists e os tipos de lançamento.
             let (
                 artist,
                 top,
@@ -1391,7 +1391,7 @@ async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiE
                 split_artist_modules(&modules.unwrap_or_default());
             if appears_on.is_empty() {
                 // Sem o módulo, o aparece-em é o grupo COMPILATIONS do v1
-                // (o ruling do T3: o v1 não tem `APPEARS_ON`).
+                // (o v1 não tem `APPEARS_ON`).
                 appears_on = v1_compilations.clone();
             }
             Ok(PageData::Artist(ArtistData {
@@ -1422,7 +1422,7 @@ async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiE
         }
         Route::ArtistSection(id, section) => load_artist_section(api, *id, *section).await,
         Route::Mix(id) => {
-            // O cabeçalho do mix (`pages/mix`, T4) junto das faixas; se só
+            // O cabeçalho do mix (`pages/mix`) junto das faixas; se só
             // o herói falhar, as faixas seguem — o cabeçalho é esforço
             // melhor.
             let (mix, tracks) = tokio::join!(api.mix(id), api.mix_items(id, 0, WINDOW));
@@ -1491,7 +1491,7 @@ async fn load_window(
     }
 }
 
-/// A janela pedida de uma seção janelada do artista (T24): lançamentos no
+/// A janela pedida de uma seção janelada do artista: lançamentos no
 /// v1 (o ao vivo de módulos nunca falta) ou vídeos no v1.
 async fn load_section_window(
     api: &TidalApi,
@@ -1530,7 +1530,7 @@ enum WindowPage {
 
 /// As rotas que o armazenamento sabe carregar. A Coleção é a exceção: os
 /// grids são da própria tela e as faixas vêm da página das curtidas
-/// (`Route::LikedSongs`), que a tela garante carregada. A rádio (T12) tem
+/// (`Route::LikedSongs`), que a tela garante carregada. A rádio tem
 /// página própria, que ainda não existe.
 fn has_page(route: &Route) -> bool {
     !matches!(
@@ -1561,8 +1561,8 @@ fn log_key(route: &Route) -> String {
     }
 }
 
-/// Os créditos por faixa do álbum, em janelas de cem, até mil (como o
-/// TidalFast): o vídeo que anda junto nas listas sai na conversão.
+/// Os créditos por faixa do álbum, em janelas de cem, até mil:
+/// o vídeo que anda junto nas listas sai na conversão.
 async fn album_track_credits_all(
     api: &TidalApi,
     id: model::AlbumId,
@@ -1598,7 +1598,7 @@ fn windowed_list<T>(page: model::Page<T>) -> WindowedList<T> {
     list
 }
 
-/// Uma seção do artista em tamanho cheio (T24): o herói com a seção, e a
+/// Uma seção do artista em tamanho cheio: o herói com a seção, e a
 /// lista dela — janelada no v1 (lançamentos e vídeos) ou de uma vez
 /// (módulos e similares). O `ARTIST_*` que separa os tipos mora no `more`
 /// do módulo ([`artist_module_key`]).
@@ -1650,9 +1650,9 @@ async fn load_artist_section(
     Ok(PageData::ArtistSection(data))
 }
 
-/// O filtro do v1 que alimenta a seção de lançamentos (T24): o ao vivo
-/// não tem filtro (vem dos módulos) e o aparece-em lê o COMPILATIONS (o
-/// ruling do T3).
+/// O filtro do v1 que alimenta a seção de lançamentos: o ao vivo
+/// não tem filtro (vem dos módulos) e o aparece-em lê o COMPILATIONS
+/// (o v1 não tem `APPEARS_ON`).
 fn section_filter(section: ArtistSection) -> model::ReleaseFilter {
     match section {
         ArtistSection::Albums | ArtistSection::LiveAlbums => model::ReleaseFilter::Albums,
@@ -1667,8 +1667,8 @@ fn section_filter(section: ArtistSection) -> model::ReleaseFilter {
 }
 
 /// A chave do módulo da página do artista (`v2/artist/CHAVE/view-all?...`),
-/// tirada do `more` da shelf — é ela que separa os tipos de lançamento
-/// (T23): ao vivo, coletâneas e aparece-em moram em módulos próprios. Sem
+/// tirada do `more` da shelf — é ela que separa os tipos de lançamento:
+/// ao vivo, coletâneas e aparece-em moram em módulos próprios. Sem
 /// `more` conhecido, o módulo não classifica nada.
 fn artist_module_key(shelf: &model::Shelf) -> Option<&str> {
     let more = shelf.more.as_deref()?;
@@ -1676,7 +1676,7 @@ fn artist_module_key(shelf: &model::Shelf) -> Option<&str> {
     Some(rest.split(['/', '?']).next().unwrap_or(rest))
 }
 
-/// As seções de tipo dos módulos da página do artista (T23): as playlists
+/// As seções de tipo dos módulos da página do artista: as playlists
 /// (os itens de playlist de qualquer módulo, sem repetir), o ao vivo, as
 /// coletâneas e o aparece-em (cada um no seu módulo `ARTIST_*`). Módulo sem
 /// chave conhecida não entra em nada.

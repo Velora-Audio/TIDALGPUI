@@ -21,7 +21,7 @@ const IMPORTED_FILE: &str = crate::play_report::LISTENS_RETIRED_FILE;
 /// (por conta) garante que a mesma conta também não importe duas vezes.
 /// Depois de aposentado (`listens.jsonl.imported`), nenhum `listens.jsonl`
 /// novo é importado por conta nenhuma: seria resto de outra conta escrito
-/// sem biblioteca aberta (I4).
+/// sem biblioteca aberta.
 pub async fn open(state_dir: &Path, user: u64) -> Result<LibraryHandle, LibraryError> {
     let dir = state_dir.join(LIBRARY_DIR);
     let account = user.to_string();
@@ -31,7 +31,7 @@ pub async fn open(state_dir: &Path, user: u64) -> Result<LibraryHandle, LibraryE
             .map_err(|_| LibraryError::Closed)??;
     let log = state_dir.join(crate::play_report::LISTENS_FILE);
     // Aposentado o log antigo, ninguém mais importa: um `listens.jsonl`
-    // novo é resto de outra conta escrito sem biblioteca aberta (I4). A
+    // novo é resto de outra conta escrito sem biblioteca aberta. A
     // biblioteca também barra sozinha, mas aqui nem se chama.
     if state_dir
         .join(crate::play_report::LISTENS_RETIRED_FILE)

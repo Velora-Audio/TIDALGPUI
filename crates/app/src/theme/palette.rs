@@ -1,6 +1,6 @@
 //! Paleta TIDAL global por tema: as cores que o shell usa, servidas pelo
 //! global `Palette` em vez de constantes de um único tema, para que a troca
-//! de tema (F7) alcance as views do TIDAL junto com os componentes do kit.
+//! de tema alcance as views do TIDAL junto com os componentes do kit.
 
 use gpui_kit::{App, Global, Hsla};
 

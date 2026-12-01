@@ -1,6 +1,6 @@
 //! Testes do player: a ponte GPUI ↔ motor, sem dispositivo de áudio e
 //! sem rede externa. A sessão fala com o servidor HTTP local do `tidal`
-//! (como os testes de sessão da F1) e o stream sai do `FakeFetch` com o
+//! (como os testes de sessão da fase 1) e o stream sai do `FakeFetch` com o
 //! fixture do engine, numa saída falsa com passinho — o motor toca em
 //! tempo observável e o teste vê os frames escritos e a posição avançar.
 
@@ -277,7 +277,7 @@ async fn muted_session_restores_muted(cx: &mut TestAppContext) {
     assert!((player.read_with(cx, |p, _| p.volume_level()) - 0.7).abs() < 1e-6);
 }
 
-/// (F7/T40-fix) O login tardio reaplica o EQ salvo da conta sem abrir a
+/// O login tardio reaplica o EQ salvo da conta sem abrir a
 /// página: o motor nasce flat (sem conta) e o `SignedIn` que chega
 /// equaliza com o ajuste guardado.
 #[gpui_kit::test]
@@ -523,7 +523,7 @@ async fn play_ids_starts_and_sets_playing(cx: &mut TestAppContext) {
     assert!(stats.played_frames() > 0, "o motor escreveu na saída");
 }
 
-/// (T42) O manifesto da fase 1 segue para o motor SEM refetch: uma faixa
+/// O manifesto da fase 1 segue para o motor SEM refetch: uma faixa
 /// nova custa exatamente 1 `playbackinfo` (antes eram 2: fase 1 + resolve)
 /// e nenhum catálogo extra no resolver (o filtro padrão permite tudo).
 #[gpui_kit::test]
@@ -588,7 +588,7 @@ async fn fase1_manifesto_sem_refetch_no_motor(cx: &mut TestAppContext) {
     assert!(stats.played_frames() > 0, "o motor escreveu na saída");
 }
 
-/// (T42) Manifesto de uso único: expirado (ou uma faixa tocada de novo),
+/// Manifesto de uso único: expirado (ou uma faixa tocada de novo),
 /// é buscado de novo em vez de reutilizar o velho — cada play resolve o
 /// seu na rede.
 #[gpui_kit::test]
@@ -649,7 +649,7 @@ async fn manifesto_expirado_e_buscado_de_novo(cx: &mut TestAppContext) {
     );
 }
 
-/// (T41) Bancada de latência do clique ao primeiro som (r7 §1): com
+/// Bancada de latência do clique ao primeiro som: com
 /// os spans ligados, um `play_context` de 2 faixas emite um span por
 /// etapa na ordem do caminho crítico, e a fase 2 (atrasada de propósito
 /// no `TestServer`) fecha por último sem atrasar o som.
@@ -732,7 +732,7 @@ async fn latencia_spans_em_ordem_com_atraso_configuravel(cx: &mut TestAppContext
     let spans = latency::recorded_for(CLICKED);
     latency::set_forced(false);
     let ops: Vec<&str> = spans.iter().map(|span| span.op).collect();
-    // Um span por etapa do caminho crítico (r7 §1), na ordem.
+    // Um span por etapa do caminho crítico, na ordem.
     let em_ordem = [
         "click",
         "f1_spawn",
@@ -1183,7 +1183,7 @@ async fn buffer_size_applies_to_engine(cx: &mut TestAppContext) {
     }
 }
 
-/// (F7-fix) Os Ajustes ao vivo: qualidade, crossfade e saída valem sem
+/// Os Ajustes ao vivo: qualidade, crossfade e saída valem sem
 /// recriar o player; repetir o mesmo valor não reinicia o motor.
 #[gpui_kit::test]
 async fn settings_rows_apply_live_to_player(cx: &mut TestAppContext) {
@@ -2448,7 +2448,7 @@ async fn need_autoplay_answers_station_context(cx: &mut TestAppContext) {
     panic!("o autoplay não continuou a estação: {last:?}");
 }
 
-/// (T35) Autoplay desligado: a exaustão do contexto não pede rádio — a
+/// Autoplay desligado: a exaustão do contexto não pede rádio — a
 /// fila para no fim em vez de continuar numa estação.
 #[gpui_kit::test]
 async fn autoplay_off_leaves_queue_ended(cx: &mut TestAppContext) {
@@ -3358,7 +3358,7 @@ async fn a_missing_local_file_skips_instead_of_holding(cx: &mut TestAppContext) 
     );
 }
 
-/// (regra 14, carry-over da T8) O filtro de conteúdo vale na reprodução
+/// (regra 14) O filtro de conteúdo vale na reprodução
 /// local: com explícito desligado, a cópia guardada explícita é recusada
 /// antes de tocar — sem nem pedir o catálogo.
 #[gpui_kit::test]
@@ -3440,7 +3440,7 @@ async fn local_playback_applies_the_content_filter(cx: &mut TestAppContext) {
     );
 }
 
-/// (I3) A cópia guardada carrega os ids de artista e álbum: o artista
+/// A cópia guardada carrega os ids de artista e álbum: o artista
 /// bloqueado pula a faixa baixada sem nenhuma requisição (o resolve é
 /// local-first, online ou não), e a faixa que toca leva os ids (a listen
 /// os carrega — sem eles, o histórico perde os links e as estatísticas
@@ -3559,7 +3559,7 @@ async fn blocked_artist_skips_downloaded_track_and_listen_keeps_ids(cx: &mut Tes
     });
 }
 
-/// (I3) A cópia guardada vira faixa do motor com os ids de artista (o
+/// A cópia guardada vira faixa do motor com os ids de artista (o
 /// bloqueio acerta sem rede) e metadados com catálogo (a listen leva os
 /// ids de artista e álbum).
 #[test]
@@ -3994,7 +3994,7 @@ async fn going_offline_keeps_the_queue_session(cx: &mut TestAppContext) {
 
 // ==================== I2: guarda de conta/era da loja local =================
 
-/// (I2) Sign-out durante uma abertura lenta não restaura nada da conta velha.
+/// Sign-out durante uma abertura lenta não restaura nada da conta velha.
 #[gpui_kit::test]
 async fn sign_out_during_slow_open_restores_nothing(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -4055,7 +4055,7 @@ async fn sign_out_during_slow_open_restores_nothing(cx: &mut TestAppContext) {
     });
 }
 
-/// (I2) A abertura tardia de A depois de B mantém a loja de B.
+/// A abertura tardia de A depois de B mantém a loja de B.
 #[gpui_kit::test]
 async fn late_a_open_after_b_keeps_b_store(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -4134,7 +4134,7 @@ fn hls_video_playbackinfo() -> String {
     )
 }
 
-/// (F8-FixA/F1) A recusa do vídeo (HLS com mestre ilegível: o fetch
+/// A recusa do vídeo (HLS com mestre ilegível: o fetch
 /// falso serve mp4) para o áudio velho e avisa — nada segue tocando sob
 /// o aviso.
 #[gpui_kit::test]
@@ -4221,7 +4221,7 @@ async fn video_refusal_stops_old_audio(cx: &mut TestAppContext) {
     assert!(parou, "o áudio velho parou: played_frames estabiliza");
 }
 
-/// (F8-FixA/F2) O id do vídeo não vaza para o espaço de faixas: com um id
+/// O id do vídeo não vaza para o espaço de faixas: com um id
 /// de vídeo no estado, o `current_track` é `None` — é por ele que o
 /// coração da barra, o atalho de like, as letras e o menu de faixa
 /// enxergam (ou deixam de enxergar) a faixa.
@@ -4280,7 +4280,7 @@ async fn video_id_does_not_leak_into_track_namespace(cx: &mut TestAppContext) {
     });
 }
 
-/// (F8-FixA/F2) Um play de áudio limpa o vídeo corrente (a tela esvazia e
+/// Um play de áudio limpa o vídeo corrente (a tela esvazia e
 /// o PiP fecha pela guarda de geração) e tira o id do conjunto de vídeos.
 #[gpui_kit::test]
 async fn starting_audio_clears_video_and_closes_pip(cx: &mut TestAppContext) {
@@ -4359,7 +4359,7 @@ fn engine_track(id: u64) -> EngineTrack {
     }
 }
 
-/// (F8-FixA/F2) A sessão de fila não guarda contexto de vídeo: depois do
+/// A sessão de fila não guarda contexto de vídeo: depois do
 /// restart o id se resolveria pela rota de faixas.
 #[gpui_kit::test]
 async fn queue_save_skips_video_context(cx: &mut TestAppContext) {
@@ -4507,10 +4507,10 @@ fn dash_audio_playbackinfo(mpd: &str) -> String {
     )
 }
 
-/// (F8-FixA/F9) Tocar um vídeo não apaga a fila: ele entra como play-next
+/// Tocar um vídeo não apaga a fila: ele entra como play-next
 /// (a fila manual toca antes do contexto) e a ordem do usuário segue em
-/// volta — o mais próximo do "video + followers" do TidalFast sem uma
-/// fila própria de vídeos.
+/// volta — o mais próximo de "video + followers" sem uma fila própria
+/// de vídeos.
 #[gpui_kit::test]
 async fn video_play_keeps_queue(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -4603,7 +4603,7 @@ async fn video_play_keeps_queue(cx: &mut TestAppContext) {
     });
 }
 
-/// (T44) A fase 2 resolve o resto do contexto com no máximo 4 em voo e
+/// A fase 2 resolve o resto do contexto com no máximo 4 em voo e
 /// ancora cada resposta no índice de origem: mesmo com respostas fora de
 /// ordem (a última faixa responde primeiro), a fila sai na ordem pedida.
 #[test]
@@ -4653,7 +4653,7 @@ fn fase2_concorrente_preserva_ordem_e_limita_em_4() {
     );
 }
 
-/// (T45) A 2.ª reprodução sai do disco, sem rede: o 1.º play guarda o
+/// A 2.ª reprodução sai do disco, sem rede: o 1.º play guarda o
 /// áudio + o lado (o fetch conta 1 busca); com o servidor fora do ar, o
 /// mesmo play toca de novo sem nenhuma busca nova.
 #[gpui_kit::test]
@@ -4727,7 +4727,7 @@ async fn cache_segunda_reproducao_sem_rede(cx: &mut TestAppContext) {
     );
 }
 
-/// (FIX-DASH) A 2.ª reprodução de um DASH sai do disco, sem rede: o 1.º
+/// A 2.ª reprodução de um DASH sai do disco, sem rede: o 1.º
 /// play monta init + segmentos no cache (uma busca por URL); com o
 /// servidor fora do ar, o mesmo play toca de novo sem nenhuma busca
 /// nova.
@@ -4817,7 +4817,7 @@ async fn cache_dash_segunda_reproducao_sem_rede(cx: &mut TestAppContext) {
     );
 }
 
-/// (T45) O filtro de conteúdo continua valendo sem rede: o lado
+/// O filtro de conteúdo continua valendo sem rede: o lado
 /// explícito com o filtro fechado recusa (como no online); aberto,
 /// serve a fila leve com os metadados do lado.
 #[test]
@@ -4877,7 +4877,7 @@ fn cache_respeita_o_filtro_mesmo_sem_rede() {
     );
 }
 
-/// (T46) Os controles do player valem na hora: baixar o teto apaga o
+/// Os controles do player valem na hora: baixar o teto apaga o
 /// excedente do disco e desligar para de servir (o disco fica intacto e
 /// volta ao religar).
 #[gpui_kit::test]

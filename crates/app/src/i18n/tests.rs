@@ -211,7 +211,7 @@ fn plural_forms_follow_the_language_shown() {
     );
     super::set_current(Locale::German);
     assert_eq!([tracks(0), tracks(1)], ["0 Songs", "1 Song"]);
-    // Uma chave que o TidalFast não tem segue vazia no alemão.
+    // Uma chave sem tradução segue vazia no alemão.
     let removed = |count| messages::REMOVED_TRACKS.fill(count, &[]);
     assert_eq!(
         [removed(0), removed(1)],

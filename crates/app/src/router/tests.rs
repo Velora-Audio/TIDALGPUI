@@ -115,7 +115,7 @@ async fn reopen_current_does_not_push(cx: &mut TestAppContext) {
 }
 
 /// A chave de cada rota é estável e única: é o sal da rolagem
-/// restaurada ao voltar/avançar (T8+).
+/// restaurada ao voltar/avançar.
 #[test]
 fn encode_is_a_stable_unique_key_per_route() {
     let routes = vec![
@@ -241,8 +241,8 @@ fn deep_link_rejects_unknown_and_malformed() {
     assert_eq!(parse_tidal_uri(""), None);
 }
 
-/// `deep_link_search_decodes_percent` (carry-forward do T7, feito no
-/// T12): o deep link da busca (`tidal://search/<q>` e a forma canônica
+/// `deep_link_search_decodes_percent`: o deep link da busca
+/// (`tidal://search/<q>` e a forma canônica
 /// `tidal:search:<q>`) abre a rota de busca com a consulta
 /// **decodificada** de `%XX` — a mesma decodificação à mão dos cursores
 /// do crate `tidal`, sem dependência nova.

@@ -157,7 +157,7 @@ impl Remote {
                 };
                 self.player.update(cx, |p, cx| p.set_repeat(repeat, cx));
             }
-            // Salvar na biblioteca ainda não existe no app (F6): o verbo é
+            // Salvar na biblioteca ainda não existe no app: o verbo é
             // aceito pelo canal e nada acontece.
             ControlCommand::ToggleSaved => {}
             ControlCommand::PlayUri(uri) => self.play_uri(&uri, cx),
@@ -311,7 +311,7 @@ fn link_from_arg(arg: &str) -> Option<&str> {
 /// (`estado, título, artistas, álbum, posição_ms, duração_ms, volume, shuffle,
 /// repeat, capa, salva, dispositivo`) ou `stopped`. Álbum, capa e dispositivo
 /// ainda não existem no player (vão vazios) e `salva` é `unknown` até a
-/// biblioteca (F6).
+/// biblioteca.
 fn snapshot(player: &Player) -> String {
     let Some((title, artists)) = player.now_playing() else {
         return NOTHING_PLAYING.to_owned();

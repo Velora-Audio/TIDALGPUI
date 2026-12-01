@@ -48,8 +48,7 @@ pub enum ProxyMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PlayerBackground {
-    /// A capa 256 px desfocada, girando enquanto toca (referência do
-    /// TidalFast).
+    /// A capa 256 px desfocada, girando enquanto toca.
     #[default]
     Blur,
     /// A cor média da capa, clareada mantendo o matiz.
@@ -101,13 +100,12 @@ pub struct Settings {
     /// aqui). Arquivos antigos, sem o campo, carregam com `false`.
     pub sidebar_collapsed: bool,
     /// O "Hide Uploads tab" do TIDAL: escondida, a linha Upload sai da
-    /// sidebar (T6). Padrão LIGADO; arquivos antigos, sem o campo,
+    /// sidebar. Padrão LIGADO; arquivos antigos, sem o campo,
     /// carregam com `true`.
     #[serde(default = "default_true")]
     pub hide_uploads_tab: bool,
     /// Reportar o que tocou ao TIDAL (play report para o `ec.tidal.com`).
-    /// Padrão LIGADO (paridade com o TidalFast — ruling da fase); arquivos
-    /// antigos, sem o campo, carregam com `true`.
+    /// Padrão LIGADO; arquivos antigos, sem o campo, carregam com `true`.
     #[serde(default = "default_true")]
     pub report_plays: bool,
     /// (regra 14) Tocar conteúdo explícito. Padrão LIGADO, como o TIDAL
@@ -119,11 +117,10 @@ pub struct Settings {
     /// LIGADO; desligado, vale o mesmo que o filtro de explícito.
     #[serde(default = "default_true")]
     pub allow_ai: bool,
-    /// Crossfade entre faixas, em segundos (porta do TidalFast; o motor
-    /// segura em [`MAX_CROSSFADE_SECS`]). Padrão DESLIGADO (`0`, o padrão
-    /// do TidalFast — escolha documentada nesta fase), e o modo bit-perfect
+    /// Crossfade entre faixas, em segundos. Padrão DESLIGADO (`0`); o
+    /// motor segura em [`MAX_CROSSFADE_SECS`], e o modo bit-perfect
     /// (volume `1.0`) o desliga de qualquer jeito. Passo de 0,5 s nos
-    /// Ajustes (T34/T35).
+    /// Ajustes.
     #[serde(default)]
     pub crossfade_secs: f32,
     /// Streaming adaptável: ligado, o motor sugere degraus de qualidade
@@ -192,7 +189,7 @@ pub struct Settings {
     #[serde(default)]
     pub library: BTreeMap<String, LibraryPrefs>,
     /// O equalizador de cada conta (chave: o id do usuário): bandas,
-    /// preamp e liga/desliga (F7/T2). Sem nada gravado, flat desligado.
+    /// preamp e liga/desliga. Sem nada gravado, flat desligado.
     #[serde(default)]
     pub equalizer: BTreeMap<String, EqSettings>,
     /// A qualidade dos downloads (minúscula no arquivo); `None` = a mesma
@@ -210,7 +207,7 @@ pub struct Settings {
     #[serde(default)]
     pub download_metered: bool,
     /// Modo offline manual: ligado, a sessão não faz nenhuma requisição ao
-    /// TIDAL e resolve do que está guardado (F6/T9). Arquivos antigos, sem
+    /// TIDAL e resolve do que está guardado. Arquivos antigos, sem
     /// o campo, carregam com `false`.
     #[serde(default)]
     pub offline_mode: bool,
@@ -260,12 +257,12 @@ pub struct Settings {
     /// sem o campo, carregam com `false`.
     #[serde(default)]
     pub start_minimized: bool,
-    /// Guardar o áudio tocado em disco (T46): ligado, a 2.ª reprodução
+    /// Guardar o áudio tocado em disco: ligado, a 2.ª reprodução
     /// não paga rede. Padrão LIGADO; arquivos antigos, sem o campo,
     /// carregam com `true`.
     #[serde(default = "default_true")]
     pub audio_cache_enabled: bool,
-    /// O teto do cache de áudio em bytes (T46, um de [`AUDIO_CACHE_SIZES`]
+    /// O teto do cache de áudio em bytes (um de [`AUDIO_CACHE_SIZES`]
     /// pelos Ajustes). Padrão 4 GiB; arquivos antigos, sem o campo,
     /// carregam com ele.
     #[serde(default = "default_audio_cache_max_bytes")]
@@ -278,13 +275,13 @@ pub const AUDIO_BUFFER_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=500;
 /// A faixa válida de downloads simultâneos.
 pub const DOWNLOAD_CONCURRENCY_RANGE: std::ops::RangeInclusive<u32> = 1..=6;
 
-/// O dir do áudio guardado, dentro do cache do app (T46).
+/// O dir do áudio guardado, dentro do cache do app.
 pub const AUDIO_CACHE_DIR: &str = "audio";
 
 /// O teto padrão do cache de áudio: 4 GiB.
 pub const AUDIO_CACHE_DEFAULT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Os tetos que os Ajustes oferecem para o cache de áudio (T46): 4 GiB,
+/// Os tetos que os Ajustes oferecem para o cache de áudio: 4 GiB,
 /// 1 GiB e 512 MiB.
 pub const AUDIO_CACHE_SIZES: [u64; 3] = [
     4 * 1024 * 1024 * 1024,
@@ -320,7 +317,7 @@ fn default_buffer_ms() -> u32 {
 /// teto no passo do controle).
 pub const MAX_CROSSFADE_SECS: f32 = tidalgpui_engine::MAX_CROSSFADE_MS as f32 / 1000.0;
 
-/// O passo do crossfade nos Ajustes: meio segundo (T34/T35).
+/// O passo do crossfade nos Ajustes: meio segundo.
 pub const CROSSFADE_STEP_SECS: f32 = 0.5;
 
 /// Padrão de `true` para os campos `bool` que nascem ligados.
@@ -328,7 +325,7 @@ fn default_true() -> bool {
     true
 }
 
-/// O teto padrão do cache de áudio (T46): 4 GiB.
+/// O teto padrão do cache de áudio: 4 GiB.
 fn default_audio_cache_max_bytes() -> u64 {
     AUDIO_CACHE_DEFAULT_BYTES
 }
@@ -842,12 +839,12 @@ impl Settings {
         }
     }
 
-    /// O dir do áudio guardado dentro do cache do app (T46).
+    /// O dir do áudio guardado dentro do cache do app.
     pub fn audio_cache_dir(dirs: &AppDirs) -> PathBuf {
         dirs.cache.join(AUDIO_CACHE_DIR)
     }
 
-    /// Liga/desliga o cache de áudio e grava o arquivo (T46): desligar
+    /// Liga/desliga o cache de áudio e grava o arquivo: desligar
     /// para de guardar (o guardado fica no disco e volta ao religar).
     /// Sem diretórios, só a memória muda.
     pub fn set_audio_cache_enabled(
@@ -862,7 +859,7 @@ impl Settings {
         }
     }
 
-    /// O teto do cache de áudio em bytes e grava o arquivo (T46): baixar
+    /// O teto do cache de áudio em bytes e grava o arquivo: baixar
     /// o teto apaga o excedente do disco na hora. Sem diretórios, só a
     /// memória muda (sem poda).
     pub fn set_audio_cache_max_bytes(
@@ -1327,8 +1324,8 @@ mod tests {
         assert!(!unset.contains("<set>"), "{unset}");
     }
 
-    /// O play report nasce LIGADO (ruling da fase, paridade TidalFast),
-    /// sobrevive a um arquivo antigo (sem o campo) e desliga de vez no
+    /// O play report nasce LIGADO, sobrevive a um arquivo antigo
+    /// (sem o campo) e desliga de vez no
     /// arquivo quando o usuário tira.
     #[test]
     fn report_plays_defaults_on_and_persists_off() {
@@ -1400,8 +1397,8 @@ mod tests {
         assert!(sem_dirs.sidebar_collapsed);
     }
 
-    /// O Upload nasce escondido (T6, paridade com o TIDAL com a aba
-    /// oculta): arquivo antigo sem o campo usa o padrão, e mostrar grava.
+    /// O Upload nasce escondido (como no TIDAL, com a aba oculta):
+    /// arquivo antigo sem o campo usa o padrão, e mostrar grava.
     #[test]
     fn hide_uploads_tab_defaults_on_and_persists() {
         let root = tempfile::tempdir().unwrap();
@@ -1445,7 +1442,7 @@ mod tests {
         assert_eq!(loaded.compact_size, Some([340.0, 330.0]));
     }
 
-    /// O crossfade nasce DESLIGADO (0, o padrão do TidalFast), sobrevive a
+    /// O crossfade nasce DESLIGADO (`0`), sobrevive a
     /// um arquivo antigo (sem o campo) e grava o valor pedido — o motor
     /// segura no teto de 12 s ([`MAX_CROSSFADE_SECS`]), no passo de 0,5 s.
     #[test]
@@ -1476,8 +1473,8 @@ mod tests {
         assert_eq!(Settings::load(&dirs).crossfade_secs, 12.0, "teto");
     }
 
-    /// (T34/T35) Os novos campos de reprodução nascem com os padrões do
-    /// TidalFast, sobrevivem a arquivo antigo e gravam a escolha.
+    /// Os novos campos de reprodução nascem com os padrões, sobrevivem
+    /// a arquivo antigo e gravam a escolha.
     #[test]
     fn playback_fields_default_and_persist() {
         let root = tempfile::tempdir().unwrap();
@@ -1618,7 +1615,7 @@ mod tests {
         assert!(!settings.autostart);
     }
 
-    /// (T36) As preferências novas de Aparência/Janela: os padrões, o
+    /// As preferências novas de Aparência/Janela: os padrões, o
     /// arquivo antigo sem os campos e a gravação com o zoom na faixa.
     #[test]
     fn window_prefs_default_and_persist() {
@@ -1662,7 +1659,7 @@ mod tests {
         assert!(!settings.start_minimized);
     }
 
-    /// (T37) O segredo do cliente fica fora do JSON: um arquivo antigo
+    /// O segredo do cliente fica fora do JSON: um arquivo antigo
     /// ainda migra para a memória, e o `save` seguinte o omite.
     #[test]
     fn client_secret_migrates_out_of_json() {
@@ -1694,7 +1691,7 @@ mod tests {
         assert!(debug.contains("<set>"), "{debug}");
     }
 
-    /// (T37) O segredo vai para o cofre: grava, lê e vazio apaga; erro do
+    /// O segredo vai para o cofre: grava, lê e vazio apaga; erro do
     /// cofre não derruba a leitura.
     #[test]
     fn client_secret_vault_roundtrip() {
@@ -1823,7 +1820,7 @@ mod tests {
         );
     }
 
-    /// (T46) O cache de áudio nasce ligado com 4 GiB, e baixar o teto
+    /// O cache de áudio nasce ligado com 4 GiB, e baixar o teto
     /// apaga o excedente do disco na hora.
     #[test]
     fn audio_cache_defaults_and_lowering_the_ceiling_prunes() {
