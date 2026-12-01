@@ -2060,13 +2060,17 @@ msgctxt "feed.empty"
 msgid "New releases from artists you follow will show up here."
 msgstr "Os lançamentos dos artistas que você segue aparecerão aqui."
 
+msgctxt "feed.this-week"
+msgid "This week"
+msgstr "Esta semana"
+
+msgctxt "feed.last-week"
+msgid "Last week"
+msgstr "Semana passada"
+
 msgctxt "feed.this-month"
 msgid "This month"
 msgstr "Este mês"
-
-msgctxt "feed.last-month"
-msgid "Last month"
-msgstr "Mês passado"
 
 msgctxt "feed.older"
 msgid "Older"

@@ -726,8 +726,9 @@ messages! {
     NAV_EXPLORE = "sidebar.explore" => "Explore";
     NAV_FEED = "sidebar.feed" => "Feed";
     FEED_EMPTY = "feed.empty" => "New releases from artists you follow will show up here.";
+    FEED_THIS_WEEK = "feed.this-week" => "This week";
+    FEED_LAST_WEEK = "feed.last-week" => "Last week";
     FEED_THIS_MONTH = "feed.this-month" => "This month";
-    FEED_LAST_MONTH = "feed.last-month" => "Last month";
     FEED_OLDER = "feed.older" => "Older";
     FEED_SINGLE_BY = "feed.single-by" => "Single by {artists}";
     FEED_EP_BY = "feed.ep-by" => "EP by {artists}";
