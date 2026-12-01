@@ -57,9 +57,16 @@ const MINIMIZED_FLAG: &str = "--minimized";
 
 fn main() {
     // O crate `tidal` loga pela fachada `log` (o GPUI-KIT só carrega
-    // `tracing`, sem logger para ela). Filtro padrão `warn`; `RUST_LOG`
-    // detalha. Tokens nunca aparecem: o `tidal` garante nos próprios logs.
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // `tracing`, sem logger para ela). Filtro padrão `warn`, com o `info`
+    // do `tidalgpui::perf` (o tempo de cada carga) e do
+    // `gpui_wgpu::wgpu_context` (a GPU escolhida, ver `docs/gpu.md`);
+    // `RUST_LOG` detalha. Tokens nunca aparecem: o `tidal` garante nos
+    // próprios logs.
+    env_logger::Builder::from_env(
+        env_logger::Env::default()
+            .default_filter_or("warn,tidalgpui::perf=info,gpui_wgpu::wgpu_context=info"),
+    )
+    .init();
     // `--minimized`: um início pelo login (a entrada de autostart carrega a
     // flag) ou o "iniciar minimizado" abre com a janela MINIMIZADA — o mais
     // perto de "escondida" que o GPUI oferece; a bandeja (`tray`) a mostra

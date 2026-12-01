@@ -72,7 +72,9 @@ const SUGGESTION_ROW_HEIGHT: f32 = 40.0;
 const HIT_ROW_HEIGHT: f32 = 64.0;
 const HIT_COVER: f32 = 48.0;
 
-/// A top bar, conteúdo da barra de título da coluna principal.
+/// A top bar, conteúdo do overlay da coluna principal (`top-bar-overlay`):
+/// flutua sobre a página (a coluna recebe o recuo do header e o conteúdo
+/// rola por baixo da barra).
 #[derive(IntoElement)]
 pub struct TopBar {
     session: Entity<Session>,
@@ -559,7 +561,17 @@ impl SearchBar {
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.open_recent(index, cx)),
                             )
-                            .child(recent_icon(item.kind, tidal))
+                            .child(
+                                div()
+                                    .id(format!("recent-{index}-cover"))
+                                    .child(cover_image(
+                                        &item.cover,
+                                        32.0,
+                                        item.kind == RecentKind::Artist,
+                                        tidal,
+                                    ))
+                                    .test_support(),
+                            )
                             .child(
                                 v_flex()
                                     .overflow_hidden()
@@ -940,18 +952,6 @@ fn recent_detail(item: &RecentSearch) -> String {
     } else {
         format!("{label} · {}", item.subtitle)
     }
-}
-
-/// O ícone de uma busca recente, pelo tipo.
-fn recent_icon(kind: RecentKind, tidal: &Palette) -> Icon {
-    let icon = match kind {
-        RecentKind::Track => icon("music", 16.0),
-        RecentKind::Album => icon("disc-3", 16.0),
-        RecentKind::Artist => Icon::new(IconName::User).with_size(px(16.0)),
-        RecentKind::Playlist => icon("list-music", 16.0),
-        RecentKind::Video => icon("videos", 16.0),
-    };
-    icon.text_color(tidal.text_30)
 }
 
 fn artist_names(artists: &[model::ArtistRef]) -> String {

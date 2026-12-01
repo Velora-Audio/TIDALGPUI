@@ -1677,3 +1677,85 @@ fn search_variant_stays_boxed() {
         std::mem::size_of::<SearchData>(),
     );
 }
+
+/// As linhas `tidalgpui::perf` capturadas pelo registrador de teste: o
+/// `log` aceita um registrador global por processo, então ele é instalado
+/// uma vez e guarda tudo — cada teste filtra o que é seu.
+static PERF_LINES: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+
+/// O registrador de teste: só guarda o que mira `tidalgpui::perf`.
+struct PerfCapture;
+
+impl log::Log for PerfCapture {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.target() == "tidalgpui::perf"
+    }
+
+    fn log(&self, record: &log::Record) {
+        if record.target() == "tidalgpui::perf"
+            && let Some(lines) = PERF_LINES.get()
+        {
+            lines
+                .lock()
+                .expect("linhas de perf")
+                .push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Instala o capturador uma vez e limpa as linhas: cada teste parte do zero.
+fn install_perf_capture() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        PERF_LINES.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        log::set_boxed_logger(Box::new(PerfCapture)).expect("registrador de perf do teste");
+        log::set_max_level(log::LevelFilter::Info);
+    });
+    PERF_LINES
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .expect("limpa as linhas")
+        .clear();
+}
+
+/// As linhas `tidalgpui::perf` capturadas até aqui.
+fn perf_lines() -> Vec<String> {
+    PERF_LINES
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .expect("lê as linhas")
+        .clone()
+}
+
+/// A carga da página deixa uma linha `tidalgpui::perf` com a rota e os
+/// milissegundos: o temporizador do ponto de entrada de `load_page`
+/// (medir antes de otimizar).
+#[gpui_kit::test]
+async fn load_page_logs_elapsed_under_perf_target(cx: &mut TestAppContext) {
+    install_perf_capture();
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    script_album(&server, 1, "Album One");
+    let session = signed_in_session(cx, &server).await;
+    let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
+
+    let route = Route::Album(model::AlbumId(1));
+    let key = super::log_key(&route);
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
+    wait_ready(cx, &pages, &route).await;
+
+    let lines = perf_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(&key) && line.contains("ms")),
+        "a carga logou a rota com os ms em tidalgpui::perf: {lines:?}"
+    );
+}

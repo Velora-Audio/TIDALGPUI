@@ -1,8 +1,12 @@
 //! O dropdown da busca numa janela real: rolagem, Enter no destacado, linhas
 //! e clique fora. Rede só contra o servidor HTTP local.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gpui_kit::http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Entity, ScrollDelta, TestAppContext, Window, point, px,
@@ -17,6 +21,7 @@ use crate::session::tests::{USER_JSON, local_server};
 use crate::settings::Settings;
 use crate::shell::Shell;
 use crate::shell::tests::{open_shell_with, signed_in_session, test_dirs, test_player};
+use crate::theme::tokens::layout;
 
 /// Uma faixa explícita, uma playlist e artistas até dar `count` hits.
 fn suggestions(count: usize) -> String {
@@ -187,6 +192,90 @@ async fn recent_rows_reachable_by_scroll(cx: &mut TestAppContext) {
     assert_eq!(search.route(cx), Route::Artist(ArtistId(209)));
 }
 
+/// O cliente das imagens que grava as URLs pedidas e recusa todas (sem
+/// rede no teste; o pedido prova que o `img` renderizou com aquela URL).
+#[derive(Clone, Default)]
+struct RecordingImages(Arc<Mutex<Vec<String>>>);
+
+impl HttpClient for RecordingImages {
+    fn user_agent(&self) -> Option<&HeaderValue> {
+        None
+    }
+
+    fn proxy(&self) -> Option<&Url> {
+        None
+    }
+
+    fn send(
+        &self,
+        request: Request<AsyncBody>,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Response<AsyncBody>>> + Send>> {
+        self.0
+            .lock()
+            .expect("as urls pedidas")
+            .push(request.uri().to_string());
+        Box::pin(async { Err(anyhow::anyhow!("sem rede no teste")) })
+    }
+}
+
+/// As buscas recentes mostram a capa (ou o placeholder sem capa), como as
+/// sugestões: cada linha tem o `recent-{i}-cover`, e a capa com URL sai
+/// para a rede (o `img` renderizou com ela).
+#[gpui_kit::test]
+async fn recent_searches_show_cover(cx: &mut TestAppContext) {
+    const COVER: &str = "https://cdn.tidal.com/capa-recents-0.jpg";
+    let search = search(cx, 3).await;
+    let images = RecordingImages::default();
+    cx.update(|cx| cx.set_http_client(Arc::new(images.clone())));
+    let bar = search
+        .shell
+        .read_with(cx, |shell, _| shell.search().clone());
+    // Campo vazio; sem banco no teste, as recentes entram direto.
+    search.press(cx, "backspace");
+    bar.update(cx, |bar, cx| {
+        bar.recents = vec![
+            RecentSearch {
+                kind: RecentKind::Album,
+                id: "300".to_string(),
+                title: "Com capa".to_string(),
+                subtitle: "Artista".to_string(),
+                cover: Some(COVER.to_string()),
+            },
+            RecentSearch {
+                kind: RecentKind::Artist,
+                id: "301".to_string(),
+                title: "Sem capa".to_string(),
+                subtitle: String::new(),
+                cover: None,
+            },
+        ];
+        bar.open = true;
+        cx.notify();
+    });
+    // O pedido da imagem é assíncrono: espera o `img` da recente ir à rede.
+    for _ in 0..500 {
+        cx.run_until_parked();
+        search.frame(cx, |_, _| {});
+        if !images.0.lock().expect("as urls pedidas").is_empty() {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(
+        search.shows(cx, "recent-0-cover"),
+        "a recente com capa não mostra a capa"
+    );
+    assert!(
+        search.shows(cx, "recent-1-cover"),
+        "a recente sem capa não mostra o placeholder"
+    );
+    assert_eq!(
+        *images.0.lock().expect("as urls pedidas"),
+        vec![COVER.to_string()],
+        "só a capa da recente com cover sai para a rede"
+    );
+}
+
 #[gpui_kit::test]
 async fn enter_opens_highlighted_hit(cx: &mut TestAppContext) {
     let search = search(cx, 3).await;
@@ -287,4 +376,235 @@ async fn enter_on_artist_hit_opens_page(cx: &mut TestAppContext) {
 
     assert_eq!(search.route(cx), Route::Artist(ArtistId(102)));
     assert!(!search.shows(cx, "suggestions-dropdown"));
+}
+
+/// Os cantos do elemento na janela: `(esquerda, topo, direita, base)`.
+fn edges(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> [f32; 4] {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window
+            .try_find(id.clone())
+            .unwrap_or_else(|| panic!("falta o elemento {id}"))
+            .bounds();
+        [
+            f32::from(bounds.left()),
+            f32::from(bounds.top()),
+            f32::from(bounds.right()),
+            f32::from(bounds.bottom()),
+        ]
+    })
+    .unwrap()
+}
+
+/// A barra superior flutua sobre a coluna e o conteúdo rola por baixo dela:
+/// o overlay ocupa o topo da coluna (sem cobrir a sidebar), a página nasce
+/// com o recuo do header e o clique na volta alcança a barra mesmo com o
+/// conteúdo rolado para baixo dela.
+#[gpui_kit::test]
+async fn top_bar_overlays_content_column(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    const UUID: &str = "aaaaaaaa-1111-4222-8333-444444444444";
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A Home (rota inicial) não tem dados aqui.
+    for path in [
+        "/v2/home/feed/static",
+        "/v1/pages/home",
+        "/v1/me/player/recently-played",
+        "/v1/me/toptracks",
+    ] {
+        server.on("GET", path, ScriptedResponse::json(404, "{}"));
+    }
+    // A playlist alta: 30 faixas para a página rolar.
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{UUID}"),
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"uuid":"{UUID}","title":"Overlay","numberOfTracks":30,"duration":6000,"publicPlaylist":true,"creator":{{"id":12345678,"name":"Ada Lovelace"}}}}"#
+            ),
+        ),
+    );
+    let items = (0..30)
+        .map(|index| {
+            format!(
+                r#"{{"type":"track","item":{{"id":{},"title":"Track {index}","duration":200,"dateAdded":"2026-09-01T10:00:00.000+0000","artists":[{{"id":8847,"name":"Daft Punk"}}],"album":{{"id":1,"title":"Album Um","cover":"cccc1111-2222-3333-4444-555566667780"}}}}}}"#,
+                100 + index
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{UUID}/items"),
+        ScriptedResponse::json(
+            200,
+            &format!(r#"{{"limit":100,"offset":0,"totalNumberOfItems":30,"items":[{items}]}}"#),
+        ),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{UUID}/recommendations/items"),
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| {
+        router.open(Route::Playlist(PlaylistId(UUID.into())), cx)
+    });
+    // A tabela é janelada: só as linhas visíveis existem (a 29 nasce na
+    // rolagem). O herói e a primeira linha provam que a página carregou.
+    for _ in 0..500 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("playlist-hero".to_string()).is_some()
+                    && window.try_find("playlist-row-0".to_string()).is_some()
+            })
+            .unwrap();
+        if found {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("playlist-hero".to_string()).is_some()
+                && window.try_find("playlist-row-0".to_string()).is_some()
+        })
+        .unwrap(),
+        "a página da playlist não carregou"
+    );
+
+    // O overlay existe no topo da coluna, com a altura do header, sem
+    // cobrir a sidebar (começa onde o painel dela termina).
+    let overlay = edges(cx, window, "top-bar-overlay");
+    let page = edges(cx, window, "page-column");
+    let sidebar = edges(cx, window, "sidebar-panel");
+    assert_eq!(
+        [overlay[0], overlay[1], overlay[2]],
+        [page[0], page[1], page[2]],
+        "o overlay ocupa o topo da coluna: {overlay:?} {page:?}"
+    );
+    assert_eq!(
+        overlay[0], sidebar[2],
+        "o overlay não cobre a sidebar: {overlay:?} {sidebar:?}"
+    );
+    assert_eq!(
+        overlay[3] - overlay[1],
+        layout::HEADER_HEIGHT,
+        "o overlay tem a altura do header: {overlay:?}"
+    );
+    // A página nasce com o recuo do header (não embaixo da barra).
+    let body = edges(cx, window, "playlist-page");
+    assert_eq!(
+        body[1] - page[1],
+        layout::HEADER_HEIGHT,
+        "a página nasce abaixo do header: {body:?} {page:?}"
+    );
+
+    // Rola a página: o conteúdo passa por baixo do header.
+    shell.update(cx, |shell, cx| {
+        let route = router.read(cx).current().clone();
+        shell
+            .scroll_handle_for_test(&route)
+            .set_offset(point(px(0.), px(-400.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let overlay = edges(cx, window, "top-bar-overlay");
+    let hero = edges(cx, window, "playlist-hero");
+    assert!(
+        hero[1] < overlay[3],
+        "a página rolada fica sob o header: {hero:?} {overlay:?}"
+    );
+
+    // Com o conteúdo por baixo, o clique na volta alcança a barra.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-back", cx);
+    })
+    .unwrap();
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::Home, "a volta no overlay navega");
+    });
+}
+
+/// Com o modo offline ligado, a faixa vai para dentro do overlay (que
+/// cresce além do header) e ele segue ancorado no topo da coluna.
+#[gpui_kit::test]
+async fn top_bar_overlay_keeps_offline_banner_inside(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, _shell) = open_shell_with(
+        cx,
+        session.clone(),
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("offline-banner".to_string()).is_none(),
+            "online não tem faixa"
+        );
+    })
+    .unwrap();
+    session.update(cx, |session, cx| session.set_offline_mode(true, cx));
+    for _ in 0..500 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("offline-banner".to_string()).is_some()
+            })
+            .unwrap();
+        if found {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    let overlay = edges(cx, window, "top-bar-overlay");
+    let banner = edges(cx, window, "offline-banner");
+    let page = edges(cx, window, "page-column");
+    assert!(
+        banner[0] >= overlay[0]
+            && banner[2] <= overlay[2]
+            && banner[1] >= overlay[1]
+            && banner[3] <= overlay[3],
+        "a faixa mora dentro do overlay: {banner:?} {overlay:?}"
+    );
+    assert_eq!(
+        overlay[1], page[1],
+        "o overlay segue no topo da coluna: {overlay:?} {page:?}"
+    );
 }

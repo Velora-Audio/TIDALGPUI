@@ -19,9 +19,10 @@ use tidalgpui_tidal::test_server::{RecordedRequest, ScriptedResponse, TestServer
 use crate::router::Route;
 use crate::session::tests::{USER_JSON, endpoints, local_server};
 use crate::session::{AuthState, Session, SessionDeps, VAULT_KEY};
-use crate::settings::{ProxyMode, Settings};
+use crate::settings::{ProxyMode, Settings, ThemeChoice};
 use crate::shell::Shell;
 use crate::shell::tests::test_player;
+use crate::theme::ActiveTidalTheme;
 
 const ADA: u64 = 12_345_678;
 const GRACE: u64 = 87_654_321;
@@ -1247,6 +1248,92 @@ async fn collection_flyout_rows_navigate_to_their_sections(cx: &mut TestAppConte
             }
             _ => until_label(cx, app.window, &card_title(slug, 0), "Yara").await,
         }
+    }
+}
+
+/// `collection_label_click_opens_no_route`: o rótulo "Collection" é só a
+/// âncora do submenu — o clique não navega (nem no painel nem no rail) e
+/// sim fixa o submenu; o Enter na linha alterna; só as linhas do submenu
+/// abrem a `Route::Collection`, na seção delas.
+#[gpui_kit::test]
+async fn collection_label_click_opens_no_route(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "nav-collection").await;
+    assert_eq!(route(cx, &app), Route::Home);
+    assert!(!visible(cx, app.window, "collection-flyout"));
+
+    // O clique abre o submenu sem sair da página.
+    click(cx, app.window, "nav-collection");
+    assert_eq!(route(cx, &app), Route::Home, "o clique não navega");
+    until_visible(cx, app.window, "collection-flyout-mixes").await;
+
+    // Longe do ponteiro, o submenu do clique continua aberto (fixou).
+    hover(cx, app.window, "nav-music");
+    assert!(
+        visible(cx, app.window, "collection-flyout"),
+        "o clique fixou o submenu"
+    );
+
+    // O Enter na linha alterna: fecha e abre, sem navegar.
+    press(cx, app.window, "enter");
+    until_gone(cx, app.window, "collection-flyout").await;
+    assert_eq!(route(cx, &app), Route::Home, "o Enter não navega");
+    press(cx, app.window, "enter");
+    until_visible(cx, app.window, "collection-flyout-mixes").await;
+
+    // Só a linha do submenu navega, para a seção dela.
+    click(cx, app.window, "collection-flyout-mixes");
+    assert_eq!(route(cx, &app), Route::Collection);
+    until_label(cx, app.window, "collection-title", "Mixes & Radio").await;
+
+    // No rail vale o mesmo: o clique abre sem navegar.
+    go(cx, &app, Route::Home);
+    click(cx, app.window, "collapse-sidebar");
+    until_visible(cx, app.window, "expand-sidebar").await;
+    click(cx, app.window, "nav-collection");
+    assert_eq!(route(cx, &app), Route::Home, "o clique no rail não navega");
+    until_visible(cx, app.window, "collection-flyout-mixes").await;
+    click(cx, app.window, "collection-flyout-mixes");
+    assert_eq!(route(cx, &app), Route::Collection);
+}
+
+/// `collection_flyout_is_opaque_and_matches_player_bar`: o submenu da
+/// Coleção abre opaco, no fundo da barra do player — o valor que o render
+/// preenche no `collection-flyout` é o `player_bar_bg` (alfa 1.0 nos dois
+/// temas), não o `floating_surface` translúcido.
+#[gpui_kit::test]
+async fn collection_flyout_is_opaque_and_matches_player_bar(cx: &mut TestAppContext) {
+    use crate::theme::tokens::color::{self, alpha};
+    assert_eq!(alpha(color::dark::PLAYER_BAR_BG), 1.0);
+    assert_eq!(alpha(color::light::PLAYER_BAR_BG), 1.0);
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    until_visible(cx, app.window, "nav-collection").await;
+    hover(cx, app.window, "nav-collection");
+    until_visible(cx, app.window, "collection-flyout").await;
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        cx.update(|cx| crate::theme::apply(theme, cx));
+        cx.run_until_parked();
+        let (painted, expected) = cx
+            .update_window(app.window, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(
+                    window.try_find("collection-flyout").is_some(),
+                    "o submenu abriu ({theme:?})"
+                );
+                let tidal = cx.tidal().clone();
+                (super::collection_flyout_bg(&tidal), tidal.player_bar_bg)
+            })
+            .unwrap();
+        assert_eq!(
+            painted, expected,
+            "o submenu usa o fundo da barra ({theme:?})"
+        );
+        assert_eq!(painted.a, 1.0, "o submenu é opaco ({theme:?})");
     }
 }
 

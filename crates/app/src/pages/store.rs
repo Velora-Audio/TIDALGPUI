@@ -1179,9 +1179,18 @@ pub fn all_windows_arrived(list: &WindowedList<model::Track>) -> bool {
         .all(|offset| list.item_at(offset as usize).is_some())
 }
 
+/// Mede a carga da página: o tempo sai em `info` sob `tidalgpui::perf`
+/// com a rota e os milissegundos (medir antes de otimizar).
+async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
+    let start = std::time::Instant::now();
+    let result = load_page_inner(api, route).await;
+    log::info!(target: "tidalgpui::perf", "{} {} ms", log_key(route), start.elapsed().as_millis());
+    result
+}
+
 /// A página inteira da rota: os dados de cabeçalho e a primeira janela
 /// das listas (o scroll fundo pede as outras).
-async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
+async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
     match route {
         Route::Album(id) => {
             let (album, tracks, shelves) = tokio::join!(

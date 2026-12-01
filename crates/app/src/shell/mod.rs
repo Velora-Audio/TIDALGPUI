@@ -1081,7 +1081,15 @@ impl Shell {
             .child(
                 v_flex()
                     .on_children_prepainted(move |children, _, _| {
-                        page_top.set(children.first().map(|bounds| f32::from(bounds.top())));
+                        // O topo da coluna: o recuo do overlay é interno e
+                        // fica fora da medida do cabeçalho (par do `.pt()`
+                        // na `page-column` abaixo: ambos usam
+                        // `HEADER_HEIGHT` e mudam juntos).
+                        page_top.set(
+                            children
+                                .first()
+                                .map(|bounds| f32::from(bounds.top()) - layout::HEADER_HEIGHT),
+                        );
                     })
                     .id("page-column")
                     .test_support()
@@ -1092,6 +1100,10 @@ impl Shell {
                     .h_auto()
                     .min_h_full()
                     .w_full()
+                    // O recuo do overlay: a página nasce abaixo da barra e
+                    // rola por baixo dela (par do desconto no `page_top`
+                    // acima: ambos usam `HEADER_HEIGHT` e mudam juntos).
+                    .pt(px(layout::HEADER_HEIGHT))
                     .px(px(inset))
                     .pb(px(layout::CONTENT_BOTTOM_PADDING))
                     .child(page),
@@ -1108,7 +1120,17 @@ impl Shell {
             .overflow_hidden()
             .child(ScrollBounce::new("content-bounce", &handle, area))
             .vertical_scrollbar(&handle)
-            .children(sticky)
+            // A barra fixa encaixa abaixo do overlay: o topo da coluna é
+            // dele (com o clique dele), então a barra nasceria embaixo.
+            .children(sticky.map(|bar| {
+                div()
+                    .absolute()
+                    .top(px(layout::HEADER_HEIGHT))
+                    .left_0()
+                    .right_0()
+                    .child(bar)
+                    .into_any_element()
+            }))
             .into_any_element()
     }
 
@@ -1252,27 +1274,43 @@ impl Render for Shell {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .relative()
+                // A barra superior flutua sobre a coluna: o conteúdo da
+                // página nasce com o recuo do header e rola por baixo da
+                // barra (a sidebar fica fora do overlay). O overlay vem
+                // depois do conteúdo para pintar por cima dele e ocupar o
+                // clique.
+                .child(content)
                 .child(
-                    TitleBar::new()
-                        // Sem isto o X do kit remove a janela por conta
-                        // própria, sem passar pela regra da bandeja.
-                        .on_close_window(cx.listener(|this, _, window, cx| {
-                            this.request_close(window, cx);
-                        }))
-                        .h(px(layout::HEADER_HEIGHT))
-                        // Em todas as plataformas a pílula começa 16px
-                        // depois da borda da coluna; no macOS os
-                        // semáforos ficam sobre a sidebar (a 16,20), não
-                        // sobre a coluna.
-                        .pl(px(16.0))
-                        .child(TopBar::new(
-                            self.session.clone(),
-                            self.router.clone(),
-                            self.search.clone(),
-                        )),
-                )
-                .children(offline::banner(&self.offline, &tidal, cx))
-                .child(content),
+                    v_flex()
+                        .id("top-bar-overlay")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .occlude()
+                        .child(
+                            TitleBar::new()
+                                // Sem isto o X do kit remove a janela por conta
+                                // própria, sem passar pela regra da bandeja.
+                                .on_close_window(cx.listener(|this, _, window, cx| {
+                                    this.request_close(window, cx);
+                                }))
+                                .h(px(layout::HEADER_HEIGHT))
+                                // Em todas as plataformas a pílula começa 16px
+                                // depois da borda da coluna; no macOS os
+                                // semáforos ficam sobre a sidebar (a 16,20), não
+                                // sobre a coluna.
+                                .pl(px(16.0))
+                                .child(TopBar::new(
+                                    self.session.clone(),
+                                    self.router.clone(),
+                                    self.search.clone(),
+                                )),
+                        )
+                        .children(offline::banner(&self.offline, &tidal, cx)),
+                ),
         )
         // O painel lateral de letras encaixa à direita da coluna (o now
         // playing, quando aberto, passa por cima dele).
