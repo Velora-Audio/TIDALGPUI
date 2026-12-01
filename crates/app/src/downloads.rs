@@ -582,6 +582,17 @@ impl Downloads {
         self.copies.keys().copied().collect()
     }
 
+    /// Marca faixas como baixadas sem rede (o chip "Offline" da Coleção lê
+    /// por `has_copy`; o fluxo de baixar de verdade é o de `tests`).
+    #[cfg(test)]
+    pub(crate) fn seed_downloaded(&mut self, track_ids: &[u64], cx: &mut Context<Self>) {
+        for id in track_ids {
+            self.copies.insert(*id, AudioQuality::Lossless);
+        }
+        self.revision += 1;
+        cx.notify();
+    }
+
     #[cfg(test)]
     pub(crate) fn quality_of(&self, track: u64) -> Option<AudioQuality> {
         self.copies.get(&track).copied()

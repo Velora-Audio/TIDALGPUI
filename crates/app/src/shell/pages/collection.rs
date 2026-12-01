@@ -225,6 +225,12 @@ pub struct CollectionView {
     /// As seções com o chip "Offline" ligado: só os baixados na tela. Por
     /// seção, sem persistir (downloads são da conta: trocar de conta limpa).
     offline_only: BTreeSet<CollectionSection>,
+    /// As faixas de cada álbum da grade (o chip "Offline" precisa delas
+    /// para achar os álbuns inteiros no disco); sem a lista, só o
+    /// espelhado vale.
+    album_tracks: BTreeMap<u64, Vec<u64>>,
+    /// Há uma leitura de faixas de álbum no ar.
+    album_tracks_loading: bool,
     /// A geração dos grids em voo.
     era: u64,
     /// Os grids já foram pedidos para a conta corrente?
@@ -375,6 +381,8 @@ impl CollectionView {
             grids: None,
             filters: BTreeMap::new(),
             offline_only: BTreeSet::new(),
+            album_tracks: BTreeMap::new(),
+            album_tracks_loading: false,
             era: 0,
             started: false,
             offline: false,
@@ -442,6 +450,8 @@ impl CollectionView {
         // Os baixados são da conta: o chip volta desligado em cada seção
         // (e a tabela partilhada das músicas junto).
         self.offline_only.clear();
+        self.album_tracks.clear();
+        self.album_tracks_loading = false;
         self.tracks
             .update(cx, |tracks, cx| tracks.set_offline_only(false, cx));
         // Com a Coleção aberta (ou vindo a abrir), a conta nova carrega
@@ -551,6 +561,62 @@ impl CollectionView {
                 .update(cx, |tracks, cx| tracks.set_offline_only(on, cx));
         }
         cx.notify();
+    }
+
+    /// Pede uma vez as faixas dos álbuns da grade ainda sem lista: o chip
+    /// "Offline" precisa delas para achar os álbuns com todas as faixas
+    /// baixadas (sem a lista, só o espelhado vale).
+    fn kick_album_tracks(&mut self, cx: &mut Context<Self>) {
+        let Some(grids) = &self.grids else {
+            return;
+        };
+        if self.album_tracks_loading {
+            return;
+        }
+        let missing: Vec<u64> = grids
+            .albums
+            .iter()
+            .map(|album| album.id.0)
+            .filter(|id| !self.album_tracks.contains_key(id))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        let account = self.account_id.clone();
+        self.album_tracks_loading = true;
+        // A rede roda no runtime (como os grids): o `spawn` da tela não é
+        // Tokio e o `reqwest` travaria nele.
+        let load = crate::runtime::spawn(async move {
+            let mut fetched = Vec::with_capacity(missing.len());
+            for id in missing {
+                let tracks: Vec<u64> =
+                    read_all(|offset| api.album_tracks(model::AlbumId(id), offset, GRID_PAGE))
+                        .await
+                        .map(|tracks| tracks.into_iter().map(|track| track.id.0).collect())
+                        .unwrap_or_default();
+                fetched.push((id, tracks));
+            }
+            fetched
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let Ok(fetched) = load.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.account_id != account {
+                    return;
+                }
+                for (id, tracks) in fetched {
+                    this.album_tracks.insert(id, tracks);
+                }
+                this.album_tracks_loading = false;
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
     }
 
     /// O "tentar de novo" do aviso de falha das curtidas.
@@ -753,7 +819,12 @@ impl CollectionView {
                 if count > 0 {
                     body = body.child(offline_chip(section, only, downloaded, tidal, cx));
                 }
-                body.child(self.tracks.clone()).into_any_element()
+                if only && downloaded == 0 {
+                    body.child(offline_empty("collection-tracks", downloaded, tidal))
+                        .into_any_element()
+                } else {
+                    body.child(self.tracks.clone()).into_any_element()
+                }
             }
             // A rota das curtidas só traz `PageData::LikedSongs`.
             Some(Loadable::Ready { .. }) => skeleton_rows(tidal),
@@ -803,6 +874,13 @@ impl CollectionView {
                 Loadable::Ready { data, .. } => Some(data.clone()),
                 _ => None,
             });
+        // O chip "Offline" nos álbuns precisa das faixas deles (para achar
+        // os inteiros no disco): pede uma vez as que faltam, antes de ler
+        // a grade.
+        let only = self.offline_only.contains(&self.section);
+        if only && shelf == Shelf::Albums {
+            self.kick_album_tracks(cx);
+        }
         let Some(grids) = &self.grids else {
             return column.child(skeleton_grid(&id, tidal)).into_any_element();
         };
@@ -812,19 +890,22 @@ impl CollectionView {
             .iter()
             .filter(|playlist| own.iter().all(|mine| mine.id != playlist.id))
             .collect();
-        // O chip "Offline" filtra pelos baixados: faixas com cópia no disco
-        // e coleções espelhadas (o que o `keeps` da fila de downloads diz).
-        // Vídeos e perfis não têm cópia: o chip ligado os esvazia.
+        // O chip "Offline" filtra pelos baixados: faixas com cópia no disco,
+        // álbuns com todas as faixas baixadas e coleções espelhadas (o que
+        // o `keeps` da fila de downloads diz). Vídeos e perfis não têm
+        // cópia: o chip ligado os esvazia.
         let downloads = crate::downloads::shared(cx);
-        let only = self.offline_only.contains(&self.section);
         let (total, downloaded, cards) = match shelf {
             Shelf::Albums => {
                 let scoped = library::offline_view(&grids.albums, |album| {
                     downloads.as_ref().is_some_and(|downloads| {
-                        downloads.read(cx).keeps(&CollectionRef::new(
+                        let downloads = downloads.read(cx);
+                        downloads.keeps(&CollectionRef::new(
                             CollectionKind::Album,
                             album.id.to_string(),
-                        ))
+                        )) || self.album_tracks.get(&album.id.0).is_some_and(|tracks| {
+                            !tracks.is_empty() && tracks.iter().all(|id| downloads.has_copy(*id))
+                        })
                     })
                 });
                 let downloaded = scoped.len();
