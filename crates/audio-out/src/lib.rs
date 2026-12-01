@@ -23,6 +23,17 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{AlsaFactory, AlsaOutput, AudioDevice, DeviceChoice, devices};
 
+/// Backend CoreAudio compartilhado no macOS.
+#[cfg(target_os = "macos")]
+mod coreaudio;
+#[cfg(target_os = "macos")]
+pub use coreaudio::{CoreAudioFactory, CoreAudioOutput};
+/// Backend WASAPI compartilhado no Windows.
+#[cfg(target_os = "windows")]
+mod wasapi;
+#[cfg(target_os = "windows")]
+pub use wasapi::{WasapiFactory, WasapiOutput};
+
 /// Fake de saída para testes; disponível com a feature `test-support`
 /// (ou nos testes do próprio crate).
 #[cfg(any(test, feature = "test-support"))]
