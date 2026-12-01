@@ -336,7 +336,7 @@ messages! {
     RADIO = "kind.radio" => "Radio";
     VIDEO = "kind.video" => "Video";
     FOLDER = "kind.folder" => "Folder";
-    TRACKS_TITLE = "kind.tracks" => "Tracks";
+    TRACKS_TITLE = "kind.tracks" => "Songs";
     ALBUMS_TITLE = "kind.albums" => "Albums";
     ARTISTS_TITLE = "kind.artists" => "Artists";
     PLAYLISTS_TITLE = "kind.playlists" => "Playlists";

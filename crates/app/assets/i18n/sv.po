@@ -420,7 +420,7 @@ msgid "Folder"
 msgstr "Mapp"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "Spår"
 
 msgctxt "kind.albums"

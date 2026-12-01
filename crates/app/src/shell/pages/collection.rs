@@ -36,7 +36,7 @@ use tidalgpui_tidal::error::ApiError;
 
 use super::cards::{self, CollectionCard};
 use super::header;
-use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
+use super::track_table::TrackTable;
 use crate::error_text::api_error_text;
 use crate::favorites;
 use crate::library::{self, PageSort, Shelf};
@@ -312,6 +312,7 @@ fn kept<T>(
 }
 
 impl CollectionView {
+    #[allow(clippy::too_many_arguments)] // a montagem da Coleção: sessão, lojas, tabela única e dirs
     pub fn new(
         session: Entity<Session>,
         router: Entity<Router>,
@@ -319,24 +320,9 @@ impl CollectionView {
         player: Entity<Player>,
         settings: Entity<Settings>,
         dirs: Option<AppDirs>,
+        tracks: Entity<TrackTable>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let tracks = cx.new(|cx| {
-            TrackTable::new(
-                pages.clone(),
-                player.clone(),
-                router.clone(),
-                TableSource::Route(Route::LikedSongs),
-                TableConfig {
-                    prefix: "collection-tracks",
-                    layout: TableLayout::Virtual,
-                    covers: true,
-                    number_with_cover: false,
-                    row_cap: None,
-                },
-                cx,
-            )
-        });
         let _router = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _tracks = cx.observe(&tracks, |_, _, cx| cx.notify());
@@ -498,6 +484,12 @@ impl CollectionView {
             });
         });
         self._tasks.push(task);
+    }
+
+    /// A tabela de músicas (a mesma entidade das curtidas).
+    #[cfg(test)]
+    pub fn tracks_table(&self) -> &Entity<TrackTable> {
+        &self.tracks
     }
 
     /// O pill da seção clicado (ou a sidebar pedindo uma).
@@ -959,9 +951,9 @@ impl Render for CollectionView {
 }
 
 /// A página "Liked Songs", despachada em `Route::LikedSongs`: a tabela
-/// janelada das faixas favoritadas com o título da página — o mesmo
-/// dado da seção Tracks da Coleção (a página de `Route::LikedSongs` no
-/// armazenamento).
+/// janelada das faixas favoritadas com o título da página — a mesma
+/// entidade da seção Músicas da Coleção (a página de `Route::LikedSongs`
+/// no armazenamento).
 pub struct LikedSongsView {
     pages: Entity<Pages>,
     table: Entity<TrackTable>,
@@ -972,32 +964,7 @@ pub struct LikedSongsView {
 }
 
 impl LikedSongsView {
-    pub fn new(
-        router: Entity<Router>,
-        pages: Entity<Pages>,
-        player: Entity<Player>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let table = cx.new(|cx| {
-            TrackTable::new(
-                pages.clone(),
-                player.clone(),
-                router.clone(),
-                TableSource::Route(Route::LikedSongs),
-                TableConfig {
-                    prefix: "liked",
-                    layout: TableLayout::Virtual,
-                    covers: true,
-                    number_with_cover: false,
-                    row_cap: None,
-                },
-                cx,
-            )
-        });
-        table.update(cx, |table, _| {
-            table.enable_sorting();
-            table.enable_filter(messages::FILTER_TRACKS);
-        });
+    pub fn new(pages: Entity<Pages>, table: Entity<TrackTable>, cx: &mut Context<Self>) -> Self {
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
         Self {
@@ -1007,6 +974,12 @@ impl LikedSongsView {
             _pages,
             _table,
         }
+    }
+
+    /// A tabela de músicas (a mesma entidade da Coleção).
+    #[cfg(test)]
+    pub fn songs_table(&self) -> &Entity<TrackTable> {
+        &self.table
     }
 
     /// O fim medido da linha de ações.

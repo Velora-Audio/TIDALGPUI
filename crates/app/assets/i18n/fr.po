@@ -420,7 +420,7 @@ msgid "Folder"
 msgstr "Dossier"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "Titres"
 
 msgctxt "kind.albums"

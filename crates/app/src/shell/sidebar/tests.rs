@@ -1220,7 +1220,7 @@ async fn collection_flyout_rows_navigate_to_their_sections(cx: &mut TestAppConte
         ("mixes", "Mixes & Radio"),
         ("playlists", "Playlists"),
         ("albums", "Albums"),
-        ("tracks", "Tracks"),
+        ("tracks", "Songs"),
         ("videos", "Videos"),
         ("artists", "Profiles"),
     ] {
@@ -1235,7 +1235,7 @@ async fn collection_flyout_rows_navigate_to_their_sections(cx: &mut TestAppConte
                 until_label(cx, app.window, &card_title(slug, 0), "Charlie").await;
             }
             "albums" => until_label(cx, app.window, &card_title(slug, 0), "Zeta").await,
-            "tracks" => until_visible(cx, app.window, "collection-tracks-row-0").await,
+            "tracks" => until_visible(cx, app.window, "liked-row-0").await,
             "videos" => {
                 until_label(
                     cx,
@@ -1975,4 +1975,98 @@ async fn playlist_row_menu_has_playback_share_folder_and_pin(cx: &mut TestAppCon
             "{wanted}: {labels:?}"
         );
     }
+}
+
+/// E2+E6: as curtidas e a seção Músicas da Coleção são a mesma tabela: o
+/// filtro digitado num lado reflete no outro.
+#[gpui_kit::test]
+async fn liked_songs_and_collection_tracks_share_one_table(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    let collection_view = app
+        .shell
+        .read_with(cx, |shell, _| shell.collection_view().clone());
+    let liked_view = app
+        .shell
+        .read_with(cx, |shell, _| shell.liked_songs_view().clone());
+    let collection_tracks = collection_view.read_with(cx, |view, _| view.tracks_table().clone());
+    let liked_table = liked_view.read_with(cx, |view, _| view.songs_table().clone());
+    assert_eq!(
+        collection_tracks, liked_table,
+        "uma só tabela de músicas nas duas telas"
+    );
+    collection_tracks.update(cx, |table, cx| table.set_filter("veridis", cx));
+    liked_table.read_with(cx, |table, _| {
+        assert!(
+            table.view_active(),
+            "o filtro da coleção reflete nas curtidas"
+        );
+    });
+    liked_table.update(cx, |table, cx| table.set_filter("", cx));
+    collection_tracks.read_with(cx, |table, _| {
+        assert!(!table.view_active(), "limpar nas curtidas limpa na coleção");
+    });
+}
+
+/// E2: a seção de músicas lê "Songs" no pill e o filtro casa título,
+/// artista e álbum (a mesma lista das curtidas).
+#[gpui_kit::test]
+async fn collection_songs_section_filters_by_title_artist_album(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    albums(&server);
+    section_playlists(&server);
+    let track = |id: u64, title: &str, artist: &str, album: &str| {
+        format!(
+            r#"{{"item":{{"id":{id},"title":"{title}","duration":200,"artists":[{{"id":8847,"name":"{artist}"}}],"album":{{"id":1,"title":"{album}"}}}}}}"#
+        )
+    };
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/tracks"),
+        ScriptedResponse::json(
+            200,
+            &page_json(&[
+                track(1, "One More Time", "Daft Punk", "Discovery"),
+                track(2, "Veridis Quo", "Daft Punk", "Discovery"),
+                track(3, "Blue Monday", "New Order", "Singles"),
+            ]),
+        ),
+    );
+    let app = start(cx, server).await;
+    go(cx, &app, Route::Collection);
+    // A seção trocou "Tracks" por "Songs" ("Músicas" em pt-BR): o pill e o
+    // título pintam o mesmo `CollectionSection::Tracks.label()`.
+    until_visible(cx, app.window, "collection-section-tracks").await;
+    until_label(cx, app.window, "collection-title", "Songs").await;
+    until_visible(cx, app.window, "liked-row-2").await;
+    let table = app
+        .shell
+        .read_with(cx, |shell, _| shell.collection_view().clone())
+        .read_with(cx, |view, _| view.tracks_table().clone());
+    // O filtro casa o artista.
+    table.update(cx, |table, cx| table.set_filter("new order", cx));
+    until_visible(cx, app.window, "liked-row-0").await;
+    assert!(
+        !visible(cx, app.window, "liked-row-1"),
+        "só a do New Order fica"
+    );
+    // O filtro casa o álbum.
+    table.update(cx, |table, cx| table.set_filter("discovery", cx));
+    until_visible(cx, app.window, "liked-row-1").await;
+    assert!(
+        !visible(cx, app.window, "liked-row-2"),
+        "só as do Discovery ficam"
+    );
+    // O filtro casa o título; limpar volta tudo.
+    table.update(cx, |table, cx| table.set_filter("veridis", cx));
+    until_visible(cx, app.window, "liked-row-0").await;
+    assert!(
+        !visible(cx, app.window, "liked-row-1"),
+        "só a Veridis Quo fica"
+    );
+    table.update(cx, |table, cx| table.set_filter("", cx));
+    until_visible(cx, app.window, "liked-row-2").await;
 }

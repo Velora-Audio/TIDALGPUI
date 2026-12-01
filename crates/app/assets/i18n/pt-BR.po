@@ -689,8 +689,8 @@ msgid "Folder"
 msgstr "Pasta"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
-msgstr "Faixas"
+msgid "Songs"
+msgstr "Músicas"
 
 msgctxt "kind.albums"
 msgid "Albums"
