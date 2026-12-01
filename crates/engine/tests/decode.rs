@@ -2,15 +2,25 @@
 
 use std::fs::File;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use audio_out::PcmFormat;
 use tidalgpui_engine::decode::{Container, DecodedStream, decode};
+use tidalgpui_engine::source::{Fetch, FetchError, RangeDone, RangeReader};
 
 fn fixture(name: &str) -> File {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name);
     File::open(&path).unwrap_or_else(|error| panic!("fixture {name}: {error}"))
+}
+
+fn fixture_bytes(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("fixture {name}: {error}"))
 }
 
 /// Consome o restante do fluxo e devolve o total de frames entregues.
@@ -95,6 +105,134 @@ fn mp4_trim_follows_itunswmpb() {
         total.abs_diff(30_000) <= tolerance as u64,
         "total {total} não segue o iTunSMPB (30_000 ± {tolerance})"
     );
+}
+
+/// Fetch falso que serve os bytes em pedaços de 8 KiB (como um HTTP
+/// fatiado) e conta cada byte entregue ao `sink`; o `sink` pode parar no
+/// meio (a transferência é abortada, como no `Range` de verdade). O total
+/// anunciado pode mentir via `total_anunciado` para simular faixas maiores
+/// que o teto antigo de 256 MiB.
+struct ContagemFetch {
+    bytes: Vec<u8>,
+    servidos: AtomicU64,
+    total_anunciado: Option<u64>,
+}
+
+/// Tamanho de cada pedaço entregue ao `sink`.
+const PEDACO: u64 = 8 * 1024;
+
+impl ContagemFetch {
+    fn novo(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            servidos: AtomicU64::new(0),
+            total_anunciado: None,
+        }
+    }
+
+    fn servidos(&self) -> u64 {
+        self.servidos.load(Ordering::SeqCst)
+    }
+}
+
+impl Fetch for ContagemFetch {
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        Ok(self.bytes.clone())
+    }
+
+    fn get_range(
+        &self,
+        _url: &str,
+        offset: u64,
+        sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+    ) -> Result<RangeDone, FetchError> {
+        let total = self.total_anunciado.unwrap_or(self.bytes.len() as u64);
+        let mut at = offset.min(self.bytes.len() as u64);
+        let mut completo = true;
+        while at < self.bytes.len() as u64 {
+            let fim = (at + PEDACO).min(self.bytes.len() as u64);
+            let pedaco = &self.bytes[at as usize..fim as usize];
+            self.servidos
+                .fetch_add(pedaco.len() as u64, Ordering::SeqCst);
+            if !sink(pedaco, Some(total)) {
+                completo = false;
+                break;
+            }
+            at = fim;
+        }
+        Ok(RangeDone {
+            resumed: true,
+            complete: completo,
+            total: Some(total),
+        })
+    }
+}
+
+/// Drena o fluxo inteiro para um PCM contínuo.
+fn drena_tudo(stream: &mut DecodedStream) -> Vec<u8> {
+    let mut pcm = Vec::new();
+    while let Some(chunk) = stream.next_pcm().expect("next_pcm") {
+        pcm.extend_from_slice(&chunk.bytes);
+    }
+    pcm
+}
+
+fn abre_fluxo(fetch: &Arc<ContagemFetch>) -> DecodedStream {
+    let leitor = RangeReader::open(
+        Arc::clone(fetch) as Arc<dyn Fetch>,
+        "http://exemplo/faixa.m4a".to_string(),
+    )
+    .expect("abre o leitor por janelas");
+    decode(leitor, Container::Mp4).expect("decodifica MP4 em fluxo")
+}
+
+#[test]
+fn mp4_grande_decodifica_em_fluxo() {
+    let bytes = fixture_bytes("long.mp4");
+    let mut integral = decode(fixture("long.mp4"), Container::Mp4).expect("decodifica integral");
+    let params_integral = integral.params();
+    let pcm_integral = drena_tudo(&mut integral);
+
+    let fetch = Arc::new(ContagemFetch::novo(bytes.clone()));
+    let mut fluxo = abre_fluxo(&fetch);
+    let primeiro = fluxo
+        .next_pcm()
+        .expect("next_pcm")
+        .expect("primeiro chunk não vazio");
+    assert!(
+        !primeiro.bytes.is_empty(),
+        "primeiro chunk vazio: nada decodificou"
+    );
+    let teto = bytes.len() as u64 / 4;
+    assert!(
+        fetch.servidos() < teto,
+        "fluxo não é fluxo: o 1.º PCM serviu {} de {} bytes (teto {teto})",
+        fetch.servidos(),
+        bytes.len(),
+    );
+
+    let mut pcm = primeiro.bytes.clone();
+    pcm.extend_from_slice(&drena_tudo(&mut fluxo));
+    assert_eq!(fluxo.params(), params_integral, "params mudaram no fluxo");
+    assert_eq!(pcm, pcm_integral, "PCM do fluxo diverge do integral");
+}
+
+#[test]
+fn mp4_acima_de_256mib_nao_e_recusado() {
+    let bytes = fixture_bytes("long.mp4");
+    let mut integral = decode(fixture("long.mp4"), Container::Mp4).expect("decodifica integral");
+    let params_integral = integral.params();
+    let pcm_integral = drena_tudo(&mut integral);
+
+    let fetch = Arc::new(ContagemFetch {
+        bytes,
+        servidos: AtomicU64::new(0),
+        total_anunciado: Some(300 * 1024 * 1024),
+    });
+    let mut fluxo = abre_fluxo(&fetch);
+    let pcm = drena_tudo(&mut fluxo);
+    assert_eq!(fluxo.params(), params_integral, "params mudaram no fluxo");
+    assert_eq!(pcm, pcm_integral, "PCM do fluxo diverge do integral");
 }
 
 #[test]
