@@ -7,8 +7,9 @@
 //! As regras interativas de `queue.md` moram aqui: o clique numa linha de
 //! *Next up* pula PARA ela (o segundo clique de um duplo é ignorado), o X
 //! (e o "Remove from queue" do menu de faixa, o `…` e o clique direito de
-//! cada linha) tira uma ocorrência, o arraste só reordena *Playing next* (*Next up*
-//! nunca é alvo) e o Clear só esvazia a fila manual. O History é do app
+//! cada linha) tira uma ocorrência, o arraste reordena dentro da própria
+//! seção (*Playing next* e *Next up*; entre seções é recusado) e o Clear
+//! só esvazia a fila manual. O History é do app
 //! (a fila do motor só entrega a tocando e o que vem) e mora no
 //! [`Player`], que o guarda com a sessão (regra 9); o painel só o mostra e
 //! pede a volta (`replay_history`).
@@ -24,9 +25,9 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px,
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Window, div, img, px,
 };
 use tidalgpui_engine::{QueueView, Track as EngineTrack};
 use tidalgpui_model as model;
@@ -137,8 +138,17 @@ pub(crate) enum PanelAction {
     RemoveNextUp { id: u64, occurrence: usize },
     /// (regra 10) O arraste dentro de *Playing next*.
     ReorderQueued { from: usize, to: usize },
+    /// (C5) O arraste dentro de *Next up*.
+    ReorderNextUp { from: usize, to: usize },
     /// (regras 6/7) O Clear/lixeira: só a fila manual.
     ClearQueue,
+}
+
+/// De que seção veio o arraste: cada seção só aceita drop da própria.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DragSource {
+    Queued(usize),
+    NextUp(usize),
 }
 
 /// O estado de interação do painel: o guarda do duplo clique e o arraste
@@ -146,7 +156,7 @@ pub(crate) enum PanelAction {
 #[derive(Debug, Default)]
 pub(crate) struct PanelInteractions {
     last_next_up_click: Option<Instant>,
-    drag_from: Option<usize>,
+    drag_from: Option<DragSource>,
 }
 
 impl PanelInteractions {
@@ -171,33 +181,47 @@ impl PanelInteractions {
 
     /// Começa o arraste de uma linha de *Playing next*.
     pub(crate) fn drag_started(&mut self, from: usize) {
-        self.drag_from = Some(from);
+        self.drag_from = Some(DragSource::Queued(from));
     }
 
-    /// Solta sobre a linha `to` de *Playing next* (o espaço antes dela).
+    /// Começa o arraste de uma linha de *Next up*.
+    pub(crate) fn drag_started_next_up(&mut self, from: usize) {
+        self.drag_from = Some(DragSource::NextUp(from));
+    }
+
+    /// Solta sobre a linha `to` de *Playing next* (o espaço antes dela);
+    /// um arraste de outra seção é recusado.
     pub(crate) fn drop_on_playing_next(
         &mut self,
         to: usize,
         queued_len: usize,
     ) -> Option<PanelAction> {
-        let from = self.drag_from.take()?;
+        let DragSource::Queued(from) = self.drag_from.take()? else {
+            return None;
+        };
         if from >= queued_len || to > queued_len || to == from || to == from + 1 {
             return None;
         }
         Some(PanelAction::ReorderQueued { from, to })
     }
 
-    /// *Next up* nunca é alvo: o drop é recusado e o arraste acaba.
-    #[cfg(test)]
-    pub(crate) fn drop_on_next_up(&mut self) -> Option<PanelAction> {
-        self.drag_from = None;
-        None
+    /// Solta sobre a linha `to` de *Next up* (o espaço antes dela); um
+    /// arraste de outra seção é recusado.
+    pub(crate) fn drop_on_next_up(&mut self, to: usize, next_up_len: usize) -> Option<PanelAction> {
+        let DragSource::NextUp(from) = self.drag_from.take()? else {
+            return None;
+        };
+        if from >= next_up_len || to > next_up_len || to == from || to == from + 1 {
+            return None;
+        }
+        Some(PanelAction::ReorderNextUp { from, to })
     }
 }
 
 /// O arraste de uma faixa da fila: `from` é a linha em *Playing next*
-/// quando o arraste começou nela; `None` para uma faixa vinda de fora
-/// (a única que o botão Queue da barra aceita com a seção vazia).
+/// quando o arraste começou nela, `next_up_from` a linha em *Next up*;
+/// `None` nos dois para uma faixa vinda de fora (a única que o botão
+/// Queue da barra aceita com a seção vazia).
 #[derive(Clone)]
 pub struct QueueDrag {
     pub track: EngineTrack,
@@ -206,11 +230,32 @@ pub struct QueueDrag {
     /// está na fila passou pelo portão ao entrar (`true`).
     pub allowed: bool,
     pub from: Option<usize>,
+    /// A linha em *Next up* quando o arraste começou nela.
+    pub next_up_from: Option<usize>,
+    /// A capa 160 da faixa, quando o catálogo a conhece.
+    pub cover_url: Option<String>,
 }
 
 impl Render for QueueDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tidal = cx.tidal().clone();
+        let ghost_cover: AnyElement = match self.cover_url.clone() {
+            Some(url) => img(url)
+                .id("queue-drag-cover")
+                .w(px(32.0))
+                .h(px(32.0))
+                .flex_shrink_0()
+                .rounded(px(radius::COVER))
+                .object_fit(ObjectFit::Cover)
+                .test_support()
+                .into_any_element(),
+            None => div()
+                .w(px(32.0))
+                .h(px(32.0))
+                .rounded(px(radius::COVER))
+                .bg(tidal.image_placeholder)
+                .into_any_element(),
+        };
         h_flex()
             .w(px(220.0))
             .h(px(52.0))
@@ -220,13 +265,7 @@ impl Render for QueueDrag {
             .rounded(px(radius::REGULAR))
             .bg(tidal.surface_10)
             .opacity(0.92)
-            .child(
-                div()
-                    .w(px(32.0))
-                    .h(px(32.0))
-                    .rounded(px(radius::COVER))
-                    .bg(tidal.image_placeholder),
-            )
+            .child(ghost_cover)
             .child(
                 v_flex()
                     .min_w_0()
@@ -260,7 +299,18 @@ enum RowKind {
     NextUp {
         index: usize,
         occurrence: usize,
+        upcoming_len: usize,
     },
+}
+
+/// A capa 160 de uma linha, quando o catálogo conhece a faixa.
+fn cover_url(track: &model::Track) -> Option<String> {
+    track
+        .album
+        .as_ref()?
+        .cover
+        .as_ref()
+        .map(|cover| cover.url(160, 160))
 }
 
 /// O painel da fila: uma entidade viva da shell, aberta/fechada pelo botão
@@ -351,6 +401,10 @@ impl QueuePanel {
                 self.player
                     .update(cx, |player, cx| player.reorder_queued(from, to, cx));
             }
+            PanelAction::ReorderNextUp { from, to } => {
+                self.player
+                    .update(cx, |player, cx| player.reorder_upcoming(from, to, cx));
+            }
             PanelAction::ClearQueue => {
                 self.player.update(cx, |player, cx| player.clear_queue(cx));
             }
@@ -385,23 +439,46 @@ impl QueuePanel {
             .into_any_element()
     }
 
-    /// A capa 44 de uma linha.
-    fn row_cover(tidal: &Palette, current: bool) -> AnyElement {
-        div()
-            .w(px(ROW_COVER))
-            .h(px(ROW_COVER))
-            .flex_shrink_0()
-            .rounded(px(radius::COVER))
-            .bg(tidal.image_placeholder)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon("music", 16.0).text_color(if current {
-                tidal.accent
-            } else {
-                tidal.text_30
-            }))
-            .into_any_element()
+    /// A capa 44 de uma linha: o `img` com a URL do catálogo, ou o
+    /// placeholder com o ícone quando o catálogo não conhece a faixa.
+    fn row_cover(
+        cover_id: &str,
+        tidal: &Palette,
+        current: bool,
+        cover_url: Option<String>,
+    ) -> AnyElement {
+        match cover_url {
+            Some(url) => div()
+                .w(px(ROW_COVER))
+                .h(px(ROW_COVER))
+                .flex_shrink_0()
+                .rounded(px(radius::COVER))
+                .bg(tidal.image_placeholder)
+                .child(
+                    img(url)
+                        .id(cover_id.to_owned())
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .rounded(px(radius::COVER))
+                        .test_support(),
+                )
+                .into_any_element(),
+            None => div()
+                .w(px(ROW_COVER))
+                .h(px(ROW_COVER))
+                .flex_shrink_0()
+                .rounded(px(radius::COVER))
+                .bg(tidal.image_placeholder)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon("music", 16.0).text_color(if current {
+                    tidal.accent
+                } else {
+                    tidal.text_30
+                }))
+                .into_any_element(),
+        }
     }
 
     /// O X de uma linha futura.
@@ -446,9 +523,15 @@ impl QueuePanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = matches!(kind, RowKind::Current);
+        // O alvo do arraste: o fundo da linha sob o fantasma.
+        let drop_highlight = tidal.fill_30;
+        // A faixa do catálogo (a capa) e o menu de faixa vêm da mesma
+        // fonte: sem catálogo, a linha leve do motor não tem álbum.
+        let catalog = self.player.read(cx).queue_row_track(track);
+        let cover = cover_url(&catalog);
         // O menu de faixa: o `…` e o clique direito abrem o mesmo.
         let menu = TrackMenu {
-            track: self.player.read(cx).queue_row_track(track),
+            track: catalog,
             queue_row: match kind {
                 RowKind::History(_) | RowKind::Current => None,
                 RowKind::Queued { occurrence, .. } => Some(QueueRow::PlayingNext(occurrence)),
@@ -483,6 +566,7 @@ impl QueuePanel {
                 .size(px(1.0))
                 .test_support()
         });
+        let cover_id = format!("{id}-cover");
         let mut row = h_flex()
             .id(id)
             .test_support()
@@ -495,7 +579,7 @@ impl QueuePanel {
             .rounded(px(6.0))
             .cursor_pointer()
             .hover(|style| style.bg(tidal.fill_30))
-            .child(Self::row_cover(tidal, current))
+            .child(Self::row_cover(&cover_id, tidal, current, cover.clone()))
             .child(Self::row_text(track, tidal, current))
             .child(more);
         if current {
@@ -523,11 +607,14 @@ impl QueuePanel {
                     occurrence,
                 };
                 row = row
+                    .drag_over::<QueueDrag>(move |style, _, _, _| style.bg(drop_highlight))
                     .on_drag(
                         QueueDrag {
                             track: track.clone(),
                             allowed: true,
                             from: Some(index),
+                            next_up_from: None,
+                            cover_url: cover.clone(),
                         },
                         |drag, _, _, cx| {
                             cx.stop_propagation();
@@ -551,13 +638,41 @@ impl QueuePanel {
                         cx,
                     ));
             }
-            RowKind::NextUp { index, occurrence } => {
+            RowKind::NextUp {
+                index,
+                occurrence,
+                upcoming_len,
+            } => {
                 let remove = PanelAction::RemoveNextUp {
                     id: track.id,
                     occurrence,
                 };
                 let id = track.id;
                 row = row
+                    .drag_over::<QueueDrag>(move |style, _, _, _| style.bg(drop_highlight))
+                    .on_drag(
+                        QueueDrag {
+                            track: track.clone(),
+                            allowed: true,
+                            from: None,
+                            next_up_from: Some(index),
+                            cover_url: cover.clone(),
+                        },
+                        |drag, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.new(|_| drag.clone())
+                        },
+                    )
+                    .on_drop(cx.listener(move |this, drag: &QueueDrag, _, cx| {
+                        if let Some(from) = drag.next_up_from {
+                            this.interactions.drag_started_next_up(from);
+                            if let Some(action) =
+                                this.interactions.drop_on_next_up(index, upcoming_len)
+                            {
+                                this.apply(action, cx);
+                            }
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if missing {
                             return;
@@ -853,18 +968,24 @@ impl Render for QueuePanel {
             children.push(section.into_any_element());
         }
 
-        // Next up: a continuação do contexto, nunca alvo de arraste.
+        // Next up: a continuação do contexto, que também reordena por
+        // arraste dentro da própria seção.
         if !view.next_up.is_empty() {
             let label = match &context {
                 Some(info) => messages::NEXT_UP_FROM.fill(&[("name", &info.name)]),
                 None => messages::NEXT_UP.text().to_owned(),
             };
+            let upcoming_len = view.next_up.len();
             let mut section = v_flex().w_full().flex_shrink_0().gap(px(space::SCALE[1]));
             section = section.child(Self::heading(label, "queue-next-up-title", &tidal));
             for (index, track) in view.next_up.iter().enumerate() {
                 let occurrence = Self::occurrence_before(&view.next_up, index);
                 let row = self.row(
-                    RowKind::NextUp { index, occurrence },
+                    RowKind::NextUp {
+                        index,
+                        occurrence,
+                        upcoming_len,
+                    },
                     format!("queue-next-up-{index}"),
                     track,
                     &tidal,
@@ -872,6 +993,26 @@ impl Render for QueuePanel {
                 );
                 section = section.child(row);
             }
+            // O espaço depois da última linha: soltar ali põe no fim.
+            section = section.child(
+                div()
+                    .id("queue-next-up-end")
+                    .test_support()
+                    .w_full()
+                    .h(px(10.0))
+                    .flex_shrink_0()
+                    .on_drop(cx.listener(move |this, drag: &QueueDrag, _, cx| {
+                        if let Some(from) = drag.next_up_from {
+                            this.interactions.drag_started_next_up(from);
+                            if let Some(action) = this
+                                .interactions
+                                .drop_on_next_up(upcoming_len, upcoming_len)
+                            {
+                                this.apply(action, cx);
+                            }
+                        }
+                    })),
+            );
             children.push(section.into_any_element());
         }
 

@@ -891,8 +891,11 @@ impl PlayerBar {
                     // da própria fila só se move dentro da seção.
                     .on_drop(cx.listener(|this, drag: &QueueDrag, _, cx| {
                         // Com *Playing next* vazio, é aqui que a faixa cai
-                        // (regra 10); cheia, o alvo é a seção do painel.
+                        // (regra 10); cheia, o alvo é a seção do painel. Uma
+                        // linha de seção (qualquer uma) só se move dentro
+                        // da própria seção.
                         if drag.from.is_none()
+                            && drag.next_up_from.is_none()
                             && this.player.read(cx).queue_view().queued.is_empty()
                         {
                             let track = drag.track.clone();
