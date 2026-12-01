@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use wasapi::{
     AudioClient, AudioRenderClient, DeviceEnumerator, Direction, Handle, SampleType, StreamMode,
-    WaveFormat, WasapiError, initialize_mta,
+    WasapiError, WaveFormat, initialize_mta,
 };
 
 use crate::output::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
@@ -331,23 +331,38 @@ mod tests {
     fn write_before_start_fails() {
         let mut out = WasapiFactory.open().expect("open sem hardware");
         let result = out.write(&block());
-        assert!(matches!(result, Err(OutputError::Failed(_))), "write sem start: {result:?}");
+        assert!(
+            matches!(result, Err(OutputError::Failed(_))),
+            "write sem start: {result:?}"
+        );
     }
 
     #[test]
     fn zero_rate_start_fails() {
         let mut out = WasapiFactory.open().expect("open sem hardware");
-        let bad = StreamParams { sample_rate: 0, ..params() };
+        let bad = StreamParams {
+            sample_rate: 0,
+            ..params()
+        };
         let result = out.start(&bad);
-        assert!(matches!(result, Err(OutputError::Failed(_))), "taxa zero: {result:?}");
+        assert!(
+            matches!(result, Err(OutputError::Failed(_))),
+            "taxa zero: {result:?}"
+        );
     }
 
     #[test]
     fn zero_channels_start_fails() {
         let mut out = WasapiFactory.open().expect("open sem hardware");
-        let bad = StreamParams { channels: 0, ..params() };
+        let bad = StreamParams {
+            channels: 0,
+            ..params()
+        };
         let result = out.start(&bad);
-        assert!(matches!(result, Err(OutputError::Failed(_))), "canais zero: {result:?}");
+        assert!(
+            matches!(result, Err(OutputError::Failed(_))),
+            "canais zero: {result:?}"
+        );
     }
 
     #[test]
@@ -358,9 +373,15 @@ mod tests {
             return;
         }
         let other = StreamParams::new(48_000, 2, PcmFormat::S16Le);
-        let buf = PcmBuffer { params: other, bytes: vec![0; 4096] };
+        let buf = PcmBuffer {
+            params: other,
+            bytes: vec![0; 4096],
+        };
         let result = out.write(&buf);
-        assert!(matches!(result, Err(OutputError::Failed(_))), "params divergentes: {result:?}");
+        assert!(
+            matches!(result, Err(OutputError::Failed(_))),
+            "params divergentes: {result:?}"
+        );
         let _ = out.stop();
     }
 
@@ -375,25 +396,37 @@ mod tests {
     fn resume_without_params_fails() {
         let mut out = WasapiFactory.open().expect("open sem hardware");
         let result = out.resume();
-        assert!(matches!(result, Err(OutputError::Failed(_))), "resume sem params: {result:?}");
+        assert!(
+            matches!(result, Err(OutputError::Failed(_))),
+            "resume sem params: {result:?}"
+        );
     }
 
     #[test]
     fn device_errors_map_to_no_device() {
         let mapped = output_error("sonda", WasapiError::DeviceNotFound("x".to_string()));
-        assert!(matches!(mapped, OutputError::NoDevice(_)), "DeviceNotFound: {mapped:?}");
+        assert!(
+            matches!(mapped, OutputError::NoDevice(_)),
+            "DeviceNotFound: {mapped:?}"
+        );
     }
 
     #[test]
     fn format_errors_map_to_unsupported() {
         let mapped = output_error("sonda", WasapiError::UnsupportedFormat);
-        assert!(matches!(mapped, OutputError::Unsupported(_)), "UnsupportedFormat: {mapped:?}");
+        assert!(
+            matches!(mapped, OutputError::Unsupported(_)),
+            "UnsupportedFormat: {mapped:?}"
+        );
     }
 
     #[test]
     fn other_errors_map_to_failed() {
         let mapped = output_error("sonda", WasapiError::EventTimeout);
-        assert!(matches!(mapped, OutputError::Failed(_)), "EventTimeout: {mapped:?}");
+        assert!(
+            matches!(mapped, OutputError::Failed(_)),
+            "EventTimeout: {mapped:?}"
+        );
     }
 
     #[test]

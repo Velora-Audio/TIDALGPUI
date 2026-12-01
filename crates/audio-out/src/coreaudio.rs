@@ -6,13 +6,13 @@
 //! dispositivo — adaptado ao contrato `Output` (o `write` recebe o bloco
 //! inteiro e a abertura real acontece no `start`, como no ALSA).
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::{
-    audio_unit_from_device_id, get_default_device_id, AliveListener,
+    AliveListener, audio_unit_from_device_id, get_default_device_id,
 };
 use coreaudio::audio_unit::render_callback::{self, data};
 use coreaudio::audio_unit::{AudioUnit, Element, SampleFormat, Scope, StreamFormat};
@@ -120,14 +120,13 @@ impl CoreAudioOutput {
             Some(&stream_format.to_asbd()),
         )
         .map_err(|error| output_error("stream format", error))?;
-        let capacity = (params.sample_rate as usize
-            * usize::from(params.channels.max(1))
-            * BUFFER_SECONDS)
-            .max(1024);
+        let capacity =
+            (params.sample_rate as usize * usize::from(params.channels.max(1)) * BUFFER_SECONDS)
+                .max(1024);
         let sink = match kind {
             Kind::I16 => {
                 let (producer, mut consumer) = RingBuffer::<i16>::new(capacity);
-                let played = Arc::clone(&played);
+                let played = Arc::clone(played);
                 unit.set_render_callback(
                     move |args: render_callback::Args<data::Interleaved<i16>>| {
                         let filled = fill(args.data.buffer, &mut consumer);
@@ -140,7 +139,7 @@ impl CoreAudioOutput {
             }
             Kind::I32 => {
                 let (producer, mut consumer) = RingBuffer::<i32>::new(capacity);
-                let played = Arc::clone(&played);
+                let played = Arc::clone(played);
                 unit.set_render_callback(
                     move |args: render_callback::Args<data::Interleaved<i32>>| {
                         let filled = fill(args.data.buffer, &mut consumer);
@@ -250,8 +249,7 @@ impl Output for CoreAudioOutput {
         self.close_stream();
         let played = Arc::clone(&self.played);
         let mut open = Self::open_stream(&played, params)?;
-        open
-            .unit
+        open.unit
             .start()
             .map_err(|error| output_error("start", error))?;
         open.started = true;
@@ -307,8 +305,7 @@ impl Output for CoreAudioOutput {
         // Reabre com os mesmos parâmetros, sem zerar played_frames.
         let played = Arc::clone(&self.played);
         let mut open = Self::open_stream(&played, &params)?;
-        open
-            .unit
+        open.unit
             .start()
             .map_err(|error| output_error("resume", error))?;
         open.started = true;
@@ -391,10 +388,7 @@ mod tests {
             params: params(),
             bytes: vec![0; 1024 * params().frame_size()],
         };
-        assert!(matches!(
-            out.write(&silence),
-            Err(OutputError::Failed(_))
-        ));
+        assert!(matches!(out.write(&silence), Err(OutputError::Failed(_))));
     }
 
     #[test]

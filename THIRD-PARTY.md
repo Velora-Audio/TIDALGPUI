@@ -70,6 +70,31 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
   https://github.com/diwic/alsa-rs). A biblioteca C `alsa-lib` vem do sistema
   (`alsa-lib` no `flake.nix`).
 
+### coreaudio-rs (MIT/Apache-2.0)
+
+- Crate `coreaudio-rs` 0.14: AudioUnit HAL do backend macOS de `audio-out`
+  (MIT/Apache-2.0, ver https://github.com/RustAudio/coreaudio-rs). Uso por
+  dependência do Cargo.
+
+### rtrb (MIT/Apache-2.0)
+
+- Crate `rtrb` 0.3: anel lock-free (SPSC) entre o motor e o callback de áudio
+  do backend macOS (MIT OR Apache-2.0, ver https://github.com/mgeier/rtrb).
+  Uso por dependência do Cargo.
+
+### objc2-audio-toolbox (Zlib/Apache-2.0/MIT)
+
+- Crate `objc2-audio-toolbox` 0.3: só a constante
+  `kAudioUnitProperty_StreamFormat` para o backend macOS (Zlib OR
+  Apache-2.0 OR MIT, ver https://github.com/madsmtm/objc2). Uso por
+  dependência do Cargo.
+
+### wasapi (MIT)
+
+- Crate `wasapi` 0.26: cliente WASAPI do backend Windows de `audio-out` no
+  modo compartilhado (MIT, ver https://github.com/naparuba/wasapi). Uso por
+  dependência do Cargo.
+
 ### quick-xml (Apache-2.0/MIT)
 
 - Crate `quick-xml` 0.38: leitura do MPD (manifesto DASH) no

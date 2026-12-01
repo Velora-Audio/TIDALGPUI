@@ -34,6 +34,10 @@ use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::download::IDLE_TIMEOUT;
 use tidalgpui_tidal::error::ApiError;
 
+#[cfg(target_os = "macos")]
+use audio_out::CoreAudioFactory;
+#[cfg(target_os = "windows")]
+use audio_out::WasapiFactory;
 #[cfg(target_os = "linux")]
 use audio_out::{AlsaFactory, DeviceChoice};
 use audio_out::{
@@ -709,7 +713,21 @@ fn system_outputs(
             report,
         ))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (device, options);
+        Box::new(FallbackFactory::new(
+            None,
+            Box::new(CoreAudioFactory),
+            report,
+        ))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (device, options);
+        Box::new(FallbackFactory::new(None, Box::new(WasapiFactory), report))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (device, options);
         Box::new(FallbackFactory::new(None, Box::new(NoAudio), report))
