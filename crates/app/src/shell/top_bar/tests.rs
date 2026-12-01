@@ -17,6 +17,7 @@ use crate::session::tests::{USER_JSON, local_server};
 use crate::settings::Settings;
 use crate::shell::Shell;
 use crate::shell::tests::{open_shell_with, signed_in_session, test_dirs, test_player};
+use crate::theme::tokens::layout;
 
 /// Uma faixa explícita, uma playlist e artistas até dar `count` hits.
 fn suggestions(count: usize) -> String {
@@ -287,4 +288,176 @@ async fn enter_on_artist_hit_opens_page(cx: &mut TestAppContext) {
 
     assert_eq!(search.route(cx), Route::Artist(ArtistId(102)));
     assert!(!search.shows(cx, "suggestions-dropdown"));
+}
+
+/// Os cantos do elemento na janela: `(esquerda, topo, direita, base)`.
+fn edges(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> [f32; 4] {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window
+            .try_find(id.clone())
+            .unwrap_or_else(|| panic!("falta o elemento {id}"))
+            .bounds();
+        [
+            f32::from(bounds.left()),
+            f32::from(bounds.top()),
+            f32::from(bounds.right()),
+            f32::from(bounds.bottom()),
+        ]
+    })
+    .unwrap()
+}
+
+/// A barra superior flutua sobre a coluna e o conteúdo rola por baixo dela:
+/// o overlay ocupa o topo da coluna (sem cobrir a sidebar), a página nasce
+/// com o recuo do header e o clique na volta alcança a barra mesmo com o
+/// conteúdo rolado para baixo dela.
+#[gpui_kit::test]
+async fn top_bar_overlays_content_column(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    const UUID: &str = "aaaaaaaa-1111-4222-8333-444444444444";
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    // A Home (rota inicial) não tem dados aqui.
+    for path in [
+        "/v2/home/feed/static",
+        "/v1/pages/home",
+        "/v1/me/player/recently-played",
+        "/v1/me/toptracks",
+    ] {
+        server.on("GET", path, ScriptedResponse::json(404, "{}"));
+    }
+    // A playlist alta: 30 faixas para a página rolar.
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{UUID}"),
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"uuid":"{UUID}","title":"Overlay","numberOfTracks":30,"duration":6000,"publicPlaylist":true,"creator":{{"id":12345678,"name":"Ada Lovelace"}}}}"#
+            ),
+        ),
+    );
+    let items = (0..30)
+        .map(|index| {
+            format!(
+                r#"{{"type":"track","item":{{"id":{},"title":"Track {index}","duration":200,"dateAdded":"2026-09-01T10:00:00.000+0000","artists":[{{"id":8847,"name":"Daft Punk"}}],"album":{{"id":1,"title":"Album Um","cover":"cccc1111-2222-3333-4444-555566667780"}}}}}}"#,
+                100 + index
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{UUID}/items"),
+        ScriptedResponse::json(
+            200,
+            &format!(r#"{{"limit":100,"offset":0,"totalNumberOfItems":30,"items":[{items}]}}"#),
+        ),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{UUID}/recommendations/items"),
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| {
+        router.open(Route::Playlist(PlaylistId(UUID.into())), cx)
+    });
+    // A tabela é janelada: só as linhas visíveis existem (a 29 nasce na
+    // rolagem). O herói e a primeira linha provam que a página carregou.
+    for _ in 0..500 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("playlist-hero".to_string()).is_some()
+                    && window.try_find("playlist-row-0".to_string()).is_some()
+            })
+            .unwrap();
+        if found {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("playlist-hero".to_string()).is_some()
+                && window.try_find("playlist-row-0".to_string()).is_some()
+        })
+        .unwrap(),
+        "a página da playlist não carregou"
+    );
+
+    // O overlay existe no topo da coluna, com a altura do header, sem
+    // cobrir a sidebar (começa onde o painel dela termina).
+    let overlay = edges(cx, window, "top-bar-overlay");
+    let page = edges(cx, window, "page-column");
+    let sidebar = edges(cx, window, "sidebar-panel");
+    assert_eq!(
+        [overlay[0], overlay[1], overlay[2]],
+        [page[0], page[1], page[2]],
+        "o overlay ocupa o topo da coluna: {overlay:?} {page:?}"
+    );
+    assert_eq!(
+        overlay[0], sidebar[2],
+        "o overlay não cobre a sidebar: {overlay:?} {sidebar:?}"
+    );
+    assert_eq!(
+        overlay[3] - overlay[1],
+        layout::HEADER_HEIGHT,
+        "o overlay tem a altura do header: {overlay:?}"
+    );
+    // A página nasce com o recuo do header (não embaixo da barra).
+    let body = edges(cx, window, "playlist-page");
+    assert_eq!(
+        body[1] - page[1],
+        layout::HEADER_HEIGHT,
+        "a página nasce abaixo do header: {body:?} {page:?}"
+    );
+
+    // Rola a página: o conteúdo passa por baixo do header.
+    shell.update(cx, |shell, cx| {
+        let route = router.read(cx).current().clone();
+        shell
+            .scroll_handle_for_test(&route)
+            .set_offset(point(px(0.), px(-400.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let overlay = edges(cx, window, "top-bar-overlay");
+    let hero = edges(cx, window, "playlist-hero");
+    assert!(
+        hero[1] < overlay[3],
+        "a página rolada fica sob o header: {hero:?} {overlay:?}"
+    );
+
+    // Com o conteúdo por baixo, o clique na volta alcança a barra.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-back", cx);
+    })
+    .unwrap();
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::Home, "a volta no overlay navega");
+    });
 }

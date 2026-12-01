@@ -72,7 +72,9 @@ const SUGGESTION_ROW_HEIGHT: f32 = 40.0;
 const HIT_ROW_HEIGHT: f32 = 64.0;
 const HIT_COVER: f32 = 48.0;
 
-/// A top bar, conteúdo da barra de título da coluna principal.
+/// A top bar, conteúdo do overlay da coluna principal (`top-bar-overlay`):
+/// flutua sobre a página (a coluna recebe o recuo do header e o conteúdo
+/// rola por baixo da barra).
 #[derive(IntoElement)]
 pub struct TopBar {
     session: Entity<Session>,
