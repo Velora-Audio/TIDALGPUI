@@ -121,6 +121,12 @@ pub trait Resolver: Send + Sync {
     fn apply_quality(&self, _direction: SuggestedQuality) -> bool {
         false
     }
+
+    /// Se a faixa é vídeo (HLS): a pré-carga nunca despacha para ela (os
+    /// quadros nascem com a carga corrente) — o avanço real resolve.
+    fn is_video(&self, _track: &Track) -> bool {
+        false
+    }
 }
 
 /// Busca de bytes por URL. O app implementa sobre o pipeline autenticado;
@@ -211,6 +217,9 @@ impl<T: Read + Seek> ReadSeek for T {}
 /// Janela do leitor por `Range`: o `HttpFile` em fluxo nunca guarda mais
 /// que isso de cada vez.
 const JANELA_BYTES: u64 = 1024 * 1024;
+/// Espera entre retentativas curtas de um transitório isolado dentro da
+/// mesma janela (o hold com backoff vale para o que persiste).
+const RETRY_CURTA: Duration = Duration::from_millis(100);
 
 /// Leitor seekable de um arquivo HTTP por janelas sobre o
 /// [`Fetch::get_range`]: cada falta busca só o que a leitura atual pede e
@@ -319,9 +328,12 @@ impl RangeReader {
         }
     }
 
-    /// Busca o bastante para cobrir `preciso` bytes a partir do fim da
-    /// janela; `Ok(false)` é fim (sem mais bytes a dar).
-    fn busca_para(&mut self, preciso: usize) -> io::Result<bool> {
+    /// Enche a janela a partir do fim dela; `Ok(false)` é fim (sem mais
+    /// bytes a dar). Um transitório isolado retenta na hora (até duas
+    /// vezes) antes de virar erro da carga; um 200 com deslocamento (o
+    /// servidor ignorou o `Range`) rebusca do zero descartando o que já
+    /// passou — nunca vira fim prematuro.
+    fn busca_para(&mut self) -> io::Result<bool> {
         self.espera()?;
         let de = self.janela_inicio + self.janela.len() as u64;
         if de >= self.total.unwrap_or(u64::MAX) {
@@ -329,17 +341,86 @@ impl RangeReader {
         }
         let comeco = std::time::Instant::now();
         let espaco = (JANELA_BYTES - self.janela.len() as u64) as usize;
-        let mut falta = preciso.min(espaco).max(1);
+        let mut tentativa = 0u32;
+        loop {
+            let mut total = self.total;
+            let mut recebidos = Vec::new();
+            let mut livre = espaco.max(1);
+            let resultado =
+                self.fetch
+                    .get_range(&self.url, de, &mut |data: &[u8], anunciado: Option<u64>| {
+                        total = total.or(anunciado);
+                        let toma = data.len().min(livre);
+                        recebidos.extend_from_slice(&data[..toma]);
+                        livre -= toma;
+                        livre > 0
+                    });
+            match resultado {
+                Err(FetchError::Transient) if tentativa < 2 => {
+                    // Soluço isolado: espera curta e tenta de novo na
+                    // mesma janela, sem acordar o hold.
+                    tentativa += 1;
+                    std::thread::sleep(RETRY_CURTA);
+                    continue;
+                }
+                Err(error) => {
+                    if let Some(slot) = &self.slot
+                        && let Ok(mut slot) = slot.lock()
+                    {
+                        *slot = Some(error);
+                    }
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "a busca da janela falhou",
+                    ));
+                }
+                Ok(feito) => {
+                    self.total = total.or(feito.total);
+                    if !feito.resumed && de > 0 {
+                        // O servidor ignorou o `Range`: o corpo veio do
+                        // zero — rebusca do começo descartando o que já
+                        // passou (ou o transitório, nunca fim).
+                        return self.rebusca_do_zero(de, espaco, comeco);
+                    }
+                    let servidos = recebidos.len();
+                    self.record(servidos, comeco.elapsed());
+                    self.janela.extend_from_slice(&recebidos);
+                    return Ok(!recebidos.is_empty());
+                }
+            }
+        }
+    }
+
+    /// Rebusca do zero descartando `de` bytes no próprio `sink` (o
+    /// servidor ignorou o `Range` e mandou 200): vale o sufixo a partir
+    /// do pedido, até encher a janela.
+    fn rebusca_do_zero(
+        &mut self,
+        de: u64,
+        espaco: usize,
+        comeco: std::time::Instant,
+    ) -> io::Result<bool> {
         let mut total = self.total;
+        let mut descartar = de;
         let mut recebidos = Vec::new();
+        let mut livre = espaco.max(1);
         let resultado =
             self.fetch
-                .get_range(&self.url, de, &mut |data: &[u8], anunciado: Option<u64>| {
+                .get_range(&self.url, 0, &mut |data: &[u8], anunciado: Option<u64>| {
                     total = total.or(anunciado);
-                    let toma = data.len().min(falta);
-                    recebidos.extend_from_slice(&data[..toma]);
-                    falta -= toma;
-                    falta > 0
+                    let mut dados = data;
+                    if descartar > 0 {
+                        let pula = descartar.min(dados.len() as u64) as usize;
+                        dados = &dados[pula..];
+                        descartar -= pula as u64;
+                        if dados.is_empty() {
+                            return true;
+                        }
+                    }
+                    let toma = dados.len().min(livre);
+                    recebidos.extend_from_slice(&dados[..toma]);
+                    livre -= toma;
+                    livre > 0
                 });
         match resultado {
             Err(error) => {
@@ -355,15 +436,10 @@ impl RangeReader {
             }
             Ok(feito) => {
                 self.total = total.or(feito.total);
-                let mut dados = recebidos;
-                if !feito.resumed && de > 0 {
-                    // O servidor ignorou o `Range`: o corpo veio do zero.
-                    dados = dados.into_iter().skip(de as usize).collect();
-                }
-                let servidos = dados.len();
+                let servidos = recebidos.len();
                 self.record(servidos, comeco.elapsed());
-                self.janela.extend_from_slice(&dados);
-                Ok(!dados.is_empty())
+                self.janela.extend_from_slice(&recebidos);
+                Ok(!recebidos.is_empty())
             }
         }
     }
@@ -390,7 +466,7 @@ impl Read for RangeReader {
             self.janela.clear();
         }
         let fim = self.janela_inicio + self.janela.len() as u64;
-        if self.pos == fim && !self.busca_para(buf.len())? {
+        if self.pos == fim && !self.busca_para()? {
             self.marca_fim();
             return Ok(0);
         }
@@ -432,6 +508,9 @@ pub(crate) enum LoadError {
     /// O link do stream expirou (401/403 na URL assinada): segurar a
     /// faixa e resolve-la DE NOVO (o manifesto guardado não vale mais).
     Expired(String),
+    /// O TIDAL está limitando as requisições: segurar com o teto do
+    /// expirado e honrar o `Retry-After` do servidor, quando ele o disse.
+    RateLimited(Option<std::time::Duration>, String),
     /// Definitiva: pular para a próxima.
     Permanent(String),
 }
@@ -887,13 +966,15 @@ fn hls_error(error: crate::video::HlsError) -> LoadError {
     }
 }
 
-/// [`FetchError`] → [`LoadError`], mantendo a classe.
+/// [`FetchError`] → [`LoadError`], mantendo a classe. O 429 viaja com
+/// o `Retry-After` do servidor (quando ele o disse): o hold honra o
+/// maior entre o recuo e o pedido, com o mesmo teto do expirado.
 fn fetch_error(error: FetchError) -> LoadError {
     match error {
         FetchError::Transient => LoadError::Transient("falha de rede".to_string()),
         FetchError::Expired => LoadError::Expired("o link do stream expirou".to_string()),
-        FetchError::RateLimited(_) => {
-            LoadError::Transient("o TIDAL está limitando as requisições".to_string())
+        FetchError::RateLimited(prazo) => {
+            LoadError::RateLimited(prazo, "o TIDAL está limitando as requisições".to_string())
         }
         FetchError::Permanent(reason) => LoadError::Permanent(reason),
     }
@@ -976,11 +1057,18 @@ fn feed(
     become_streaming(shared, params);
     let frame_size = params.frame_size();
 
-    // Seek: descarta na decodificação até a amostra-alvo (o HttpFile reabre
-    // do começo e descarta; o DASH começa no segmento certo e desconta o
-    // começo dele).
-    let mut discard_frames =
-        (opened.discard_secs.max(0.0) * f64::from(params.sample_rate)).round() as u64;
+    // Seek: com a fonte seekable, o formato pula direto ao alvo (o
+    // `RangeReader` só busca a janela do alvo — nada de baixar e
+    // decodificar do zero) e o descarte por PCM cobre só do pouso ao
+    // alvo; sem seek no formato, descarta na decodificação até a
+    // amostra-alvo (o DASH começa no segmento certo e desconta o começo
+    // dele).
+    let mut discard_frames = stream
+        .try_seek_secs(opened.discard_secs)
+        .map(|(fino, _)| fino)
+        .unwrap_or_else(|| {
+            (opened.discard_secs.max(0.0) * f64::from(params.sample_rate)).round() as u64
+        });
     while discard_frames > 0 {
         if shared.is_cancelled() {
             return Ok(());
@@ -1063,6 +1151,279 @@ fn push_chunk(shared: &Arc<LoadShared>, chunk: &[u8], frame_size: usize) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O fetch fatiado: entrega o corpo em pedaços de `pedaco` bytes
+    /// honrando a parada do `sink` (como a rede), conta as chamadas e
+    /// falha uma vez na chamada `falha_na` (para o transitório isolado).
+    /// Com `ignora_range`, o pedido com deslocamento volta `resumed:
+    /// false` sem chamar o `sink` (como o servidor real num 200 que
+    /// ignorou o Range).
+    struct Fatiado {
+        bytes: Vec<u8>,
+        pedaco: usize,
+        chamadas: Mutex<u32>,
+        falha_na: Mutex<Option<(u32, FetchError)>>,
+        ignora_range: bool,
+        entregues: Mutex<u64>,
+    }
+
+    impl Fatiado {
+        fn novo(bytes: Vec<u8>, pedaco: usize) -> Self {
+            Self {
+                bytes,
+                pedaco,
+                chamadas: Mutex::new(0),
+                falha_na: Mutex::new(None),
+                ignora_range: false,
+                entregues: Mutex::new(0),
+            }
+        }
+
+        fn chamadas(&self) -> u32 {
+            *self.chamadas.lock().expect("chamadas")
+        }
+
+        fn entregues(&self) -> u64 {
+            *self.entregues.lock().expect("entregues")
+        }
+    }
+
+    impl Fetch for Fatiado {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            panic!("o fluxo usa janelas, não o corpo inteiro");
+        }
+
+        fn get_range(
+            &self,
+            _url: &str,
+            offset: u64,
+            sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+        ) -> Result<RangeDone, FetchError> {
+            let chamada = {
+                let mut chamadas = self.chamadas.lock().expect("chamadas");
+                *chamadas += 1;
+                *chamadas
+            };
+            if self
+                .falha_na
+                .lock()
+                .expect("falha")
+                .as_ref()
+                .is_some_and(|(alvo, _)| *alvo == chamada)
+            {
+                let (_, error) = self.falha_na.lock().expect("falha").take().expect("falha");
+                return Err(error);
+            }
+            let total = Some(self.bytes.len() as u64);
+            if self.ignora_range && offset > 0 {
+                return Ok(RangeDone {
+                    resumed: false,
+                    complete: false,
+                    total,
+                });
+            }
+            let mut at = offset as usize;
+            if at > self.bytes.len() {
+                return Ok(RangeDone {
+                    resumed: false,
+                    complete: false,
+                    total,
+                });
+            }
+            let mut completo = true;
+            let mut conta = |dados: &[u8], anunciado: Option<u64>| -> bool {
+                *self.entregues.lock().expect("entregues") += dados.len() as u64;
+                sink(dados, anunciado)
+            };
+            while at < self.bytes.len() {
+                let fim = (at + self.pedaco).min(self.bytes.len());
+                if !conta(&self.bytes[at..fim], total) {
+                    completo = false;
+                    break;
+                }
+                at = fim;
+            }
+            Ok(RangeDone {
+                resumed: true,
+                complete: completo,
+                total,
+            })
+        }
+    }
+
+    /// Corpo determinístico de 4 MiB para os testes de janela.
+    fn corpo_grande() -> Vec<u8> {
+        (0..4 * 1024 * 1024u32)
+            .map(|valor| (valor.wrapping_mul(2_654_435_761) >> 8) as u8)
+            .collect()
+    }
+
+    /// Cada falta do leitor pede até encher a janela de 1 MiB: ler 4 MiB
+    /// em blocos de 4 KiB custa 1 abertura + 4 janelas, não ~1000 GETs.
+    #[test]
+    fn range_reader_pede_janela_cheia() {
+        let corpo = corpo_grande();
+        let fatiado = Arc::new(Fatiado::novo(corpo.clone(), 32 * 1024));
+        let fetch: Arc<dyn Fetch> = Arc::clone(&fatiado) as Arc<dyn Fetch>;
+        let mut leitor = RangeReader::open(fetch, "https://cdn-teste/grande.flac".to_string())
+            .expect("o leitor abre");
+        let mut lido = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match leitor.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => lido.extend_from_slice(&buf[..n]),
+                Err(error) => panic!("a leitura sequencial não falha: {error}"),
+            }
+        }
+        assert_eq!(lido, corpo, "os bytes lidos são o arquivo inteiro");
+        assert!(
+            fatiado.chamadas() <= 5,
+            "4 MiB em blocos de 4 KiB com janelas de 1 MiB: {} chamadas, teto 5",
+            fatiado.chamadas()
+        );
+    }
+
+    /// Um transitório isolado no meio da janela retenta na hora: a
+    /// leitura completa entrega o arquivo inteiro, sem acordar o hold.
+    #[test]
+    fn range_reader_tolera_um_transitorio() {
+        let corpo: Vec<u8> = (0..256 * 1024u32)
+            .map(|valor| (valor.wrapping_mul(2_654_435_761) >> 8) as u8)
+            .collect();
+        let fatiado = Arc::new(Fatiado::novo(corpo.clone(), 8 * 1024));
+        // A 2.ª chamada (a primeira busca da janela) falha uma vez; a
+        // retentativa curta a refaz e a leitura segue.
+        *fatiado.falha_na.lock().expect("falha") = Some((2, FetchError::Transient));
+        let fetch: Arc<dyn Fetch> = Arc::clone(&fatiado) as Arc<dyn Fetch>;
+        let mut leitor = RangeReader::open(fetch, "https://cdn-teste/soluco.flac".to_string())
+            .expect("o leitor abre");
+        let mut lido = Vec::new();
+        leitor
+            .read_to_end(&mut lido)
+            .expect("o transitório isolado não derruba a leitura");
+        assert_eq!(lido, corpo, "a leitura completa entrega o arquivo");
+        assert_eq!(
+            fatiado.chamadas(),
+            3,
+            "abertura + busca falha + retentativa: {}",
+            fatiado.chamadas()
+        );
+    }
+
+    /// Seek/retomada perto do fim baixa só a janela do alvo: com a fonte
+    /// seekable o formato pula direto (sem rebaixar e decodificar do
+    /// zero) e o 1.º PCM sai no alvo (±1 pacote).
+    #[test]
+    fn seek_bts_nao_baixa_o_comeco() {
+        use std::io::Cursor;
+
+        fn fixture(nome: &str) -> Vec<u8> {
+            let caminho = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(nome);
+            std::fs::read(&caminho).unwrap_or_else(|error| panic!("fixture {nome}: {error}"))
+        }
+
+        let bytes = fixture("long.mp4");
+        // Referência: o PCM inteiro e a duração, fora do motor.
+        let mut fluxo = crate::decode::decode(Cursor::new(bytes.clone()), Container::Mp4)
+            .expect("fixture abre");
+        let params = fluxo.params();
+        let taxa = f64::from(params.sample_rate);
+        let moldura = params.frame_size();
+        let mut referencia = Vec::new();
+        while let Some(pedaco) = fluxo.next_pcm().expect("decodifica") {
+            referencia.extend_from_slice(&pedaco.bytes);
+        }
+        assert!(!referencia.is_empty(), "a referência tem PCM");
+        let quadros = referencia.len() / moldura;
+        let duracao = quadros as f64 / taxa;
+        assert!(duracao > 2.0, "a fixture é longa: {duracao:.2} s");
+        let alvo_secs = duracao - 0.5;
+
+        let fatiado = Arc::new(Fatiado::novo(bytes.clone(), 8192));
+        let fetch: Arc<dyn Fetch> = Arc::clone(&fatiado) as Arc<dyn Fetch>;
+        let manifesto = ManifestSpec::HttpFile {
+            url: "https://cdn-teste/longa.mp4?token=t1~x".to_string(),
+            container: Container::Mp4,
+        };
+        // O formato pousa no alvo (±1 pacote AAC de 1024 quadros): o 1.º
+        // PCM sai com o timestamp esperado sem rebaixar o começo.
+        let mut direto =
+            crate::decode::decode(Cursor::new(bytes.clone()), Container::Mp4).expect("reabre");
+        let alvo_quadros = (alvo_secs * taxa).round() as u64;
+        let (fino, pouso) = direto
+            .try_seek_secs(alvo_secs)
+            .expect("o formato busca no MP4");
+        assert!(
+            alvo_quadros.saturating_sub(pouso) <= 1024,
+            "o seek pousou no pacote do alvo: alvo {alvo_quadros}, pouso {pouso}"
+        );
+        assert_eq!(
+            fino,
+            alvo_quadros.saturating_sub(pouso),
+            "o descarte fino cobre do pouso ao alvo"
+        );
+
+        let carga = spawn_load(&manifesto, alvo_secs, &fetch, false, 77, None);
+        let limite = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if carga.params().is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= limite {
+                panic!("a carga com seek não produziu PCM em 10 s");
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        // O fluxo pós-seek produz PCM (o 1.º bloco sai no alvo, não no
+        // começo do arquivo).
+        let mut primeiro = Vec::new();
+        let limite = std::time::Instant::now() + Duration::from_secs(10);
+        while primeiro.len() < 16 * 1024 {
+            let mut resto = vec![0u8; 16 * 1024 - primeiro.len()];
+            let n = carga.pop_into(&mut resto);
+            primeiro.extend_from_slice(&resto[..n]);
+            if carga.total_frames().is_some() && n == 0 {
+                break;
+            }
+            if std::time::Instant::now() >= limite {
+                break;
+            }
+            if n == 0 {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(primeiro.len() >= 8 * 1024, "o seek produziu PCM");
+        // Sem rebaixar o começo: só o prefixo de abertura e a janela do alvo.
+        let teto_bytes = bytes.len() as u64 * 3 / 10;
+        assert!(
+            fatiado.entregues() < teto_bytes,
+            "o seek buscou {} de {} bytes (teto 30%)",
+            fatiado.entregues(),
+            bytes.len()
+        );
+    }
+
+    /// Servidor que ignorou o Range (200 com deslocamento) não vira fim:
+    /// a leitura rebusca do zero e entrega o arquivo inteiro.
+    #[test]
+    fn range_ignorado_200_nao_vira_eof() {
+        let corpo: Vec<u8> = (0..100 * 1024u32)
+            .map(|valor| (valor.wrapping_mul(2_654_435_761) >> 8) as u8)
+            .collect();
+        let mut fatiado = Fatiado::novo(corpo.clone(), 8 * 1024);
+        fatiado.ignora_range = true;
+        let fetch: Arc<dyn Fetch> = Arc::new(fatiado);
+        let mut leitor = RangeReader::open(fetch, "https://cdn-teste/teimoso.flac".to_string())
+            .expect("o leitor abre");
+        let mut lido = Vec::new();
+        leitor
+            .read_to_end(&mut lido)
+            .expect("o 200 ignorado não interrompe a leitura");
+        assert_eq!(lido, corpo, "a leitura completa entrega o arquivo");
+    }
 
     #[test]
     fn record_fetch_counts_an_instant_fetch_as_at_least_one_micro() {
