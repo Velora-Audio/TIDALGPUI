@@ -1285,6 +1285,8 @@ fn visit(
         Loadable::Ready {
             data: PageData::Home(HomeData {
                 shelves: Vec::new(),
+                editorial: None,
+                uploads: None,
             }),
             generation: 1,
         },

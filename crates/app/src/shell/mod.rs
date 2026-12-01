@@ -561,6 +561,7 @@ impl Shell {
                 router.clone(),
                 pages.clone(),
                 player.clone(),
+                settings.clone(),
                 dirs.clone(),
                 cx,
             )

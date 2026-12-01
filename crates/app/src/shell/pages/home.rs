@@ -1,6 +1,6 @@
-//! A Home (T10): o feed da conta como no desktop do TIDAL — coluna de até
-//! 1500px centrada, abas For you / Staff Picks (só quando as shelves
-//! trazem sinal editorial; uploads é F8 e não entra), os 5 atalhos do
+//! A Home (T10, D1): o feed da conta como no desktop do TIDAL — coluna
+//! de até 1500px centrada, as 3 abas sempre visíveis (Para você, Seleções,
+//! Uploads — esta some com "Ocultar Uploads"), os 5 atalhos do
 //! `SHORTCUT_LIST` (senão do snapshot da biblioteca) mais o tile "Minhas
 //! músicas", e cada shelf como uma fileira de cards com "View all".
 //! Ao fim do feed, as seções finais: **Recently played** e **Top
@@ -28,6 +28,7 @@ use gpui_kit::{
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use tidalgpui_model as model;
+use tidalgpui_tidal::pages::HomeFeed;
 
 use crate::account_cache::AccountCache;
 use crate::messages;
@@ -35,6 +36,7 @@ use crate::pages::store::{HomeData, Loadable, PageData, Pages};
 use crate::player::Player;
 use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
+use crate::settings::Settings;
 use crate::shell::item_menu::Subject;
 use crate::shell::offline;
 use crate::shell::{icon, with_text_style};
@@ -82,11 +84,25 @@ const CARD_TITLE: typography::TextStyle = typography::TextStyle {
 /// Subtítulo do card: 12/18 w400.
 const CARD_SUBTITLE: typography::TextStyle = typography::PARAGRAPH_10;
 
-/// A aba da Home ativa.
+/// A aba da Home ativa: Para você (`home/feed/static`), Seleções
+/// (`home/feed/editorial`) e Uploads (`home/feed/uploads`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HomeTab {
     ForYou,
     StaffPicks,
+    Uploads,
+}
+
+impl HomeTab {
+    /// O feed da aba — `None` para o Para você, que já pinta com a carga
+    /// da Home.
+    fn feed(self) -> Option<HomeFeed> {
+        match self {
+            Self::ForYou => None,
+            Self::StaffPicks => Some(HomeFeed::Editorial),
+            Self::Uploads => Some(HomeFeed::Uploads),
+        }
+    }
 }
 
 /// A Home: observa o armazenamento de páginas (T8) e despacha a rota
@@ -96,6 +112,7 @@ pub struct HomeView {
     router: Entity<Router>,
     pages: Entity<Pages>,
     player: Entity<Player>,
+    settings: Entity<Settings>,
     /// Os diretórios do app (o snapshot da biblioteca alimenta os
     /// atalhos de fallback); `None` quando o sistema não deu.
     dirs: Option<AppDirs>,
@@ -128,6 +145,9 @@ pub struct HomeView {
     _router: Subscription,
     /// Re-renderiza quando a sessão muda (login chega depois da janela).
     _session: Subscription,
+    /// Re-renderiza quando os ajustes mudam ("Ocultar Uploads" tira a
+    /// aba).
+    _settings: Subscription,
     /// Re-renderiza quando as tabelas das seções finais mudam.
     _recent_table: Subscription,
     _top_table: Subscription,
@@ -139,11 +159,13 @@ impl HomeView {
         router: Entity<Router>,
         pages: Entity<Pages>,
         player: Entity<Player>,
+        settings: Entity<Settings>,
         dirs: Option<AppDirs>,
         cx: &mut Context<Self>,
     ) -> Self {
         let pages_sub = cx.observe(&pages, |this, _, cx| this.pages_changed(cx));
         let router_sub = cx.observe(&router, |_, _, cx| cx.notify());
+        let settings_sub = cx.observe(&settings, |_, _, cx| cx.notify());
         let recent_table = cx.new(|cx| {
             TrackTable::new(
                 pages.clone(),
@@ -184,6 +206,7 @@ impl HomeView {
             router,
             pages,
             player,
+            settings,
             dirs,
             tab: HomeTab::ForYou,
             recent_table,
@@ -199,6 +222,7 @@ impl HomeView {
             _pages: pages_sub,
             _router: router_sub,
             _session: session_sub,
+            _settings: settings_sub,
             _recent_table: recent_sub,
             _top_table: top_sub,
         };
@@ -330,30 +354,50 @@ impl HomeView {
         )
     }
 
-    /// Aba clicada.
-    fn select_tab(&mut self, tab: HomeTab, _cx: &mut Context<Self>) {
+    /// Aba clicada: troca a aba e garante as shelves dela (Seleções e
+    /// Uploads carregam o seu feed sob demanda, uma vez).
+    fn select_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
         self.tab = tab;
+        if let Some(feed) = tab.feed() {
+            self.pages
+                .update(cx, |pages, cx| pages.ensure_home_tab(feed, cx));
+        }
+        cx.notify();
     }
 
-    /// O feed: abas (se houver sinal editorial), atalhos e as shelves.
+    /// O feed: a barra de abas (sempre visível), os atalhos e as shelves
+    /// da aba ativa — cada aba mostra o seu feed.
     fn feed(&mut self, home: &HomeData, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let shelves = &home.shelves;
-        let editorial = has_editorial(shelves);
+        let hide_uploads = self.settings.read(cx).hide_uploads_tab;
+        // Com Uploads oculto, a aba some e a tela volta ao Para você.
+        let tab = if hide_uploads && self.tab == HomeTab::Uploads {
+            HomeTab::ForYou
+        } else {
+            self.tab
+        };
+        let shelves: &[model::Shelf] = match tab {
+            HomeTab::ForYou => &home.shelves,
+            HomeTab::StaffPicks => home.editorial.as_deref().unwrap_or(&[]),
+            HomeTab::Uploads => home.uploads.as_deref().unwrap_or(&[]),
+        };
         let mut column = v_flex()
             .id("home-feed")
             .test_support()
             .w_full()
             .gap(px(space::SCALE[8]));
-        if editorial {
-            column = column.child(self.tab_bar(tidal, cx));
+        column = column.child(self.tab_bar(tab, hide_uploads, tidal, cx));
+        let loading = match tab {
+            HomeTab::ForYou => false,
+            HomeTab::StaffPicks => home.editorial.is_none(),
+            HomeTab::Uploads => home.uploads.is_none(),
+        };
+        if loading {
+            return column.child(skeleton_shelves(tidal)).into_any_element();
         }
         column = column.child(self.shortcuts(shelves, tidal, cx));
         for (index, shelf) in shelves.iter().enumerate() {
             // O módulo de atalhos é a grade do topo, não uma shelf.
             if shelf.layout == model::ShelfLayout::Shortcuts {
-                continue;
-            }
-            if self.tab == HomeTab::StaffPicks && !is_editorial(shelf) {
                 continue;
             }
             if let Some(row) = self.shelf_row(index, shelf, tidal, cx) {
@@ -420,10 +464,16 @@ impl HomeView {
             .into_any_element()
     }
 
-    /// A barra de abas For you / Staff Picks (só com sinal editorial).
-    fn tab_bar(&mut self, tidal: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.tab;
-        h_flex()
+    /// A barra de abas Para você / Seleções / Uploads — sempre visível;
+    /// Uploads some com "Ocultar Uploads".
+    fn tab_bar(
+        &mut self,
+        active: HomeTab,
+        hide_uploads: bool,
+        tidal: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut bar = h_flex()
             .id("home-tabs")
             .test_support()
             .gap(px(space::SCALE[4]))
@@ -442,8 +492,18 @@ impl HomeView {
                 HomeTab::StaffPicks,
                 tidal,
                 cx,
-            ))
-            .into_any_element()
+            ));
+        if !hide_uploads {
+            bar = bar.child(tab_button(
+                "home-tab-uploads",
+                messages::UPLOADS_TAB.text(),
+                active == HomeTab::Uploads,
+                HomeTab::Uploads,
+                tidal,
+                cx,
+            ));
+        }
+        bar.into_any_element()
     }
 
     /// Os atalhos: os 5 primeiros do módulo `SHORTCUT_LIST` do feed (sem
@@ -654,13 +714,6 @@ impl Render for HomeView {
     }
 }
 
-/// O sinal editorial das shelves: um card de promoção (MAGAZINE /
-/// FEATURED_PROMOTIONS). Sem ele a Home é um feed só e não há barra de
-/// abas.
-fn has_editorial(shelves: &[model::Shelf]) -> bool {
-    shelves.iter().any(is_editorial)
-}
-
 /// O tile "Minhas músicas": sem capa (o degradê com o coração sai no
 /// lugar, em [`HomeView::tile`]) e com a rota das curtidas.
 fn liked_tile() -> CardView {
@@ -674,14 +727,6 @@ fn liked_tile() -> CardView {
         play: None,
         video: None,
     }
-}
-
-/// A shelf é editorial (tem card de promoção)?
-fn is_editorial(shelf: &model::Shelf) -> bool {
-    shelf
-        .items
-        .iter()
-        .any(|card| matches!(card.item, model::ShelfItem::Promo { .. }))
 }
 
 /// Um botão de aba da Home.
@@ -1096,6 +1141,159 @@ mod tests {
             gets_to(&server2, "/v2/home/feed/static").len(),
             2,
             "a carga original e a re-emissão, nada mais"
+        );
+    }
+
+    /// Clica no elemento com o id dado e deixa a fila do executor rodar.
+    fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// `home_tabs_switch_feeds` (D1): a barra de abas está sempre visível
+    /// com Para você, Seleções e Uploads; trocar de aba troca as shelves
+    /// (cada aba carrega o seu feed sob demanda); Uploads some com
+    /// "Ocultar Uploads"; a resposta atrasada da aba anterior não
+    /// sobrescreve a atual.
+    #[gpui_kit::test]
+    async fn home_tabs_switch_feeds(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, &feed_json("For shelf")),
+        );
+        // Seleções chega atrasada; Uploads é rápida.
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial shelf"))
+                .with_delay(Duration::from_millis(700)),
+        );
+        // A segunda resposta de Seleções (o pedido refeito depois do
+        // descarte da atrasada) é rápida.
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, &feed_json("Editorial shelf")),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/uploads",
+            ScriptedResponse::json(200, &feed_json("Upload shelf")),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        server.on(
+            "GET",
+            "/v1/me/player/recently-played",
+            ScriptedResponse::json(200, &recent_json(31, "Recent Song")),
+        );
+        server.on(
+            "GET",
+            "/v1/me/toptracks",
+            ScriptedResponse::json(200, &top_json(32, "Top Song")),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let settings = shell.read_with(cx, |shell, _| shell.settings().clone());
+        // "Ocultar Uploads" vem ligado por padrão: mostra a aba primeiro.
+        settings.update(cx, |settings, _| {
+            settings
+                .set_hide_uploads_tab(false, None)
+                .expect("mostra Uploads");
+        });
+        cx.run_until_parked();
+
+        // A barra está sempre visível, com as 3 abas; o Para você pinta.
+        until_visible(cx, window, "home-tabs").await;
+        until_visible(cx, window, "home-tab-for-you").await;
+        until_visible(cx, window, "home-tab-staff-picks").await;
+        until_visible(cx, window, "home-tab-uploads").await;
+        until_visible(cx, window, "home-shelf-0-for-shelf").await;
+
+        // Troca para Seleções (lenta) e logo para Uploads (rápida).
+        click(cx, window, "home-tab-staff-picks");
+        click(cx, window, "home-tab-uploads");
+        until_visible(cx, window, "home-shelf-0-upload-shelf").await;
+
+        // A resposta atrasada da aba anterior não sobrescreve a atual.
+        cx.executor().timer(Duration::from_millis(1000)).await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-shelf-0-upload-shelf").is_some(),
+                "Uploads segue na tela"
+            );
+            assert!(
+                window.try_find("home-shelf-0-editorial-shelf").is_none(),
+                "a resposta atrasada da aba anterior não entrou"
+            );
+        })
+        .unwrap();
+        assert_eq!(gets_to(&server, "/v2/home/feed/editorial").len(), 1);
+        assert_eq!(gets_to(&server, "/v2/home/feed/uploads").len(), 1);
+
+        // "Ocultar Uploads" tira a aba; mostrar traz de volta.
+        settings.update(cx, |settings, _| {
+            settings
+                .set_hide_uploads_tab(true, None)
+                .expect("esconde Uploads");
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("home-tab-uploads").is_none(),
+                "Uploads some com Ocultar Uploads"
+            );
+            assert!(window.try_find("home-tab-for-you").is_some());
+            assert!(window.try_find("home-tab-staff-picks").is_some());
+        })
+        .unwrap();
+        settings.update(cx, |settings, _| {
+            settings
+                .set_hide_uploads_tab(false, None)
+                .expect("mostra Uploads");
+        });
+        until_visible(cx, window, "home-tab-uploads").await;
+
+        // A aba já carregada não pede de novo.
+        click(cx, window, "home-tab-uploads");
+        until_visible(cx, window, "home-shelf-0-upload-shelf").await;
+        assert_eq!(
+            gets_to(&server, "/v2/home/feed/uploads").len(),
+            1,
+            "aba carregada não re-pede"
+        );
+
+        // A resposta descartada não ficou guardada: Seleções pede de novo
+        // e pinta (sem a guarda de geração, viria do cache sem pedir).
+        click(cx, window, "home-tab-staff-picks");
+        until_visible(cx, window, "home-shelf-0-editorial-shelf").await;
+        assert_eq!(
+            gets_to(&server, "/v2/home/feed/editorial").len(),
+            2,
+            "a resposta atrasada foi descartada, não guardada"
         );
     }
 

@@ -570,6 +570,7 @@ messages! {
     RECENTLY_PLAYED = "home.recently-played" => "Recently played";
     FOR_YOU = "home.tab.for-you" => "For you";
     STAFF_PICKS = "home.tab.staff-picks" => "Staff Picks";
+    UPLOADS_TAB = "home.tab.uploads" => "Uploads";
     MY_MUSIC = "home.my-music" => "My music";
     FILTER_PLAYLIST = "playlist.filter" => "Filter playlist on title, artist or album";
     RECOMMENDED = "playlist.recommended" => "Recommended";

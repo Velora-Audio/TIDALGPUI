@@ -1524,6 +1524,10 @@ msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
 msgstr "Escolhas da equipe"
 
+msgctxt "home.tab.uploads"
+msgid "Uploads"
+msgstr "Uploads"
+
 msgctxt "home.my-music"
 msgid "My music"
 msgstr "Minhas músicas"
