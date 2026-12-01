@@ -8,7 +8,9 @@
 //! *Next up* pula PARA ela (o segundo clique de um duplo é ignorado), o X
 //! (e o "Remove from queue" do menu de faixa, o `…` e o clique direito de
 //! cada linha) tira uma ocorrência, o arraste reordena dentro da própria
-//! seção (*Playing next* e *Next up*; entre seções é recusado) e o Clear
+//! seção (*Playing next* e *Next up*; entre seções é recusado; em
+//! *Next up* só as linhas da rodada atual — as da volta do Repeat all
+//! não arrastam nem recebem drop) e o Clear
 //! só esvazia a fila manual. O History é do app
 //! (a fila do motor só entrega a tocando e o que vem) e mora no
 //! [`Player`], que o guarda com a sessão; o painel só o mostra e pede
@@ -316,6 +318,9 @@ enum RowKind {
         index: usize,
         occurrence: usize,
         upcoming_len: usize,
+        /// Só as linhas da rodada atual arrastam e recebem drop; as da
+        /// volta do Repeat all ficam sem os dois (o motor as recusa).
+        draggable: bool,
     },
 }
 
@@ -664,43 +669,47 @@ impl QueuePanel {
                 index,
                 occurrence,
                 upcoming_len,
+                draggable,
             } => {
                 let remove = PanelAction::RemoveNextUp {
                     id: track.id,
                     occurrence,
                 };
                 let id = track.id;
-                row = row
-                    .drag_over::<QueueDrag>(move |style, drag: &QueueDrag, _, _| {
-                        if accepts(DropSection::NextUp, drag) {
-                            style.bg(drop_highlight)
-                        } else {
-                            style
-                        }
-                    })
-                    .on_drag(
-                        QueueDrag {
-                            track: track.clone(),
-                            allowed: true,
-                            from: None,
-                            next_up_from: Some(index),
-                            cover_url: cover.clone(),
-                        },
-                        |drag, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.new(|_| drag.clone())
-                        },
-                    )
-                    .on_drop(cx.listener(move |this, drag: &QueueDrag, _, cx| {
-                        if let Some(from) = drag.next_up_from {
-                            this.interactions.drag_started_next_up(from);
-                            if let Some(action) =
-                                this.interactions.drop_on_next_up(index, upcoming_len)
-                            {
-                                this.apply(action, cx);
+                if draggable {
+                    row = row
+                        .drag_over::<QueueDrag>(move |style, drag: &QueueDrag, _, _| {
+                            if accepts(DropSection::NextUp, drag) {
+                                style.bg(drop_highlight)
+                            } else {
+                                style
                             }
-                        }
-                    }))
+                        })
+                        .on_drag(
+                            QueueDrag {
+                                track: track.clone(),
+                                allowed: true,
+                                from: None,
+                                next_up_from: Some(index),
+                                cover_url: cover.clone(),
+                            },
+                            |drag, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.new(|_| drag.clone())
+                            },
+                        )
+                        .on_drop(cx.listener(move |this, drag: &QueueDrag, _, cx| {
+                            if let Some(from) = drag.next_up_from {
+                                this.interactions.drag_started_next_up(from);
+                                if let Some(action) =
+                                    this.interactions.drop_on_next_up(index, upcoming_len)
+                                {
+                                    this.apply(action, cx);
+                                }
+                            }
+                        }));
+                }
+                row = row
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if missing {
                             return;
@@ -1012,7 +1021,9 @@ impl Render for QueuePanel {
                 Some(info) => messages::NEXT_UP_FROM.fill(&[("name", &info.name)]),
                 None => messages::NEXT_UP.text().to_owned(),
             };
-            let upcoming_len = view.next_up.len();
+            // Só a rodada atual reordena: as linhas da volta do Repeat
+            // all (depois de `next_up_current`) não arrastam nem recebem.
+            let upcoming_len = view.next_up_current;
             let mut section = v_flex().w_full().flex_shrink_0().gap(px(space::SCALE[1]));
             section = section.child(Self::heading(label, "queue-next-up-title", &tidal));
             for (index, track) in view.next_up.iter().enumerate() {
@@ -1022,6 +1033,7 @@ impl Render for QueuePanel {
                         index,
                         occurrence,
                         upcoming_len,
+                        draggable: index < upcoming_len,
                     },
                     format!("queue-next-up-{index}"),
                     track,

@@ -105,6 +105,10 @@ pub struct QueueView {
     pub queued: Vec<Track>,
     /// A continuação do contexto, na ordem de tocar (*Next up*).
     pub next_up: Vec<Track>,
+    /// Quantas das primeiras linhas de `next_up` são da rodada atual:
+    /// com Repeat all, as linhas da volta vêm depois delas e não se
+    /// reordenam (o motor as recusa) — o painel só arrasta estas.
+    pub next_up_current: usize,
 }
 
 /// As listas de bloqueio do TIDAL (regra 13): uma faixa ou artista
@@ -1075,6 +1079,7 @@ impl Queue {
             .take(limit)
             .cloned()
             .collect();
+        let next_up_current = next_up.len();
         // Repeat all: as linhas da volta vêm depois, no espaço que sobra
         // — com shuffle, a rodada preparada (é ela que toca)
         if self.repeat == RepeatMode::Context {
@@ -1101,6 +1106,7 @@ impl Queue {
                 .cloned()
                 .collect(),
             next_up,
+            next_up_current,
         }
     }
 
