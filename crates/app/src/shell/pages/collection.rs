@@ -1150,8 +1150,8 @@ pub(super) fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionC
     }
 }
 
-/// O card de um vídeo: o clique abre a rota do vídeo, e o play do card
-/// toca e abre (como o Play do menu do card de fileira).
+/// O card de um vídeo: o clique toca e abre a rota do vídeo, e o play
+/// do card toca e abre (como o Play do menu do card de fileira).
 pub(super) fn video_card(video: &model::Video) -> CollectionCard {
     CollectionCard {
         cover: video.cover.as_ref().map(cards::cover_url),
@@ -1974,6 +1974,76 @@ mod tests {
                 player.current_video(),
                 Some(model::VideoId(208_625)),
                 "o play do card marca o vídeo corrente"
+            );
+        });
+    }
+
+    /// `video_card_click_plays_route_video` (D1): a shelf de vídeos com um
+    /// card — clicar no corpo do card toca o vídeo e abre a rota dele
+    /// (não a tela do que já tocava, nem vazia).
+    #[gpui_kit::test]
+    async fn video_card_click_plays_route_video(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        for path in [
+            "/v1/users/12345678/favorites/tracks",
+            "/v1/users/12345678/favorites/albums",
+            "/v1/users/12345678/favorites/artists",
+            "/v1/users/12345678/playlists",
+        ] {
+            server.on(
+                "GET",
+                path,
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+        }
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/videos",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[
+                    {"created":"2026-10-01T12:00:00.000+0000",
+                     "item":{"id":113264,"title":"Around the World","duration":244,
+                      "imageId":"9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d",
+                      "artists":[{"id":8847,"name":"Daft Punk"}],
+                      "releaseDate":"2007-05-14"}}
+                ]}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+        click(cx, window, "collection-section-videos");
+        until_visible(cx, window, "collection-videos-card-0").await;
+
+        // O clique no corpo do card toca e abre a rota do vídeo.
+        click(cx, window, "collection-videos-card-0");
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Video(model::VideoId(113_264)),
+                "o clique no card abre a rota do vídeo"
+            );
+        });
+        player.read_with(cx, |player, _| {
+            assert_eq!(
+                player.current_video(),
+                Some(model::VideoId(113_264)),
+                "o clique no card marca o vídeo corrente"
             );
         });
     }

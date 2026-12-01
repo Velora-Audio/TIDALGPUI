@@ -2016,6 +2016,57 @@ mod tests {
         .unwrap();
     }
 
+    /// `video_shelf_card_click_plays` (D1): a shelf do feed com um card de
+    /// vídeo — clicar no card toca o vídeo e abre a rota dele.
+    #[gpui_kit::test]
+    async fn video_shelf_card_click_plays(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(
+                200,
+                r#"{"page":{"cursor":null},"items":[{"type":"HORIZONTAL_LIST","title":"Video shelf","items":[{"type":"VIDEO","data":{"id":113264,"title":"Around the World","duration":244,"artists":[{"id":8847,"name":"Daft Punk"}]}}]}]}"#,
+            ),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        until_visible(cx, window, "home-shelf-0-video-shelf").await;
+        click(cx, window, "card-video-shelf-0");
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Video(model::VideoId(113_264)),
+                "o clique no card abre a rota do vídeo"
+            );
+        });
+        player.read_with(cx, |player, _| {
+            assert_eq!(
+                player.current_video(),
+                Some(model::VideoId(113_264)),
+                "o clique no card marca o vídeo corrente"
+            );
+        });
+    }
+
     /// `home_staff_picks_has_no_shortcuts_or_recent` (D1): a aba Seleções
     /// carregada mostra só as shelves dela — sem atalhos, sem Tocadas
     /// recentemente, sem Músicas mais tocadas; o Para você mantém os três.

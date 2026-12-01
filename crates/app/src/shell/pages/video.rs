@@ -4,9 +4,10 @@
 //! com a sessão e descarta gerações velhas. Sem download offline
 //! (streaming apenas).
 //!
-//! Sem `videoId` no catálogo do crate `tidal`, a tela lê o vídeo corrente
-//! do player (marcado pelo card que tocou) atrás de geração — como o now
-//! playing faz com a faixa.
+//! O vídeo à mostra é o corrente do player (marcado pelo card que tocou)
+//! atrás de geração — como o now playing faz com a faixa. Na rota de um
+//! vídeo que não é o corrente, os dados da rota entram com o play
+//! oferecido: a tela mostra o vídeo da rota, nunca o antigo.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
@@ -150,6 +151,12 @@ pub struct VideoView {
     player: Entity<Player>,
     /// O vídeo à vista (o corrente do player, atrás de geração).
     video: Option<model::Video>,
+    /// O vídeo da rota aberta, quando ele não é o corrente do player: os
+    /// dados da rota com o play oferecido — nunca o vídeo antigo.
+    route_video: Option<model::Video>,
+    /// A rota para a qual o `route_video` foi pedido (o pedido em voo,
+    /// enquanto ele é `None`).
+    route_video_for: Option<model::VideoId>,
     /// A geração do vídeo: a resposta de outro vídeo é descartada.
     generation: u64,
     pip: VideoPip,
@@ -188,6 +195,8 @@ impl VideoView {
             router,
             player,
             video: None,
+            route_video: None,
+            route_video_for: None,
             generation: 0,
             pip: VideoPip::new(),
             pip_window: None,
@@ -217,6 +226,59 @@ impl VideoView {
         self.video.as_ref().map(|video| video.id)
     }
 
+    /// O vídeo da rota pedido (seam de teste).
+    #[cfg(test)]
+    pub fn route_video(&self) -> Option<model::Video> {
+        self.route_video.clone()
+    }
+
+    /// O vídeo à mostra na rota dada: o corrente, ou o da rota quando ele
+    /// não é o que toca (deep link, outro vídeo tocando) — nunca o vídeo
+    /// antigo.
+    fn shown(&self, route: &Route) -> Option<&model::Video> {
+        match route {
+            Route::Video(id) => {
+                if self.video.as_ref().is_some_and(|video| video.id == *id) {
+                    self.video.as_ref()
+                } else {
+                    self.route_video.as_ref().filter(|video| video.id == *id)
+                }
+            }
+            _ => self.video.as_ref(),
+        }
+    }
+
+    /// Garante os dados do vídeo da rota aberta, quando ele não é o
+    /// corrente do player: pede no runtime atrás do id da rota — a
+    /// resposta de outra rota é descartada. Sem sessão, tenta no próximo
+    /// render; sem resposta, a tela segue no vazio.
+    fn ensure_route_video(&mut self, id: model::VideoId, cx: &mut Context<Self>) {
+        if self.video.as_ref().is_some_and(|video| video.id == id)
+            || self.player.read(cx).current_video() == Some(id)
+            || self.route_video_for == Some(id)
+        {
+            return;
+        }
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        self.route_video_for = Some(id);
+        self.route_video = None;
+        let load = crate::runtime::spawn(async move { api.video(id).await });
+        let task = cx.spawn(async move |this, cx| {
+            let Ok(Ok(video)) = load.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.route_video_for == Some(id) {
+                    this.route_video = Some(video);
+                    cx.notify();
+                }
+            });
+        });
+        self.tasks.push(task);
+    }
+
     /// O player marcou outro vídeo: a tela o assume (geração nova; o PiP
     /// de outro vídeo cai pela guarda).
     fn sync_player(&mut self, cx: &mut Context<Self>) {
@@ -244,11 +306,14 @@ impl VideoView {
         }
     }
 
-    /// A sessão caiu: o PiP fecha junto (nunca toca sozinho).
+    /// A sessão caiu: o PiP fecha junto (nunca toca sozinho) e o vídeo
+    /// da rota sai com ela (nada de uma conta sobra na outra).
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.session.read(cx).state(), AuthState::SignedIn { .. }) {
             self.pip.on_session_ended();
             self.close_pip_window(cx);
+            self.route_video = None;
+            self.route_video_for = None;
             cx.notify();
         }
     }
@@ -494,9 +559,10 @@ impl VideoView {
             .into_any_element()
     }
 
-    /// O quadro 16:9: o quadro decodificado, quando há; senão, a capa
-    /// do vídeo (o GPUI não decodifica o quadro — o motor manda pronto).
-    fn screen(&self, tidal: &Palette) -> AnyElement {
+    /// O quadro 16:9: o quadro decodificado do vídeo à vista, quando há;
+    /// senão, a capa do vídeo à mostra (o GPUI não decodifica o quadro —
+    /// o motor manda pronto).
+    fn screen(&self, shown: Option<&model::Video>, tidal: &Palette) -> AnyElement {
         if let Some(imagem) = &self.image {
             return div()
                 .id("video-screen")
@@ -519,9 +585,7 @@ impl VideoView {
                 )
                 .into_any_element();
         }
-        let art: AnyElement = match self
-            .video
-            .as_ref()
+        let art: AnyElement = match shown
             .and_then(|video| video.cover.as_ref())
             .map(cards::cover_url)
         {
@@ -548,8 +612,8 @@ impl VideoView {
     }
 
     /// Título, artistas e duração sob o quadro.
-    fn titles(&self, tidal: &Palette) -> AnyElement {
-        let (title, subtitle, duration) = match &self.video {
+    fn titles(&self, shown: Option<&model::Video>, tidal: &Palette) -> AnyElement {
+        let (title, subtitle, duration) = match shown {
             Some(video) => (
                 video.title.clone(),
                 video
@@ -592,7 +656,7 @@ impl VideoView {
 
     /// Os créditos: os artistas e o lançamento (o que o `model::Video`
     /// tem — sem endpoint de similares nesta fase).
-    fn credits(&self, tidal: &Palette) -> AnyElement {
+    fn credits(&self, shown: Option<&model::Video>, tidal: &Palette) -> AnyElement {
         let mut column = v_flex()
             .id("video-credits")
             .test_support()
@@ -604,7 +668,7 @@ impl VideoView {
                 with_text_style(div().child(messages::CREDITS.text()), VIDEO_TITLE)
                     .text_color(tidal.text_10),
             );
-        if let Some(video) = &self.video {
+        if let Some(video) = shown {
             for artist in &video.artists {
                 column = column.child(
                     with_text_style(div().child(artist.name.clone()), typography::PARAGRAPH_10)
@@ -642,15 +706,46 @@ impl Render for VideoView {
         // esperar a bomba (a bomba só repinta quando ele muda).
         self.drain_frames(cx);
         let tidal = cx.tidal().clone();
-        v_flex()
+        let route = self.router.read(cx).current().clone();
+        // Na rota de um vídeo que não é o corrente, os dados da rota
+        // entram (o título e a capa dela, com o play oferecido).
+        if let Route::Video(id) = &route
+            && self.video.as_ref().is_none_or(|video| video.id != *id)
+            && self.player.read(cx).current_video() != Some(*id)
+        {
+            self.ensure_route_video(*id, cx);
+        }
+        let shown = self.shown(&route).cloned();
+        let playing_route = match (&shown, &route) {
+            (Some(video), Route::Video(id)) => {
+                video.id == *id && self.player.read(cx).current_video() == Some(*id)
+            }
+            _ => true,
+        };
+        let mut column = v_flex()
             .id("video-page")
             .test_support()
             .w_full()
             .gap(px(space::SCALE[4]))
             .child(self.header(&tidal, window, cx))
-            .child(self.screen(&tidal))
-            .child(self.titles(&tidal))
-            .child(self.credits(&tidal))
+            .child(self.screen(shown.as_ref(), &tidal))
+            .child(self.titles(shown.as_ref(), &tidal));
+        // O vídeo da rota ainda não toca: o play oferecido toca e assume
+        // a tela (o `sync_player` adota o corrente).
+        if !playing_route && let Some(video) = shown.clone() {
+            let player = self.player.clone();
+            column = column.child(
+                Button::new("video-play-route")
+                    .rounded(px(radius::PILL))
+                    .primary()
+                    .label(messages::PLAY.text())
+                    .on_click(move |_, _, cx| {
+                        player.update(cx, |player, cx| player.play_video(&video, cx));
+                    }),
+            );
+        }
+        column
+            .child(self.credits(shown.as_ref(), &tidal))
             .into_any_element()
     }
 }
@@ -1403,6 +1498,60 @@ mod tests {
         view.read_with(cx, |view, _| {
             assert_eq!(view.video(), Some(video.id));
             assert!(!view.pip().is_open(), "o PiP nasce fechado");
+        });
+    }
+
+    /// `video_route_shows_route_video` (D1): com outro vídeo tocando,
+    /// abrir a rota de um vídeo diferente mostra o título da rota — nunca
+    /// o vídeo antigo.
+    #[gpui_kit::test]
+    async fn video_route_shows_route_video(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/videos/113265",
+            ScriptedResponse::json(
+                200,
+                r#"{"id":113265,"title":"One More Time","duration":320,
+                    "artists":[{"id":8847,"name":"Daft Punk"}],
+                    "releaseDate":"2000-11-13"}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let view = shell.read_with(cx, |shell, _| shell.video_view().clone());
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        // Outro vídeo tocando: a tela o assume.
+        let playing = test_video();
+        player.update(cx, |player, cx| player.play_video(&playing, cx));
+        cx.condition(&view, |view, _| view.video() == Some(playing.id))
+            .await;
+
+        // Abrir a rota de um vídeo diferente: o título na tela é o da rota.
+        let route = model::VideoId(113_265);
+        router.update(cx, |router, cx| router.open(Route::Video(route), cx));
+        until_visible(cx, window, "video-title").await;
+        cx.condition(&view, |view, _| {
+            view.route_video().is_some_and(|video| video.id == route)
+        })
+        .await;
+        view.read_with(cx, |view, _| {
+            let shown = view.route_video().expect("o vídeo da rota");
+            assert_eq!(shown.id, route);
+            assert_eq!(shown.title, "One More Time");
+            assert!(
+                view.video().is_some_and(|id| id != route),
+                "o antigo segue no player, não na tela"
+            );
         });
     }
 
