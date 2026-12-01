@@ -72,6 +72,9 @@ pub struct RecordedRequest {
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Quando o servidor recebeu o pedido (antes do atraso roteirizado):
+    /// prova sobreposição de rotas paralelas sem tempo de parede.
+    pub arrived_at: std::time::Instant,
 }
 
 impl std::fmt::Debug for RecordedRequest {
@@ -309,6 +312,7 @@ async fn read_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
         path,
         headers,
         body,
+        arrived_at: std::time::Instant::now(),
     })
 }
 

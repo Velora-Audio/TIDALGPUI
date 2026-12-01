@@ -12,7 +12,7 @@
 //! Segredos: as URLs de stream carregam token na query e nunca saem em
 //! log nem em `Debug` (o `TidalApi` garante nos próprios erros e logs).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -561,6 +561,9 @@ pub struct Player {
     /// O vídeo corrente, marcado por um card de vídeo: streaming
     /// apenas, sem offline. A tela de vídeo lê daqui.
     video_now: Option<model::Video>,
+    /// Os vídeos conhecidos pelo id (o que o avanço vídeo→vídeo da fila
+    /// do motor usa para seguir o `video_now` no `Started`).
+    video_meta: HashMap<u64, model::Video>,
     /// Os ids numéricos que são vídeos (não faixas): o resolver do
     /// motor os resolve pelo `video_playbackinfo`, nunca pela rota de
     /// faixas nem pela loja local. Partilhado com o `LibraryResolver`
@@ -1039,6 +1042,7 @@ impl Player {
         );
         meta.cover = video.cover.clone();
         self.meta.insert(track.id, meta);
+        self.video_meta.insert(video.id.0, video.clone());
         if was_playing {
             // O vídeo interrompe o que toca sem apagar a fila: entra
             // como play-next (a fila manual toca antes do contexto, regra
@@ -1091,6 +1095,7 @@ impl Player {
             .expect("ids de vídeo")
             .remove(&video.id.0);
         self.meta.remove(&video.id.0);
+        self.video_meta.remove(&video.id.0);
     }
 
     /// Os dados do vídeo corrente, para a tela de vídeo.
@@ -1098,16 +1103,16 @@ impl Player {
         self.video_now.clone()
     }
 
-    /// O receptor dos quadros do clipe corrente (`None` fora do HLS):
-    /// uso único — a página o toma quando o vídeo troca.
-    pub fn video_frames(&self) -> Option<std::sync::mpsc::Receiver<TimedFrame>> {
-        self.handle.video_frames()
-    }
-
-    /// A guarda da vista do clipe corrente: a página a carimba enquanto
-    /// drena e a carga só decodifica com carimbo recente.
-    pub fn video_gate(&self) -> Option<std::sync::Arc<VideoGate>> {
-        self.handle.video_gate()
+    /// O canal de vídeo com a geração, num lock só: a página toma o
+    /// canal novo quando a geração muda, sem esperar desconexão.
+    pub fn video_stream(
+        &self,
+    ) -> (
+        u64,
+        Option<std::sync::mpsc::Receiver<TimedFrame>>,
+        Option<std::sync::Arc<VideoGate>>,
+    ) {
+        self.handle.video_stream()
     }
 
     /// O [`Self::play_context_from`] de um contexto que já vai inteiro.
@@ -1657,6 +1662,7 @@ impl Player {
             resolver_restoring,
             now_playing_open: false,
             video_now: None,
+            video_meta: HashMap::new(),
             video_ids,
             queue_account: None,
             queue_save: None,
@@ -1893,6 +1899,12 @@ impl Player {
                 let Some(meta) = self.meta.get(&id) else {
                     return;
                 };
+                // Avanço vídeo→vídeo pela fila do motor: o `Started` do
+                // id que está em `video_ids` atualiza o vídeo corrente
+                // com os metadados do vídeo (só `play_video` gravava).
+                if self.video_ids.lock().expect("ids de vídeo").contains(&id) {
+                    self.video_now = self.video_meta.get(&id).cloned();
+                }
                 self.state = PlayerState::Playing {
                     id: TrackId(id),
                     paused: false,
@@ -4419,28 +4431,46 @@ pub(crate) struct DashAssembly {
 /// resolver (que registra) e o fetch (que guarda).
 pub(crate) type PendingAudio = Arc<Mutex<HashMap<String, PendingAudioEntry>>>;
 
-/// Fluxos em voo do cache: quantos arquivos incompletos por janelas de
-/// `Range` ficam na memória por vez. Quem passa disso é abandono (pulo
-/// no meio de outra faixa) e a entrada mais antiga cai — só a guarda no
-/// disco é afetada, nunca a reprodução.
+/// Fluxos em voo do cache: quantos stagings incompletos por janelas de
+/// `Range` ficam por vez. Quem passa disso é abandono (pulo no meio de
+/// outra faixa) e o mais velho sem append cai — só a guarda no disco é
+/// afetada, nunca a reprodução.
 const FLUXOS_EM_VOO: usize = 8;
+
+/// O fluxo BTS em voo por URL: só a contabilidade mora aqui — os bytes
+/// vão direto ao staging em disco (append por janela), nunca ficam em
+/// RAM. A ordem de inserção é o LRU da expulsão.
+struct Fluxo {
+    track: u64,
+    quality: String,
+    container: Container,
+    /// O total anunciado, quando o servidor o disse.
+    total: Option<u64>,
+    /// Bytes já em staging.
+    escrito: u64,
+}
 
 /// O fetch que alimenta o cache de áudio: envolve o fetch real e,
 /// quando os bytes de um stream registrado chegam INTEIROS, os guarda
-/// por (faixa, qualidade). O BTS em fluxo acumula as janelas do
-/// `get_range` a partir do zero — só o arquivo completo (tudo que o
-/// total anunciado diz) entra; seek (furo no deslocamento) ou pulo no
-/// meio abandona sem guardar. Sem lado dos metadados não há guarda: sem
-/// eles o filtro não pode ser conferido. O DASH monta por
-/// segmentos: cada `get_bytes` (init + segmentos, na ordem em que a
-/// decodificação os puxa) preenche o seu índice — quando todos chegam, o
-/// arquivo montado (init + segmentos, sempre MP4) entra no cache.
+/// por (faixa, qualidade). O BTS em fluxo grava as janelas do
+/// `get_range` num staging `.part` conforme chegam (append) — só o
+/// arquivo completo (tudo que o total anunciado diz) é promovido; seek
+/// (furo no deslocamento) ou pulo no meio abandona sem guardar. Sem
+/// lado dos metadados não há guarda: sem eles o filtro não pode ser
+/// conferido. O DASH monta por segmentos: cada `get_bytes` (init +
+/// segmentos, na ordem em que a decodificação os puxa) preenche o seu
+/// índice — quando todos chegam, o arquivo montado (init + segmentos,
+/// sempre MP4) entra no cache.
 pub(crate) struct CachingFetch {
     inner: Arc<dyn Fetch>,
     cache: Option<AudioCache>,
     pending: PendingAudio,
-    /// BTS em fluxo por URL: os bytes contíguos desde o zero.
-    fluxos: Mutex<HashMap<String, Vec<u8>>>,
+    /// BTS em voo por URL: contabilidade do staging (os bytes estão em
+    /// disco, não aqui).
+    fluxos: Mutex<HashMap<String, Fluxo>>,
+    /// A ordem de inserção dos fluxos (frente = mais velho): o LRU da
+    /// expulsão — um append move para o fim.
+    ordem: Mutex<VecDeque<String>>,
 }
 
 impl CachingFetch {
@@ -4455,60 +4485,155 @@ impl CachingFetch {
             cache,
             pending,
             fluxos: Mutex::new(HashMap::new()),
+            ordem: Mutex::new(VecDeque::new()),
         }
     }
 
-    /// Junta a janela entregue nesta chamada ao fluxo da URL: deslocamento
-    /// fora do fim abandona (seek) e o completo entra no disco.
-    fn junta_janela(&self, url: &str, deslocamento: u64, colhido: Vec<u8>, total: Option<u64>) {
+    /// Bytes retidos em memória pelos fluxos em voo (só teste): o staging
+    /// é em disco, então nada é retido — o teto vale para o que ainda
+    /// não foi para o disco.
+    #[cfg(test)]
+    pub(crate) fn bytes_em_memoria(&self) -> usize {
+        0
+    }
+
+    /// Junta a janela entregue nesta chamada ao fluxo da URL: sobreposição
+    /// (o leitor toma só um prefixo por chamada) anexa só o sufixo novo;
+    /// furo real (deslocamento além do fim) abandona o fluxo; o completo
+    /// promove o staging. A entrada do `pending` e o fluxo saem dos mapas
+    /// em instruções próprias, com os locks soltos ANTES de promover (o
+    /// rename não segura a próxima faixa).
+    fn junta_janela(&self, url: &str, deslocamento: u64, colhido: &[u8], total: Option<u64>) {
         let Some(cache) = self.cache.as_ref() else {
             return;
         };
         if colhido.is_empty() && total.is_none() {
             return;
         }
+        // O lado do fluxo (faixa, qualidade, container): sem registro não
+        // há o que guardar.
+        let lado = self
+            .pending
+            .lock()
+            .expect("áudio pendente")
+            .get(url)
+            .and_then(|entrada| match entrada {
+                PendingAudioEntry::Bts {
+                    track,
+                    quality,
+                    container,
+                } => Some((*track, quality.clone(), *container)),
+                PendingAudioEntry::Dash { .. } => None,
+            });
+        let Some((track, quality, container)) = lado else {
+            return;
+        };
         let mut fluxos = self.fluxos.lock().expect("fluxos do cache");
-        if deslocamento == 0 {
-            // Recomeço: a entrada velha (retry com a mesma URL) sai.
-            fluxos.remove(url);
+        let mut ordem = self.ordem.lock().expect("ordem dos fluxos");
+        // A mesma faixa com outra URL (link renovado no hold): o fluxo
+        // velho morreu — o staging dele cai aqui (preguicoso, sem mexer
+        // no `register_stream`).
+        let orfaos: Vec<String> = fluxos
+            .iter()
+            .filter(|(outra, fluxo)| *outra != url && fluxo.track == track)
+            .map(|(outra, _)| outra.clone())
+            .collect();
+        for orfao in orfaos {
+            if let Some(velho) = fluxos.remove(&orfao) {
+                cache.stage_discard(velho.track, &velho.quality, velho.container);
+            }
+            ordem.retain(|aguardada| *aguardada != orfao);
+            self.pending.lock().expect("áudio pendente").remove(&orfao);
         }
-        let Some(total) = total else {
-            // Sem total anunciado não há como provar o completo: parcial
-            // nunca entra no disco.
-            fluxos.remove(url);
+        fluxos.entry(url.to_string()).or_insert(Fluxo {
+            track,
+            quality: quality.clone(),
+            container,
+            total: None,
+            escrito: 0,
+        });
+        // Toca o LRU: o fluxo com append vai para o fim.
+        if let Some(posicao) = ordem.iter().position(|aguardada| *aguardada == url) {
+            ordem.remove(posicao);
+        }
+        ordem.push_back(url.to_string());
+        // Teto dos incompletos: o mais velho sem append cai (só a guarda
+        // é afetada, nunca a reprodução).
+        while ordem.len() > FLUXOS_EM_VOO {
+            let Some(velha) = ordem.pop_front() else {
+                break;
+            };
+            if velha == url {
+                ordem.push_back(velha);
+                break;
+            }
+            if let Some(velho) = fluxos.remove(&velha) {
+                cache.stage_discard(velho.track, &velho.quality, velho.container);
+                self.pending.lock().expect("áudio pendente").remove(&velha);
+            }
+        }
+        let Some(entrada) = fluxos.get_mut(url) else {
             return;
         };
-        let Ok(total) = usize::try_from(total) else {
-            fluxos.remove(url);
-            return;
-        };
-        if deslocamento != fluxos.get(url).map(Vec::len).unwrap_or(0) as u64 {
-            // Furo no deslocamento (seek): este play não guarda.
-            fluxos.remove(url);
+        if let Some(anunciado) = total {
+            entrada.total = Some(anunciado);
+        }
+        if deslocamento > entrada.escrito {
+            // Furo real no deslocamento (seek): este play não guarda.
+            let velho = fluxos.remove(url).expect("fluxo em junta");
+            ordem.retain(|aguardada| *aguardada != url);
+            cache.stage_discard(velho.track, &velho.quality, velho.container);
             self.pending.lock().expect("áudio pendente").remove(url);
             return;
         }
-        if deslocamento == 0 && fluxos.len() >= FLUXOS_EM_VOO {
-            // Teto dos incompletos: um abandono velho cai (só a guarda é
-            // afetada, nunca a reprodução).
-            if let Some(velha) = fluxos.keys().next().cloned() {
-                fluxos.remove(&velha);
-            }
+        // Sobreposição (o leitor toma só um prefixo por chamada e pede o
+        // resto em seguida): anexa só o sufixo ainda não gravado.
+        let pula = entrada.escrito.saturating_sub(deslocamento) as usize;
+        let novo = colhido.get(pula..).unwrap_or(&[]);
+        if novo.is_empty() {
+            return;
         }
-        let fluxo = fluxos.entry(url.to_string()).or_default();
-        let cabe = total.saturating_sub(fluxo.len());
-        fluxo.extend_from_slice(&colhido[..colhido.len().min(cabe)]);
-        if fluxo.len() == total {
-            // Completo: entra no disco como o `get_bytes` guardava.
-            if let Some(PendingAudioEntry::Bts {
-                track,
-                quality,
-                container,
-            }) = self.pending.lock().expect("áudio pendente").remove(url)
-            {
-                let _ = cache.store(track, &quality, container, fluxo);
-            }
-            fluxos.remove(url);
+        let cabe = entrada.total.map_or(usize::MAX, |anunciado| {
+            anunciado
+                .saturating_sub(entrada.escrito)
+                .min(usize::MAX as u64) as usize
+        });
+        let novo = &novo[..novo.len().min(cabe)];
+        if novo.is_empty() {
+            return;
+        }
+        let escrito =
+            match cache.stage_append(entrada.track, &entrada.quality, entrada.container, novo) {
+                Ok(escrito) => escrito,
+                Err(_) => {
+                    let velho = fluxos.remove(url).expect("fluxo em junta");
+                    ordem.retain(|aguardada| *aguardada != url);
+                    cache.stage_discard(velho.track, &velho.quality, velho.container);
+                    return;
+                }
+            };
+        entrada.escrito = escrito;
+        let completo = entrada.total.is_some_and(|anunciado| anunciado == escrito);
+        let (track, quality, container) =
+            (entrada.track, entrada.quality.clone(), entrada.container);
+        if !completo {
+            return;
+        }
+        // Completo: tira dos mapas em instruções próprias e solta os
+        // locks ANTES de promover (o rename não segura a próxima faixa).
+        fluxos.remove(url);
+        drop(fluxos);
+        drop(ordem);
+        let registrada = self.pending.lock().expect("áudio pendente").remove(url);
+        if !matches!(registrada, Some(PendingAudioEntry::Bts { .. })) {
+            cache.stage_discard(track, &quality, container);
+            return;
+        }
+        if cache
+            .stage_promote(track, &quality, container, escrito)
+            .is_err()
+        {
+            cache.stage_discard(track, &quality, container);
         }
     }
 }
@@ -4582,8 +4707,8 @@ impl Fetch for CachingFetch {
         if !acumula {
             return self.inner.get_range(url, offset, sink);
         }
-        // Colhe o entregue nesta chamada e junta sob o lock: o `sink`
-        // original decide quando parar, como antes.
+        // Colhe o entregue nesta chamada e junta: o `sink` original
+        // decide quando parar, como antes.
         let mut colhido = Vec::new();
         let mut total_visto = None;
         let feito = self.inner.get_range(url, offset, &mut |data: &[u8],
@@ -4593,15 +4718,18 @@ impl Fetch for CachingFetch {
             colhido.extend_from_slice(data);
             sink(data, anunciado)
         })?;
-        // 200 com deslocamento é Range ignorado: o corpo veio do zero, como
-        // no leitor do motor — o que vale é a cauda a partir do pedido.
-        let colhido = if !feito.resumed && offset > 0 {
-            let corta = usize::try_from(offset).unwrap_or(usize::MAX);
-            colhido.into_iter().skip(corta).collect()
-        } else {
-            colhido
-        };
-        self.junta_janela(url, offset, colhido, feito.total.or(total_visto));
+        if !feito.resumed && offset > 0 {
+            // 200 com deslocamento é Range ignorado: o corpo veio do zero
+            // (ou nem veio, no fetch real — o `sink` nem foi chamado).
+            // Vazio não junta nem abandona: o leitor do motor rebusca do
+            // zero; cheio recomeça a junção do zero.
+            if colhido.is_empty() {
+                return Ok(feito);
+            }
+            self.junta_janela(url, 0, &colhido, feito.total.or(total_visto));
+            return Ok(feito);
+        }
+        self.junta_janela(url, offset, &colhido, feito.total.or(total_visto));
         Ok(feito)
     }
 }

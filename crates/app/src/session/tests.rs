@@ -223,8 +223,19 @@ async fn restore_with_valid_grant_signs_in(cx: &mut TestAppContext) {
     let session = new_session(cx, store.clone(), endpoints(&server));
     session.update(cx, |session, cx| session.restore(cx));
 
-    cx.condition(&session, |session, _| {
-        matches!(session.state(), AuthState::SignedIn { .. })
+    // Polling com prazo generoso (a restauração passa por `spawn_blocking`
+    // do cofre + refresh + `me()` reais): o `cx.condition` tem prazo fixo
+    // curto e intermitia sob carga.
+    until(cx, Duration::from_secs(30), || {
+        session.read_with(cx, |session, _| {
+            matches!(session.state(), AuthState::SignedIn { .. })
+        })
+    })
+    .await;
+    // A gravação no cofre vem depois da troca de estado: espera o grant
+    // novo com o mesmo polling antes das asserções.
+    until(cx, Duration::from_secs(30), || {
+        stored_grant(&store).grant.access_token == "new-access"
     })
     .await;
 

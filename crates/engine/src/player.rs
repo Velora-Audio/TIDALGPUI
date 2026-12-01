@@ -448,10 +448,13 @@ impl EngineHandle {
         self.video_slot.lock().expect("quadros de vídeo").rx.take()
     }
 
-    /// A geração do canal de vídeo: sobe a cada carga nova (a página
-    /// troca de canal quando ela muda, sem esperar desconexão).
-    pub fn video_generation(&self) -> u64 {
-        self.video_slot.lock().expect("quadros de vídeo").generation
+    /// O canal de vídeo com a geração, num lock só: a página toma o
+    /// canal novo quando a geração muda, sem esperar desconexão — a
+    /// leitura única impede tomar o receptor de uma geração com a
+    /// guarda de outra. Uso único por geração (o `take` esvazia o slot).
+    pub fn video_stream(&self) -> (u64, Option<Receiver<TimedFrame>>, Option<Arc<VideoGate>>) {
+        let mut slot = self.video_slot.lock().expect("quadros de vídeo");
+        (slot.generation, slot.rx.take(), slot.gate.clone())
     }
 
     /// A guarda da vista do clipe corrente: a página a carimba enquanto
