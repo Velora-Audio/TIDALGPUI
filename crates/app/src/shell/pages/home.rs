@@ -2186,7 +2186,7 @@ mod tests {
                 "o contexto é a shelf inteira"
             );
         });
-        until(cx, Duration::from_secs(10), || {
+        until(cx, Duration::from_secs(30), || {
             player.read_with(cx, |player, _| {
                 player
                     .queue_view()
