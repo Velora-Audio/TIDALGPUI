@@ -36,6 +36,10 @@ rusty_aac = { version = "2.0.1", default-features = false } # AAC-LC/HE-AAC com 
 quick-xml = "0.38" # leitura do MPD do DASH (Apache-2.0/MIT, ver THIRD-PARTY.md)
 anyhow = "1" # erros do cliente HTTP de imagens do GPUI (já no lock via gpui)
 alsa = "0.12" # bindings ALSA (snd_pcm_*) do backend Linux de `audio-out` (Apache-2.0/MIT, ver THIRD-PARTY.md)
+coreaudio-rs = "0.14" # AudioUnit HAL do backend macOS de `audio-out` (MIT, ver THIRD-PARTY.md)
+rtrb = "0.3" # anel lock-free entre o motor e o callback de áudio (MIT, ver THIRD-PARTY.md)
+objc2-audio-toolbox = "0.3" # constante kAudioUnitProperty_StreamFormat (MIT, ver THIRD-PARTY.md)
+wasapi = "0.26" # cliente WASAPI do backend Windows de `audio-out` (MIT, ver THIRD-PARTY.md)
 libc = "0.2" # códigos de errno (EPIPE etc.) na classificação de erros do ALSA
 zbus = "5" # D-Bus puro Rust (login1: inibição de sono; já no lock via gpui — sem libdbus nova)
 rusqlite = { version = "0.43.0", features = ["bundled"] } # SQLite por conta; `bundled` compila o SQLite junto (sem libsqlite3 no sistema; MIT, ver THIRD-PARTY.md)
