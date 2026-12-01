@@ -947,6 +947,38 @@ fn albums(server: &TestServer) {
     );
 }
 
+/// Os vídeos favoritados da conta.
+/// Os itens de uma playlist para a fila de downloads a ler.
+fn playlist_items(server: &TestServer, uuid: &str, ids: &[u64]) {
+    let items: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            format!(
+                r#"{{"type":"track","item":{{"id":{id},"title":"Faixa {id}","duration":100,"allowStreaming":true,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}}}"#
+            )
+        })
+        .collect();
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{uuid}/items"),
+        ScriptedResponse::json(200, &page_json(&items)),
+    );
+}
+
+fn videos(server: &TestServer) {
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/videos"),
+        ScriptedResponse::json(
+            200,
+            &page_json(&[
+                r#"{"item":{"id":1,"title":"Around the World","duration":244,"artists":[{"id":8847,"name":"Daft Punk"}],"releaseDate":"2007-05-14"}}"#.into(),
+                r#"{"item":{"id":2,"title":"Starboy","duration":281,"artists":[{"id":5534200,"name":"The Weeknd"}]}}"#.into(),
+            ]),
+        ),
+    );
+}
+
 async fn open_section(cx: &mut TestAppContext, app: &App, section: &str) {
     go(cx, app, Route::Collection);
     let pill = format!("collection-section-{section}");
@@ -1135,6 +1167,210 @@ async fn collection_failed_section_retries(cx: &mut TestAppContext) {
     until_label(cx, app.window, &card_title("mixes", 0), "My Mix 1").await;
 }
 
+/// O chip "Offline" filtra cada seção pelos baixados: ligado, só o baixado
+/// ("1 offline"); desligado, tudo de volta; sem baixados, um vazio próprio
+/// (nunca a página de sem-rede).
+#[gpui_kit::test]
+async fn collection_offline_chip_filters_each_section(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    albums(&server);
+    videos(&server);
+    section_playlists(&server);
+    section_tracks(&server);
+    server.on(
+        "GET",
+        "/v1/albums/1/tracks",
+        ScriptedResponse::json(200, &tracks_page(&[11, 12])),
+    );
+    playlist_items(&server, CHARLIE, &[41, 42]);
+    let app = start(cx, server).await;
+    let state = tempfile::tempdir().expect("diretório temporário");
+    let root = state.path().to_path_buf();
+    let session = app.session.clone();
+    let downloads = cx.update(|cx| {
+        crate::shared_library::install(session.clone(), Some(root), cx);
+        let settings = cx.new(|_| Settings::default());
+        crate::downloads::install(session, settings, cx)
+    });
+    wait(cx, "os downloads", |cx| {
+        downloads.read_with(cx, |downloads, _| downloads.ready())
+    })
+    .await;
+
+    // Um álbum baixado (pelo menu, como o usuário faz).
+    open_section(cx, &app, "albums").await;
+    until_label(cx, app.window, &card_title("albums", 0), "Zeta").await;
+    right_click(cx, app.window, "collection-albums-card-0");
+    pick(cx, app.window, "Download").await;
+    until_toast(cx, &app, "Download started").await;
+
+    // Ligado: só o baixado, com a contagem. Desligado: tudo de volta.
+    click(cx, app.window, "collection-albums-offline-chip");
+    until_label(
+        cx,
+        app.window,
+        "collection-albums-offline-count",
+        "1 offline",
+    )
+    .await;
+    assert!(!visible(cx, app.window, &card_title("albums", 1)));
+    click(cx, app.window, "collection-albums-offline-chip");
+    until_label(cx, app.window, &card_title("albums", 1), "alpha").await;
+
+    // Uma playlist espelhada (pelo menu): o chip acha pelo `keeps`, com o
+    // mesmo `CollectionRef` que o menu grava.
+    open_section(cx, &app, "playlists").await;
+    until_label(cx, app.window, &card_title("playlists", 0), "Charlie").await;
+    right_click(cx, app.window, "collection-playlists-card-0");
+    pick(cx, app.window, "Download").await;
+    until_toast(cx, &app, "Download started").await;
+    let charlie = CollectionRef::new(CollectionKind::Playlist, CHARLIE);
+    assert!(downloads.read_with(cx, |downloads, _| downloads.keeps(&charlie)));
+    click(cx, app.window, "collection-playlists-offline-chip");
+    until_label(
+        cx,
+        app.window,
+        "collection-playlists-offline-count",
+        "1 offline",
+    )
+    .await;
+    assert!(!visible(cx, app.window, &card_title("playlists", 1)));
+    click(cx, app.window, "collection-playlists-offline-chip");
+    until_label(cx, app.window, &card_title("playlists", 1), "alpha").await;
+
+    // Músicas sem nada baixado: ligado mostra o vazio explicativo com
+    // "0 offline" (nunca a página de sem-rede); desligado traz as linhas.
+    open_section(cx, &app, "tracks").await;
+    until_visible(cx, app.window, "liked-row-0").await;
+    click(cx, app.window, "collection-tracks-offline-chip");
+    until_label(
+        cx,
+        app.window,
+        "collection-tracks-offline-count",
+        "0 offline",
+    )
+    .await;
+    until_visible(cx, app.window, "collection-tracks-offline-empty").await;
+    assert_eq!(
+        label(cx, app.window, "collection-tracks-offline-empty-body").as_deref(),
+        Some("0 offline")
+    );
+    assert!(!visible(cx, app.window, "collection-offline"));
+    until_gone(cx, app.window, "liked-row-0").await;
+    click(cx, app.window, "collection-tracks-offline-chip");
+    until_visible(cx, app.window, "liked-row-0").await;
+    // Fora da Coleção, a tabela partilhada volta a mostrar tudo (o chip
+    // não vaza para Curtidas); voltando, o chip está desligado.
+    click(cx, app.window, "collection-tracks-offline-chip");
+    until_gone(cx, app.window, "liked-row-0").await;
+    click(cx, app.window, "playlist-row-liked");
+    until_visible(cx, app.window, "liked-row-0").await;
+    open_section(cx, &app, "tracks").await;
+    until_visible(cx, app.window, "liked-row-0").await;
+
+    // Nas seções sem nada baixável (a playlist espelhada se provou acima):
+    // o vazio próprio, não o de sem-rede.
+    for (section, first) in [
+        ("videos", "Around the World"),
+        ("artists", "Yara"),
+        ("mixes", "My Mix 1"),
+    ] {
+        open_section(cx, &app, section).await;
+        until_label(cx, app.window, &card_title(section, 0), first).await;
+        click(
+            cx,
+            app.window,
+            &format!("collection-{section}-offline-chip"),
+        );
+        until_visible(
+            cx,
+            app.window,
+            &format!("collection-{section}-offline-empty"),
+        )
+        .await;
+        assert_eq!(
+            label(
+                cx,
+                app.window,
+                &format!("collection-{section}-offline-empty-body")
+            )
+            .as_deref(),
+            Some("0 offline")
+        );
+        assert!(!visible(
+            cx,
+            app.window,
+            &format!("collection-{section}-offline")
+        ));
+        click(
+            cx,
+            app.window,
+            &format!("collection-{section}-offline-chip"),
+        );
+        until_label(cx, app.window, &card_title(section, 0), first).await;
+    }
+}
+
+/// O chip "Offline" nos álbuns mostra o álbum com todas as faixas
+/// baixadas, mesmo sem espelhamento: as faixas vêm da grade lida uma vez.
+#[gpui_kit::test]
+async fn collection_offline_chip_shows_album_with_all_tracks_downloaded(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    albums(&server);
+    server.on(
+        "GET",
+        "/v1/albums/2/tracks",
+        ScriptedResponse::json(200, &tracks_page(&[21, 22])),
+    );
+    let app = start(cx, server).await;
+    let state = tempfile::tempdir().expect("diretório temporário");
+    let root = state.path().to_path_buf();
+    let session = app.session.clone();
+    let downloads = cx.update(|cx| {
+        crate::shared_library::install(session.clone(), Some(root), cx);
+        let settings = cx.new(|_| Settings::default());
+        crate::downloads::install(session, settings, cx)
+    });
+    wait(cx, "os downloads", |cx| {
+        downloads.read_with(cx, |downloads, _| downloads.ready())
+    })
+    .await;
+    // As faixas do "alpha" baixadas avulsas, sem espelhar o álbum.
+    downloads.update(cx, |downloads, cx| downloads.seed_downloaded(&[21, 22], cx));
+    let alpha = CollectionRef::new(CollectionKind::Album, "2");
+    assert!(
+        !downloads.read_with(cx, |downloads, _| downloads.keeps(&alpha)),
+        "o álbum não é espelhado: vale só as faixas"
+    );
+
+    open_section(cx, &app, "albums").await;
+    until_label(cx, app.window, &card_title("albums", 0), "Zeta").await;
+    until_label(
+        cx,
+        app.window,
+        "collection-albums-offline-count",
+        "0 offline",
+    )
+    .await;
+    click(cx, app.window, "collection-albums-offline-chip");
+    // As faixas chegam da grade: só o "alpha" está inteiro no disco (o
+    // "Zeta" falha sem mock e cai para só-espelhado).
+    until_label(
+        cx,
+        app.window,
+        "collection-albums-offline-count",
+        "1 offline",
+    )
+    .await;
+    until_label(cx, app.window, &card_title("albums", 0), "alpha").await;
+    assert!(!visible(cx, app.window, &card_title("albums", 1)));
+    click(cx, app.window, "collection-albums-offline-chip");
+    until_label(cx, app.window, &card_title("albums", 0), "Zeta").await;
+}
+
 /// O submenu "Collection" abre no hover e leva à seção.
 #[gpui_kit::test]
 async fn collection_flyout_opens_sections(cx: &mut TestAppContext) {
@@ -1213,6 +1449,7 @@ async fn collection_flyout_rows_navigate_to_their_sections(cx: &mut TestAppConte
     accounts(&server);
     mixes(&server);
     albums(&server);
+    videos(&server);
     section_playlists(&server);
     section_tracks(&server);
     let app = start(cx, server).await;
@@ -1221,7 +1458,7 @@ async fn collection_flyout_rows_navigate_to_their_sections(cx: &mut TestAppConte
         ("mixes", "Mixes & Radio"),
         ("playlists", "Playlists"),
         ("albums", "Albums"),
-        ("tracks", "Tracks"),
+        ("tracks", "Songs"),
         ("videos", "Videos"),
         ("artists", "Profiles"),
     ] {
@@ -1236,15 +1473,9 @@ async fn collection_flyout_rows_navigate_to_their_sections(cx: &mut TestAppConte
                 until_label(cx, app.window, &card_title(slug, 0), "Charlie").await;
             }
             "albums" => until_label(cx, app.window, &card_title(slug, 0), "Zeta").await,
-            "tracks" => until_visible(cx, app.window, "collection-tracks-row-0").await,
+            "tracks" => until_visible(cx, app.window, "liked-row-0").await,
             "videos" => {
-                until_label(
-                    cx,
-                    app.window,
-                    "collection-videos-empty-title",
-                    "Videos aren't available here yet",
-                )
-                .await;
+                until_label(cx, app.window, &card_title(slug, 0), "Around the World").await;
             }
             _ => until_label(cx, app.window, &card_title(slug, 0), "Yara").await,
         }
@@ -2016,20 +2247,25 @@ async fn artists_section_lists_artists(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn videos_section_shows_empty_without_backend(cx: &mut TestAppContext) {
+async fn videos_section_shows_empty_grid(cx: &mut TestAppContext) {
     let server = local_server();
     accounts(&server);
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/videos"),
+        ScriptedResponse::json(200, &page_json(&[])),
+    );
     let app = start(cx, server).await;
     open_section(cx, &app, "videos").await;
     until_label(
         cx,
         app.window,
         "collection-videos-empty-title",
-        "Videos aren't available here yet",
+        "No saved videos",
     )
     .await;
-    assert!(!visible(cx, app.window, "collection-filter"));
-    assert!(!visible(cx, app.window, "collection-options"));
+    assert!(visible(cx, app.window, "collection-filter"));
+    assert!(visible(cx, app.window, "collection-options"));
 }
 
 /// O clique direito na playlist tem o menu completo (T32): Tocar,
@@ -2062,4 +2298,98 @@ async fn playlist_row_menu_has_playback_share_folder_and_pin(cx: &mut TestAppCon
             "{wanted}: {labels:?}"
         );
     }
+}
+
+/// E2+E6: as curtidas e a seção Músicas da Coleção são a mesma tabela: o
+/// filtro digitado num lado reflete no outro.
+#[gpui_kit::test]
+async fn liked_songs_and_collection_tracks_share_one_table(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    let app = start(cx, server).await;
+    let collection_view = app
+        .shell
+        .read_with(cx, |shell, _| shell.collection_view().clone());
+    let liked_view = app
+        .shell
+        .read_with(cx, |shell, _| shell.liked_songs_view().clone());
+    let collection_tracks = collection_view.read_with(cx, |view, _| view.tracks_table().clone());
+    let liked_table = liked_view.read_with(cx, |view, _| view.songs_table().clone());
+    assert_eq!(
+        collection_tracks, liked_table,
+        "uma só tabela de músicas nas duas telas"
+    );
+    collection_tracks.update(cx, |table, cx| table.set_filter("veridis", cx));
+    liked_table.read_with(cx, |table, _| {
+        assert!(
+            table.view_active(),
+            "o filtro da coleção reflete nas curtidas"
+        );
+    });
+    liked_table.update(cx, |table, cx| table.set_filter("", cx));
+    collection_tracks.read_with(cx, |table, _| {
+        assert!(!table.view_active(), "limpar nas curtidas limpa na coleção");
+    });
+}
+
+/// E2: a seção de músicas lê "Songs" no pill e o filtro casa título,
+/// artista e álbum (a mesma lista das curtidas).
+#[gpui_kit::test]
+async fn collection_songs_section_filters_by_title_artist_album(cx: &mut TestAppContext) {
+    let server = local_server();
+    accounts(&server);
+    mixes(&server);
+    albums(&server);
+    section_playlists(&server);
+    let track = |id: u64, title: &str, artist: &str, album: &str| {
+        format!(
+            r#"{{"item":{{"id":{id},"title":"{title}","duration":200,"artists":[{{"id":8847,"name":"{artist}"}}],"album":{{"id":1,"title":"{album}"}}}}}}"#
+        )
+    };
+    server.on(
+        "GET",
+        &format!("/v1/users/{ADA}/favorites/tracks"),
+        ScriptedResponse::json(
+            200,
+            &page_json(&[
+                track(1, "One More Time", "Daft Punk", "Discovery"),
+                track(2, "Veridis Quo", "Daft Punk", "Discovery"),
+                track(3, "Blue Monday", "New Order", "Singles"),
+            ]),
+        ),
+    );
+    let app = start(cx, server).await;
+    go(cx, &app, Route::Collection);
+    // A seção trocou "Tracks" por "Songs" ("Músicas" em pt-BR): o pill e o
+    // título pintam o mesmo `CollectionSection::Tracks.label()`.
+    until_visible(cx, app.window, "collection-section-tracks").await;
+    until_label(cx, app.window, "collection-title", "Songs").await;
+    until_visible(cx, app.window, "liked-row-2").await;
+    let table = app
+        .shell
+        .read_with(cx, |shell, _| shell.collection_view().clone())
+        .read_with(cx, |view, _| view.tracks_table().clone());
+    // O filtro casa o artista.
+    table.update(cx, |table, cx| table.set_filter("new order", cx));
+    until_visible(cx, app.window, "liked-row-0").await;
+    assert!(
+        !visible(cx, app.window, "liked-row-1"),
+        "só a do New Order fica"
+    );
+    // O filtro casa o álbum.
+    table.update(cx, |table, cx| table.set_filter("discovery", cx));
+    until_visible(cx, app.window, "liked-row-1").await;
+    assert!(
+        !visible(cx, app.window, "liked-row-2"),
+        "só as do Discovery ficam"
+    );
+    // O filtro casa o título; limpar volta tudo.
+    table.update(cx, |table, cx| table.set_filter("veridis", cx));
+    until_visible(cx, app.window, "liked-row-0").await;
+    assert!(
+        !visible(cx, app.window, "liked-row-1"),
+        "só a Veridis Quo fica"
+    );
+    table.update(cx, |table, cx| table.set_filter("", cx));
+    until_visible(cx, app.window, "liked-row-2").await;
 }

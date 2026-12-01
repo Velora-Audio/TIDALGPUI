@@ -699,8 +699,8 @@ msgid "Folder"
 msgstr "Folder"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
-msgstr "Tracks"
+msgid "Songs"
+msgstr "Songs"
 
 msgctxt "kind.albums"
 msgid "Albums"
@@ -1463,8 +1463,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "Mixes and radios you add to your collection appear here."
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "Videos aren't available here yet"
+msgid "No saved videos"
+msgstr "No saved videos"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "Saved videos appear here."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1478,6 +1482,10 @@ msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "Filter playlists"
 
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "Filter videos"
+
 msgctxt "collection.create-folder"
 msgid "Create folder"
 msgstr "Create folder"
@@ -1489,6 +1497,16 @@ msgstr "Sorting"
 msgctxt "collection.playlists.no-match"
 msgid "No matching playlists"
 msgstr "No matching playlists"
+
+msgctxt "collection.offline"
+msgid "Offline"
+msgstr "Offline"
+
+msgctxt "collection.offline-count"
+msgid "{count} offline"
+msgid_plural "{count} offline"
+msgstr[0] "{count} offline"
+msgstr[1] "{count} offline"
 
 msgctxt "header.play.disabled"
 msgid "No playable tracks in this view"
@@ -1645,6 +1663,10 @@ msgstr "You haven't saved any artists for later yet. Choose Save for Later on an
 msgctxt "save-later.empty.playlists"
 msgid "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
 msgstr "You haven't saved any playlists for later yet. Choose Save for Later on a playlist."
+
+msgctxt "save-later.empty.videos"
+msgid "You haven't saved any videos for later yet. Choose Save for Later on a video."
+msgstr "You haven't saved any videos for later yet. Choose Save for Later on a video."
 
 msgctxt "save-later.empty.title"
 msgid "Nothing saved for later"

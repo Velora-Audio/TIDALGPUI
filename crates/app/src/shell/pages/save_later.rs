@@ -1,9 +1,6 @@
 //! A página Save for Later (d-conta §38–§39): as abas e os cards do que a
 //! conta guardou para depois. A lista é da entidade [`SaveLater`] (só ids);
 //! o catálogo de cada item é pedido quando o card dele entra na vista.
-//!
-//! A aba de vídeos fica para a F8 (não há card nem reprodução de vídeo), e
-//! na aba "All" os vídeos ficam de fora.
 
 use std::collections::HashMap;
 
@@ -44,15 +41,17 @@ enum Tab {
     Tracks,
     Artists,
     Playlists,
+    Videos,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::All,
         Self::Albums,
         Self::Tracks,
         Self::Artists,
         Self::Playlists,
+        Self::Videos,
     ];
 
     fn slug(self) -> &'static str {
@@ -62,6 +61,7 @@ impl Tab {
             Self::Tracks => "tracks",
             Self::Artists => "artists",
             Self::Playlists => "playlists",
+            Self::Videos => "videos",
         }
     }
 
@@ -72,16 +72,18 @@ impl Tab {
             Self::Tracks => messages::TRACKS_TITLE.text(),
             Self::Artists => messages::ARTISTS_TITLE.text(),
             Self::Playlists => messages::PLAYLISTS_TITLE.text(),
+            Self::Videos => messages::VIDEOS_TITLE.text(),
         }
     }
 
     fn shows(self, kind: SaveKind) -> bool {
         match self {
-            Self::All => kind != SaveKind::Video,
+            Self::All => true,
             Self::Albums => kind == SaveKind::Album,
             Self::Tracks => kind == SaveKind::Track,
             Self::Artists => kind == SaveKind::Artist,
             Self::Playlists => kind == SaveKind::Playlist,
+            Self::Videos => kind == SaveKind::Video,
         }
     }
 
@@ -93,6 +95,7 @@ impl Tab {
             Self::Tracks => messages::SAVED_NO_TRACKS.text(),
             Self::Artists => messages::SAVED_NO_ARTISTS.text(),
             Self::Playlists => messages::SAVED_NO_PLAYLISTS.text(),
+            Self::Videos => messages::SAVED_NO_VIDEOS.text(),
         }
     }
 }
@@ -113,6 +116,7 @@ enum Item {
     Track(model::Track),
     Artist(model::Artist),
     Playlist(model::Playlist),
+    Video(model::Video),
 }
 
 pub struct SaveLaterView {
@@ -219,7 +223,7 @@ impl SaveLaterView {
                 SaveKind::Playlist => {
                     Item::Playlist(api.playlist(&model::PlaylistId(id.clone())).await?)
                 }
-                SaveKind::Video => return Err(ApiError::Decode("vídeo é da F8".into())),
+                SaveKind::Video => Item::Video(api.video(model::VideoId(number()?)).await?),
             })
         });
         let (key, account) = (key.clone(), self.account);
@@ -257,11 +261,12 @@ impl SaveLaterView {
             .collect()
     }
 
-    fn card_of(&self, item: &Item) -> CollectionCard {
+    fn card_of(item: &Item) -> CollectionCard {
         match item {
             Item::Album(album) => album_card(album),
             Item::Artist(artist) => artist_card(artist),
             Item::Playlist(playlist) => playlist_card(playlist, ""),
+            Item::Video(video) => super::collection::video_card(video),
             Item::Track(track) => CollectionCard {
                 cover: track
                     .album
@@ -300,7 +305,8 @@ impl SaveLaterView {
                     match this.details.get(key) {
                         Some(Detail::Ready(item)) => cards::grid_card(
                             &id,
-                            &this.card_of(item),
+                            &Self::card_of(item),
+                            width,
                             &this.router,
                             &this.player,
                             &tidal,
@@ -425,5 +431,42 @@ impl Render for SaveLaterView {
             )
             .child(div().w_full().mt(px(24.0)).child(self.tabs(&tidal, cx)))
             .child(v_flex().w_full().mt(px(32.0)).child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A aba de vídeos mostra só vídeos (e o "All" inclui eles): a lista
+    /// com um vídeo o guarda, e o card abre a rota do vídeo.
+    #[test]
+    fn save_for_later_shows_videos_tab() {
+        assert_eq!(Tab::ALL.len(), 6);
+        assert!(Tab::All.shows(SaveKind::Video));
+        assert!(Tab::Videos.shows(SaveKind::Video));
+        for tab in [Tab::Albums, Tab::Tracks, Tab::Artists, Tab::Playlists] {
+            assert!(!tab.shows(SaveKind::Video), "{tab:?}");
+        }
+        for tab in Tab::ALL {
+            assert!(tab.shows(SaveKind::Album) == (tab == Tab::All || tab == Tab::Albums));
+        }
+        assert_eq!(Tab::Videos.slug(), "videos");
+        assert_eq!(Tab::Videos.label(), messages::VIDEOS_TITLE.text());
+        assert_eq!(Tab::Videos.empty(), messages::SAVED_NO_VIDEOS.text());
+        let card = SaveLaterView::card_of(&Item::Video(model::Video {
+            id: model::VideoId(496871321),
+            title: "Around the World".into(),
+            artists: vec![model::ArtistRef {
+                id: model::ArtistId(8847),
+                name: "Daft Punk".into(),
+                picture: None,
+            }],
+            cover: None,
+            duration_secs: 244,
+            release_date: None,
+        }));
+        assert_eq!(card.route, Route::Video(model::VideoId(496871321)));
+        assert_eq!(card.title, "Around the World");
     }
 }

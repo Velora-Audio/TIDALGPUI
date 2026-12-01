@@ -69,6 +69,7 @@ pub use pages::save_later::SaveLaterView;
 pub use pages::search::SearchView;
 pub use pages::settings::SettingsView;
 pub use pages::shelf::ShelfView;
+use pages::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 pub use pages::uploads::UploadsView;
 pub use pages::video::VideoView;
 pub use player_bar::PlayerBar;
@@ -598,6 +599,28 @@ impl Shell {
         let artist_section =
             cx.new(|cx| ArtistSectionView::new(router.clone(), pages.clone(), player.clone(), cx));
         let mix = cx.new(|cx| MixView::new(router.clone(), pages.clone(), player.clone(), cx));
+        // As curtidas e a seção Músicas da Coleção são a mesma tabela: uma
+        // entidade com filtro e ordem, passada às duas telas (só o
+        // cabeçalho difere).
+        let songs = cx.new(|cx| {
+            let mut table = TrackTable::new(
+                pages.clone(),
+                player.clone(),
+                router.clone(),
+                TableSource::Route(Route::LikedSongs),
+                TableConfig {
+                    prefix: "liked",
+                    layout: TableLayout::Virtual,
+                    covers: true,
+                    number_with_cover: false,
+                    row_cap: None,
+                },
+                cx,
+            );
+            table.enable_sorting();
+            table.enable_filter(crate::messages::FILTER_TRACKS);
+            table
+        });
         let collection = cx.new(|cx| {
             CollectionView::new(
                 session.clone(),
@@ -606,12 +629,12 @@ impl Shell {
                 player.clone(),
                 settings.clone(),
                 dirs.clone(),
+                songs.clone(),
                 cx,
             )
         });
         pages::collection::install(&collection, cx);
-        let liked_songs =
-            cx.new(|cx| LikedSongsView::new(router.clone(), pages.clone(), player.clone(), cx));
+        let liked_songs = cx.new(|cx| LikedSongsView::new(pages.clone(), songs.clone(), cx));
         let search_page =
             cx.new(|cx| SearchView::new(router.clone(), pages.clone(), player.clone(), cx));
         let shelf = cx.new(|cx| ShelfView::new(router.clone(), pages.clone(), player.clone(), cx));
@@ -865,6 +888,12 @@ impl Shell {
     #[cfg(test)]
     pub fn collection_view(&self) -> &Entity<CollectionView> {
         &self.collection
+    }
+
+    /// As curtidas da shell (a mesma tabela da seção Músicas).
+    #[cfg(test)]
+    pub fn liked_songs_view(&self) -> &Entity<LikedSongsView> {
+        &self.liked_songs
     }
 
     /// A tela de vídeo da shell (os testes abrem `Route::Video` por ela).

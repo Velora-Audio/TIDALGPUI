@@ -420,7 +420,7 @@ msgid "Folder"
 msgstr "Тека"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "Треки"
 
 msgctxt "kind.albums"
@@ -1160,8 +1160,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "Мікси та радіо, додані до колекції, з’являться тут."
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "Відео тут поки недоступні"
+msgid "No saved videos"
+msgstr "Немає збережених відео"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "Збережені відео з'являться тут."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1174,6 +1178,10 @@ msgstr "Фільтр профілів"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "Фільтрувати плейлісти"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "Фільтрувати відео"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"

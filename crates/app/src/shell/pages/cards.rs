@@ -3,8 +3,8 @@
 //! da página da shelf. A fileira de cards (com "View all") serve a Home,
 //! a shelf e o artista; a grade cheia e virtualizada de cada seção do
 //! artista mora na página dela. Os grids da Coleção têm o card de 232 deles
-//! ([`collection_card`]), com o play no hover ([`ContextPlay`], o mesmo das
-//! linhas da sidebar).
+//! ([`collection_card`]), e o de perfis o redondo de 212, com o play no
+//! hover ([`ContextPlay`], o mesmo das linhas da sidebar).
 //!
 //! O card: capa, título, subtítulo e o menu `…` (Play para faixa e vídeo,
 //! Go to para o que tem rota — sem nenhum dos dois, sem menu). O clique
@@ -413,6 +413,19 @@ impl ContextPlay {
 /// Largura do card da Coleção.
 pub(crate) const COLLECTION_CARD_WIDTH: f32 = 232.0;
 
+/// A largura mínima do card de perfil: o grid de artistas deriva as
+/// colunas dela, com o mesmo vão dos cards.
+pub(crate) const PROFILE_CARD_MIN: f32 = 212.0;
+
+/// Quantas colunas de perfis cabem em `width`: tantos cards de 212
+/// quantos couberem com 16 de vão (4 em 1000, 1 em 439 ou menos).
+/// Espelha a conta do grid virtualizado, que deriva as colunas da
+/// largura da célula.
+#[cfg(test)]
+pub(crate) fn profile_columns(width: f32) -> usize {
+    (((width + CARD_GAP) / (PROFILE_CARD_MIN + CARD_GAP)).floor() as usize).max(1)
+}
+
 /// Título e subtítulo dos cards da Coleção: 14/20 w600.
 const COLLECTION_LINE: typography::TextStyle = typography::TextStyle {
     size: 14.0,
@@ -460,21 +473,72 @@ pub(crate) enum CardExtra {
     Track(Box<model::Track>),
     /// Uma coleção baixada: o clique direito oferece "Remove download".
     Download(CollectionRef),
+    /// Um vídeo: o clique abre a rota (que toca por ela), e o play do
+    /// card toca e abre (o `PlayContext` não tem vídeo).
+    Video(model::Video),
 }
 
-/// O card de 232 da Coleção: a capa que escurece e mostra o play com o
-/// ponteiro no card e as linhas sob ela; o clique abre a rota.
+/// O botão de play de um card de vídeo da Coleção: toca o vídeo e abre a
+/// rota dele, como o Play do menu do card de fileira.
+fn video_play_button(
+    id: String,
+    group: &str,
+    left: f32,
+    top: f32,
+    video: &model::Video,
+    router: &Entity<Router>,
+    player: &Entity<Player>,
+) -> AnyElement {
+    let video = video.clone();
+    let router = router.clone();
+    let player = player.clone();
+    div()
+        .id(id)
+        .test_support()
+        .absolute()
+        .size(px(40.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(media::ink())
+        .text_color(media::black())
+        .hover(|style| style.bg(media::button_hover()))
+        .invisible()
+        .group_hover(group.to_string(), |style| style.visible())
+        .left(px(left))
+        .top(px(top))
+        .child(icon("play-filled", 16.0))
+        .on_click(move |event, _, cx| {
+            cx.stop_propagation();
+            // O segundo clique de um duplo não toca de novo.
+            if event.click_count() > 1 {
+                return;
+            }
+            player.update(cx, |player, cx| player.play_video(&video, cx));
+            router.update(cx, |router, cx| router.open(Route::Video(video.id), cx));
+        })
+        .into_any_element()
+}
+
+/// O card da Coleção com `width` de largura: a capa que escurece e
+/// mostra o play com o ponteiro no card e as linhas sob ela; o clique
+/// abre a rota. Com `round`, a capa é redonda e o título é centralizado.
 pub(crate) fn collection_card(
     id: &str,
     card: &CollectionCard,
+    width: f32,
     router: &Entity<Router>,
     player: &Entity<Player>,
     tidal: &Palette,
     cx: &App,
 ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
-    let width = COLLECTION_CARD_WIDTH;
     let track = match &card.extra {
         Some(CardExtra::Track(track)) => Some(track.as_ref()),
+        _ => None,
+    };
+    let video = match &card.extra {
+        Some(CardExtra::Video(video)) => Some(video),
         _ => None,
     };
     let play = match track {
@@ -504,6 +568,22 @@ pub(crate) fn collection_card(
         .map(|subject| ItemMenu::new(subject, player, router));
     let router = router.clone();
     let route = card.route.clone();
+    // No canto de baixo; no retrato redondo, no centro.
+    let (left, top) = if card.round {
+        ((width - 40.0) / 2.0, (width - 40.0) / 2.0)
+    } else {
+        (16.0, width - 16.0 - 40.0)
+    };
+    let play_button = match video {
+        Some(video) => {
+            video_play_button(format!("{id}-play"), id, left, top, video, &router, player)
+        }
+        None => play
+            .button(format!("{id}-play"), id)
+            .left(px(left))
+            .top(px(top))
+            .into_any_element(),
+    };
     let line = |text: String| with_text_style(div().w_full().child(text), COLLECTION_LINE);
     v_flex()
         .id(id.to_string())
@@ -542,17 +622,7 @@ pub(crate) fn collection_card(
                             }
                         }),
                 )
-                .child({
-                    // No canto de baixo; no retrato redondo, no centro.
-                    let (left, top) = if card.round {
-                        ((width - 40.0) / 2.0, (width - 40.0) / 2.0)
-                    } else {
-                        (16.0, width - 16.0 - 40.0)
-                    };
-                    play.button(format!("{id}-play"), id)
-                        .left(px(left))
-                        .top(px(top))
-                })
+                .child(play_button)
                 .children(item.map(|menu| {
                     // No canto de baixo à direita; no retrato redondo, sob
                     // o play.
@@ -612,10 +682,13 @@ pub(crate) fn collection_card(
 }
 
 /// Os cards da Coleção em grid que quebra linha e monta só o que está à
-/// vista: os ids são `{id}-card-{i}`.
+/// vista: os ids são `{id}-card-{i}`. Cada card tem `card_width` de
+/// largura, e as colunas saem dela com o vão dos cards (os perfis usam
+/// [`PROFILE_CARD_MIN`]).
 pub(crate) fn collection_grid(
     id: &str,
     cards: Vec<CollectionCard>,
+    card_width: f32,
     router: &Entity<Router>,
     player: &Entity<Player>,
     tidal: &Palette,
@@ -624,7 +697,7 @@ pub(crate) fn collection_grid(
         .iter()
         .map(|card| card.text_height)
         .fold(0.0, f32::max)
-        + COLLECTION_CARD_WIDTH;
+        + card_width;
     let count = cards.len();
     let (prefix, router, player, tidal) = (
         id.to_string(),
@@ -635,11 +708,19 @@ pub(crate) fn collection_grid(
     let grid = page_grid(
         format!("{id}-grid"),
         count,
-        size(px(COLLECTION_CARD_WIDTH), px(height)),
+        size(px(card_width), px(height)),
         px(CARD_GAP),
         move |index, _, cx| {
             let card_id = format!("{prefix}-card-{index}");
-            grid_card(&card_id, &cards[index], &router, &player, &tidal, cx)
+            grid_card(
+                &card_id,
+                &cards[index],
+                card_width,
+                &router,
+                &player,
+                &tidal,
+                cx,
+            )
         },
     );
     div()
@@ -654,12 +735,13 @@ pub(crate) fn collection_grid(
 pub(crate) fn grid_card(
     id: &str,
     card: &CollectionCard,
+    width: f32,
     router: &Entity<Router>,
     player: &Entity<Player>,
     tidal: &Palette,
     cx: &App,
 ) -> AnyElement {
-    let element = collection_card(id, card, router, player, tidal, cx);
+    let element = collection_card(id, card, width, router, player, tidal, cx);
     match (&card.extra, &card.subject) {
         (Some(CardExtra::Track(track)), _) => track_menu::on_right_click(
             element,
@@ -696,7 +778,8 @@ pub(crate) fn grid_card(
             item_menu::on_right_click(element, ItemMenu::new(subject.clone(), player, router))
                 .into_any_element()
         }
-        (None, None) => element.into_any_element(),
+        // O vídeo não tem menu na Coleção: o clique (e o play) abre a rota.
+        (Some(CardExtra::Video(_)), _) | (None, None) => element.into_any_element(),
     }
 }
 

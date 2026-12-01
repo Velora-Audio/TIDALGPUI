@@ -118,6 +118,22 @@ impl TidalApi {
         ))
     }
 
+    /// Uma página dos vídeos favoritados, do mais recente ao mais antigo.
+    pub async fn favorite_videos(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> Result<model::Page<model::Video>, ApiError> {
+        let page = self
+            .favorites_raw::<dto::pages::VideoDto>("videos", offset, limit)
+            .await?;
+        Ok(dto::collection::into_favorite_page(
+            page,
+            limit,
+            dto::pages::VideoDto::into_video,
+        ))
+    }
+
     /// Uma página dos mixes e rádios da coleção (v2 `favorites/mixes`), do
     /// mais recente ao mais antigo; o teto do TIDAL é 50 por página.
     pub async fn favorite_mixes(
@@ -771,6 +787,9 @@ mod tests {
     /// Copiada de `labs/TidalFast/src/api/tidal/fixtures/favorites_mixes.json`
     /// (dados): um mix em cada uma das duas formas.
     const FAVORITES_MIXES: &str = include_str!("../tests/fixtures/favorites_mixes.json");
+    /// Sintética: a página v1 dos vídeos favoritados, embrulhados em
+    /// `{created, item}`.
+    const FAVORITES_VIDEOS: &str = include_str!("../tests/fixtures/favorite_videos.json");
 
     /// O caminho do usuário das fixtures.
     fn user_path(rest: &str) -> String {
@@ -930,6 +949,50 @@ mod tests {
         let path = &testing::gets_to(&server, &user_path("favorites/artists"))[0].path;
         assert!(path.contains("order=DATE"), "{path}");
         assert!(path.contains("orderDirection=DESC"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn favorite_videos_page() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            &user_path("favorites/videos"),
+            ScriptedResponse::json(200, FAVORITES_VIDEOS),
+        );
+        let (_tokens, api) = testing::api(&server);
+        let page = api.favorite_videos(0, 50).await.expect("vídeos");
+
+        assert_eq!(page.total, 2);
+        assert_eq!(page.offset, 0);
+        assert_eq!(page.limit, 50);
+        assert!(!page.has_more());
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(
+            page.items[0],
+            model::Video {
+                id: model::VideoId(113_264),
+                title: "Around the World".into(),
+                artists: vec![model::ArtistRef {
+                    id: model::ArtistId(8847),
+                    name: "Daft Punk".into(),
+                    picture: Some(model::Image("5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1".into())),
+                }],
+                cover: Some(model::Image("9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d".into())),
+                duration_secs: 244,
+                release_date: Some("2007-05-14".into()),
+            }
+        );
+        assert_eq!(page.items[1].id, model::VideoId(208_625));
+        assert_eq!(page.items[1].title, "Starboy");
+        assert_eq!(page.items[1].cover, None);
+
+        let gets = testing::gets_to(&server, &user_path("favorites/videos"));
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("order=DATE"), "{path}");
+        assert!(path.contains("orderDirection=DESC"), "{path}");
+        assert!(path.contains("offset=0"), "{path}");
+        assert!(path.contains("limit=50"), "{path}");
     }
 
     #[tokio::test]

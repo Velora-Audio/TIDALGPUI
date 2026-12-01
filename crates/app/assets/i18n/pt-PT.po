@@ -420,7 +420,7 @@ msgid "Folder"
 msgstr "Pasta"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "Faixas"
 
 msgctxt "kind.albums"
@@ -1160,8 +1160,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "Os mixes e rádios que adicionar à sua coleção aparecem aqui."
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "Os vídeos ainda não estão disponíveis aqui"
+msgid "No saved videos"
+msgstr "Nenhum vídeo guardado"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "Os vídeos guardados aparecem aqui."
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1174,6 +1178,10 @@ msgstr "Filtrar perfis"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "Filtrar playlists"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "Filtrar vídeos"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"

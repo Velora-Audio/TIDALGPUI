@@ -1,8 +1,8 @@
 //! A Coleção (T12; inventário egui §20–§21): as páginas da conta com o
 //! trocador de seções — Mixes & Radio, Playlists (próprias e seguidas),
 //! Albums, Tracks (a tabela janelada das faixas favoritadas, a MESMA página
-//! de [`Route::LikedSongs`] do armazenamento), Videos (ainda sem leitura:
-//! só o vazio) e Profiles. Os grids são da própria tela (uma busca
+//! de [`Route::LikedSongs`] do armazenamento), Videos (o grid dos vídeos
+//! favoritados) e Profiles. Os grids são da própria tela (uma busca
 //! por sessão, em todas as páginas, atrás de geração); as faixas vêm do
 //! armazenamento, que a tela garante carregado. Cada grid tem o título com
 //! o "…" da ordem (gravada por conta, [`crate::library`]) e, menos os
@@ -16,7 +16,7 @@
 //! página. Estados como na Home: `Loading` → esqueleto; `Failed` →
 //! aviso + "Try again" (falha de rede → estado vazio offline).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use desktop_platform::paths::AppDirs;
@@ -31,12 +31,13 @@ use gpui_kit::{
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
     Window, div, px,
 };
+use tidalgpui_library::{CollectionKind, CollectionRef};
 use tidalgpui_model as model;
 use tidalgpui_tidal::error::ApiError;
 
 use super::cards::{self, CollectionCard};
 use super::header;
-use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
+use super::track_table::TrackTable;
 use crate::error_text::api_error_text;
 use crate::favorites;
 use crate::library::{self, PageSort, Shelf};
@@ -83,7 +84,7 @@ const SECTION_TITLE: typography::TextStyle = typography::TextStyle {
 };
 
 /// A seção ativa da Coleção.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum CollectionSection {
     Mixes,
     Playlists,
@@ -126,15 +127,15 @@ impl CollectionSection {
         }
     }
 
-    /// A página de grid da seção; as faixas são uma tabela e os vídeos não
-    /// têm página.
+    /// A página de grid da seção; as faixas são uma tabela.
     fn shelf(self) -> Option<Shelf> {
         match self {
             Self::Mixes => Some(Shelf::Mixes),
             Self::Playlists => Some(Shelf::Playlists),
             Self::Albums => Some(Shelf::Albums),
+            Self::Videos => Some(Shelf::Videos),
             Self::Artists => Some(Shelf::Artists),
-            Self::Tracks | Self::Videos => None,
+            Self::Tracks => None,
         }
     }
 }
@@ -162,6 +163,11 @@ fn empty_words(shelf: Shelf) -> (&'static str, &'static str, &'static str) {
             messages::NO_MIXES.text(),
             messages::MIXES_HERE.text(),
         ),
+        Shelf::Videos => (
+            "videos",
+            messages::NO_SAVED_VIDEOS.text(),
+            messages::SAVED_VIDEOS_HERE.text(),
+        ),
     }
 }
 
@@ -178,6 +184,7 @@ fn filter_placeholder(shelf: Shelf) -> Option<&'static str> {
         Shelf::Albums => Some(messages::FILTER_ALBUMS.text()),
         Shelf::Artists => Some(messages::FILTER_PROFILES.text()),
         Shelf::Playlists => Some(messages::FILTER_PLAYLISTS.text()),
+        Shelf::Videos => Some(messages::FILTER_VIDEOS.text()),
         Shelf::Mixes => None,
     }
 }
@@ -215,6 +222,15 @@ pub struct CollectionView {
     grids: Option<CollectionGrids>,
     /// O campo de filtro de cada grid.
     filters: BTreeMap<Shelf, Filter>,
+    /// As seções com o chip "Offline" ligado: só os baixados na tela. Por
+    /// seção, sem persistir (downloads são da conta: trocar de conta limpa).
+    offline_only: BTreeSet<CollectionSection>,
+    /// As faixas de cada álbum da grade (o chip "Offline" precisa delas
+    /// para achar os álbuns inteiros no disco); sem a lista, só o
+    /// espelhado vale.
+    album_tracks: BTreeMap<u64, Vec<u64>>,
+    /// Há uma leitura de faixas de álbum no ar.
+    album_tracks_loading: bool,
     /// A geração dos grids em voo.
     era: u64,
     /// Os grids já foram pedidos para a conta corrente?
@@ -234,6 +250,8 @@ pub struct CollectionView {
     _session: Subscription,
     _settings: Subscription,
     _player: Subscription,
+    /// O que se baixa ou se solta refaz o chip "Offline" (contagem e lista).
+    _downloads: Option<Subscription>,
     /// Re-renderiza quando as playlists da conta mudam.
     _playlists: Option<Subscription>,
 }
@@ -248,6 +266,7 @@ struct Failure {
 struct CollectionGrids {
     albums: Vec<model::Album>,
     artists: Vec<model::Artist>,
+    videos: Vec<model::Video>,
     playlists: Vec<model::Playlist>,
     /// As playlists de outros que a conta segue.
     followed: Vec<model::Playlist>,
@@ -312,6 +331,7 @@ fn kept<T>(
 }
 
 impl CollectionView {
+    #[allow(clippy::too_many_arguments)] // a montagem da Coleção: sessão, lojas, tabela única e dirs
     pub fn new(
         session: Entity<Session>,
         router: Entity<Router>,
@@ -319,24 +339,9 @@ impl CollectionView {
         player: Entity<Player>,
         settings: Entity<Settings>,
         dirs: Option<AppDirs>,
+        tracks: Entity<TrackTable>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let tracks = cx.new(|cx| {
-            TrackTable::new(
-                pages.clone(),
-                player.clone(),
-                router.clone(),
-                TableSource::Route(Route::LikedSongs),
-                TableConfig {
-                    prefix: "collection-tracks",
-                    layout: TableLayout::Virtual,
-                    covers: true,
-                    number_with_cover: false,
-                    row_cap: None,
-                },
-                cx,
-            )
-        });
         let _router = cx.observe(&router, |this, _, cx| this.route_changed(cx));
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _tracks = cx.observe(&tracks, |_, _, cx| cx.notify());
@@ -352,6 +357,18 @@ impl CollectionView {
                 cx.notify();
             }
         });
+        // O que se baixa ou se solta refaz o chip "Offline" (a contagem e
+        // a lista da seção filtrada).
+        let _downloads = crate::downloads::shared(cx).map(|downloads| {
+            let mut seen = downloads.read(cx).revision();
+            cx.observe(&downloads, move |_, downloads, cx| {
+                let revision = downloads.read(cx).revision();
+                if revision != seen {
+                    seen = revision;
+                    cx.notify();
+                }
+            })
+        });
         let mut this = Self {
             session,
             router,
@@ -363,6 +380,9 @@ impl CollectionView {
             tracks,
             grids: None,
             filters: BTreeMap::new(),
+            offline_only: BTreeSet::new(),
+            album_tracks: BTreeMap::new(),
+            album_tracks_loading: false,
             era: 0,
             started: false,
             offline: false,
@@ -374,6 +394,7 @@ impl CollectionView {
             _session,
             _settings,
             _player,
+            _downloads,
             _playlists: playlists::observe(cx),
         };
         this.route_changed(cx);
@@ -386,6 +407,11 @@ impl CollectionView {
     /// grids da conta corrente, atrás de geração.
     fn route_changed(&mut self, cx: &mut Context<Self>) {
         if *self.router.read(cx).current() != Route::Collection {
+            // Fora da Coleção, a tabela partilhada volta a mostrar tudo: o
+            // chip só existe na seção de músicas (não vaza para Curtidas).
+            self.offline_only.remove(&CollectionSection::Tracks);
+            self.tracks
+                .update(cx, |tracks, cx| tracks.set_offline_only(false, cx));
             cx.notify();
             return;
         }
@@ -421,6 +447,13 @@ impl CollectionView {
         self.started = false;
         self.grids = None;
         self.filters.clear();
+        // Os baixados são da conta: o chip volta desligado em cada seção
+        // (e a tabela partilhada das músicas junto).
+        self.offline_only.clear();
+        self.album_tracks.clear();
+        self.album_tracks_loading = false;
+        self.tracks
+            .update(cx, |tracks, cx| tracks.set_offline_only(false, cx));
         // Com a Coleção aberta (ou vindo a abrir), a conta nova carrega
         // agora que há API — nada fica preso no esqueleto.
         if *self.router.read(cx).current() == Route::Collection {
@@ -465,13 +498,14 @@ impl CollectionView {
             tokio::join!(
                 read_all(|offset| api.favorite_albums(offset, GRID_PAGE)),
                 read_all(|offset| api.favorite_artists(offset, GRID_PAGE)),
+                read_all(|offset| api.favorite_videos(offset, GRID_PAGE)),
                 read_all(|offset| api.user_playlists(offset, GRID_PAGE)),
                 read_all(|offset| api.favorite_mixes(offset, GRID_PAGE)),
                 read_all(|offset| api.collection_playlists(offset, GRID_PAGE)),
             )
         });
         let task = cx.spawn(async move |this, cx| {
-            let Ok((albums, artists, playlists, mixes, combined)) = load.await else {
+            let Ok((albums, artists, videos, playlists, mixes, combined)) = load.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -484,6 +518,7 @@ impl CollectionView {
                     followed: followed_of(combined, &playlists, &mut failed),
                     albums: kept(Shelf::Albums, albums, &mut failed),
                     artists: kept(Shelf::Artists, artists, &mut failed),
+                    videos: kept(Shelf::Videos, videos, &mut failed),
                     playlists,
                     mixes: kept(Shelf::Mixes, mixes, &mut failed),
                     failed,
@@ -500,10 +535,88 @@ impl CollectionView {
         self._tasks.push(task);
     }
 
+    /// A tabela de músicas (a mesma entidade das curtidas).
+    #[cfg(test)]
+    pub fn tracks_table(&self) -> &Entity<TrackTable> {
+        &self.tracks
+    }
+
     /// O pill da seção clicado (ou a sidebar pedindo uma).
     fn select_section(&mut self, section: CollectionSection, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
+    }
+
+    /// O chip "Offline" da seção: ligado, só os baixados; desligado, tudo.
+    /// Na seção de músicas, a tabela partilhada recebe o estado junto.
+    fn toggle_offline(&mut self, section: CollectionSection, cx: &mut Context<Self>) {
+        let on = !self.offline_only.contains(&section);
+        if on {
+            self.offline_only.insert(section);
+        } else {
+            self.offline_only.remove(&section);
+        }
+        if section == CollectionSection::Tracks {
+            self.tracks
+                .update(cx, |tracks, cx| tracks.set_offline_only(on, cx));
+        }
+        cx.notify();
+    }
+
+    /// Pede uma vez as faixas dos álbuns da grade ainda sem lista: o chip
+    /// "Offline" precisa delas para achar os álbuns com todas as faixas
+    /// baixadas (sem a lista, só o espelhado vale).
+    fn kick_album_tracks(&mut self, cx: &mut Context<Self>) {
+        let Some(grids) = &self.grids else {
+            return;
+        };
+        if self.album_tracks_loading {
+            return;
+        }
+        let missing: Vec<u64> = grids
+            .albums
+            .iter()
+            .map(|album| album.id.0)
+            .filter(|id| !self.album_tracks.contains_key(id))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        let account = self.account_id.clone();
+        self.album_tracks_loading = true;
+        // A rede roda no runtime (como os grids): o `spawn` da tela não é
+        // Tokio e o `reqwest` travaria nele.
+        let load = crate::runtime::spawn(async move {
+            let mut fetched = Vec::with_capacity(missing.len());
+            for id in missing {
+                let tracks: Vec<u64> =
+                    read_all(|offset| api.album_tracks(model::AlbumId(id), offset, GRID_PAGE))
+                        .await
+                        .map(|tracks| tracks.into_iter().map(|track| track.id.0).collect())
+                        .unwrap_or_default();
+                fetched.push((id, tracks));
+            }
+            fetched
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let Ok(fetched) = load.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.account_id != account {
+                    return;
+                }
+                for (id, tracks) in fetched {
+                    this.album_tracks.insert(id, tracks);
+                }
+                this.album_tracks_loading = false;
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
     }
 
     /// O "tentar de novo" do aviso de falha das curtidas.
@@ -552,7 +665,6 @@ impl CollectionView {
             )
             .children(shelf.map(|shelf| self.options_button(shelf, tidal, cx)));
         let body = match shelf {
-            None if active == CollectionSection::Videos => videos_blank(tidal),
             None => v_flex()
                 .w_full()
                 .mt(px(space::SCALE[4]))
@@ -693,16 +805,26 @@ impl CollectionView {
                 ..
             }) => {
                 let count = liked.tracks.total();
-                v_flex()
+                let section = CollectionSection::Tracks;
+                let only = self.offline_only.contains(&section);
+                let downloaded = self.tracks.read(cx).downloaded_count(cx);
+                let mut body = v_flex()
                     .id("collection-tracks-section")
                     .test_support()
                     .w_full()
                     .child(
                         with_text_style(div().child(format_songs(count)), typography::PARAGRAPH_20)
                             .text_color(tidal.text_30),
-                    )
-                    .child(self.tracks.clone())
-                    .into_any_element()
+                    );
+                if count > 0 {
+                    body = body.child(offline_chip(section, only, downloaded, tidal, cx));
+                }
+                if only && downloaded == 0 {
+                    body.child(offline_empty("collection-tracks", downloaded, tidal))
+                        .into_any_element()
+                } else {
+                    body.child(self.tracks.clone()).into_any_element()
+                }
             }
             // A rota das curtidas só traz `PageData::LikedSongs`.
             Some(Loadable::Ready { .. }) => skeleton_rows(tidal),
@@ -752,6 +874,13 @@ impl CollectionView {
                 Loadable::Ready { data, .. } => Some(data.clone()),
                 _ => None,
             });
+        // O chip "Offline" nos álbuns precisa das faixas deles (para achar
+        // os inteiros no disco): pede uma vez as que faltam, antes de ler
+        // a grade.
+        let only = self.offline_only.contains(&self.section);
+        if only && shelf == Shelf::Albums {
+            self.kick_album_tracks(cx);
+        }
         let Some(grids) = &self.grids else {
             return column.child(skeleton_grid(&id, tidal)).into_any_element();
         };
@@ -761,20 +890,62 @@ impl CollectionView {
             .iter()
             .filter(|playlist| own.iter().all(|mine| mine.id != playlist.id))
             .collect();
-        let (total, cards) = match shelf {
-            Shelf::Albums => (
-                grids.albums.len(),
-                library::album_view(&grids.albums, &needle, sort)
-                    .into_iter()
-                    .map(album_card)
-                    .collect::<Vec<_>>(),
-            ),
+        // O chip "Offline" filtra pelos baixados: faixas com cópia no disco,
+        // álbuns com todas as faixas baixadas e coleções espelhadas (o que
+        // o `keeps` da fila de downloads diz). Vídeos e perfis não têm
+        // cópia: o chip ligado os esvazia.
+        let downloads = crate::downloads::shared(cx);
+        let (total, downloaded, cards) = match shelf {
+            Shelf::Albums => {
+                let scoped = library::offline_view(&grids.albums, |album| {
+                    downloads.as_ref().is_some_and(|downloads| {
+                        let downloads = downloads.read(cx);
+                        downloads.keeps(&CollectionRef::new(
+                            CollectionKind::Album,
+                            album.id.to_string(),
+                        )) || self.album_tracks.get(&album.id.0).is_some_and(|tracks| {
+                            !tracks.is_empty() && tracks.iter().all(|id| downloads.has_copy(*id))
+                        })
+                    })
+                });
+                let downloaded = scoped.len();
+                let cards: Vec<CollectionCard> = if only {
+                    let owned: Vec<model::Album> = scoped.into_iter().cloned().collect();
+                    library::album_view(&owned, &needle, sort)
+                        .into_iter()
+                        .map(album_card)
+                        .collect()
+                } else {
+                    library::album_view(&grids.albums, &needle, sort)
+                        .into_iter()
+                        .map(album_card)
+                        .collect()
+                };
+                (grids.albums.len(), downloaded, cards)
+            }
             Shelf::Artists => (
                 grids.artists.len(),
-                library::artist_view(&grids.artists, &needle, sort)
-                    .into_iter()
-                    .map(artist_card)
-                    .collect(),
+                0,
+                if only {
+                    Vec::new()
+                } else {
+                    library::artist_view(&grids.artists, &needle, sort)
+                        .into_iter()
+                        .map(artist_card)
+                        .collect()
+                },
+            ),
+            Shelf::Videos => (
+                grids.videos.len(),
+                0,
+                if only {
+                    Vec::new()
+                } else {
+                    library::video_view(&grids.videos, &needle, sort)
+                        .into_iter()
+                        .map(video_card)
+                        .collect()
+                },
             ),
             Shelf::Playlists => {
                 let me = match self.session.read(cx).state() {
@@ -786,25 +957,60 @@ impl CollectionView {
                     .chain(followed.iter().copied())
                     .cloned()
                     .collect();
-                (
-                    all.len(),
+                let scoped = library::offline_view(&all, |playlist| {
+                    downloads.as_ref().is_some_and(|downloads| {
+                        downloads.read(cx).keeps(&CollectionRef::new(
+                            CollectionKind::Playlist,
+                            playlist.id.0.clone(),
+                        ))
+                    })
+                });
+                let downloaded = scoped.len();
+                let card_of = |playlist: &model::Playlist| {
+                    let mine = own.iter().any(|mine| mine.id == playlist.id);
+                    playlist_card(playlist, if mine { &me } else { "" })
+                };
+                let cards: Vec<CollectionCard> = if only {
+                    let owned: Vec<model::Playlist> = scoped.into_iter().cloned().collect();
+                    library::playlist_view(&owned, &needle, sort)
+                        .into_iter()
+                        .map(&card_of)
+                        .collect()
+                } else {
                     library::playlist_view(&all, &needle, sort)
                         .into_iter()
-                        .map(|playlist| {
-                            let mine = own.iter().any(|mine| mine.id == playlist.id);
-                            playlist_card(playlist, if mine { &me } else { "" })
-                        })
-                        .collect(),
-                )
+                        .map(&card_of)
+                        .collect()
+                };
+                (all.len(), downloaded, cards)
             }
-            Shelf::Mixes => (
-                grids.mixes.len(),
-                library::mix_view(&grids.mixes, sort)
-                    .into_iter()
-                    .map(mix_card)
-                    .collect(),
-            ),
+            Shelf::Mixes => {
+                let scoped = library::offline_view(&grids.mixes, |mix| {
+                    downloads.as_ref().is_some_and(|downloads| {
+                        downloads
+                            .read(cx)
+                            .keeps(&CollectionRef::new(CollectionKind::Mix, mix.id.0.clone()))
+                    })
+                });
+                let downloaded = scoped.len();
+                let cards: Vec<CollectionCard> = if only {
+                    let owned: Vec<model::Mix> = scoped.into_iter().cloned().collect();
+                    library::mix_view(&owned, sort)
+                        .into_iter()
+                        .map(mix_card)
+                        .collect()
+                } else {
+                    library::mix_view(&grids.mixes, sort)
+                        .into_iter()
+                        .map(mix_card)
+                        .collect()
+                };
+                (grids.mixes.len(), downloaded, cards)
+            }
         };
+        if total > 0 {
+            column = column.child(offline_chip(self.section, only, downloaded, tidal, cx));
+        }
         // Com a lista viva na mão, a falha só importa se nada há a mostrar.
         let failure = grids
             .failed
@@ -824,6 +1030,8 @@ impl CollectionView {
             }
         } else if total == 0 {
             empty_blank(&id, shelf, tidal)
+        } else if only && cards.is_empty() {
+            offline_empty(&id, downloaded, tidal)
         } else if cards.is_empty() && shelf == Shelf::Playlists {
             with_text_style(
                 div()
@@ -836,7 +1044,13 @@ impl CollectionView {
             .text_color(tidal.text_30)
             .into_any_element()
         } else {
-            cards::collection_grid(&id, cards, &self.router, &self.player, tidal)
+            // Os perfis usam o card redondo menor: as colunas saem dele.
+            let card_width = if shelf == Shelf::Artists {
+                cards::PROFILE_CARD_MIN
+            } else {
+                cards::COLLECTION_CARD_WIDTH
+            };
+            cards::collection_grid(&id, cards, card_width, &self.router, &self.player, tidal)
         };
         column.child(body).into_any_element()
     }
@@ -927,6 +1141,31 @@ pub(super) fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionC
     }
 }
 
+/// O card de um vídeo: o clique abre a rota do vídeo, e o play do card
+/// toca e abre (como o Play do menu do card de fileira).
+pub(super) fn video_card(video: &model::Video) -> CollectionCard {
+    CollectionCard {
+        cover: video.cover.as_ref().map(cards::cover_url),
+        round: false,
+        title: video.title.clone(),
+        subtitle: cards::artists_names(&video.artists),
+        subtitle_lines: 1,
+        meta: video
+            .release_date
+            .as_deref()
+            .and_then(|date| date.get(..4))
+            .unwrap_or_default()
+            .to_string(),
+        explicit: false,
+        text_height: 102.0,
+        route: Route::Video(video.id),
+        // Sem contexto de faixas: o play do card usa o vídeo do `extra`.
+        play: PlayContext::List,
+        subject: None,
+        extra: Some(cards::CardExtra::Video(video.clone())),
+    }
+}
+
 fn mix_card(mix: &model::Mix) -> CollectionCard {
     CollectionCard {
         cover: mix.image_url.clone(),
@@ -959,9 +1198,9 @@ impl Render for CollectionView {
 }
 
 /// A página "Liked Songs", despachada em `Route::LikedSongs`: a tabela
-/// janelada das faixas favoritadas com o título da página — o mesmo
-/// dado da seção Tracks da Coleção (a página de `Route::LikedSongs` no
-/// armazenamento).
+/// janelada das faixas favoritadas com o título da página — a mesma
+/// entidade da seção Músicas da Coleção (a página de `Route::LikedSongs`
+/// no armazenamento).
 pub struct LikedSongsView {
     pages: Entity<Pages>,
     table: Entity<TrackTable>,
@@ -972,32 +1211,7 @@ pub struct LikedSongsView {
 }
 
 impl LikedSongsView {
-    pub fn new(
-        router: Entity<Router>,
-        pages: Entity<Pages>,
-        player: Entity<Player>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let table = cx.new(|cx| {
-            TrackTable::new(
-                pages.clone(),
-                player.clone(),
-                router.clone(),
-                TableSource::Route(Route::LikedSongs),
-                TableConfig {
-                    prefix: "liked",
-                    layout: TableLayout::Virtual,
-                    covers: true,
-                    number_with_cover: false,
-                    row_cap: None,
-                },
-                cx,
-            )
-        });
-        table.update(cx, |table, _| {
-            table.enable_sorting();
-            table.enable_filter(messages::FILTER_TRACKS);
-        });
+    pub fn new(pages: Entity<Pages>, table: Entity<TrackTable>, cx: &mut Context<Self>) -> Self {
         let _pages = cx.observe(&pages, |_, _, cx| cx.notify());
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
         Self {
@@ -1007,6 +1221,12 @@ impl LikedSongsView {
             _pages,
             _table,
         }
+    }
+
+    /// A tabela de músicas (a mesma entidade da Coleção).
+    #[cfg(test)]
+    pub fn songs_table(&self) -> &Entity<TrackTable> {
+        &self.table
     }
 
     /// O fim medido da linha de ações.
@@ -1162,6 +1382,91 @@ fn section_pill(
         .into_any_element()
 }
 
+/// O chip "Offline" da seção, com a contagem de baixados: ligado, a seção
+/// mostra só eles; desligado, tudo de volta.
+fn offline_chip(
+    section: CollectionSection,
+    on: bool,
+    downloaded: usize,
+    tidal: &Palette,
+    cx: &mut Context<CollectionView>,
+) -> AnyElement {
+    let count = messages::OFFLINE_COUNT.fill(downloaded as u64, &[]);
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[2]))
+        .child(
+            h_flex()
+                .id(format!("collection-{}-offline-chip", section.slug()))
+                .test_support()
+                .h(px(32.0))
+                .px(px(space::SCALE[3]))
+                .items_center()
+                .cursor_pointer()
+                .rounded_full()
+                .bg(if on { tidal.fill_30 } else { tidal.window_bg })
+                .text_color(if on { tidal.text_10 } else { tidal.text_20 })
+                .when(!on, |el| {
+                    el.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_offline(section, cx)))
+                .child(with_text_style(
+                    div().child(messages::OFFLINE_FILTER.text()),
+                    PILL_LABEL,
+                )),
+        )
+        .child(
+            with_text_style(
+                div()
+                    .id(format!("collection-{}-offline-count", section.slug()))
+                    .aria_label(count.clone())
+                    .test_support()
+                    .child(count),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_30),
+        )
+        .into_any_element()
+}
+
+/// O vazio do chip "Offline" ligado sem nada baixado: explica com a
+/// contagem, sem confundir com a página de sem-rede.
+fn offline_empty(id: &str, downloaded: usize, tidal: &Palette) -> AnyElement {
+    let body = messages::OFFLINE_COUNT.fill(downloaded as u64, &[]);
+    v_flex()
+        .id(format!("{id}-offline-empty"))
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(space::SCALE[4]))
+        .py(px(space::SCALE[11]))
+        .child(icon("wifi-off", 48.0).text_color(tidal.text_30))
+        .child(
+            with_text_style(
+                div()
+                    .id(format!("{id}-offline-empty-title"))
+                    .aria_label(messages::OFFLINE_FILTER.text())
+                    .test_support()
+                    .child(messages::OFFLINE_FILTER.text()),
+                typography::HEADING_20,
+            )
+            .text_color(tidal.text_10),
+        )
+        .child(
+            with_text_style(
+                div()
+                    .id(format!("{id}-offline-empty-body"))
+                    .aria_label(body.clone())
+                    .test_support()
+                    .child(body),
+                typography::PARAGRAPH_20,
+            )
+            .text_color(tidal.text_30),
+        )
+        .into_any_element()
+}
+
 /// As linhas esqueleto enquanto a lista carrega.
 fn skeleton_rows(tidal: &Palette) -> AnyElement {
     v_flex()
@@ -1249,31 +1554,6 @@ fn empty_blank(id: &str, shelf: Shelf, tidal: &Palette) -> AnyElement {
                 typography::PARAGRAPH_20,
             )
             .text_color(tidal.text_30),
-        )
-        .into_any_element()
-}
-
-/// A seção de vídeos: ainda não há leitura dos vídeos salvos.
-fn videos_blank(tidal: &Palette) -> AnyElement {
-    let title = messages::NO_VIDEOS_YET.text();
-    v_flex()
-        .id("collection-videos-empty")
-        .test_support()
-        .w_full()
-        .items_center()
-        .gap(px(space::SCALE[4]))
-        .py(px(space::SCALE[11]))
-        .child(icon("videos", 48.0).text_color(tidal.text_30))
-        .child(
-            with_text_style(
-                div()
-                    .id("collection-videos-empty-title")
-                    .aria_label(title)
-                    .test_support()
-                    .child(title),
-                typography::HEADING_20,
-            )
-            .text_color(tidal.text_10),
         )
         .into_any_element()
 }
@@ -1562,6 +1842,201 @@ mod tests {
                 "a linha 0 vem abaixo do título: {first:?}"
             );
             assert_eq!(second.bounds().top(), first.bounds().bottom());
+        })
+        .unwrap();
+    }
+
+    /// Clica no elemento com o id dado e espera a interface assentar.
+    fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Põe o ponteiro sobre o elemento com o id dado (revela o play do card).
+    fn hover(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+        let id = id.to_string();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.hover(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// `collection_videos_grid_shows_favorites`: a seção Videos lista os
+    /// vídeos favoritados em cards, e o clique no card abre a rota do vídeo.
+    #[gpui_kit::test]
+    async fn collection_videos_grid_shows_favorites(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        for path in [
+            "/v1/users/12345678/favorites/tracks",
+            "/v1/users/12345678/favorites/albums",
+            "/v1/users/12345678/favorites/artists",
+            "/v1/users/12345678/playlists",
+        ] {
+            server.on(
+                "GET",
+                path,
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+        }
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/videos",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":2,"items":[
+                    {"created":"2026-10-01T12:00:00.000+0000",
+                     "item":{"id":113264,"title":"Around the World","duration":244,
+                      "imageId":"9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d",
+                      "artists":[{"id":8847,"name":"Daft Punk"}],
+                      "releaseDate":"2007-05-14"}},
+                    {"created":"2026-09-20T18:30:00.000+0000",
+                     "item":{"id":208625,"title":"Starboy","duration":281,
+                      "artists":[{"id":5534200,"name":"The Weeknd"}]}}
+                ]}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+        click(cx, window, "collection-section-videos");
+        until_visible(cx, window, "collection-videos-card-0").await;
+        until_visible(cx, window, "collection-videos-card-1").await;
+
+        // Os grids carregam os dois vídeos favoritados.
+        shell.read_with(cx, |shell, cx| {
+            let grids = shell
+                .collection_view()
+                .read(cx)
+                .grids
+                .as_ref()
+                .expect("grids da conta");
+            assert_eq!(grids.videos.len(), 2, "os vídeos favoritados");
+            assert_eq!(grids.videos[0].id, model::VideoId(113_264));
+        });
+
+        // O clique no card abre a rota do vídeo.
+        click(cx, window, "collection-videos-card-0");
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Video(model::VideoId(113_264)),
+                "o card de vídeo abre a rota do vídeo"
+            );
+        });
+
+        // De volta à Coleção: o play do card toca o vídeo e abre a rota dele.
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-videos-card-1").await;
+        hover(cx, window, "collection-videos-card-1");
+        click(cx, window, "collection-videos-card-1-play");
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Video(model::VideoId(208_625)),
+                "o play do card abre a rota do vídeo"
+            );
+        });
+        player.read_with(cx, |player, _| {
+            assert_eq!(
+                player.current_video(),
+                Some(model::VideoId(208_625)),
+                "o play do card marca o vídeo corrente"
+            );
+        });
+    }
+
+    /// `collection_artists_grid_uses_responsive_round_cards`: o grid de
+    /// perfis deriva as colunas da largura (1000 → 4 colunas de 212 com
+    /// 16 de vão) e o card do artista é redondo, com o nome centralizado
+    /// (o `round` arredonda a capa e centraliza o texto).
+    #[gpui_kit::test]
+    async fn collection_artists_grid_uses_responsive_round_cards(cx: &mut TestAppContext) {
+        assert_eq!(cards::profile_columns(1000.0), 4);
+        assert_eq!(cards::profile_columns(439.0), 1);
+        assert_eq!(cards::profile_columns(100.0), 1);
+        let card = artist_card(&model::Artist {
+            id: model::ArtistId(8847),
+            name: "Daft Punk".to_string(),
+            picture: None,
+        });
+        assert!(card.round, "a capa do perfil é redonda");
+        assert_eq!(card.title, "Daft Punk");
+
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        for path in [
+            "/v1/users/12345678/favorites/tracks",
+            "/v1/users/12345678/favorites/albums",
+            "/v1/users/12345678/favorites/videos",
+            "/v1/users/12345678/playlists",
+        ] {
+            server.on(
+                "GET",
+                path,
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+        }
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/artists",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":2,"items":[{"item":{"id":8847,"name":"Daft Punk"}},{"item":{"id":5534200,"name":"The Weeknd"}}]}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+        click(cx, window, "collection-section-artists");
+        until_visible(cx, window, "collection-artists-card-1").await;
+
+        // Os cards de perfil ocupam a coluna de 212 (vão de 16): o
+        // segundo cai ao lado do primeiro, com o passo de 228.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let first = window.find("collection-artists-card-0").bounds();
+            let second = window.find("collection-artists-card-1").bounds();
+            assert_eq!((first.size.width, first.size.height), (px(212.), px(286.)));
+            assert_eq!(second.origin.y, first.origin.y);
+            assert_eq!(second.origin.x - first.origin.x, px(228.));
+            assert!(
+                window.find("collection-artists-card-0-title").visible(),
+                "o nome do perfil aparece no card"
+            );
         })
         .unwrap();
     }

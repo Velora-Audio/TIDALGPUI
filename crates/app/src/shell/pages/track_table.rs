@@ -372,6 +372,8 @@ pub fn build_items(
 struct ViewState {
     /// Desenha o cabeçalho de colunas clicável.
     header: bool,
+    /// Só as baixadas na vista (o chip "Offline" da Coleção).
+    offline_only: bool,
     /// A tabela não tem a coluna "Album" (a página do próprio álbum).
     no_album: bool,
     /// O texto do placeholder do campo de filtro, quando a tabela tem um.
@@ -476,13 +478,17 @@ impl TrackTable {
             cx.notify();
         });
         let _player = cx.observe(&player, |_, _, cx| cx.notify());
-        // O que se baixa ou se solta muda quais linhas tocam sem rede.
+        // O que se baixa ou se solta muda quais linhas tocam sem rede (e,
+        // com o chip "Offline", quais linhas a vista mostra).
         let _downloads = crate::downloads::shared(cx).map(|downloads| {
             let mut seen = downloads.read(cx).revision();
-            cx.observe(&downloads, move |_, downloads, cx| {
+            cx.observe(&downloads, move |table, downloads, cx| {
                 let revision = downloads.read(cx).revision();
                 if revision != seen {
                     seen = revision;
+                    if table.view.offline_only {
+                        table.refresh_view(cx);
+                    }
                     cx.notify();
                 }
             })
@@ -574,9 +580,34 @@ impl TrackTable {
         self.view.sort
     }
 
-    /// Filtro ou ordem ativos: a tabela mostra uma vista, não a lista.
+    /// Filtro, ordem ou "só baixadas" ativos: a tabela mostra uma vista,
+    /// não a lista.
     pub fn view_active(&self) -> bool {
-        !self.view.filter.trim().is_empty() || self.view.sort.is_some()
+        !self.view.filter.trim().is_empty() || self.view.sort.is_some() || self.view.offline_only
+    }
+
+    /// Só as baixadas na vista (o chip "Offline" da Coleção).
+    pub fn set_offline_only(&mut self, only: bool, cx: &mut Context<Self>) {
+        if self.view.offline_only != only {
+            self.view.offline_only = only;
+            self.view_changed(cx);
+        }
+    }
+
+    /// As baixadas entre as carregadas que casam o filtro (o "N offline"
+    /// do chip da Coleção).
+    pub fn downloaded_count(&self, cx: &App) -> usize {
+        let needle = self.view.filter.trim().to_lowercase();
+        let offline = crate::downloads::shared(cx);
+        self.loaded_rows(cx)
+            .iter()
+            .filter(|(_, track)| {
+                matches_filter(track, &needle)
+                    && offline
+                        .as_ref()
+                        .is_some_and(|downloads| downloads.read(cx).has_copy(track.id.0))
+            })
+            .count()
     }
 
     /// Clique no cabeçalho de `column`.
@@ -668,7 +699,25 @@ impl TrackTable {
             self.shown = None;
             return;
         }
-        let rows = self.loaded_rows(cx);
+        let mut rows = self.loaded_rows(cx);
+        if self.view.offline_only {
+            let offline = crate::downloads::shared(cx);
+            rows.retain(|(_, track)| {
+                offline
+                    .as_ref()
+                    .is_some_and(|downloads| downloads.read(cx).has_copy(track.id.0))
+            });
+        }
+        // Só o chip ligado, sem texto nem ordem: a vista é a lista filtrada
+        // acima (o `None` do `build_items` valeria a lista toda).
+        let plain = self.view.offline_only
+            && self.view.filter.trim().is_empty()
+            && self.view.sort.is_none();
+        let sources: Vec<usize> = if plain {
+            rows.iter().map(|(source, _)| *source).collect()
+        } else {
+            Vec::new()
+        };
         let complete = rows.len() == self.source_total(cx);
         self.shown = build_items(
             rows,
@@ -677,6 +726,18 @@ impl TrackTable {
             is_album && complete,
         )
         .map(Rc::new);
+        if plain && self.shown.is_none() {
+            self.shown = Some(Rc::new(
+                sources
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, source)| Item::Track {
+                        source,
+                        number: position + 1,
+                    })
+                    .collect(),
+            ));
+        }
     }
 
     /// O item exibido no índice.

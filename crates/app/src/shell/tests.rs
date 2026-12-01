@@ -1011,7 +1011,7 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
         .unwrap();
         // As telas com tabela virtualizada mostram as linhas.
         let row = match &route {
-            Route::Collection => "collection-tracks-row-0",
+            Route::Collection => "liked-row-0",
             Route::Album(_) => "album-row-0",
             Route::ArtistTopTracks(_) => "artist-all-row-0",
             Route::Playlist(_) => "playlist-row-0",

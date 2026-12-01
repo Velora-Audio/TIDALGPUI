@@ -1,0 +1,44 @@
+{
+ "limit": 50,
+ "offset": 0,
+ "totalNumberOfItems": 2,
+ "items": [
+  {
+   "created": "2026-10-01T12:00:00.000+0000",
+   "item": {
+    "id": 113264,
+    "title": "Around the World",
+    "duration": 244,
+    "imageId": "9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d",
+    "artist": {
+     "id": 8847,
+     "name": "Daft Punk",
+     "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+    },
+    "artists": [
+     {
+      "id": 8847,
+      "name": "Daft Punk",
+      "picture": "5e5f5c1b-0f34-4b62-9b54-0d6cbe4ec2a1"
+     }
+    ],
+    "releaseDate": "2007-05-14"
+   }
+  },
+  {
+   "created": "2026-09-20T18:30:00.000+0000",
+   "item": {
+    "id": 208625,
+    "title": "Starboy",
+    "duration": 281,
+    "artists": [
+     {
+      "id": 5534200,
+      "name": "The Weeknd"
+     }
+    ],
+    "releaseDate": "2016-09-22"
+   }
+  }
+ ]
+}

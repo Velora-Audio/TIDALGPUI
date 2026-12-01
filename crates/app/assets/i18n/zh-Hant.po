@@ -420,7 +420,7 @@ msgid "Folder"
 msgstr "資料夾"
 
 msgctxt "kind.tracks"
-msgid "Tracks"
+msgid "Songs"
 msgstr "曲目"
 
 msgctxt "kind.albums"
@@ -1160,8 +1160,12 @@ msgid "Mixes and radios you add to your collection appear here."
 msgstr "你新增到收藏的合輯和電台會顯示在這裡。"
 
 msgctxt "collection.videos.empty"
-msgid "Videos aren't available here yet"
-msgstr "這裡暫時無法查看影片"
+msgid "No saved videos"
+msgstr "沒有已儲存的影片"
+
+msgctxt "collection.videos.empty.help"
+msgid "Saved videos appear here."
+msgstr "已儲存的影片會顯示在這裡。"
 
 msgctxt "collection.albums.filter"
 msgid "Filter albums"
@@ -1174,6 +1178,10 @@ msgstr "篩選個人檔案"
 msgctxt "collection.playlists.filter"
 msgid "Filter playlists"
 msgstr "篩選播放清單"
+
+msgctxt "collection.videos.filter"
+msgid "Filter videos"
+msgstr "篩選影片"
 
 msgctxt "collection.create-folder"
 msgid "Create folder"
