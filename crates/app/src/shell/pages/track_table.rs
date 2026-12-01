@@ -1,4 +1,4 @@
-//! A tabela de faixas compartilhada (T11): a mesma tabela serve a página
+//! A tabela de faixas compartilhada: a mesma tabela serve a página
 //! de álbum, a de playlist, as recomendações no fim da playlist e as
 //! seções finais da Home (forma compacta).
 //!
@@ -21,8 +21,8 @@
 //! **Filtro, ordem e volumes** (opt-in: [`TrackTable::enable_filter`],
 //! [`TrackTable::enable_sorting`]): o filtro casa título, artista e álbum;
 //! o cabeçalho cicla ascendente → descendente → ordem da lista. Uma vista
-//! ativa pede ao `Pages` TODAS as janelas (como o `LoadMore` do TidalFast)
-//! e vale sobre as linhas carregadas enquanto elas chegam — por isso a
+//! ativa pede ao `Pages` TODAS as janelas (`LoadMore`) e vale sobre as
+//! linhas carregadas enquanto elas chegam — por isso a
 //! vista pode crescer durante o carregamento. Tocar de uma vista toca na
 //! ordem exibida, sem as faixas indisponíveis/bloqueadas, e a linha
 //! clicada começa na ocorrência clicada (queue.md "Views"); uma vista sem
@@ -623,9 +623,9 @@ impl TrackTable {
     }
 
     /// A vista mudou por ação do usuário. Uma vista precisa da lista toda
-    /// para ser fiel: as janelas que faltam são pedidas agora (o TidalFast
-    /// faz `LoadMore` ao ordenar, collection.rs:2596) e a vista vale sobre
-    /// as linhas carregadas enquanto elas chegam.
+    /// para ser fiel: as janelas que faltam são pedidas agora (`LoadMore`
+    /// ao ordenar) e a vista vale sobre as linhas carregadas enquanto elas
+    /// chegam.
     fn view_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_view(cx);
         if self.view_active() {
@@ -972,10 +972,10 @@ impl TrackTable {
     /// Toca a partir da linha `index`: a ocorrência clicada começa na
     /// hora com o contexto real da página (os ids carregados do começo ao
     /// fim do que está carregado). Uma faixa morta pula com aviso no
-    /// player (Review Focus 1); a página segue viva.
+    /// player; a página segue viva.
     ///
-    /// (regra 14) A linha cinza (explícita/IA barrada pelos filtros) não
-    /// toca no duplo clique nem no Play do menu: o pedido não sai.
+    /// A linha cinza (explícita/IA barrada pelos filtros) não toca no
+    /// duplo clique nem no Play do menu: o pedido não sai.
     pub fn play_from(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(track) = self.track_at(index, cx) else {
             return;
@@ -1379,8 +1379,8 @@ impl TrackTable {
             self.player.read(cx).state(),
             PlayerState::Playing { id, .. } | PlayerState::Loading { id } if *id == track.id
         );
-        // (regra 14) Faixa barrada pelos filtros de conteúdo: a linha fica
-        // cinza (como o `tableRowIsDisabled` do TIDAL) e não toca.
+        // Faixa barrada pelos filtros de conteúdo: a linha fica cinza
+        // (como o `tableRowIsDisabled` do TIDAL) e não toca.
         let greyed = self.player.read(cx).row_greyed(&track, cx);
         let missing = self.player.read(cx).unplayable_offline(track.id, cx);
         let table = self
@@ -2178,8 +2178,8 @@ mod tests {
     //! `deep_scroll_loads_windows_without_gaps`: o scroll fundo da TABELA
     //! (simulado chamando `request_windows_for_range`) manda os pedidos de
     //! janela ao `Pages` — cada janela sai UMA vez, sem overlap e sem
-    //! buraco (Review Focus 2: a fusão é do `WindowedList`, o disparo é da
-    //! tabela). A rede é só contra o servidor HTTP local do `tidal`.
+    //! buraco (a fusão é do `WindowedList`, o disparo é da tabela). A rede
+    //! é só contra o servidor HTTP local do `tidal`.
 
     use std::sync::Arc;
     use std::time::Duration;

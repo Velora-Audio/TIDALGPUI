@@ -1,5 +1,5 @@
-//! A seção Sobre dos Ajustes: o logo, a versão, o crédito e os botões
-//! (novidades, atalhos e código-fonte).
+//! A seção Sobre dos Ajustes: o logo, a versão e os botões (novidades,
+//! atalhos e código-fonte).
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
@@ -39,7 +39,7 @@ const CREDIT: TextStyle = TextStyle {
 const SOURCE_URL: &str = "https://github.com/velora-audio/tidalgpui";
 
 impl SettingsView {
-    /// O logo, a versão com o crédito e os botões.
+    /// O logo, a versão e os botões.
     pub(super) fn about(&self, tidal: &Palette) -> AnyElement {
         let buttons = h_flex()
             .flex_wrap()
@@ -99,10 +99,6 @@ impl SettingsView {
                                     CREDIT,
                                 )
                                 .text_color(tidal.text_30),
-                            )
-                            .child(
-                                with_text_style(div().child(messages::ABOUT_CREDIT.text()), CREDIT)
-                                    .text_color(tidal.text_30),
                             ),
                     ),
             )

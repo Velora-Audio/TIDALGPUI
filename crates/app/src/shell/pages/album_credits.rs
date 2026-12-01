@@ -1,4 +1,4 @@
-//! A página de créditos do álbum (T19): o mesmo herói (com a data por
+//! A página de créditos do álbum: o mesmo herói (com a data por
 //! extenso e sem o botão Créditos), as abas Créditos e Info e um card por
 //! faixa — mínimo 350, vão 24, a faixa de 72 com número, título, artistas
 //! e o `…` (o menu da faixa). A Info traz a resenha com os créditos
@@ -563,8 +563,8 @@ fn artists_names(artists: &[model::ArtistRef]) -> String {
         .join(", ")
 }
 
-/// "AdditionalProducer" vira "Additional Producer" (como o TidalFast): o
-/// TIDAL arquiva alguns papéis sob o nome de código.
+/// "AdditionalProducer" vira "Additional Producer": o TIDAL arquiva
+/// alguns papéis sob o nome de código.
 fn role_label(role: &str) -> String {
     let mut label = String::with_capacity(role.len() + 2);
     let mut previous: Option<char> = None;

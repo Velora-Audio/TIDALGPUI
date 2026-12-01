@@ -517,7 +517,7 @@ async fn volume_icon_toggles_mute(cx: &mut TestAppContext) {
 }
 
 /// `volume_popup_opens_on_hover`: passar o ponteiro no ícone abre o popup
-/// vertical 32x98 acima do botão (T8).
+/// vertical 32x98 acima do botão.
 #[gpui_kit::test]
 async fn volume_popup_opens_on_hover(cx: &mut TestAppContext) {
     let server = local_server();
@@ -566,7 +566,7 @@ async fn volume_popup_click_commits_live(cx: &mut TestAppContext) {
 }
 
 /// `volume_popup_drag_sets_half`: arrastar o trilho até o meio deixa o
-/// volume em 0,5 ± 0,05 (T8).
+/// volume em 0,5 ± 0,05.
 #[gpui_kit::test]
 async fn volume_popup_drag_sets_half(cx: &mut TestAppContext) {
     let (window, player, _server) = playing_bar(cx).await;
@@ -596,7 +596,7 @@ async fn volume_popup_drag_sets_half(cx: &mut TestAppContext) {
 }
 
 /// `volume_popup_wheel_steps`: um tique da roda muda o volume em 0,05
-/// (T8): para cima sobe, para baixo desce. Para cima é `delta` positivo
+/// Para cima sobe, para baixo desce. Para cima é `delta` positivo
 /// nos dois backends (o botão 4 do X11 vira `+SCROLL_LINES`; no Wayland
 /// o tique passa pelo modificador vertical de `-1.0`).
 #[gpui_kit::test]
@@ -707,7 +707,7 @@ async fn volume_popup_arrow_keys(cx: &mut TestAppContext) {
 }
 
 /// `volume_popup_closes_after_leave`: sair com o ponteiro fecha o popup
-/// depois de 0,5 s — não na hora (T8).
+/// depois de 0,5 s — não na hora.
 #[gpui_kit::test]
 async fn volume_popup_closes_after_leave(cx: &mut TestAppContext) {
     let server = local_server();
@@ -910,7 +910,7 @@ async fn gap_click_does_not_pass_through(cx: &mut TestAppContext) {
     });
 }
 
-/// As dicas do TidalFast: o repetir diz o próximo passo e a saída é
+/// As dicas do repetir: o repetir diz o próximo passo e a saída é
 /// "Sound output".
 #[gpui_kit::test]
 async fn bar_tooltips_follow_the_inventory(cx: &mut TestAppContext) {

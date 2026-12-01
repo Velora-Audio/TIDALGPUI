@@ -198,7 +198,6 @@ messages! {
     OPEN_DOWNLOADS = "settings.storage.open-downloads" => "Open Downloads";
     ABOUT = "settings.about" => "About";
     NOT_AFFILIATED = "settings.about.not-affiliated" => "TidalGPUI is not affiliated with TIDAL.";
-    ABOUT_CREDIT = "settings.about.credit" => "Behavior based on TidalFast";
     SOURCE_CODE = "settings.about.source" => "Source code";
     KEYBOARD_SHORTCUTS = "settings.about.shortcuts" => "Keyboard shortcuts";
     WHATS_NEW = "whats-new.title" => "What's new";

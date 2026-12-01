@@ -1,7 +1,7 @@
 //! A página History: as escutas guardadas neste computador (a tabela
 //! `listens` da biblioteca da conta), a mais nova primeiro, lidas em páginas
-//! e montadas só no trecho à vista. Os textos seguem a aba "Recent" do
-//! TidalFast; "Clear history" apaga a tabela, depois de confirmar.
+//! e montadas só no trecho à vista. "Clear history" apaga a tabela,
+//! depois de confirmar.
 
 use std::rc::Rc;
 

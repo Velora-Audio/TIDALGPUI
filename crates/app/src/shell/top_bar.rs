@@ -61,7 +61,7 @@ const SUGGEST_DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// Largura do campo de busca (spec §4).
 const SEARCH_WIDTH: f32 = 280.0;
-/// A largura do campo com o foco, e o tempo de crescer (TidalFast).
+/// A largura do campo com o foco, e o tempo de crescer.
 const SEARCH_FOCUSED_WIDTH: f32 = 400.0;
 const SEARCH_GROW: Duration = Duration::from_millis(100);
 
@@ -115,8 +115,7 @@ impl RenderOnce for TopBar {
     }
 }
 
-/// O indicador offline (F6/T9, mínimo): aparece quando a sessão está
-/// guardada. A faixa completa e o "Go online" chegam na Task 10.
+/// O indicador offline: aparece quando a sessão está guardada.
 fn offline_indicator(session: &Entity<Session>, cx: &mut App) -> AnyElement {
     if !session.read(cx).is_offline() {
         return div().into_any_element();
@@ -267,7 +266,7 @@ impl SearchBar {
     }
 
     /// Mudou o texto: agenda o `suggest` com debounce. Consulta em branco
-    /// nem agenda (regra F1 — sem requisição); cada tecla nova cancela o
+    /// nem agenda (sem requisição); cada tecla nova cancela o
     /// pedido anterior pela geração.
     fn on_change(&mut self, cx: &mut Context<Self>) {
         self.era = self.era.wrapping_add(1);

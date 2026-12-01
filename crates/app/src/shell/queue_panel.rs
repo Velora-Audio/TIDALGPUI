@@ -1,18 +1,18 @@
-//! O painel flutuante da fila (Task 10): 334 px, 8 da borda direita,
+//! O painel flutuante da fila: 334 px, 8 da borda direita,
 //! raio 12, totalmente opaco, do topo (sob a top bar) até acima da player
 //! bar. UMA área de rolagem com o History (mais novo no fim, esmaecido),
 //! "Playing from" com Clear, a faixa tocando, "Playing next" com a
 //! lixeira e "Next up from <contexto>".
 //!
-//! As regras interativas de `queue.md` moram aqui: o clique numa linha de
+//! As regras interativas do painel: o clique numa linha de
 //! *Next up* pula PARA ela (o segundo clique de um duplo é ignorado), o X
 //! (e o "Remove from queue" do menu de faixa, o `…` e o clique direito de
 //! cada linha) tira uma ocorrência, o arraste reordena dentro da própria
 //! seção (*Playing next* e *Next up*; entre seções é recusado) e o Clear
 //! só esvazia a fila manual. O History é do app
 //! (a fila do motor só entrega a tocando e o que vem) e mora no
-//! [`Player`], que o guarda com a sessão (regra 9); o painel só o mostra e
-//! pede a volta (`replay_history`).
+//! [`Player`], que o guarda com a sessão; o painel só o mostra e pede
+//! a volta (`replay_history`).
 //!
 //! "Save as a playlist" abre o diálogo de criar com a faixa tocando e o
 //! que vem, na ordem em que o painel mostra (sem repetir).
@@ -53,13 +53,13 @@ pub const PANEL_RADIUS: f32 = 12.0;
 pub const PANEL_TOP_GAP: f32 = 4.0;
 pub const PANEL_BOTTOM_GAP: f32 = 20.0;
 /// Quanto a página recua para o painel não cobri-la: a largura do painel,
-/// a margem da direita e o vão de 8 px (o `page_reserve` do TidalFast).
+/// a margem da direita e o vão de 8 px.
 pub const PAGE_RESERVE: f32 = PANEL_WIDTH + PANEL_MARGIN + 8.0;
 /// A linha do painel e a capa (TIDAL desktop).
 pub const ROW_HEIGHT: f32 = 60.0;
 pub const ROW_COVER: f32 = 44.0;
 
-/// O History é mais apagado que o resto (0.55 no TidalFast).
+/// O History é mais apagado que o resto (opacidade 0.55).
 const HISTORY_DIM: f32 = 0.55;
 /// A janela em que o segundo clique de um duplo clique é ignorado: o
 /// primeiro já tocou e a linha saiu; o segundo cairia na seguinte.
@@ -89,8 +89,8 @@ const PANEL_TITLE: typography::TextStyle = typography::TextStyle {
     letter_spacing: 0.0,
 };
 
-/// O `QueueFollow` (porta do `src/ui/queue.rs` do TidalFast): recém-aberto,
-/// o painel mostra "Playing from" no topo e o mantém ali quando a faixa
+/// O `QueueFollow`: recém-aberto, o painel mostra "Playing from" no topo
+/// e o mantém ali quando a faixa
 /// muda; o primeiro scroll do usuário solta a âncora de vez.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueFollow {
@@ -130,17 +130,17 @@ impl QueueFollow {
 /// testes fixarem a regra (e para a UI só despachar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelAction {
-    /// (regra 5) O clique numa linha de *Next up*.
+    /// O clique numa linha de *Next up*.
     SkipToNextUp { id: u64, occurrence: usize },
-    /// (regra 11) O X de *Playing next*.
+    /// O X de *Playing next*.
     RemoveQueued { id: u64, occurrence: usize },
-    /// (regra 11) O X de *Next up*.
+    /// O X de *Next up*.
     RemoveNextUp { id: u64, occurrence: usize },
-    /// (regra 10) O arraste dentro de *Playing next*.
+    /// O arraste dentro de *Playing next*.
     ReorderQueued { from: usize, to: usize },
     /// (C5) O arraste dentro de *Next up*.
     ReorderNextUp { from: usize, to: usize },
-    /// (regras 6/7) O Clear/lixeira: só a fila manual.
+    /// O Clear/lixeira: só a fila manual.
     ClearQueue,
 }
 
@@ -162,7 +162,7 @@ pub(crate) struct PanelInteractions {
 impl PanelInteractions {
     /// Um clique numa linha de *Next up*: o primeiro pula; o segundo de um
     /// duplo clique (dentro de 400 ms) é ignorado, porque a linha já saiu
-    /// e o ponteiro agora está na seguinte (regra 5).
+    /// e o ponteiro agora está na seguinte.
     pub(crate) fn next_up_clicked(
         &mut self,
         id: u64,
@@ -225,8 +225,8 @@ impl PanelInteractions {
 #[derive(Clone)]
 pub struct QueueDrag {
     pub track: EngineTrack,
-    /// (regra 14) O filtro de conteúdo já decidiu esta faixa no produtor
-    /// do arraste; o drop da barra não fura o veredito. Uma linha que já
+    /// O filtro de conteúdo já decidiu esta faixa no produtor do arraste;
+    /// o drop da barra não fura o veredito. Uma linha que já
     /// está na fila passou pelo portão ao entrar (`true`).
     pub allowed: bool,
     pub from: Option<usize>,
@@ -843,8 +843,8 @@ impl Render for QueuePanel {
 
         let context = context_info(&view.context_uri, self.player.read(cx).playing_from_name());
         let clear = !view.queued.is_empty();
-        // Como no TidalFast, a linha "Playing from" só aparece com uma
-        // faixa tocando; sem contexto nomeável ela ainda aparece quando o
+        // A linha "Playing from" só aparece com uma faixa tocando; sem
+        // contexto nomeável ela ainda aparece quando o
         // Clear tem o que limpar.
         let show_from = view.current.is_some() && (context.is_some() || clear);
         let mut children: Vec<AnyElement> = Vec::new();
@@ -892,7 +892,7 @@ impl Render for QueuePanel {
         }
 
         // Playing next: só as faixas manuais; a lixeira limpa só esta
-        // seção (regra 7).
+        // seção.
         let queued_len = view.queued.len();
         if queued_len > 0 {
             let mut section = v_flex().w_full().flex_shrink_0().gap(px(space::SCALE[1]));

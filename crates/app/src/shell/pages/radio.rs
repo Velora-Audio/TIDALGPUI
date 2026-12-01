@@ -1,14 +1,14 @@
-//! A página de rádio (Task 12): a estação do TIDAL para uma faixa ou um
+//! A página de rádio: a estação do TIDAL para uma faixa ou um
 //! artista (`Route::Radio`).
 //!
-//! Como no TidalFast, a rádio é a mistura que o TIDAL faz na hora: a página
+//! A rádio é a mistura que o TIDAL faz na hora: a página
 //! guarda as faixas que recebeu e o Play toca exatamente elas, com a estação
 //! (`tidal:station:<seed>`) como contexto — a fila passa a nomear a rádio e
 //! o fim natural continua nela (o motor já emenda estações). Recarregar pede
 //! uma mistura nova, mas a página mostra as antigas até a nova chegar (uma
 //! falha no refresh mantém as antigas e avisa em linha).
 //!
-//! Herói (`hero()` com fundo `Blurred`, como o TidalFast): kind "Radio",
+//! Herói (`hero()` com fundo `Blurred`): kind "Radio",
 //! nome "{nome da semente} Radio", descrição = o "Com…" das faixas, byline
 //! "Based on this track/artist" ligando a página da semente (faixa não tem
 //! página: o texto fica sem link), capa da semente, contagem + duração.
@@ -464,7 +464,7 @@ impl RadioView {
         }
     }
 
-    /// O herói da estação (fundo `Blurred` + `hero()`, como o TidalFast):
+    /// O herói da estação (fundo `Blurred` + `hero()`):
     /// nome, o "Com…" das faixas da estação, o "Baseado em…" ligando a
     /// página da semente (faixa não tem página: o texto fica sem link) e a
     /// contagem com a duração.

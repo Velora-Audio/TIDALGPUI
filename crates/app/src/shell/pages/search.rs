@@ -1,4 +1,4 @@
-//! A página de busca (T12): os resultados da busca v2 (T5) trazidos pelo
+//! A página de busca: os resultados da busca v2 trazidos pelo
 //! armazenamento de páginas — o pill de filtro (All/Tracks/Albums/
 //! Artists/Playlists/Videos) MOSTRA/ESCONDE seções **client-side**, sem
 //! novo pedido; o top hit fica no topo como card hero (clique → a rota
@@ -408,7 +408,7 @@ impl SearchView {
                 playlist.creator_name.clone().unwrap_or_default(),
                 Some(Route::Playlist(playlist.id.clone())),
             ),
-            // O vídeo abre a tela de vídeo (F8): rota com o id.
+            // O vídeo abre a tela de vídeo: rota com o id.
             model::SearchTopHit::Video(video) => (
                 messages::VIDEO.text(),
                 video.cover.as_ref().map(cards::cover_url),
@@ -716,7 +716,7 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    //! `search_pills_filter_state` (T12): os pills de filtro mostram
+    //! `search_pills_filter_state`: os pills de filtro mostram
     //! e escondem as seções **client-side** (um pedido só), o top hit
     //! renderiza e o "Did you mean" abre a consulta corrigida (uma
     //! busca nova). Janela real, rede só contra o servidor local.

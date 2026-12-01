@@ -1,4 +1,4 @@
-//! A Coleção (T12; inventário egui §20–§21): as páginas da conta com o
+//! A Coleção (inventário egui §20–§21): as páginas da conta com o
 //! trocador de seções — Mixes & Radio, Playlists (próprias e seguidas),
 //! Albums, Tracks (a tabela janelada das faixas favoritadas, a MESMA página
 //! de [`Route::LikedSongs`] do armazenamento), Videos (o grid dos vídeos
@@ -1319,7 +1319,7 @@ impl Render for LikedSongsView {
                             .text_color(tidal.text_30),
                         ),
                 )
-                // Só os pills, como o TidalFast (b-paginas §8).
+                // Só os pills (b-paginas §8).
                 .child(header::measured(
                     h_flex()
                         .id("liked-actions")
@@ -1590,7 +1590,7 @@ fn offline_blank(id: impl Into<gpui_kit::SharedString>, tidal: &Palette) -> AnyE
 
 #[cfg(test)]
 mod tests {
-    //! `liked_songs_list_loads` (T12): a rota "Liked Songs" renderiza a
+    //! `liked_songs_list_loads`: a rota "Liked Songs" renderiza a
     //! tabela janelada das faixas favoritadas, com as linhas da resposta
     //! do servidor local (janela real, rede só contra ele).
 

@@ -1,4 +1,4 @@
-//! Testes do now playing (Task 11): as abas por faixa (com/sem letras, sem
+//! Testes do now playing: as abas por faixa (com/sem letras, sem
 //! API), a resposta de letra de uma faixa anterior descartada, os cards de
 //! rádio e os créditos com links de artista. A rede é só o servidor HTTP
 //! local do `tidal`, no runtime real do app.
@@ -507,7 +507,7 @@ async fn credits_link_artists(cx: &mut TestAppContext) {
     });
 }
 
-/// O porte das medidas do TidalFast: 720 sozinha e 682 ao lado da aba num
+/// O porte das medidas: 720 sozinha e 682 ao lado da aba num
 /// view de 2000x1107 (título 28, player bar 88), a coluna em 1016–1756 e o
 /// caso estreito da capa que some abaixo de 160.
 #[test]

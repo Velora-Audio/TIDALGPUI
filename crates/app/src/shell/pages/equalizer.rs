@@ -6,7 +6,7 @@
 //! A troca de conta reaplica o EQ dela pelo observador da sessão. Os
 //! textos vêm de [`crate::messages`] (o catálogo i18n é a F7/T4).
 //!
-//! O conteúdo é reutilizado embutido na seção Áudio dos Ajustes (T40):
+//! O conteúdo é reutilizado embutido na seção Áudio dos Ajustes:
 //! os construtores moram em [`Refs`] e a página só os compõe.
 
 #[cfg(test)]
@@ -52,7 +52,7 @@ fn preset_name(slug: &str) -> Message {
     }
 }
 
-/// A página do equalizador (F7/T2).
+/// A página do equalizador.
 pub struct EqualizerView {
     player: Entity<Player>,
     session: Entity<Session>,
@@ -109,7 +109,7 @@ impl EqualizerView {
 }
 
 /// Os handles que os controles capturam, partilhados com o embutido nos
-/// Ajustes (T40: o mesmo conteúdo, a mesma conta, o mesmo motor).
+/// Ajustes: o mesmo conteúdo, a mesma conta, o mesmo motor.
 #[derive(Clone)]
 pub(crate) struct Refs {
     player: Entity<Player>,

@@ -3,8 +3,7 @@
 //! clique direito do card (no ponteiro), pelo `…` do card (ancorado nele) e
 //! pelo More do cabeçalho da página.
 //!
-//! A ordem e as condições são as de `menus.rs:1582-1795` do TidalFast
-//! (inventário c-reproducao §14):
+//! A ordem e as condições dos menus (inventário c-reproducao §14):
 //!
 //! - **Álbum**: *Play now*, *Play next*, *Add to queue*, *Add to playlist*,
 //!   o coração da coleção, *Go to artist*, *Copy link*, *Download*,
@@ -243,8 +242,8 @@ pub(super) enum Entry {
         blocked: bool,
     },
     CopyLink,
-    /// Compartilhar da playlist: copia o link (o `share` do TidalFast;
-    /// playlist não tem embed nem convite neste app, só o link).
+    /// Compartilhar da playlist: copia o link (playlist não tem embed
+    /// nem convite neste app, só o link).
     Share,
     /// "Download" / "Remove download" da coleção; `kept`: já é mantida.
     Download {
@@ -782,7 +781,7 @@ impl ItemMenu {
                     });
                 }),
             Entry::Credits => {
-                // Os créditos do álbum abrem a página deles (T14); os
+                // Os créditos do álbum abrem a página deles; os
                 // demais itens seguem para a rota do item.
                 let route = match &subject {
                     Subject::Album { id, .. } => Route::AlbumCredits(*id),

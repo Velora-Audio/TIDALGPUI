@@ -1,5 +1,4 @@
-//! Os atalhos globais do TIDAL desktop (tabela do TidalFast, `keys.rs`) e o
-//! cartão que os lista.
+//! Os atalhos globais do TIDAL desktop e o cartão que os lista.
 //!
 //! As teclas que um campo de texto usa (Space, letras, `/`, `?`, setas com
 //! Ctrl ou Shift, Escape) só valem no contexto `Shell && !Input && !Dialog`:

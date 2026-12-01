@@ -1,9 +1,9 @@
 //! Esqueleto da janela do TIDAL: sidebar viva (navegação + playlists do
-//! usuário, T9) em altura total, coluna principal com a top bar dentro da
+//! usuário) em altura total, coluna principal com a top bar dentro da
 //! barra de título desenhada pelo app (setas voltar/avançar + busca com
-//! sugestões, T9), área de conteúdo e player bar sobreposto na base.
+//! sugestões), área de conteúdo e player bar sobreposto na base.
 //!
-//! A shell é a dona do roteador (T7) e das entidades da chrome: a sidebar
+//! A shell é a dona do roteador e das entidades da chrome: a sidebar
 //! recolhe/expande com Ctrl+B (persistido em `Settings`), Persistida no
 //! arquivo de configurações.
 
@@ -187,24 +187,24 @@ pub struct Shell {
     player: Entity<Player>,
     /// A player bar viva, que renderiza do estado do `Player`.
     player_bar: Entity<PlayerBar>,
-    /// A tela cheia do now playing (Task 11), montada só com ela aberta.
+    /// A tela cheia do now playing, montada só com ela aberta.
     now_playing: Entity<NowPlaying>,
-    /// O painel flutuante da fila (Task 10): aberto pelo botão Queue.
+    /// O painel flutuante da fila: aberto pelo botão Queue.
     queue_panel: Entity<QueuePanel>,
     login: Entity<LoginView>,
     /// O roteador da navegação: dono do histórico voltar/avançar (nascido
     /// na Home; as ações globais Alt+←/→ caem nele). A top bar lê
     /// `can_back/can_forward` e despacha as ações; o conteúdo despacha por
-    /// `current()` (T12).
+    /// `current()`.
     router: Entity<Router>,
     /// As configurações persistidas (a sidebar recolhe/expande aqui).
     settings: Entity<Settings>,
     /// Os diretórios do app (`None` quando o sistema não deu): o cache de
     /// conta e a gravação das configurações usam.
     dirs: Option<AppDirs>,
-    /// A sidebar viva (T9): navegação + playlists do usuário.
+    /// A sidebar viva: navegação + playlists do usuário.
     sidebar: Entity<Sidebar>,
-    /// A busca do topo (T9): input + dropdown de sugestões.
+    /// A busca do topo: input + dropdown de sugestões.
     search: Entity<SearchBar>,
     /// Os avisos das ações, por cima de tudo na janela.
     toasts: Entity<Toasts>,
@@ -212,16 +212,16 @@ pub struct Shell {
     dialogs: Entity<Dialogs>,
     /// O que a conta curte e segue ([`favorites::shared`]).
     favorites: Entity<Favorites>,
-    /// O armazenamento de páginas por rota (T8): a shell garante a página
+    /// O armazenamento de páginas por rota: a shell garante a página
     /// da rota corrente carregada a cada navegação; as telas a observam.
     pages: Entity<Pages>,
-    /// A Home (T10), despachada em `Route::Home`.
+    /// A Home, despachada em `Route::Home`.
     home: Entity<HomeView>,
-    /// A página de álbum (T11), despachada em `Route::Album`.
+    /// A página de álbum, despachada em `Route::Album`.
     album: Entity<AlbumView>,
-    /// A página de créditos (T19), despachada em `Route::AlbumCredits`.
+    /// A página de créditos, despachada em `Route::AlbumCredits`.
     album_credits: Entity<AlbumCreditsView>,
-    /// A página de playlist (T11), despachada em `Route::Playlist`.
+    /// A página de playlist, despachada em `Route::Playlist`.
     playlist: Entity<PlaylistView>,
     /// A página do histórico, despachada em `Route::History`.
     history: Entity<HistoryView>,
@@ -244,25 +244,25 @@ pub struct Shell {
     locale: Locale,
     /// O modo offline: o aviso, o estado vazio e a saída dele.
     offline: offline::OfflineSwitch,
-    /// A página de artista (T12), despachada em `Route::Artist` e
+    /// A página de artista, despachada em `Route::Artist` e
     /// `Route::ArtistTopTracks`.
     artist: Entity<ArtistView>,
-    /// A grade cheia de uma seção do artista (T24), despachada em
+    /// A grade cheia de uma seção do artista, despachada em
     /// `Route::ArtistSection`.
     artist_section: Entity<ArtistSectionView>,
-    /// A página de mix (T12), despachada em `Route::Mix`.
+    /// A página de mix, despachada em `Route::Mix`.
     mix: Entity<MixView>,
-    /// A coleção (T12), despachada em `Route::Collection`.
+    /// A coleção, despachada em `Route::Collection`.
     collection: Entity<CollectionView>,
-    /// A página "Liked Songs" (T12), despachada em `Route::LikedSongs`.
+    /// A página "Liked Songs", despachada em `Route::LikedSongs`.
     liked_songs: Entity<LikedSongsView>,
-    /// A página de busca (T12), despachada em `Route::Search`.
+    /// A página de busca, despachada em `Route::Search`.
     search_page: Entity<SearchView>,
-    /// A página da shelf (T12), despachada em `Route::Shelf`.
+    /// A página da shelf, despachada em `Route::Shelf`.
     shelf: Entity<ShelfView>,
-    /// A página de rádio (T12), despachada em `Route::Radio`.
+    /// A página de rádio, despachada em `Route::Radio`.
     radio: Entity<RadioView>,
-    /// A tela de vídeo (F8), despachada em `Route::Video`.
+    /// A tela de vídeo, despachada em `Route::Video`.
     video: Entity<VideoView>,
     /// O Feed da conta ([`feed::shared`]): a shell diz quando a página
     /// dele está aberta.
@@ -280,7 +280,7 @@ pub struct Shell {
     /// A rolagem do conteúdo, por rota (a chave é [`Route::encode`]): o
     /// handle mora na SHELL porque o estado de scroll do GPUI morre com o
     /// elemento ausente — voltar para uma rota reatacha o handle DELA e a
-    /// rolagem volta onde estava (Review Focus 4).
+    /// rolagem volta onde estava.
     scroll_handles: HashMap<String, ScrollHandle>,
     /// A ordem de uso dos handles (o fim é o mais recente; o começo cai
     /// no teto).
@@ -520,14 +520,14 @@ impl Shell {
                 cx,
             )
         });
-        // A chrome viva (T9): a busca do topo (sugestões com debounce); a
+        // A chrome viva: a busca do topo (sugestões com debounce); a
         // sidebar nasce depois das playlists dela.
         let search = cx
             .new(|cx| SearchBar::new(session.clone(), router.clone(), player.clone(), window, cx));
         let toasts = cx.new(|_| Toasts::default());
         toast::install(&toasts, cx);
         now_playing::install(&now_playing, cx);
-        // O armazenamento de páginas (T8) e a Home (T10). Sem diretórios
+        // O armazenamento de páginas e a Home. Sem diretórios
         // do app, o cache de conta cai num diretório temporário.
         let page_dirs = dirs.clone().unwrap_or_else(|| {
             log::warn!("sem diretórios do app; o cache de conta usa o temporário");
@@ -903,8 +903,8 @@ impl Shell {
     }
 
     /// A cada navegação, garante a página da rota corrente carregada no
-    /// armazenamento (T8) — o seam que as telas observam: todas as
-    /// rotas (T10–T12) são despachadas no [`Shell::content_area`].
+    /// armazenamento — o seam que as telas observam: todas as rotas são
+    /// despachadas no [`Shell::content_area`].
     fn route_changed(&mut self, cx: &mut Context<Self>) {
         let current = self.router.read(cx).current().clone();
         self.pages

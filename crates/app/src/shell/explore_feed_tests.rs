@@ -569,7 +569,7 @@ async fn feed_seen_offline_is_told_when_back_online(cx: &mut TestAppContext) {
     .await;
 }
 
-/// `card_columns`: quantas colunas cabem e a largura de cada card (T20).
+/// `card_columns`: quantas colunas cabem e a largura de cada card.
 #[test]
 fn card_columns_sizes_five_widths() {
     use super::pages::cards::card_columns;
@@ -709,7 +709,7 @@ fn top(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> f32 {
 }
 
 /// Os cards da fileira medem o que `card_columns` manda para a largura
-/// medida da fileira — e enchem as colunas dela (T20 ligado no layout).
+/// medida da fileira — e enchem as colunas dela.
 #[gpui_kit::test]
 async fn shelf_cards_fit_measured_columns(cx: &mut TestAppContext) {
     use super::pages::cards::card_columns;
@@ -853,7 +853,7 @@ async fn pill_arrows_are_keyboard_buttons(cx: &mut TestAppContext) {
 }
 
 /// `compact_columns`: 3→2→1 colunas — 1085 px dão 3 por coluna, 500 px
-/// dão 1 (T25).
+/// dão 1.
 #[test]
 fn compact_columns_follow_the_width() {
     use super::pages::cards::compact_columns;
@@ -900,7 +900,7 @@ fn home_server(feed: &str) -> TestServer {
 }
 
 /// A grade compacta da Home: 9 faixas em 3 colunas preenchidas por coluna
-/// — a posição desce e a coluna anda (T25).
+/// — a posição desce e a coluna anda.
 #[gpui_kit::test]
 async fn home_compact_grid_fills_down_each_column(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -976,7 +976,7 @@ fn because_feed_json() -> String {
 }
 
 /// O "Porque você ouviu/gostou" com capa: kicker + título do disco + capa;
-/// sem capa, só o texto (T26).
+/// sem capa, só o texto.
 #[gpui_kit::test]
 async fn home_because_header_shows_kicker_title_and_cover(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1013,7 +1013,7 @@ async fn home_because_header_shows_kicker_title_and_cover(cx: &mut TestAppContex
 }
 
 /// `promo_columns`: 1300 px dão 4 colunas de ~300, 700 px dão 2 e 500 px
-/// dá 1 (T28: colunas fluidas de ~300, como o TidalFast).
+/// dá 1 (colunas fluidas de ~300).
 #[test]
 fn promo_columns_follow_the_width() {
     use super::pages::cards::{promo_columns, promo_image_height};
@@ -1028,7 +1028,7 @@ fn promo_columns_follow_the_width() {
 }
 
 /// Os 5 atalhos do feed mais o tile "Minhas músicas", que abre as
-/// curtidas (T27).
+/// curtidas.
 fn shortcuts_feed_json() -> String {
     let tiles: Vec<String> = (1..=5)
         .map(|n| {
@@ -1043,7 +1043,7 @@ fn shortcuts_feed_json() -> String {
     )
 }
 
-/// Os atalhos da Home: 6 tiles e o último abre `Route::LikedSongs` (T27).
+/// Os atalhos da Home: 6 tiles e o último abre `Route::LikedSongs`.
 #[gpui_kit::test]
 async fn home_shortcuts_end_with_liked_tile(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1084,7 +1084,7 @@ fn magazine_feed_json() -> String {
 }
 
 /// Os destaques da Home: kicker, título (≤2) e texto (≤2) sob a imagem
-/// 550:400 (T28).
+/// 550:400.
 #[gpui_kit::test]
 async fn home_promo_cards_keep_550_by_400(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

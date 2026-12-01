@@ -1,7 +1,7 @@
 //! Player bar funcional do app desktop do TIDAL (spec §11 + §15): sobreposta
 //! na base da janela, largura total, fundo chapado `PLAYER_BAR_BG` (ou a
 //! capa desfocada sob o véu, na preferência Blur), hairline superior. A
-//! barra renderiza só do estado do [`Player`] (Task 6):
+//! barra renderiza só do estado do [`Player`]:
 //!
 //! - `Idle`: controles desabilitados, sem tempo, sem pílula;
 //! - `Loading`: spinner no lugar do play;
@@ -13,8 +13,8 @@
 //! - `Notice`: a linha de aviso na área da faixa (estática — o próximo
 //!   evento do player a substitui; sem timer de fade nesta fase).
 //!
-//! Estrutura portada de `labs/TidalFast/src/ui/player_bar.rs` (egui): as três
-//! regiões (info da faixa, transporte com a linha de progresso, utilitários
+//! Estrutura da barra em três regiões (info da faixa, transporte com a
+//! linha de progresso, utilitários
 //! com a pílula), o preview do seek (`SliderEvent::Dragging` lá) e o commit no
 //! soltar (`SliderEvent::Committed`). O slider do kit não serve à barra fina
 //! de 4px, então seek e volume são `div`s com `on_drag`/`on_drag_move` e
@@ -85,7 +85,7 @@ const PROGRESS_MAX_WIDTH: f32 = 704.0;
 const PROGRESS_WINDOW_SHARE: f32 = 0.37;
 
 /// Espessura da barra de progresso (spec §11: 4px, raio 2) e a altura da
-/// área de hit dos sliders (16px, como o `railed_slider` do TidalFast).
+/// área de hit dos sliders (16px).
 const PROGRESS_BAR_HEIGHT: f32 = 4.0;
 const SLIDER_HIT_HEIGHT: f32 = 16.0;
 
@@ -129,7 +129,7 @@ pub struct PlayerBar {
     settings: Entity<Settings>,
     dirs: Option<AppDirs>,
     /// O painel da fila: o botão Queue o alterna e recebe o drop quando
-    /// *Playing next* está vazio (regra 10).
+    /// *Playing next* está vazio.
     queue_panel: Entity<QueuePanel>,
     /// O seletor de saída de áudio (popover do botão `output`).
     output_menu: Entity<AudioOutputMenu>,
@@ -253,7 +253,7 @@ impl PlayerBar {
     }
 
     /// O volume commita ao vivo (no pressionar e no arraste): `SetVolume`
-    /// contínuo, como o TidalFast faz no volume local.
+    /// contínuo.
     fn set_volume_fraction(&mut self, frac: f32, cx: &mut Context<Self>) {
         self.player
             .update(cx, |player, cx| player.volume(frac.clamp(0.0, 1.0), cx));
@@ -468,7 +468,7 @@ impl PlayerBar {
     /// depois `heart` e "..." 20px `TEXT_20` (spec §11). No `Notice` a linha
     /// de aviso toma o lugar do título.
     ///
-    /// (regra 13) O menu `...` é o menu de contexto da faixa
+    /// O menu `...` é o menu de contexto da faixa
     /// ([`super::track_menu`]) com **Don't play this** (bloqueia e passa
     /// na hora) — ou **Allow this track**, quando ela já está bloqueada. O
     /// que está bloqueado se vê e se levanta em Settings > Blocked.
@@ -580,8 +580,7 @@ impl PlayerBar {
 
 impl PlayerBar {
     /// O `…` da faixa: o menu de contexto compartilhado, com "Don't play
-    /// this" / "Allow this track" (regra 13). Sem faixa o botão fica
-    /// desabilitado.
+    /// this" / "Allow this track". Sem faixa o botão fica desabilitado.
     fn more_menu(&self, tidal: &Palette, enabled: bool, track: Option<model::Track>) -> AnyElement {
         let trigger = player_button(
             "track-menu",
@@ -625,7 +624,7 @@ impl PlayerBar {
         let enabled = playing.is_some();
         let shuffle = self.player.read(cx).shuffle();
         let repeat = self.player.read(cx).repeat();
-        // A dica diz o que o próximo clique faz (TidalFast).
+        // A dica diz o que o próximo clique faz.
         let repeat_label = match repeat {
             RepeatMode::Off => messages::REPEAT.text(),
             RepeatMode::Context => messages::REPEAT_ONE.text(),
@@ -886,14 +885,14 @@ impl PlayerBar {
                 div()
                     .id("queue-drop")
                     .test_support()
-                    // (regra 10) Com *Playing next* vazio, o botão Queue é
-                    // o alvo do drop de uma faixa vinda de fora; uma linha
-                    // da própria fila só se move dentro da seção.
+                    // Com *Playing next* vazio, o botão Queue é o alvo do
+                    // drop de uma faixa vinda de fora; uma linha da própria
+                    // fila só se move dentro da seção.
                     .on_drop(cx.listener(|this, drag: &QueueDrag, _, cx| {
-                        // Com *Playing next* vazio, é aqui que a faixa cai
-                        // (regra 10); cheia, o alvo é a seção do painel. Uma
-                        // linha de seção (qualquer uma) só se move dentro
-                        // da própria seção.
+                        // Com *Playing next* vazio, é aqui que a faixa cai;
+                        // cheia, o alvo é a seção do painel. Uma linha de
+                        // seção (qualquer uma) só se move dentro da própria
+                        // seção.
                         if drag.from.is_none()
                             && drag.next_up_from.is_none()
                             && this.player.read(cx).queue_view().queued.is_empty()

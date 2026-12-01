@@ -51,7 +51,7 @@ impl SettingsView {
         });
     }
 
-    /// O plano como o TidalFast mostra (`subscription` do backend).
+    /// O plano (`subscription` do backend).
     fn plan_text(kind: &str) -> String {
         match kind {
             "HIFI" => messages::ACCOUNT_PLAN_HIFI.text().to_string(),

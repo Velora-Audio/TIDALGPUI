@@ -150,8 +150,8 @@ async fn title_follows_playing_track(cx: &mut TestAppContext) {
     assert_eq!(title(cx, compact).as_deref(), Some("Rosewood - TidalGPUI"));
 }
 
-/// A regra do TidalFast: só quem está TOCANDO dá nome à janela — pausar ou
-/// parar devolve "TidalGPUI".
+/// Só quem está TOCANDO dá nome à janela — pausar ou parar devolve
+/// "TidalGPUI".
 #[gpui_kit::test]
 async fn title_resets_when_paused(cx: &mut TestAppContext) {
     let app = harness(cx).await;
@@ -325,7 +325,7 @@ async fn question_mark_opens_shortcuts_card(cx: &mut TestAppContext) {
     assert!(!visible(cx, app.window, "shortcuts-card"));
 }
 
-/// Review Focus 3: com o campo de busca focado, Space e as letras são do
+/// Com o campo de busca focado, Space e as letras são do
 /// campo, e as setas movem o cursor em vez de mexer no player.
 #[gpui_kit::test]
 async fn keys_ignored_while_text_focused(cx: &mut TestAppContext) {

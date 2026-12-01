@@ -2,7 +2,7 @@
 //! usado e o livre, o modo offline, "Remove all downloads", a fila com o
 //! avanço de cada faixa, as coleções mantidas e as faixas guardadas.
 //!
-//! O modo offline e o "remover tudo" moram aqui até a tela de ajustes (F7).
+//! O modo offline e o "remover tudo" moram aqui até a tela de ajustes.
 
 use std::collections::HashSet;
 use std::rc::Rc;

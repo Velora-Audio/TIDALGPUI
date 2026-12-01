@@ -1,4 +1,4 @@
-//! A página da shelf (T12): o "View all" de uma shelf da Home (e de
+//! A página da shelf: o "View all" de uma shelf da Home (e de
 //! outras páginas) — o título da rota e as shelves da página de dados
 //! (`page_shelves`, T2) como fileiras de cards, o MESMO código das
 //! shelves da Home ([`super::cards`]).

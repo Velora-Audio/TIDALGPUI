@@ -2,8 +2,8 @@
 //! direito (no ponteiro) e pelo botão `…` (ancorado nele), usado pelas
 //! tabelas de faixas, pela player bar, pelo now playing e pela fila.
 //!
-//! A ordem e as condições são as do menu de faixa do TidalFast
-//! (`menus.rs:1084-1136`): *Play next*, *Add to queue*, *Remove from queue*,
+//! A ordem e as condições do menu de faixa: *Play next*, *Add to queue*,
+//! *Remove from queue*,
 //! *Add to playlist* (submenu), *Remove from playlist*, o coração da coleção,
 //! *Go to track radio*, *Go to album*, *Credits*, *Go to artist* (submenu com
 //! vários artistas), *Share* (submenu com o aviso e o embed) e
@@ -11,8 +11,8 @@
 //!
 //! - A faixa que está tocando não tem *Play next* (o menu "tocando").
 //! - Faixa bloqueada ou barrada pelo filtro de conteúdo não tem *Play next*
-//!   nem *Add to queue* (regras 13 e 14 do `queue.md`).
-//! - *Remove from queue* só em linha futura da fila (regra 11): a de
+//!   nem *Add to queue*.
+//! - *Remove from queue* só em linha futura da fila: a de
 //!   *Playing next* sai; a de *Next up* fica fora do contexto enquanto ele
 //!   toca.
 //! - *Go to album* some na página do próprio álbum.
@@ -810,8 +810,7 @@ fn share_submenu(sub: PopupMenu, id: TrackId) -> PopupMenu {
         )
 }
 
-/// O HTML que embute o player do TIDAL para a faixa (o `embed_code` do
-/// `util.rs:272-289` do TidalFast): só faixa tem embed.
+/// O HTML que embute o player do TIDAL para a faixa: só faixa tem embed.
 fn embed_code(id: TrackId) -> String {
     format!(
         "<iframe src=\"https://embed.tidal.com/tracks/{}\" width=\"500\" height=\"96\" allow=\"encrypted-media; fullscreen; clipboard-write https://embed.tidal.com; web-share\" sandbox=\"allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox\" style=\"color-scheme: light dark\" title=\"TIDAL Embed Player\" />",

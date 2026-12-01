@@ -1,22 +1,21 @@
 //! O now playing do TIDAL: a tela cheia que sobe sobre o player bar com a
 //! capa grande, o fundo animado e as abas Similar tracks / Credits / Lyrics.
 //!
-//! Estrutura portada do `labs/TidalFast/src/ui/now_playing.rs` (geometria,
-//! pílulas de 30 px, créditos, cards de rádio e "Suggested tracks") e do
-//! `player_background.rs` (giro 360°/min, costa de 30° na pausa, escala
-//! 1.18→1.26, fade de .65 s e a opção COLOR).
+//! Geometria com pílulas de 30 px, créditos, cards de rádio e "Suggested
+//! tracks"; fundo animado com giro 360°/min, costa de 30° na pausa, escala
+//! 1.18→1.26, fade de .65 s e a opção COLOR.
 //!
-//! Decisões desta fase:
+//! Decisões:
 //! - **Fundo**: o GPUI 0.3.14 não tem filtro de imagem nem transformação
 //!   afim para `img`/`div`. A capa é desfocada fora da thread da UI e vira
 //!   uma tira de rotação pré-renderizada (ver `backdrop.rs`); a escala é o
 //!   tamanho do elemento e o fade é uma `Animation` de opacidade.
 //! - **Aba Lyrics**: só aparece quando a faixa tem palavras (ou enquanto a
 //!   busca está a caminho/falhou, para a aba poder dizer o que houve); o
-//!   conteúdo é SINCRONIZADO com a posição (Task 12): linha ativa, clique
+//!   conteúdo é SINCRONIZADO com a posição: linha ativa, clique
 //!   busca, ♪ nas vazias, instrumental some com a aba, seguidor com spring
 //!   ω=11 e linha a 25% do topo, pausa manual + botão Sync, `rtl` à direita.
-//! - **Painel lateral de letras** (TidalFast `lyrics.rs` side panel): o
+//! - **Painel lateral de letras**: o
 //!   botão "Lyrics panel" encaixa as mesmas letras à direita da página
 //!   (`lyrics_panel`, montado pela shell). Aba e painel passam pelo mesmo
 //!   `synced_lyrics` (linha ativa, spring, clique-busca); cada superfície
@@ -86,7 +85,7 @@ const CONTENT_RIGHT_SHARE: f32 = 0.1215;
 /// A coluna da aba começa em 42.25% da largura + 171 px (x 1016 em 2000).
 const CONTENT_LEFT_SHARE: f32 = 0.4225;
 const CONTENT_LEFT_OFFSET: f32 = 171.0;
-/// O teto da coluna de conteúdo (900 de palavras, como o TidalFast).
+/// O teto da coluna de conteúdo (900 de palavras).
 const CONTENT_MAX_WIDTH: f32 = 900.0;
 
 /// 360°/min = 6°/s; a costa da pausa é 30° em 1.5 s ease-out.
@@ -226,7 +225,7 @@ struct Placement {
     content: Option<PlacementRect>,
 }
 
-/// O layout medido do TIDAL (fórmulas do `place()` do TidalFast): a capa
+/// O layout medido do TIDAL: a capa
 /// sozinha centralizada, ou a capa à esquerda e a coluna da aba à direita.
 fn place(width: f32, height: f32, chrome: f32, content_bottom: f32, tab: bool) -> Placement {
     let top = chrome;
@@ -342,7 +341,7 @@ pub struct NowPlaying {
     /// timer com o token atual avança; o antigo sai sem tocar na tira nova
     /// (sem isso, dois timers dobrariam a cadência a cada reaplicação).
     cover_loop_timer: u64,
-    /// (Task 12) O seguidor das letras da aba.
+    /// O seguidor das letras da aba.
     tab_lyrics: LyricsFollower,
     /// O seguidor do painel lateral de letras (rola e pausa por conta
     /// própria; a sincronia é a mesma da aba).
@@ -599,7 +598,7 @@ impl NowPlaying {
         let id = track.id;
 
         // Letras: o TIDAL primeiro; sem ele, o LRCLIB com o cache de 30
-        // dias (a Task 12). O host do LRCLIB nunca recebe tokens do TIDAL
+        // dias. O host do LRCLIB nunca recebe tokens do TIDAL
         // (cliente próprio, sem auth); os logs levam só host+caminho.
         let lyrics_api = Arc::clone(&api);
         let lyrics_cache = self.dirs.clone().map(|dirs| dirs.cache.join("lyrics"));
@@ -1306,7 +1305,7 @@ impl NowPlaying {
     }
 
     /// A capa grande, quadrada e sem cantos, com a sombra do TIDAL e um
-    /// parallax de até 6 px (o tilt do TidalFast não existe no GPUI).
+    /// parallax de até 6 px (o GPUI não inclina imagens).
     fn big_cover(
         &mut self,
         tidal: &Palette,
@@ -1772,7 +1771,7 @@ impl NowPlaying {
             .into_any_element()
     }
 
-    /// A aba de letras sincronizadas (Task 12): a linha ativa é a última
+    /// A aba de letras sincronizadas: a linha ativa é a última
     /// com `at_ms ≤ heard` (`heard = position − atraso de saída`, aqui 0 —
     /// a posição do motor já é a ouvida); o clique numa linha com carimbo
     /// busca e volta a seguir; a linha vazia com carimbo rende ♪;

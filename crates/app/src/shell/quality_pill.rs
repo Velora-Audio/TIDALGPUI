@@ -7,9 +7,8 @@
 //! teal (`accent`), HIGH/LOW cinza (`text_20` sobre `fill_30`). Geometria do badge de qualidade do spec §6: 22 de altura,
 //! padding 0 8, raio 8, texto 8/12 w700 em maiúsculas com tracking .96.
 //!
-//! A referência de comportamento é `labs/TidalFast/src/ui/quality_pill.rs`
-//! (o `._badge` do rodapé: `MAX`/`LOSSLESS`/`HIGH`/`LOW` conforme o tier);
-//! aqui a geometria é a do spec §6, que tem precedência por cobrir o badge.
+//! O selo mostra `MAX`/`LOSSLESS`/`HIGH`/`LOW` conforme o tier; a geometria
+//! é a do spec §6.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -39,8 +38,8 @@ pub fn quality_pill_label(q: AudioQuality) -> String {
     }
 }
 
-/// Texto da pílula: 8/12 w700 maiúsculas com tracking .96 (spec §6). O
-/// rótulo já sai em maiúsculas e o tracking não existe no GPUI.
+/// Texto da pílula (spec §6). O rótulo já sai em maiúsculas e o tracking
+/// não existe no GPUI.
 const PILL_LABEL: typography::TextStyle = typography::TextStyle {
     size: 8.0,
     line_height: 12.0,

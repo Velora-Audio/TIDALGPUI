@@ -42,9 +42,9 @@ pub struct ActionIds {
     pub like: &'static str,
     pub share: &'static str,
     pub more: &'static str,
-    /// O Editar da playlist própria (T30; as outras páginas não o usam).
+    /// O Editar da playlist própria (as outras páginas não o usam).
     pub edit: &'static str,
-    /// O Baixar da playlist (T30; as outras páginas o guardam no Mais).
+    /// O Baixar da playlist (as outras páginas o guardam no Mais).
     pub download: &'static str,
 }
 
@@ -66,7 +66,7 @@ pub const ACTION_BUTTON_HEIGHT: f32 = 48.0;
 /// Abaixo desta largura de conteúdo, a linha de ações mostra só o
 /// Reproduzir e o Mais.
 pub const NARROW_ACTIONS_WIDTH: f32 = 600.0;
-/// O lado do botão compacto sem rótulo do cabeçalho do artista (T21).
+/// O lado do botão compacto sem rótulo do cabeçalho do artista.
 pub const ROUND_BUTTON: f32 = 40.0;
 /// O ícone das ações do artista: 20, centralizado no botão.
 pub const ACTION_ICON: f32 = 20.0;
@@ -100,7 +100,7 @@ pub fn captioned_button(id: &'static str, icon: Icon, label: impl Into<SharedStr
                 ),
         )
 }
-/// O botão compacto sem rótulo do cabeçalho do artista (T21): sem
+/// O botão compacto sem rótulo do cabeçalho do artista: sem
 /// círculo, só o ícone centralizado sobre a pastilha semitransparente —
 /// o nome vai no tooltip e no rótulo acessível, nunca no botão.
 pub fn round_button(
@@ -269,7 +269,7 @@ pub fn play_button(id: &'static str, table: &Entity<TrackTable>, cx: &App) -> Bu
     button
 }
 
-/// O Editar da playlist própria: abre o diálogo dela (T30). O ícone é o
+/// O Editar da playlist própria: abre o diálogo dela. O ícone é o
 /// lápis dos assets do app.
 pub fn edit_button(id: &'static str, playlist: model::PlaylistId) -> Button {
     captioned_button(id, icon("pencil", 20.0), messages::EDIT_PLAYLIST.text())
@@ -283,7 +283,7 @@ pub fn edit_button(id: &'static str, playlist: model::PlaylistId) -> Button {
         })
 }
 
-/// O Baixar da playlist: mantém a coleção baixada, ou a solta (T30). É o
+/// O Baixar da playlist: mantém a coleção baixada, ou a solta. É o
 /// mesmo gesto do item "Download" do menu.
 pub fn download_button(
     id: &'static str,
