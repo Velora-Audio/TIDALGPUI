@@ -392,13 +392,12 @@ impl Sidebar {
             .bg(tidal.window_bg)
             .border_r_1()
             .border_color(tidal.divider_20)
-            // Topo: o botão recolher (`<|`) e a marca (o losango). No
-            // macOS os semáforos ficam sobre a sidebar, então o botão
-            // vem à esquerda, depois deles, com a marca ao lado; nas
-            // outras, marca à esquerda e o botão à direita. A linha
-            // inteira arrasta a janela.
-            .child(
-                h_flex()
+            // Topo: no macOS só o botão recolher (`<|`), à esquerda
+            // depois dos semáforos, sem marca (como no Talune); nas
+            // outras, a marca (o losango) à esquerda e o botão à
+            // direita. A linha inteira arrasta a janela.
+            .child({
+                let row = h_flex()
                     .id("sidebar-header")
                     .h(px(HEAD_HEIGHT))
                     .flex_shrink_0()
@@ -407,29 +406,23 @@ impl Sidebar {
                     .pl(px(24.0))
                     .pr(px(20.0))
                     .when(cfg!(target_os = "macos"), |row| {
-                        row.pl(px(MAC_SIDEBAR_INSET)).gap(px(space::SCALE[2]))
+                        row.pl(px(MAC_SIDEBAR_INSET))
                     })
                     .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
                         if !window.default_prevented() {
                             window.start_window_move();
                         }
-                    })
-                    .when(!cfg!(target_os = "macos"), |row| row.justify_between())
-                    .child(if cfg!(target_os = "macos") {
-                        self.collapse_button(tidal, cx).into_any_element()
-                    } else {
-                        div()
-                            .child(brand_icon(&self.settings, cx, 20.0))
-                            .into_any_element()
-                    })
-                    .child(if cfg!(target_os = "macos") {
-                        div()
-                            .child(brand_icon(&self.settings, cx, 20.0))
-                            .into_any_element()
-                    } else {
-                        self.collapse_button(tidal, cx).into_any_element()
-                    }),
-            )
+                    });
+                if cfg!(target_os = "macos") {
+                    row.child(self.collapse_button(tidal, cx))
+                        .into_any_element()
+                } else {
+                    row.justify_between()
+                        .child(div().child(brand_icon(&self.settings, cx, 20.0)))
+                        .child(self.collapse_button(tidal, cx))
+                        .into_any_element()
+                }
+            })
             // Grupo de navegação: x16, itens de 40 (passo 40). Cada linha
             // abre a rota no roteador; a selecionada segue a rota corrente.
             // A ordem é a do TIDAL: Música, Feed, Explorar, Upload e
