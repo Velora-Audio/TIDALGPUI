@@ -592,7 +592,8 @@ async fn capa_animada_pinta_quadros(cx: &mut TestAppContext) {
     now.update(cx, |now, cx| {
         now.show_track_for_test(track(WORDS, "Words", Some(capa)), cx)
     });
-    // Gate ligada + uuid + decodificador por perto.
+    // Gate ligada + decodificador por perto, ainda sem álbum: o observador
+    // de ajustes não tem o que baixar (sem rede no teste).
     now.update(cx, |now, cx| {
         now.settings.update(cx, |settings, _| {
             settings
@@ -600,6 +601,9 @@ async fn capa_animada_pinta_quadros(cx: &mut TestAppContext) {
                 .expect("liga as capas animadas")
         });
         now.cover_decoder = Some(true);
+    });
+    // O uuid entra depois, direto (a produção o recebe do álbum da API).
+    now.update(cx, |now, _| {
         now.album = Some(album_with_video());
     });
 
@@ -666,6 +670,28 @@ async fn capa_animada_pinta_quadros(cx: &mut TestAppContext) {
         cx.executor().timer(Duration::from_millis(10)).await;
     }
     assert!(avancou, "o quadro do loop não avançou");
+
+    // Reaplicar aposenta o timer antigo pelo token: ele sai sem tocar na
+    // tira (aqui simulado). Sem timer vivo, desligar o gate não limpa nada
+    // — com dois timers acumulados, o velho limparia a tira alheia.
+    now.update(cx, |now, _| {
+        now.cover_loop_timer = now.cover_loop_timer.wrapping_add(100);
+    });
+    cx.executor().timer(Duration::from_millis(300)).await;
+    now.update(cx, |now, cx| {
+        now.cover_decoder = Some(false);
+        cx.notify();
+    });
+    cx.executor().timer(Duration::from_millis(150)).await;
+    now.read_with(cx, |now, _| {
+        assert!(
+            now.cover_loop.is_some(),
+            "o timer aposentado sai sem limpar a tira"
+        );
+    });
+    now.update(cx, |now, _| {
+        now.cover_decoder = Some(true);
+    });
 
     // Sem decodificador: a resposta é descartada e só a fixa pinta.
     now.update(cx, |now, cx| {

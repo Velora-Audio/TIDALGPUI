@@ -338,8 +338,10 @@ pub struct NowPlaying {
     cover_loop: Option<video_cover::CoverLoop>,
     /// A URL em baixa (a guarda evita um download por quadro pintado).
     cover_loop_loading: Option<String>,
-    /// Se o timer do loop está rodando (um só por entidade).
-    cover_loop_ticking: bool,
+    /// O dono do timer do loop: cada `apply` gera um token novo e só o
+    /// timer com o token atual avança; o antigo sai sem tocar na tira nova
+    /// (sem isso, dois timers dobrariam a cadência a cada reaplicação).
+    cover_loop_timer: u64,
     /// (Task 12) O seguidor das letras da aba.
     tab_lyrics: LyricsFollower,
     /// O seguidor do painel lateral de letras (rola e pausa por conta
@@ -467,7 +469,7 @@ impl NowPlaying {
             cover_decoder: None,
             cover_loop: None,
             cover_loop_loading: None,
-            cover_loop_ticking: false,
+            cover_loop_timer: 0,
             tab_lyrics: LyricsFollower::new(),
             panel_lyrics: LyricsFollower::new(),
             lyrics_panel_open: false,
@@ -825,23 +827,31 @@ impl NowPlaying {
         images: Vec<Arc<gpui_kit::RenderImage>>,
         cx: &mut Context<Self>,
     ) {
-        self.cover_loop_loading = None;
+        // Só limpa a guarda da URL que chegou: resposta velha não cancela
+        // a guarda de uma baixa nova em voo.
+        if self.cover_loop_loading.as_deref() == Some(url.as_str()) {
+            self.cover_loop_loading = None;
+        }
         let wanted = self.cover_loop_url(cx);
         if wanted.as_deref() != Some(url.as_str()) || images.is_empty() {
             return;
         }
-        self.clear_cover_loop(cx);
-        self.cover_loop = Some(video_cover::CoverLoop::new(url, images));
-        if !self.cover_loop_ticking {
-            self.cover_loop_ticking = true;
-            self.spawn_cover_loop_timer(cx);
+        if let Some(old) = self.cover_loop.take() {
+            release_cover_loop(old, cx);
         }
+        self.cover_loop = Some(video_cover::CoverLoop::new(url, images));
+        // Token novo: o timer antigo sai na próxima batida sem tocar na
+        // tira nova; só o timer deste `apply` avança.
+        self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
+        let timer = self.cover_loop_timer;
+        self.spawn_cover_loop_timer(cx, timer);
         cx.notify();
     }
 
     /// O timer do loop: a cada 1/fps avança um quadro e repinta; quando o
-    /// gate some ou a tira sai de cena, solta tudo e para (um só roda).
-    fn spawn_cover_loop_timer(&mut self, cx: &mut Context<Self>) {
+    /// gate some ou a tira sai de cena, solta tudo e para. O timer sem o
+    /// token atual sai sem tocar em nada (é o de uma tira já trocada).
+    fn spawn_cover_loop_timer(&mut self, cx: &mut Context<Self>, timer: u64) {
         let task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -849,6 +859,9 @@ impl NowPlaying {
                     .await;
                 let keep = this
                     .update(cx, |now, cx| {
+                        if now.cover_loop_timer != timer {
+                            return false;
+                        }
                         let wanted = now.cover_loop_url(cx);
                         let matches = match (&now.cover_loop, &wanted) {
                             (Some(loop_), Some(url)) => loop_.url() == url,
@@ -876,13 +889,13 @@ impl NowPlaying {
     }
 
     /// Solta a tira do loop (as texturas saem do atlas como no backdrop) e
-    /// para o timer na próxima batida.
+    /// aposenta o timer atual na próxima batida.
     fn clear_cover_loop(&mut self, cx: &mut Context<Self>) {
         if let Some(loop_) = self.cover_loop.take() {
             release_cover_loop(loop_, cx);
         }
         self.cover_loop_loading = None;
-        self.cover_loop_ticking = false;
+        self.cover_loop_timer = self.cover_loop_timer.wrapping_add(1);
     }
 
     /// O atalho das letras: abre o now playing na aba Lyrics, ou o fecha se
