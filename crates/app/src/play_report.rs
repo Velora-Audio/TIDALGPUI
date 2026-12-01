@@ -888,6 +888,19 @@ impl EventQueue {
         self.dirty |= self.events.len() != before;
     }
 
+    /// Segura os eventos até `until_ms` sem contar tentativa: falha de
+    /// rede não gasta as tentativas do evento (senão um offline longo os
+    /// descartaria), mas o backoff do lote persiste em disco e vale depois
+    /// de reabrir.
+    pub fn hold(&mut self, ids: &[String], until_ms: i64) {
+        for event in &mut self.events {
+            if ids.contains(&event.id) && event.next_ms < until_ms {
+                event.next_ms = until_ms;
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Conta uma falha de envio e segura os eventos.
     pub fn failed(&mut self, ids: &[String], now_ms: i64) {
         for event in &mut self.events {
@@ -1165,6 +1178,7 @@ impl Reporter {
                     << self.network_failures.saturating_sub(1).min(10))
                 .min(MAX_NETWORK_BACKOFF_MS);
                 self.network_hold_until = now_ms + wait;
+                self.queue.hold(&ids, self.network_hold_until);
                 log::debug!(
                     "play reports não enviados ({error}); próxima tentativa em {} s",
                     wait / 1000

@@ -927,3 +927,50 @@ async fn restore_without_a_saved_line_keeps_the_bar_track(cx: &mut TestAppContex
         );
     });
 }
+
+/// (R7-3) A sessão restaurada normaliza os índices: posição além do fim
+/// volta para a última, posição negativa some, volume fora da faixa
+/// volta para o teto e uma versão futura do envelope é descartada em
+/// vez de abrir quebrada.
+#[test]
+fn fila_restaurada_normaliza_indices() {
+    let dir = tempfile::tempdir().expect("dir de state do teste");
+    let snapshot = EngineSnapshot {
+        context_uri: "list:1".into(),
+        order: vec![0],
+        pos: Some(5),
+        queued: Vec::new(),
+        current: None,
+        shuffle: false,
+        repeat: RepeatMode::Off,
+        position_secs: Some(-3.0),
+    };
+    crate::queue_session::write(
+        dir.path(),
+        ACCOUNT,
+        Saved {
+            snapshot,
+            volume: 2.0,
+            now_playing_open: false,
+            history: Vec::new(),
+        },
+    )
+    .expect("grava a sessão do teste");
+    let saved = crate::queue_session::read(dir.path(), ACCOUNT)
+        .expect("a sessão legível volta normalizada");
+    assert_eq!(saved.snapshot.pos, Some(0), "posição além do fim volta");
+    assert_eq!(saved.volume, 1.0, "volume acima do teto volta");
+    assert_eq!(saved.snapshot.position_secs, None, "posição negativa some");
+
+    // O envelope de uma versão futura nunca abre: descarta em vez de
+    // desserializar quebrada.
+    let path = file(dir.path(), ACCOUNT);
+    let raw = std::fs::read(&path).expect("lê o envelope gravado");
+    let mut envelope: serde_json::Value = serde_json::from_slice(&raw).expect("o envelope é JSON");
+    envelope["version"] = serde_json::json!(u32::MAX);
+    std::fs::write(&path, serde_json::to_vec(&envelope).expect("JSON")).expect("grava");
+    assert!(
+        crate::queue_session::read(dir.path(), ACCOUNT).is_none(),
+        "versão futura descarta"
+    );
+}
