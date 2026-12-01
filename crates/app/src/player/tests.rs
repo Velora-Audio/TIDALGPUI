@@ -5547,8 +5547,7 @@ fn cache_fluxo_bts_acumula_janelas_e_abandona_seek() {
 #[gpui_kit::test]
 async fn cache_bts_guarda_com_pedacos_desalinhados(cx: &mut TestAppContext) {
     use tidalgpui_engine::RangeDone;
-    use tidalgpui_engine::cache::{AudioCache, CacheMeta};
-    use tidalgpui_engine::decode::Container;
+    use tidalgpui_engine::cache::AudioCache;
 
     /// O corpo em pedaços fixos, honrando a parada do `sink` (como a
     /// rede): nunca o corpo inteiro de uma vez.
@@ -5898,18 +5897,19 @@ fn cache_store_nao_segura_lock() {
     }
 
     let tmp = tempfile::tempdir().expect("dir temporário do teste");
-    // O dir cheio de arquivos deixa a poda da promoção lenta: a janela
-    // em que o outro URL tem que passar sem esperar.
+    // O dir cheio de áudios velhos deixa a poda da promoção lenta (ela
+    // remove milhares de arquivos): a janela em que o outro URL tem que
+    // passar sem esperar. Nomes válidos de áudio para contarem no teto.
     for i in 0..5000u32 {
-        std::fs::write(tmp.path().join("audio").join(format!("lixo-{i}.m4a")), b"x")
+        let nome = format!("{}-LOW.m4a", 900_000 + i);
+        std::fs::write(tmp.path().join("audio").join(&nome), b"x")
             .or_else(|_| {
-                std::fs::create_dir_all(tmp.path().join("audio")).and_then(|_| {
-                    std::fs::write(tmp.path().join("audio").join(format!("lixo-{i}.m4a")), b"x")
-                })
+                std::fs::create_dir_all(tmp.path().join("audio"))
+                    .and_then(|_| std::fs::write(tmp.path().join("audio").join(&nome), b"x"))
             })
             .expect("lixo da poda");
     }
-    let cache = AudioCache::new(tmp.path().join("audio"), 1024 * 1024);
+    let cache = AudioCache::new(tmp.path().join("audio"), 1024);
     let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
     for id in [1u64, 2] {
         cache
@@ -5979,14 +5979,16 @@ fn cache_store_nao_segura_lock() {
     let pronto_b = Arc::clone(&pronto);
     let maestria = thread::spawn(move || {
         barreira_b.wait();
-        let mut off = 0u64;
+        // Sempre do zero e só a 1.ª janela: o fluxo de B nunca completa
+        // (não promove nem some dos mapas), mas cada chamada passa pelos
+        // locks — é a contenção que o teste mede.
         while !pronto_b.load(Ordering::SeqCst) {
             let comeco = std::time::Instant::now();
             let mut tomados = 0u64;
             fetch_b
                 .get_range(
                     "https://cdn-teste/b.mp4?token=t1~x",
-                    off,
+                    0,
                     &mut |data: &[u8], _| {
                         let toma = data.len().min((8192 - tomados) as usize) as u64;
                         tomados += toma;
@@ -5996,7 +5998,6 @@ fn cache_store_nao_segura_lock() {
                 .expect("janela de B");
             let fim = std::time::Instant::now();
             durante_b.lock().expect("tempos").push((comeco, fim));
-            off = (off + 8192) % total;
         }
     });
     barreira.wait();
