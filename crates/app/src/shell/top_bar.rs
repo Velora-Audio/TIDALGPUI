@@ -53,7 +53,7 @@ use super::ToggleSidebar;
 use super::item_menu::{ItemMenu, Subject};
 use super::pages::cards::{cover_image, cover_url};
 use super::pages::feed::explicit_badge;
-use super::sidebar::{SIDEBAR_KEY, brand_icon};
+use super::sidebar::SIDEBAR_KEY;
 use super::track_menu::{self, TrackMenu};
 use super::{icon, with_text_style};
 
@@ -121,7 +121,7 @@ impl RenderOnce for TopBar {
             // No macOS com o rail, o expandir mora aqui, depois dos
             // semáforos (como o Talune): o topo do rail é zona deles.
             .when(cfg!(target_os = "macos") && self.rail_shown(cx), |bar| {
-                bar.child(expand_sidebar(&self.settings, self.narrow, cx))
+                bar.child(expand_sidebar(self.narrow, &tidal))
                     .child(div().w(px(space::SCALE[2])).flex_shrink_0())
             })
             .child(nav_pill(&self.router, &tidal, cx))
@@ -142,10 +142,10 @@ impl TopBar {
     }
 }
 
-/// O expandir da sidebar no macOS com o rail: o losango da marca (branco
-/// no escuro, preto no claro), depois dos semáforos — a mesma posição do
-/// recolher no painel. Despacha o `ToggleSidebar` da shell.
-fn expand_sidebar(settings: &Entity<Settings>, narrow: bool, cx: &mut App) -> AnyElement {
+/// O expandir da sidebar no macOS com o rail: `|>` depois dos semáforos
+/// (a mesma posição do recolher no painel, como no Talune). Despacha o
+/// `ToggleSidebar` da shell.
+fn expand_sidebar(narrow: bool, tidal: &Palette) -> AnyElement {
     Button::new("expand-sidebar")
         .ghost()
         .tooltip(if narrow {
@@ -153,7 +153,7 @@ fn expand_sidebar(settings: &Entity<Settings>, narrow: bool, cx: &mut App) -> An
         } else {
             messages::SHOW_SIDEBAR.fill(&[("key", &SIDEBAR_KEY)])
         })
-        .icon(brand_icon(settings, cx, 20.0))
+        .icon(icon("arrow-right-to-line", 20.0).text_color(tidal.text_30))
         .h(px(28.0))
         .w(px(28.0))
         .p_0()
