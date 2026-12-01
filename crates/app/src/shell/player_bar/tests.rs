@@ -240,7 +240,8 @@ pub(in crate::shell) fn serve_track(server: &TestServer, quality: &str) {
 }
 
 /// `pill_shows_actual_quality`: uma entidade com `actual_quality` LOSSLESS
-/// mostra "LOSSLESS" na pílula da barra — e no `Idle` não há pílula.
+/// mostra o formato real do stream na pílula da barra (o fixture é
+/// 16-bit 44.1kHz) — e no `Idle` não há pílula.
 #[gpui_kit::test]
 async fn pill_shows_actual_quality(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -282,10 +283,11 @@ async fn pill_shows_actual_quality(cx: &mut TestAppContext) {
     })
     .await;
 
-    // Playing com a qualidade REAL LOSSLESS: a pílula mostra "LOSSLESS".
+    // Playing com a qualidade REAL LOSSLESS: a pílula mostra o formato
+    // real do stream (o fixture decodifica em 16-bit 44.1kHz).
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let pill = window.find_by_label("LOSSLESS");
+        let pill = window.find_by_label("16-bit 44.1kHz");
         assert!(pill.visible(), "a pílula está visível: {pill:?}");
     })
     .unwrap();
@@ -312,7 +314,7 @@ async fn pill_shows_actual_quality(cx: &mut TestAppContext) {
             );
         }
         assert!(window.find("seek-bar").bounds().size.width >= px(80.));
-        let pill = window.find_by_label("LOSSLESS").bounds();
+        let pill = window.find_by_label("16-bit 44.1kHz").bounds();
         assert!(pill.right() <= utilities.right());
     })
     .unwrap();

@@ -700,6 +700,7 @@ messages! {
     UNMUTE = "player.unmute" => "Unmute";
     VOLUME = "player.volume" => "Volume";
     QUALITY_NOW = "player.quality.now" => "Now playing in {quality}";
+    STREAM_FORMAT = "player.quality.stream-format" => "{bits}-bit {rate}kHz";
     BACK_TO_APP = "player.pip-back" => "Back to app";
     SHOW_APP = "tray.show" => "Show TidalGPUI";
 

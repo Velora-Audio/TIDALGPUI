@@ -1984,6 +1984,10 @@ msgctxt "player.quality.now"
 msgid "Now playing in {quality}"
 msgstr "Now playing in {quality}"
 
+msgctxt "player.quality.stream-format"
+msgid "{bits}-bit {rate}kHz"
+msgstr "{bits}-bit {rate}kHz"
+
 msgctxt "player.pip-back"
 msgid "Back to app"
 msgstr "Back to app"

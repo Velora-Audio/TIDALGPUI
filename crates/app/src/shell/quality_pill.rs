@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 use tidalgpui_model::AudioQuality;
 
+use crate::messages;
 use crate::player::StreamFormat;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, typography};
@@ -49,11 +50,13 @@ const BAR_PILL_PADDING_X: f32 = 16.0;
 /// conhecido (`24-bit 96.0kHz`), senão o rótulo do tier.
 pub fn quality_pill_text(q: AudioQuality, format: Option<StreamFormat>) -> String {
     match format {
-        Some(format) => format!(
-            "{}-bit {:.1}kHz",
-            format.bit_depth,
-            f64::from(format.sample_rate) / 1000.0
-        ),
+        Some(format) => messages::STREAM_FORMAT.fill(&[
+            ("bits", &format.bit_depth.to_string()),
+            (
+                "rate",
+                &format!("{:.1}", f64::from(format.sample_rate) / 1000.0),
+            ),
+        ]),
         None => quality_pill_label(q),
     }
 }
