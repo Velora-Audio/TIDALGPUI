@@ -82,15 +82,21 @@ pub(crate) enum Subject {
         title: String,
         tracks: u32,
         duration_secs: u32,
+        /// A capa 80 para o cabeçalho (a quadrada vence a larga).
+        cover: Option<String>,
     },
     Artist {
         id: ArtistId,
         name: String,
+        /// A foto 80 para o cabeçalho (desenhada redonda).
+        cover: Option<String>,
     },
     Mix {
         id: MixId,
         title: String,
         subtitle: Option<String>,
+        /// A capa para o cabeçalho (a URL que o catálogo manda).
+        cover: Option<String>,
     },
 }
 
@@ -114,6 +120,11 @@ impl Subject {
             title: playlist.title.clone(),
             tracks: playlist.number_of_tracks,
             duration_secs: playlist.duration_secs,
+            cover: playlist
+                .square_image
+                .as_ref()
+                .or(playlist.image.as_ref())
+                .map(|image| image.url(80, 80)),
         }
     }
 
@@ -121,6 +132,7 @@ impl Subject {
         Self::Artist {
             id: artist.id,
             name: artist.name.clone(),
+            cover: artist.picture.as_ref().map(|image| image.url(80, 80)),
         }
     }
 
@@ -129,6 +141,7 @@ impl Subject {
             id: mix.id.clone(),
             title: mix.title.clone(),
             subtitle: mix.subtitle.clone(),
+            cover: mix.image_url.clone(),
         }
     }
 
@@ -609,8 +622,10 @@ impl ItemMenu {
             self.subject.title().to_string(),
             self.subject.subtitle(),
             match &self.subject {
-                Subject::Album { cover, .. } => cover.clone(),
-                _ => None,
+                Subject::Album { cover, .. }
+                | Subject::Playlist { cover, .. }
+                | Subject::Artist { cover, .. }
+                | Subject::Mix { cover, .. } => cover.clone(),
             },
         );
         let round = matches!(self.subject, Subject::Artist { .. });
@@ -628,7 +643,7 @@ impl ItemMenu {
                         .id("item-menu-head-cover")
                         .test_support()
                         .flex_shrink_0()
-                        .child(cover_image(&cover, HEAD_ICON, false, &tidal)),
+                        .child(cover_image(&cover, HEAD_ICON, round, &tidal)),
                     None => div()
                         .id("item-menu-head-icon")
                         .test_support()
@@ -891,3 +906,106 @@ const HEAD_SUBTITLE: typography::TextStyle = typography::TextStyle {
     uppercase: false,
     letter_spacing: 0.0,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playlist(square_image: Option<&str>, image: Option<&str>) -> model::Playlist {
+        model::Playlist {
+            id: model::PlaylistId("aaaaaaaa-1111-4222-8333-444444444444".to_string()),
+            title: "Lista".to_string(),
+            description: None,
+            creator_name: None,
+            image: image.map(|uuid| model::Image(uuid.to_string())),
+            square_image: square_image.map(|uuid| model::Image(uuid.to_string())),
+            number_of_tracks: 2,
+            duration_secs: 400,
+            last_updated: None,
+            public: None,
+            followers: None,
+        }
+    }
+
+    /// A capa da playlist é a quadrada 80; sem ela, a larga.
+    #[test]
+    fn playlist_cover_prefers_square_image() {
+        let square = "11111111-2222-3333-4444-555566667771";
+        let wide = "22222222-2222-3333-4444-555566667772";
+        let subject = Subject::playlist(&playlist(Some(square), Some(wide)));
+        let Subject::Playlist { cover, .. } = &subject else {
+            panic!("era playlist");
+        };
+        let expected = model::Image(square.to_string()).url(80, 80);
+        assert_eq!(
+            cover.as_deref(),
+            Some(expected.as_str()),
+            "a quadrada vence a larga"
+        );
+        let fallback = Subject::playlist(&playlist(None, Some(wide)));
+        let Subject::Playlist { cover, .. } = &fallback else {
+            panic!("era playlist");
+        };
+        assert!(
+            cover
+                .as_deref()
+                .is_some_and(|url| url.ends_with("/80x80.jpg")),
+            "sem quadrada, a larga 80: {cover:?}"
+        );
+        let bare = Subject::playlist(&playlist(None, None));
+        let Subject::Playlist { cover, .. } = &bare else {
+            panic!("era playlist");
+        };
+        assert!(cover.is_none(), "sem imagem, sem capa");
+    }
+
+    /// A capa do artista é a foto 80 (o cabeçalho a desenha redonda).
+    #[test]
+    fn artist_cover_uses_picture() {
+        let artist = model::Artist {
+            id: model::ArtistId(8847),
+            name: "Daft Punk".to_string(),
+            picture: Some(model::Image(
+                "33333333-2222-3333-4444-555566667773".to_string(),
+            )),
+        };
+        let subject = Subject::artist(&artist);
+        let Subject::Artist { cover, .. } = &subject else {
+            panic!("era artista");
+        };
+        assert!(
+            cover
+                .as_deref()
+                .is_some_and(|url| url.ends_with("/80x80.jpg")),
+            "a foto 80: {cover:?}"
+        );
+        let bare = Subject::artist(&model::Artist {
+            id: model::ArtistId(8847),
+            name: "Daft Punk".to_string(),
+            picture: None,
+        });
+        let Subject::Artist { cover, .. } = &bare else {
+            panic!("era artista");
+        };
+        assert!(cover.is_none(), "sem foto, sem capa");
+    }
+
+    /// A capa do mix é a URL que o catálogo manda, sem redimensionar.
+    #[test]
+    fn mix_cover_uses_image_url() {
+        let url = "https://resources.tidal.com/images/mix/cover.jpg";
+        let mix = model::Mix {
+            id: model::MixId("m-1".to_string()),
+            title: "Mix".to_string(),
+            subtitle: None,
+            image_url: Some(url.to_string()),
+            mix_type: None,
+            title_color: None,
+        };
+        let subject = Subject::mix(&mix);
+        let Subject::Mix { cover, .. } = &subject else {
+            panic!("era mix");
+        };
+        assert_eq!(cover.as_deref(), Some(url), "a URL do catálogo");
+    }
+}

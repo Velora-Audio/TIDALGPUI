@@ -911,6 +911,11 @@ impl ActivityView {
         let subject = Subject::Artist {
             id,
             name: artist.name.clone(),
+            cover: artist
+                .picture
+                .as_ref()
+                .or(artist.cover.as_ref())
+                .map(|image| image.url(80, 80)),
         };
         item_menu::on_right_click(row, ItemMenu::new(subject, &self.player, &self.router))
             .into_any_element()
@@ -944,6 +949,7 @@ fn artist_card(entry: &TopEntry) -> Option<cards::CardView> {
         subject: Some(Subject::Artist {
             id,
             name: entry.name.clone(),
+            cover: None,
         }),
     })
 }

@@ -1444,6 +1444,172 @@ async fn sticky_bar_appears_when_header_hides_under_overlay(cx: &mut TestAppCont
     .unwrap();
 }
 
+/// Abre o menu Mais do cabeçalho da página e afirma a capa 38 no lugar
+/// do glifo.
+fn check_head_cover(cx: &mut TestAppContext, window: AnyWindowHandle, more: &'static str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(more, cx);
+    })
+    .unwrap();
+    for _ in 0..100 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("item-menu-head-cover").is_some()
+            })
+            .unwrap();
+        if found {
+            break;
+        }
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("item-menu-head-cover").is_some(),
+            "o cabeçalho do menu mostra a capa ({more})"
+        );
+        assert!(
+            window.try_find("item-menu-head-icon").is_none(),
+            "com capa não há glifo ({more})"
+        );
+    })
+    .unwrap();
+}
+
+/// `item_menu_head_shows_cover_for_playlist_mix_artist`: o cabeçalho do
+/// menu mostra a capa 38 para playlist (a quadrada), mix e artista (a
+/// foto, recortada redonda pelo `head`), em vez do glifo genérico.
+#[gpui_kit::test]
+async fn item_menu_head_shows_cover_for_playlist_mix_artist(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    const PLAYLIST: &str = "bbbbbbbb-1111-4222-8333-444444444444";
+    const SQUARE: &str = "11111111-2222-3333-4444-555566667771";
+    const WIDE: &str = "22222222-2222-3333-4444-555566667772";
+    const MIX_COVER: &str = "https://resources.tidal.com/images/mix/cover.jpg";
+    const PHOTO: &str = "33333333-2222-3333-4444-555566667773";
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        "/v1/users/12345678/favorites/ids",
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    // A playlist com as duas capas (a quadrada vence).
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{PLAYLIST}"),
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"uuid":"{PLAYLIST}","title":"Lista","squareImage":"{SQUARE}","image":"{WIDE}","numberOfTracks":2,"duration":400,"creator":{{"id":12345678,"name":"Ada"}}}}"#
+            ),
+        ),
+    );
+    let wrapped = |ids: &[u64]| {
+        let items: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    r#"{{"type":"track","item":{{"id":{id},"title":"Faixa {id}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"limit":100,"offset":0,"totalNumberOfItems":{},"items":[{}]}}"#,
+            ids.len(),
+            items.join(",")
+        )
+    };
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{PLAYLIST}/items"),
+        ScriptedResponse::json(200, &wrapped(&[1, 2])),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{PLAYLIST}/recommendations/items"),
+        ScriptedResponse::json(200, &wrapped(&[3, 4])),
+    );
+    // O mix com a capa na página.
+    server.on(
+        "GET",
+        "/v1/pages/mix",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"rows":[{{"modules":[{{"type":"MIX_HEADER","mix":{{"id":"m-1","title":"Mix","subTitle":"S","mixType":"DISCOVERY_MIX","mixImages":[{{"url":"{MIX_COVER}","width":640}}]}}}}]}}]}}"#
+            ),
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/mixes/m-1/items",
+        ScriptedResponse::json(200, &wrapped(&[5, 6])),
+    );
+    // O artista com foto.
+    server.on(
+        "GET",
+        "/v1/artists/6",
+        ScriptedResponse::json(
+            200,
+            &format!(r#"{{"id":6,"name":"Yara","picture":"{PHOTO}"}}"#),
+        ),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/6/bio",
+        ScriptedResponse::json(200, r#"{"text":"Curta."}"#),
+    );
+    let tracks = r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":1,"title":"Uma","duration":100,"allowStreaming":true,"artists":[{"id":6,"name":"Yara"}],"album":{"id":8,"title":"Longo"}},{"id":2,"title":"Duas","duration":100,"allowStreaming":true,"artists":[{"id":6,"name":"Yara"}],"album":{"id":8,"title":"Longo"}}]}"#;
+    for path in ["/v1/artists/6/toptracks", "/v1/artists/6/radio"] {
+        server.on("GET", path, ScriptedResponse::json(200, tracks));
+    }
+    server.on(
+        "GET",
+        "/openapi/artists/6/relationships/similarArtists",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[],"included":[],"links":{"meta":{"total":0}}}"#,
+        ),
+    );
+
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player);
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+    router.update(cx, |router, cx| {
+        router.open(Route::Playlist(model::PlaylistId(PLAYLIST.to_string())), cx)
+    });
+    until_visible(cx, window, "playlist-more").await;
+    check_head_cover(cx, window, "playlist-more");
+
+    router.update(cx, |router, cx| {
+        router.open(Route::Mix(model::MixId("m-1".to_string())), cx)
+    });
+    until_visible(cx, window, "mix-more").await;
+    // O herói do mix empurra as ações para baixo da dobra: rola antes.
+    shell.update(cx, |shell, _| {
+        let route = Route::Mix(model::MixId("m-1".to_string()));
+        shell
+            .scroll_handle_for_test(&route)
+            .set_offset(point(px(0.), px(-300.)));
+    });
+    check_head_cover(cx, window, "mix-more");
+
+    router.update(cx, |router, cx| {
+        router.open(Route::Artist(model::ArtistId(6)), cx)
+    });
+    until_visible(cx, window, "artist-more").await;
+    check_head_cover(cx, window, "artist-more");
+}
+
 /// O rótulo do item `index` do menu aberto, ou `None` sem item.
 fn popup_label(cx: &mut TestAppContext, window: AnyWindowHandle, index: usize) -> Option<String> {
     cx.update_window(window, |_, window, cx| {
