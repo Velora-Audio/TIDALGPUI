@@ -304,8 +304,9 @@ impl SaveLaterView {
             keys.len(),
             size(px(width), px(cover + CARD_TEXT)),
             px(cards::CARD_GAP),
-            move |index, _, cx| {
+            move |index, cell, _, cx| {
                 let key = &keys[index];
+                let width = f32::from(cell);
                 view.update(cx, |this, cx| {
                     this.ask(key, cx);
                     let id = format!("save-later-card-{index}");

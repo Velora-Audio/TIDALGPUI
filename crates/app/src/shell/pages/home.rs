@@ -2067,6 +2067,139 @@ mod tests {
         });
     }
 
+    /// Um fetch que serve os mesmos bytes para qualquer URL (o manifesto
+    /// BTS aponta para ele — o motor toca de verdade).
+    struct FixtureFetch {
+        bytes: Vec<u8>,
+    }
+
+    impl Fetch for FixtureFetch {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            Ok(self.bytes.clone())
+        }
+    }
+
+    /// O manifesto BTS do teste, com a URL de stream dada.
+    fn bts_manifest(stream_url: &str) -> String {
+        let manifest = format!(
+            r#"{{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["{stream_url}"]}}"#
+        );
+        let escaped = manifest.replace('"', "\\\"");
+        format!(
+            r#"{{"trackId":0,"assetPresentation":"FULL","audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{escaped}"}}"#
+        )
+    }
+
+    /// `compact_grid_click_queues_shelf` (D1): a shelf compacta de 4
+    /// faixas — clicar na 2.ª toca a 2.ª e a fila tem as seguintes da
+    /// shelf (o contexto da shelf, não uma faixa só).
+    #[gpui_kit::test]
+    async fn compact_grid_click_queues_shelf(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            crate::router::init(cx);
+            crate::shell::init(cx);
+        });
+
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let tracks: String = (0..4)
+            .map(|index| {
+                let id = 501 + index;
+                format!(
+                    r#"{{"type":"TRACK","data":{{"id":{id},"title":"Faixa {id}","duration":200,"artists":[{{"id":8847,"name":"Daft Punk"}}]}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(
+                200,
+                &format!(
+                    r#"{{"page":{{"cursor":null}},"items":[{{"type":"COMPACT_GRID_CARD","title":"Songs on repeat","items":[{tracks}]}}]}}"#
+                ),
+            ),
+        );
+        server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+        for id in 501..=504 {
+            server.on(
+                "GET",
+                &format!("/v1/tracks/{id}"),
+                ScriptedResponse::json(
+                    200,
+                    &format!(
+                        r#"{{"id":{id},"title":"Faixa {id}","duration":369,"allowStreaming":true,"artists":[{{"id":8847,"name":"Artista"}}]}}"#
+                    ),
+                ),
+            );
+            server.on(
+                "GET",
+                &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+                ScriptedResponse::json(200, &bts_manifest(&format!("https://cdn-teste/{id}.mp4"))),
+            );
+        }
+        let session = signed_in_session(cx, &server).await;
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../engine/tests/fixtures/long.mp4"),
+        )
+        .expect("fixture long.mp4");
+        let player = cx.update(|cx| {
+            cx.new(|cx| {
+                Player::with_parts(
+                    Box::new(FakeFactory),
+                    Arc::new(FixtureFetch { bytes }),
+                    session.clone(),
+                    AudioQuality::Lossless,
+                    cx,
+                )
+            })
+        });
+        let (_dir, dirs) = test_dirs();
+        let (window, _shell) = open_shell(cx, session, player.clone(), dirs);
+
+        // Clica na 2.ª faixa da grade compacta.
+        until_visible(cx, window, "home-compact-song-0-1").await;
+        click(cx, window, "home-compact-song-0-1");
+
+        // Toca a 2.ª, com a shelf inteira de contexto e as seguintes na
+        // fila — não uma faixa só.
+        cx.condition(&player, |player, _| {
+            matches!(
+                player.state(),
+                crate::player::PlayerState::Playing { id, .. } if *id == model::TrackId(502)
+            )
+        })
+        .await;
+        player.read_with(cx, |player, _| {
+            assert_eq!(
+                player.queue_view().context_uri,
+                "list:501,502,503,504",
+                "o contexto é a shelf inteira"
+            );
+        });
+        until(cx, Duration::from_secs(10), || {
+            player.read_with(cx, |player, _| {
+                player
+                    .queue_view()
+                    .next_up
+                    .iter()
+                    .map(|track| track.id)
+                    .collect::<Vec<_>>()
+                    == vec![503, 504]
+            })
+        })
+        .await;
+    }
+
     /// `home_staff_picks_has_no_shortcuts_or_recent` (D1): a aba Seleções
     /// carregada mostra só as shelves dela — sem atalhos, sem Tocadas
     /// recentemente, sem Músicas mais tocadas; o Para você mantém os três.

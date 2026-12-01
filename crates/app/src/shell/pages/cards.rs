@@ -38,7 +38,7 @@ use crate::messages;
 use crate::shell::skeleton;
 use crate::shell::track_menu::{self, TrackMenu};
 
-use crate::player::{PlayContext, Player};
+use crate::player::{PlayContext, Player, StartAt};
 use crate::router::{self, Route, Router};
 use crate::shell::item_menu::{self, ItemMenu, Subject};
 use crate::shell::{icon, with_text_style};
@@ -411,15 +411,6 @@ pub(crate) const PROFILE_CARD_MIN: f32 = 212.0;
 /// dela, como as shelves de vídeo — o thumb 16:9 pede coluna mais larga.
 pub(crate) const VIDEO_CARD_MIN: f32 = 260.0;
 
-/// Quantas colunas de perfis cabem em `width`: tantos cards de 212
-/// quantos couberem com 16 de vão (4 em 1000, 1 em 439 ou menos).
-/// Espelha a conta do grid virtualizado, que deriva as colunas da
-/// largura da célula.
-#[cfg(test)]
-pub(crate) fn profile_columns(width: f32) -> usize {
-    (((width + CARD_GAP) / (PROFILE_CARD_MIN + CARD_GAP)).floor() as usize).max(1)
-}
-
 /// Título e subtítulo dos cards da Coleção: 14/20 w600.
 const COLLECTION_LINE: typography::TextStyle = typography::TextStyle {
     size: 14.0,
@@ -741,12 +732,12 @@ pub(crate) fn collection_grid(
         count,
         size(px(card_width), px(height)),
         px(CARD_GAP),
-        move |index, _, cx| {
+        move |index, cell, _, cx| {
             let card_id = format!("{prefix}-card-{index}");
             grid_card(
                 &card_id,
                 &cards[index],
-                card_width,
+                f32::from(cell),
                 &router,
                 &player,
                 &tidal,
@@ -1649,13 +1640,15 @@ pub(crate) fn compact_section(
         .gap(px(COMPACT_GAP));
     for column in 0..columns {
         let mut stack = v_flex().flex_1().min_w_0();
-        for (position, track) in tracks.iter().take(shown).enumerate() {
+        for position in 0..shown {
             // O TIDAL preenche a grade por coluna: a posição desce e a
             // coluna anda (`col = pos/fileiras`).
             if position / rows == column {
                 stack = stack.child(compact_row(
                     &format!("{prefix}-compact-song-{index}-{position}"),
-                    track,
+                    &tracks,
+                    position,
+                    &title,
                     router,
                     player,
                     tidal,
@@ -1694,15 +1687,19 @@ pub(crate) fn compact_section(
 
 /// Uma faixa da grade compacta: fileira de 72 com a capa de 56, título e
 /// artista truncados, o `E` de explícito e o `…` com o menu da faixa; o
-/// clique toca, a filtrada sai cinza. O id é o dado por quem chama.
+/// clique toca a shelf inteira a partir da linha (o contexto da shelf),
+/// a filtrada sai cinza. O id é o dado por quem chama.
 fn compact_row(
     id: &str,
-    track: &model::Track,
+    tracks: &[&model::Track],
+    position: usize,
+    name: &str,
     router: &Entity<Router>,
     player: &Entity<Player>,
     tidal: &Palette,
     cx: &App,
 ) -> AnyElement {
+    let track = tracks[position];
     let greyed = player.read(cx).row_greyed(track, cx);
     let current = player.read(cx).current_track() == Some(track.id);
     let menu = TrackMenu {
@@ -1718,7 +1715,8 @@ fn compact_row(
         .as_ref()
         .and_then(|album| album.cover.as_ref())
         .map(cover_url);
-    let track_id = track.id;
+    let ids: Vec<model::TrackId> = tracks.iter().map(|track| track.id).collect();
+    let name = name.to_string();
     let player = player.clone();
     let row = h_flex()
         .id(id.to_string())
@@ -1730,7 +1728,16 @@ fn compact_row(
         .cursor_pointer()
         .when(greyed, |row| row.opacity(0.5))
         .on_click(move |_, _, cx| {
-            player.update(cx, |player, cx| player.play_ids(&[track_id], cx));
+            player.update(cx, |player, cx| {
+                player.play_context_from(
+                    PlayContext::List,
+                    Some(name.clone()),
+                    &ids,
+                    StartAt::Index(position),
+                    None,
+                    cx,
+                );
+            });
         })
         .child(cover_image(&cover, COMPACT_COVER, false, tidal))
         .child(
