@@ -1,0 +1,148 @@
+# Recon r2 — shell/cromo (somente leitura)
+
+Worktree: `feat/auditoria-v1` (`55aeac8`), app desktop Rust + GPUI em `crates/`.
+Patches de tentativa anterior (não revisados, **não** aplicados — worktree limpo):
+`source/.superpowers/sdd/2026-11-30-auditoria-v1/salvage/muse-prev-0999b3d4b6ff.patch` (321 linhas)
+e `muse-prev-4824679ba644.patch` (566 linhas). Veredito por hunk no fim.
+
+### C1 — Flyout da Coleção opaco, cor da player bar
+- Pedido do autor: "No sidebar Coleção tem fundo opaco (a mesma cor da player bar)."
+- Estado atual: o flyout da Coleção pinta `tidal.floating_surface` em `crates/app/src/shell/sidebar.rs:951` (`.bg(tidal.floating_surface)`); o token é translúcido — `FLOATING_SURFACE: 0x282828bf` em `crates/app/src/theme/tokens.rs:32`. A player bar pinta `tidal.player_bar_bg` opaco em `crates/app/src/shell/player_bar.rs:331`, token `PLAYER_BAR_BG: 0x1e1e1eff` em `crates/app/src/theme/tokens.rs:34`. Ou seja: hoje o flyout deixa a página atrás aparecer; a sidebar em si usa `window_bg` (`sidebar.rs:327`, `0x000000ff` em `tokens.rs:15`).
+- Causa raiz / lacuna: token errado no flyout — `floating_surface` (vidro/translúcido) onde deveria ser `player_bar_bg` (opaco). Troca de 1 linha.
+- Referência: TidalFast usa fills opacos no rodapé quando não há vidro (`labs/TidalFast/src/ui/player_bar.rs:74`, `note_player_bar` em `:612`); o próprio patch 0999 identifica o par (`floating_surface` 0x282828bf vs `player_bar_bg` 0x1e1e1eff).
+- Mudança proposta: em `sidebar.rs:951`, trocar `.bg(tidal.floating_surface)` por `.bg(tidal.player_bar_bg)` no flyout da Coleção. Nada mais (o `shadow_lg` e a borda `divider_20` em `sidebar.rs:949-952` ficam).
+- Teste que prova: `collection_flyout_is_opaque_and_matches_player_bar` em `crates/app/src/shell/sidebar/tests.rs` — abre o flyout por hover em "Collection" e afirma que o elemento `collection-flyout` resolve o mesmo `Hsla` de `Palette::dark().player_bar_bg` (padrão do teste já usado em `crates/app/src/theme/tests.rs:109`).
+- Tamanho: P   ·  Arquivos tocados: `crates/app/src/shell/sidebar.rs`, `crates/app/src/shell/sidebar/tests.rs`
+- Dúvida para o autor (se houver): nenhuma.
+
+### C2 — Blur na barra de reprodução
+- Pedido do autor: "Barra de reprodução com blur de preferência." (GPUI suporta blur de fundo? como a janela/plataforma faz? alternativa viável)
+- Estado atual: a barra é opaca por construção — `player_bar.rs:2` documenta "fundo opaco `PLAYER_BAR_BG`", `.occlude()` em `player_bar.rs:322` e `.bg(tidal.player_bar_bg)` em `player_bar.rs:331`. O app já tem a preferência `Settings::player_background: PlayerBackground::{Blur, Color}` (padrão `Blur`, `crates/app/src/settings.rs:50,154,359`), mas **só o now playing a lê** (`crates/app/src/shell/now_playing.rs:470-471`, ramo `Color` em `:898`, pílula Blur/Color em `:960-1012` com `cycle_player_background` em `settings.rs:976-979`). A barra ignora a preferência. O GPUI não tem `backdrop-filter`: `crates/app/src/shell/now_playing/backdrop.rs:1-14` documenta que não há `blur()`/`saturate()` no pipeline — o "blur" do now playing é capa decodificada e desfocada no CPU (raio 28, `backdrop.rs:68`), não vidro sobre conteúdo vivo. `WindowOptions` em `crates/app/src/shell/window.rs:88-98` não tem nenhum campo de blur/transparência; `crates/desktop-platform/src/lib.rs` só expõe `autostart, diskspace, fs, instance, opener, paths, power, scheme, secrets` — nada de composição.
+- Causa raiz / lacuna: blur real sob a barra (conteúdo vivo desfocado atrás dela) é impossível neste stack; o que existe é a preferência `PlayerBackground` restrita ao now playing.
+- Referência: TidalFast faz vidro de verdade via `plugin_dom::backdrop_fill`/`bar_glass_backdrop` e cai para fill opaco sem ele (`labs/TidalFast/src/ui/player_bar.rs:83-98`, `:320-327`); quando o tema não desenha backdrop, a barra é opaca (`:3847` "Without TIDAL's glass, which is opaque").
+- Mudança proposta: `player_bar.rs` — ler `self.settings.read(cx).player_background` no `render` e escolher o fundo via helper puro `pub(crate) fn bar_background(preference: PlayerBackground, tidal: &Palette) -> Hsla` (`Blur => tidal.floating_surface` como stand-in fosco documentado, `Color => tidal.player_bar_bg`); manter `.occlude()`. Documentar no doc-comment que `Blur` é aproximação (não há backdrop-filter no GPUI 0.3.14/0.1.19). Sem mudar `WindowOptions`.
+- Teste que prova: `bar_background_follows_preference` em `crates/app/src/shell/player_bar/tests.rs` — unitário puro sobre `bar_background` (`Blur → floating_surface`, `Color → player_bar_bg`) + UI: com `player_background == Blur`, a `player-bar` resolve fundo translúcido; com `Color`, opaco.
+- Tamanho: P   ·  Arquivos tocados: `crates/app/src/shell/player_bar.rs`, `crates/app/src/shell/player_bar/tests.rs`
+- Dúvida para o autor (se houver): aceita que "Blur" na barra seja o token fosco translúcido (`floating_surface`, sem desfoque real) até o GPUI expor backdrop-filter? Recomendação: sim — é o que o patch 4824 faz e é honesto; blur real fica como follow-up bloqueado no toolkit.
+
+### C3 — Top bar em overlay, conteúdo rolando por baixo
+- Pedido do autor: "Botões de voltar, janela e usuário sobre a tela e não acima dela (como o Talune faz)." "O conteúdo deve rolar por baixo desses botões."
+- Estado atual: a `TitleBar` + `TopBar` ocupam uma linha própria do `v_flex` da coluna em `crates/app/src/shell/mod.rs:1250-1270`, **acima** do conteúdo (`content` em `mod.rs:1191`, `content_area` em `mod.rs:1014`); a capa da página nasce abaixo do header e nunca passa sob busca/botões/avatar. Controles de janela: `TitleBar` do kit no fim da linha (`top_bar.rs:109-112`), semáforos macOS sobre a sidebar em `window.rs:56-61` (`TRAFFIC_LIGHTS [16,20]`, `MAC_SIDEBAR_INSET 80`).
+- Causa raiz / lacuna: header em fluxo normal, não em overlay; falta `absolute` + `padding-top` compensatório na coluna.
+- Referência: Talune usa `position: sticky; inset-block-start: 0` na barra de navegação (`talune-app/client/src/components/nav/BarraNav.svelte:47-48`), com a coluna rolável por baixo (`.conteudo { overflow-block: auto; scroll-padding-block: ... }` em `talune-app/client/src/App.svelte:313-322`) e faixa de arrasto fixa no topo (`.arrasto-topo { position: fixed }` em `App.svelte:299-304`); a barra de título tem variante sobreposta (`data-sobre` em `talune-app/client/src/components/janela/BarraTitulo.svelte:70`).
+- Mudança proposta: em `mod.rs` (`Shell::render`, `:1245-1270`): tornar a coluna `relative`, mover `TitleBar`+`TopBar` (+ `offline::banner`) para `v_flex().absolute().top_0().left_0().right_0()` com id `top-bar-overlay`; dar à coluna da página `pt(px(layout::HEADER_HEIGHT))` para o conteúdo nascer abaixo mas rolar sob o header. Manter a sidebar fora do overlay (só a coluna principal). `TopBar` (`top_bar.rs:97-114`) não muda.
+- Teste que prova: `top_bar_overlays_content_column` em `crates/app/src/shell/top_bar/tests.rs` — rola a página (ex.: capa `cover_backdrop` de 450px) e afirma que o elemento `top-bar-overlay` tem posição absoluta sobre a coluna e que o conteúdo existe sob o retângulo do header (mesmo padrão do teste de flyout proposto no patch 0999, `sidebar/tests.rs`, `collection_click_only_opens_flyout`).
+- Tamanho: M   ·  Arquivos tocados: `crates/app/src/shell/mod.rs`, `crates/app/src/shell/top_bar.rs` (só doc-comment), `crates/app/src/shell/top_bar/tests.rs`
+- Dúvida para o autor (se houver): o banner offline vai junto no overlay (recomendado — ele já é filho da coluna em `mod.rs:1269`) ou fica em fluxo? Recomendo junto, para a página continuar rolando sob ele.
+
+### C4 — Pílula de qualidade clicável (modal Talune ou âncora nos Ajustes)
+- Pedido do autor: "Qualidade na barra de reprodução com interface diferente; ao clicar não abre modal (como Talune) ou leva para as configurações na seção correta ancorado."
+- Estado atual: `quality_pill()` é um `div` puro sem clique (`crates/app/src/shell/quality_pill.rs:65-83`); a barra o insere estático em `player_bar.rs:826-828` (`.when_some(quality, |row, q| row.child(quality_pill("quality-pill", q, tidal)))`). Não há handler, modal, nem navegação. `Route::Settings` existe (`crates/app/src/router.rs:138,176`); as seções de Ajustes moram em `crates/app/src/shell/pages/settings/` (`audio.rs, playback.rs, ...`), e o caminho de escrita já existe: `Settings::set_tidal_quality` (`settings.rs:624`) + `Player::set_quality` (`player.rs:2890`); os rádios de qualidade dos Ajustes usam o mesmo caminho (`settings/playback.rs:41-50`, ids `settings-quality-*` em `:150-163`).
+- Causa raiz / lacuna: pílula é display-only; falta o controle clicável e o destino (modal ou Ajustes ancorado).
+- Referência: Talune abre folha/painel ao clicar no selo (`onclick={() => aoAbrir?.()}` em `talune-app/client/src/components/player/SeloQualidade.svelte:30`, painel `FolhaQualidade.svelte:42-56` com props `aberta/qualidadeAtual/aoEscolher/aoFechar`); TidalFast trata a pílula como controle clicável (`Sense::click()` em `labs/TidalFast/src/ui/quality_pill.rs:158`).
+- Mudança proposta: (a) `quality_pill.rs`: novo `quality_options() -> [AudioQuality; 4]` (Low→HiResLossless) e `quality_pill_button()` (mesmo visual + cursor/hover), sem tocar `quality_pill` (usado no herói do álbum); (b) `player_bar.rs`: estado `quality_open: bool`, `quality_control()` (âncora `relative` + modal `absolute bottom/right` com os 4 tiers, marcada = pedida dos Ajustes, título = real em reprodução), `apply_quality()` → `set_tidal_quality` + `Player::set_quality`, rodapé "Settings" → `router.open(Route::Settings)`. Âncora direta na aba Playback exige arquivo alheio (`settings/mod.rs`) — fica como follow-up.
+- Teste que prova: `quality_modal_applies_choice` em `crates/app/src/shell/player_bar/tests.rs` — clica `quality-pill-hit`, clica `quality-option-lossless`, afirma `settings.tidal_quality == Lossless` e modal fechado; `options_cover_every_tier_in_order` em `quality_pill.rs` (unitário).
+- Tamanho: M   ·  Arquivos tocados: `crates/app/src/shell/quality_pill.rs`, `crates/app/src/shell/player_bar.rs`, `crates/app/src/shell/player_bar/tests.rs`
+- Dúvida para o autor (se houver): modal na barra (como Talune, sem sair da barra) ou navegar aos Ajustes? Recomendação: modal com rodapé "Settings" (o que o patch 4824 implementa) — resolve os dois pedidos de uma vez.
+
+### C5 — Fila sem capas e sem arrastar para reordenar
+- Pedido do autor: "Fila de reprodução não carrega imagem dos álbuns. Não é possível arrastar para rearranjar a ordem."
+- Estado atual: **capas** — `row_cover` só desenha placeholder + ícone (`queue_panel.rs:389-405`: `.bg(tidal.image_placeholder)`, sem nenhum `img`); o fantasma do arraste idem (`QueueDrag::render`, `queue_panel.rs:211-248`, placeholder 32px em `:225-228`). O dado existe: `Player::queue_row_track` devolve `model::Track` com `album.cover` (`player.rs:3663`) e `Image::url(w,h)` gera a URL (`crates/model/src/image.rs:8`); a barra usa `cover.url(160,160)` (`player_bar.rs:373`). **Arraste** — existe, mas só em *Playing next*: `on_drag`/`on_drop` em `queue_panel.rs:525-546` com `reorder_queued(from,to)` (`player.rs:3860` → `engine/queue.rs:762`); *Next up* nunca é alvo (regra 10, doc em `queue_panel.rs:7-14`). Não há alternativa sem arrastar.
+- Causa raiz / lacuna: (a) `row_cover`/`QueueDrag` nunca pedem a capa; (b) reordenar só por arrastar, sem botões subir/descer.
+- Referência: TidalFast pinta a capa 44 de cada linha da fila (`cover` + `img` em `labs/TidalFast/src/ui/queue.rs:1190-1222`, linha 60/capa 44 em `:984-987`) e marca o alvo de drop (`clip rect` em `:314`); dimensão esmaecida do History (0.55) o painel já replica (`queue_panel.rs:62`).
+- Mudança proposta: (a) `queue_panel.rs`: `cover_url(track: &model::Track) -> Option<String>` via `queue_row_track(...).album.cover.url(160,160)`; `row_cover(tidal, current, cover_url)` com `img(...).object_fit(Cover).size_full()` e fallback ao ícone; `QueueDrag` ganha `cover_url` e pinta a capa 32px no fantasma; (b) `PanelInteractions::move_queued(index, queued_len, up) -> Option<PanelAction>` (subir `(i,i-1)`, descer `(i+1,i)` — `(i,i+1)` o motor recusa como "próprio lugar") + botões `subir/descer` por linha de *Playing next* chamando `apply(ReorderQueued)`.
+- Teste que prova: `queue_row_shows_album_cover` em `crates/app/src/shell/queue_panel/tests.rs` — fila com faixa de capa conhecida, afirma `img` com a URL `image.url(160,160)` na linha; `move_queued_maps_to_reorder` (unitário: pontas → `None`, meio → `(i,i-1)`/`(i+1,i)`).
+- Tamanho: M   ·  Arquivos tocados: `crates/app/src/shell/queue_panel.rs`, `crates/app/src/shell/queue_panel/tests.rs`
+- Dúvida para o autor (se houver): botões subir/descer além do arraste, ou só capas + arraste existente? Recomendação: incluir os botões (acessibilidade/teclado), como no patch 4824.
+
+### C6 — Modo compacto sem capa
+- Pedido do autor: "Modo compacto não pegando capa."
+- Estado atual: `compact_view` monta fundo só com `image_placeholder` (`crates/app/src/shell/compact.rs:200-209`: `.bg(tidal.image_placeholder)`) e lê só título/artista via `player.now_playing()` (`compact.rs:172-176`) mais estado play/pause (`:177-192`). Nenhum `img` de capa em todo o arquivo (busca por `cover|media|artwork|Image|img` só acha `media::scrim/ink` e o gradiente `:222-223`).
+- Causa raiz / lacuna: a vista compacta nunca consulta a capa do catálogo; o fundo é placeholder sólido + véu gradiente.
+- Referência: a barra normal resolve a capa via `current_catalog_track` → `cover.url(160,160)` (`player_bar.rs:343,373`); `cover_url` padrão das páginas é 320 (`pages/cards.rs:871-873`); Talune não se aplica (mini-player fora do escopo citado).
+- Mudança proposta: em `compact.rs` (`compact_view`): obter `player.current_catalog_track()` (mesma fonte da barra), `cover.url(320,320)`, e pintar `img` em `size_full` com `ObjectFit::Cover` como fundo (atrás do véu `scrim` existente em `:220-224`), com fallback ao placeholder atual quando `None`.
+- Teste que prova: `compact_shows_current_cover` em `crates/app/src/shell/compact/tests.rs` (arquivo novo, `mod.rs` declara `mod compact` em `shell/mod.rs:23` sem teste hoje) — com faixa tocando de capa conhecida, afirma `img` de fundo com a URL 320; sem faixa, placeholder.
+- Tamanho: P   ·  Arquivos tocados: `crates/app/src/shell/compact.rs`, `crates/app/src/shell/compact/tests.rs` (novo)
+- Dúvida para o autor (se houver): capa cheia sangrando sob o véu (recomendado, igual ao now playing) ou thumb pequena? Recomendo cheia — o véu `scrim(0.35→0.7)` já foi desenhado para texto branco sobre imagem.
+
+### C7 — Capa desalinhada no menu + modal "Copiar" estourando
+- Pedido do autor: "Imagem do álbum no menu de contexto desalinhada dos demais itens." e "menu de contexto copiar: abrir um leve modal com texto 'Compartilhe com quem quiser' / 'Músicas compartilhadas no TIDAL podem ser abertas em outros serviços' / '<link-svg> Copiar — o texto não quebra linha e sai do modal".
+- Estado atual: (a) os dois menus têm cabeçalhos **diferentes**: `TrackMenu::head` mostra a capa 38 (`track_menu.rs:62`, `:308-320`: `h 54, gap 12`, `cover_image(&cover, HEAD_COVER, ...)`), enquanto `ItemMenu::head` mostra um ícone genérico 20 numa caixa 38 (`item_menu.rs:68`, `:619-631`: `size(HEAD_ICON)`, `rounded(2.0)`, sem capa em nenhum Subject) — menus de faixa têm foto, de álbum/playlist/artista têm glifo, com o mesmo `HEAD_TITLE/SUBTITLE` (`track_menu.rs:698-713`, `item_menu.rs:865-880`). (b) o "modal" Compartilhar da faixa é um submenu de largura fixa `SHARE_WIDTH 345.0` (`track_menu.rs:58-59`, `share_submenu` em `:797-814`) cujo aviso `share_heading` (`:774-792`) **não trunca nem quebra**: os dois `div`s de texto não têm `.truncate()`, wrap nem `max_w`, então `SHARE_NOTE` ("Music shared from TIDAL can be opened on other services", `messages.rs:359`) estoura os 345px. O `ItemMenu` (álbum/playlist) sequer tem modal: `Share`/`CopyLink` só copiam + toast (`item_menu.rs:835-839`).
+- Causa raiz / lacuna: cabeçalhos inconsistentes entre menus + texto do aviso sem contenção de linha.
+- Referência: `PopupMenuItem::element` com `w_full` assume contenção interna — `track_menu.rs:313-320` contém título/artista com `.truncate()`, mas `share_heading` (`:777-791`) não contém nada.
+- Mudança proposta: (a) `item_menu.rs::head`: quando o Subject tiver capa (álbum/playlist/mix via `cover_url`-like), pintar `cover_image` 38 no lugar do glifo (manter glifo só p/ artista, redondo); (b) `track_menu.rs::share_heading`: adicionar `.truncate()` (ou `whitespace normal` + `max_w`) aos dois textos e/ou `overflow_hidden` no `v_flex`, travando em `SHARE_WIDTH`; (c) se o pedido "leve modal" vale para álbum/playlist também, replicar `share_submenu` no `ItemMenu` em vez do copiar-direto.
+- Teste que prova: `share_heading_fits_share_width` em `crates/app/src/shell/track_menu/tests.rs` — abre o submenu Compartilhar e afirma que nenhum filho de `track-menu-share-heading` excede 345px (ou tem `.truncate()`); `item_menu_head_shows_cover` — Subject álbum com capa, afirma `img` 38 no `item-menu-head`.
+- Tamanho: P   ·  Arquivos tocados: `crates/app/src/shell/item_menu.rs`, `crates/app/src/shell/track_menu.rs`, `crates/app/src/shell/track_menu/tests.rs`
+- Dúvida para o autor (se houver): o "leve modal" é só o submenu da faixa contido (recomendado), ou um modal `dialogs.rs` também para álbum/playlist? Recomendo conter o submenu primeiro; modal global só se pedir.
+
+### C8 — Interface lenta para carregar conteúdo
+- Pedido do autor: "Veja se tem algum permissionamento ou algo do gênero mas a interface tá muito lenta para carregar conteúdo." + checklist: chamadas em série, falta de cache de imagem, tamanho original, bloqueio na UI, listas não virtualizadas, logs excessivos, build debug.
+- Estado atual (só leitura, sem `cargo build/test`): (a) **rede**: Feed busca em background (`feed.rs:167-168` via `runtime::spawn`, `mark_feed_seen`/cache em disco `feed.rs:240,354-359`), sem `block_on`/sleep na UI achado no shell; HTTP passa por `GatedClient` (`http.rs:83-113`) sobre `reqwest` (`http.rs:29-45`) — nada indica "permissionamento" (é gate de sessão, não de SO). (b) **imagens**: `cover_image` é `img(url)` direto, sem camada de cache em disco/memória no app (`pages/cards.rs:876-900`); os tamanhos pedidos são contidos (80/160/320/640 — `cards.rs:872`, `player_bar.rs:373`, `sidebar.rs:1379`, `top_bar.rs:1093`, `now_playing.rs:1164` com 640), então "tamanho original" **não** procede — o risco é quantidade + re-download (cada `img` com mesma URL deve bater no cache do GPUI em memória, sem persistência entre sessões). (c) **virtualização**: tabela de faixas é virtualizada (`WindowedList` em `track_table.rs:32-33,59`, linhas em `:2071`; `page_list.rs:1-4` é a lista janelada da página) — mas fileiras de cards/shelves são fluxo comum (`shelf.rs` usa `ScrollHandle` por pílula em `:65`, sem janela). (d) **logs**: `log::debug!` aparece em 5 pontos (`shell/mod.rs:460`, `player.rs:1419,3234,5377`, `feed.rs:202,253`) — não excessivo; default é `warn` (`main.rs:62`). (e) **build**: impossível afirmar sem compilar (proibido neste recon) — debug vs release checar com `cargo build --release` noutro agente.
+- Causa raiz / lacuna: nenhum fumegante único; candidatos ordenados: (1) sem cache persistente de imagem → recarrega capas toda sessão; (2) fileiras não virtualizadas com muitos cards; (3) medir antes de otimizar — falta temporização por estágio.
+- Referência: TidalFast mede tudo (`bench.rs`, `note_player_bar`) — o app não tem equivalente; Talune não se aplica.
+- Mudança proposta: (1) log temporizado por estágio de carga de página (feed/explore/home) com `log::info!` + gate `RUST_LOG` (arquivos: `feed.rs`, `pages/explore.rs`, `pages/home.rs`); (2) cache de imagem em disco via `AppDirs` (reuso do padrão `AccountCache` em `feed.rs:354-359`) consultado por `cover_image` (`pages/cards.rs:876`) antes do `img` remoto; (3) só se (1) apontar: janelar fileiras de cards (`page_list.rs`) onde o N passa de ~50.
+- Teste que prova: `cover_image_prefers_disk_cache` em `crates/app/src/shell/pages/cards/tests.rs` (novo ou existente) — com byte de capa no cache, afirma que `cover_image` resolve o caminho local; `feed_load_logs_stages` — carrega feed no `TestServer` e afirma linhas de tempo por estágio no log capturado.
+- Tamanho: M   ·  Arquivos tocados: `crates/app/src/shell/pages/cards.rs`, `crates/app/src/feed.rs`, `crates/app/src/shell/pages/explore.rs`, `crates/app/src/shell/pages/home.rs`
+- Dúvida para o autor (se houver): posso instrumentar primeiro e medir (recomendado — 1 dia de uso real diz mais que este recon), ou prefere o cache de imagem direto? Recomendo medir antes.
+
+### C9 — Qual GPU o GPUI usa; como escolher a dedicada
+- Pedido do autor: "GPUI é com GPU e tô achando lenta a interface, tá rodando na integrada? Como definir?"
+- Estado atual: o app usa `gpui-kit = "=0.11.0"` sobre `gpui-fast 0.1.19` + `wgpu 30.0.1` (raiz `Cargo.toml:12`, `Cargo.lock:2489,8510`). No Linux o GPUI cria `Instance { VULKAN | GL }` (`gpui-fast-wgpu-0.1.19/src/wgpu_context.rs:496-503`), enumera **todos** os adaptadores e testa cada um configurando a superfície (`select_adapter_and_device`, `:525-600`); a ordem é: (1) override `ZED_DEVICE_ID`, (2) GPU do compositor, (3) tipo (Discrete > Integrated > Other > Virtual > Cpu), (4) backend (Vulkan/Metal/Dx12 > GL) (`sort_adapters`, `:611-660`). Cada boot já loga `Found N GPU adapter(s)` + `Selected GPU (passed configuration test)` via `log::info!` (`:552-580`) — **mas o app filtra `warn` por padrão** (`main.rs:62`), então o usuário nunca vê; o app tampouco registra o adaptador em log próprio. Override existe: `ZED_DEVICE_ID=<device-id-hex>` lido em `wgpu_context.rs:331-338` (filtro por `info.device`, log em `:546`). Fora do processo: `DRI_PRIME=1` (Mesa), `VK_ICD_FILENAMES` (loader Vulkan) e `prime-run` continuam valendo por baixo do wgpu.
+- Causa raiz / lacuna: seleção prefere discreta, mas (a) o teste de configuração pode derrubar a discreta em Wayland híbrido (comentário em `:519-524`: NVIDIA reporta suporte Wayland/Vulkan e falha porque o compositor roda na Intel — cai para a integrada), (b) sem log visível é impossível saber qual ficou.
+- Referência: não há referência Talune/TidalFast (egui/GL vs wgpu); a evidência é o próprio `wgpu_context.rs` do toolkit + `native_gl.rs:11` (fallback para llvmpipe quando `request_device` falha).
+- Mudança proposta: (a) `main.rs`: após abrir a janela, `log::info!` com o adaptador efetivo (se o kit expuser `adapter_info` — checar `gpui-kit 0.11.0`; senão, instruir `RUST_LOG=info` no doc); (b) documentar em `docs/` + `--help`/Ajustes: `ZED_DEVICE_ID` (hex do `device`, visível no log `Found N GPU adapter(s)`), `DRI_PRIME=1`, `prime-run`, `VK_ICD_FILENAMES`; (c) Ajustes → campo opcional "GPU device ID" + flag CLI `--gpu-device-id` que ajusta o env **antes** da init do GPUI (env lido na criação do contexto; mudar depois não vale) — exige restart, avisar na UI.
+- Teste que prova: `gpu_device_id_flag_sets_env_before_init` em `crates/app/src/runtime/tests.rs` (ou `main` testável) — parse de `--gpu-device-id 0x6390` afirma env `ZED_DEVICE_ID` correspondente antes de qualquer `gpui-kit::init`; teste de `sort_adapters` mora no toolkit (fora do repo — citar, não replicar).
+- Tamanho: P (log+docs) / M (com flag+ajuste)   ·  Arquivos tocados: `crates/app/src/main.rs`, `crates/app/src/runtime.rs`, `docs/<gpu>.md` (novo)
+- Dúvida para o autor (se houver): só log + docs (recomendado agora), ou também flag `--gpu-device-id` + campo nos Ajustes com restart? Recomendo log+docs primeiro — se o log mostrar a discreta selecionada, a lentidão é outra coisa (voltar a C8).
+
+### A6 — `ERROR could not find asset at "icons/pencil.svg"`
+- Pedido do autor: log `ERROR could not find asset at path "icons/pencil.svg"` — quem pede e se o asset existe.
+- Estado atual: quem pede é `edit_button` em `crates/app/src/shell/pages/header.rs:266-270`: `Icon::empty().path("icons/pencil.svg")` (o próprio doc-comment admite: "o `assets/icons` do app não tem um de edição", `:265-266`). O asset **não existe**: `crates/app/assets/icons/` tem 103 arquivos (`LICENSE.txt` + svgs) e nenhum `pencil`/`edit` (só `code.svg`, `link.svg`, `share.svg` correlatos). O helper da shell monta `tidal/icons/<nome>.svg` (`shell/mod.rs:170-176`), ou seja, o caminho esperado pelo pipeline de assets seria `tidal/icons/pencil.svg` — o pedido usa `icons/pencil.svg` sem o prefixo `tidal/`, duplo problema. Quem faz certo: `sidebar.rs:808` usa `lucide("pencil")` (helper em `sidebar.rs:1205`), e `track_menu`/`item_menu` usam `icon("link"/"share"/"code")` que resolvem para `tidal/icons/*.svg` existentes.
+- Causa raiz / lacuna: caminho sem prefixo `tidal/` para arquivo inexistente; rota de fuga já existe (`lucide("pencil")`).
+- Referência: não há — Talune/TidalFast não se aplicam (asset do app).
+- Mudança proposta: em `header.rs:270`, trocar `Icon::empty().path("icons/pencil.svg")` por `lucide("pencil")` (se `lucide` estiver acessível via `super::…` — está em `sidebar.rs:1205`, mover para `shell/mod.rs` ao lado de `icon`) **ou** adicionar `crates/app/assets/icons/pencil.svg` e pedir `icon("pencil", 20.0)`. Recomendo a 2ª (ícone próprio, consistente com `icon()`), mantendo `lucide` como fallback.
+- Teste que prova: `edit_button_resolves_existing_icon` em `crates/app/src/shell/pages/header/tests.rs` — monta `edit_button` e afirma que o caminho do ícone existe em `AppAssets` (mesmo padrão dos testes de asset já usados em `theme/tests.rs`).
+- Tamanho: P   ·  Arquivos tocados: `crates/app/src/shell/pages/header.rs`, `crates/app/assets/icons/pencil.svg` (novo), `crates/app/src/shell/pages/header/tests.rs`
+- Dúvida para o autor (se houver): ícone próprio `pencil.svg` (recomendado) ou reutilizar `lucide("pencil")` do kit? Se preferir kit, é só a troca de 1 linha sem asset novo.
+
+## Patches salvage (veredito por hunk — nada aplicado)
+
+`muse-prev-0999b3d4b6ff.patch` (shell overlay + Coleção):
+- `mod.rs` overlay (`TitleBar`+`TopBar` absolutos, `pt(HEADER_HEIGHT)` na página): **aproveitar (sim)** — é exatamente C3; renomear id para `top-bar-overlay` já está feito no patch.
+- `mod.rs` doc-comment da top bar: **sim**, trivial.
+- `sidebar.rs` flyout `floating_surface → player_bar_bg` (`:951`): **sim** — é C1 em 1 linha.
+- `sidebar.rs` Coleção sem navegar (`nav_row`/`rail_row` `Route → Option<Route>`, clique só abre flyout) + teste `collection_click_only_opens_flyout`: **parcial** — o pedido C1 não pede mudar navegação; separar em PR próprio, com o teste junto.
+- `plans/2026-12-01-auditoria-shell.md` novo: **não** — plano de agente, não commitar.
+
+`muse-prev-4824679ba644.patch` (player bar + qualidade + fila):
+- `player_bar.rs` `bar_background(preference)` + uso no `render`: **sim** — é C2 (manter `.occlude()` e o doc sobre stand-in).
+- `quality_pill.rs` `quality_options()` + `quality_pill_button()`: **sim** — é C4a, sem tocar `quality_pill`.
+- `player_bar.rs` `quality_control`/`quality_modal`/`apply_quality` (modal ancorado, rodapé Settings → `Route::Settings`): **sim com ressalva** — é C4b; a âncora "seção correta" (aba Playback) não vem junto (exige `settings/mod.rs`, fora do escopo do patch) — registrar follow-up.
+- `queue_panel.rs` `cover_url` + `row_cover` com `img` + `QueueDrag.cover_url`: **sim** — é C5a.
+- `queue_panel.rs` `move_queued` + botões subir/descer: **parcial** — resolve a 2ª metade de C5 sem arrastar, mas os requires de semântica `(i+1,i)` vs `(i,i+1)` do motor (`engine/queue.rs:762`) precisam do teste `move_queued_maps_to_reorder`; revisar nomes dos ids (`queue-playing-next-up-{index}`) contra convenção de `test_support`.
+- `plans/2026-12-01-auditoria-playerbar.md` novo: **não** — plano de agente, não commitar.
+
+## Mapa de arquivos
+
+- `crates/app/src/shell/mod.rs`: C3 · patch-0999 (overlay; C3)
+- `crates/app/src/shell/sidebar.rs` + `sidebar/tests.rs`: C1 · patch-0999 (flyout + clique Coleção)
+- `crates/app/src/shell/top_bar.rs` + `top_bar/tests.rs`: C3 · patch-0999 (doc)
+- `crates/app/src/shell/window.rs`: C3 (TRAFFIC_LIGHTS/inset, sem mudança)
+- `crates/app/src/shell/player_bar.rs` + `player_bar/tests.rs`: C2, C4 · patch-4824 (fundo + modal qualidade)
+- `crates/app/src/shell/quality_pill.rs`: C4 · patch-4824 (options + button)
+- `crates/app/src/shell/queue_panel.rs` + `queue_panel/tests.rs`: C5 · patch-4824 (capas + subir/descer)
+- `crates/app/src/shell/compact.rs` (+ `compact/tests.rs` novo): C6 · (patch-4824 cita como fora de escopo)
+- `crates/app/src/shell/item_menu.rs`: C7 (head com capa)
+- `crates/app/src/shell/track_menu.rs` + `track_menu/tests.rs`: C7 (share contido)
+- `crates/app/src/shell/pages/header.rs` + `pages/header/tests.rs` + `assets/icons/pencil.svg` (novo): A6
+- `crates/app/src/shell/pages/cards.rs` (+ `pages/cards/tests.rs`): C8 (cache de capa)
+- `crates/app/src/feed.rs`, `shell/pages/explore.rs`, `shell/pages/home.rs`: C8 (temporização)
+- `crates/app/src/settings.rs`, `shell/pages/settings/playback.rs`, `shell/pages/settings/mod.rs`: C4 (leitura), C2 (preferência), C4-follow-up (âncora Playback)
+- `crates/app/src/player.rs`: C4/C5 (leitura: `set_quality:2890`, `queue_row_track:3663`, `reorder_queued:3860`)
+- `crates/engine/src/queue.rs`: C5 (leitura: `reorder_queued:762`)
+- `crates/model/src/image.rs`: C5 (leitura: `url:8`)
+- `crates/app/src/theme/tokens.rs`, `theme/palette.rs`: C1/C2 (leitura: tokens de cor)
+- `crates/app/src/main.rs`, `runtime.rs`, `docs/<gpu>.md` (novo): C9
+- `crates/app/src/router.rs`: C4 (leitura: `Route::Settings`)
+- `crates/app/src/shell/now_playing.rs`, `now_playing/backdrop.rs`: C2 (leitura: limite do GPUI)
+- `crates/desktop-platform/src/lib.rs`: C2/C9 (leitura: sem composição/GPU)
