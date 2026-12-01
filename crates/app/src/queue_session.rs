@@ -41,6 +41,32 @@ pub struct Saved {
     pub history: Vec<tidalgpui_engine::Track>,
 }
 
+impl Saved {
+    /// Normaliza a sessão lida do disco (o `normalize` do Talune): posição
+    /// além do fim volta para a última, posição inválida some, volume
+    /// fora da faixa volta para o teto. Versão futura nem chega aqui: o
+    /// [`read`] a descarta antes.
+    fn normalize(&mut self) {
+        if self.snapshot.order.is_empty() {
+            self.snapshot.pos = None;
+        } else if let Some(pos) = self.snapshot.pos
+            && pos >= self.snapshot.order.len()
+        {
+            self.snapshot.pos = Some(self.snapshot.order.len() - 1);
+        }
+        if !self.volume.is_finite() {
+            self.volume = 1.0;
+        } else {
+            self.volume = self.volume.clamp(0.0, 1.0);
+        }
+        let position_ok =
+            matches!(self.snapshot.position_secs, Some(secs) if secs.is_finite() && secs >= 0.0);
+        if !position_ok {
+            self.snapshot.position_secs = None;
+        }
+    }
+}
+
 /// O arquivo da conta: `state/queue/<hex(id da conta)>.json`.
 pub(crate) fn file(state_dir: &Path, account_id: &str) -> PathBuf {
     state_dir
@@ -50,11 +76,21 @@ pub(crate) fn file(state_dir: &Path, account_id: &str) -> PathBuf {
 }
 
 /// Lê a sessão da conta: o envelope confere o dono (uma conta nunca lê a
-/// sessão da outra) e ilegível/ausente é o mesmo que nada salvo.
+/// sessão da outra) e ilegível/ausente é o mesmo que nada salvo. Versão
+/// futura descarta (o banco mais novo nunca abre em silêncio) e a sessão
+/// legível volta normalizada.
 pub(crate) fn read(state_dir: &Path, account_id: &str) -> Option<Saved> {
     let bytes = std::fs::read(file(state_dir, account_id)).ok()?;
     let cache: Cache<Saved> = serde_json::from_slice(&bytes).ok()?;
-    (cache.version == VERSION && cache.account_id == account_id).then_some(cache.data)
+    if cache.version > VERSION {
+        return None;
+    }
+    if cache.version != VERSION || cache.account_id != account_id {
+        return None;
+    }
+    let mut saved = cache.data;
+    saved.normalize();
+    Some(saved)
 }
 
 /// Grava a sessão atomicamente (arquivo temporário + rename).
