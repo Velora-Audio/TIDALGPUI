@@ -27,9 +27,18 @@ pub const LIBRARY_NAMES: &[&str] = &[
     "libopenh264.so.8",
     "libopenh264.so.7",
     "libopenh264.so.6",
-    "libopenh264.so.2",
     "libopenh264.so",
 ];
+
+/// A versão maior mínima da OpenH264 (a série 1.x tem outro layout de
+/// `SDecodingParam`: a lib leria além da struct).
+pub const MINIMA_VERSAO_MAIOR: u32 = 2;
+
+/// Se a versão da OpenH264 serve (maior >= 2). Versão menor recusa sem
+/// capa animada nem vídeo — sem crash.
+pub fn versao_aceita(maior: u32, _menor: u32) -> bool {
+    maior >= MINIMA_VERSAO_MAIOR
+}
 
 /// Tipo de NAL de uma fatia sem IDR (quadro P/B).
 pub const NAL_NON_IDR: u8 = 1;
@@ -164,8 +173,13 @@ impl Decoder {
     }
 
     /// Cria o objeto C e o inicializa; `None` se algo falhar (a biblioteca
-    /// estranha no caminho não envenena as próximas tentativas).
+    /// estranha no caminho não envenena as próximas tentativas). A versão
+    /// é conferida antes de `Initialize`: série 1.x recusa (sem vídeo,
+    /// sem crash).
     fn abrir(biblioteca: libloading::Library) -> Option<Self> {
+        if !versao_da_biblioteca_ok(&biblioteca) {
+            return None;
+        }
         let criar: libloading::Symbol<CriarDecodificadorFn> =
             unsafe { biblioteca.get(b"WelsCreateDecoder") }.ok()?;
         // Copia o endereço para um local: o `Symbol` toma a biblioteca por
@@ -282,6 +296,30 @@ type DecodificarSemAtrasoFn = unsafe extern "C" fn(
     *mut InfoSaida,
 ) -> std::ffi::c_int;
 
+/// Espelha `OpenH264Version` (`codec_ver.h`): maior, menor e revisão.
+#[repr(C)]
+struct VersaoCodec {
+    maior: std::ffi::c_uint,
+    menor: std::ffi::c_uint,
+    revisao: std::ffi::c_uint,
+    _reservado: std::ffi::c_uint,
+}
+
+type VersaoFn = unsafe extern "C" fn() -> VersaoCodec;
+
+/// Confere a versão da biblioteca aberta (`WelsGetCodecVersion`, antes de
+/// qualquer `Initialize`): maior < 2 recusa. Sem o símbolo, segue como
+/// antes (nada se prova).
+fn versao_da_biblioteca_ok(biblioteca: &libloading::Library) -> bool {
+    let simbolo: libloading::Symbol<VersaoFn> =
+        match unsafe { biblioteca.get(b"WelsGetCodecVersion") } {
+            Ok(simbolo) => simbolo,
+            Err(_) => return true,
+        };
+    let versao = unsafe { simbolo() };
+    versao_aceita(versao.maior, versao.menor)
+}
+
 /// Espelha `SDecodingParam` da OpenH264 2.6 (`codec_app_def.h`): zeros em
 /// tudo e o tipo de fluxo em AVC, como o exemplo de uso do `codec_api.h`.
 #[repr(C)]
@@ -397,6 +435,24 @@ mod tests {
             saida.extend_from_slice(carga);
         }
         saida
+    }
+
+    #[test]
+    fn versao_serie_1_recusa_e_serie_2_aceita() {
+        assert!(!versao_aceita(1, 8), "série 1.x tem outro layout: recusa");
+        assert!(!versao_aceita(0, 9));
+        assert!(versao_aceita(2, 0));
+        assert!(versao_aceita(2, 6));
+        assert!(versao_aceita(3, 0));
+    }
+
+    #[test]
+    fn nomes_tentados_sem_serie_1() {
+        assert!(
+            !LIBRARY_NAMES.contains(&"libopenh264.so.2"),
+            "a 1.x tem outro layout de SDecodingParam"
+        );
+        assert!(LIBRARY_NAMES.contains(&"libopenh264.so"));
     }
 
     #[test]

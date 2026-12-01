@@ -544,7 +544,7 @@ mod tests {
         let gets = testing::gets_to(&server, V1_PATH);
         assert_eq!(gets.len(), 1);
         let path = &gets[0].path;
-        assert!(path.contains("audioquality="), "{path}");
+        assert!(path.contains("audioquality=LOSSLESS"), "{path}");
         assert!(path.contains("playbackmode=STREAM"), "{path}");
         assert!(path.contains("assetpresentation=FULL"), "{path}");
         assert!(!path.contains("audioQuality"), "{path}");
@@ -557,7 +557,7 @@ mod tests {
         let gets = testing::gets_to(&server, VIDEO_PATH);
         assert_eq!(gets.len(), 1);
         let path = &gets[0].path;
-        assert!(path.contains("videoquality="), "{path}");
+        assert!(path.contains("videoquality=HIGH"), "{path}");
         assert!(path.contains("playbackmode=STREAM"), "{path}");
         assert!(path.contains("assetpresentation=FULL"), "{path}");
         assert!(!path.contains("videoQuality"), "{path}");
