@@ -843,7 +843,13 @@ impl CollectionView {
             .text_color(tidal.text_30)
             .into_any_element()
         } else {
-            cards::collection_grid(&id, cards, &self.router, &self.player, tidal)
+            // Os perfis usam o card redondo menor: as colunas saem dele.
+            let card_width = if shelf == Shelf::Artists {
+                cards::PROFILE_CARD_MIN
+            } else {
+                cards::COLLECTION_CARD_WIDTH
+            };
+            cards::collection_grid(&id, cards, card_width, &self.router, &self.player, tidal)
         };
         column.child(body).into_any_element()
     }
@@ -1672,6 +1678,81 @@ mod tests {
                 "o play do card marca o vídeo corrente"
             );
         });
+    }
+
+    /// `collection_artists_grid_uses_responsive_round_cards`: o grid de
+    /// perfis deriva as colunas da largura (1000 → 4 colunas de 212 com
+    /// 16 de vão) e o card do artista é redondo, com o nome centralizado
+    /// (o `round` arredonda a capa e centraliza o texto).
+    #[gpui_kit::test]
+    async fn collection_artists_grid_uses_responsive_round_cards(cx: &mut TestAppContext) {
+        assert_eq!(cards::profile_columns(1000.0), 4);
+        assert_eq!(cards::profile_columns(439.0), 1);
+        assert_eq!(cards::profile_columns(100.0), 1);
+        let card = artist_card(&model::Artist {
+            id: model::ArtistId(8847),
+            name: "Daft Punk".to_string(),
+            picture: None,
+        });
+        assert!(card.round, "a capa do perfil é redonda");
+        assert_eq!(card.title, "Daft Punk");
+
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        for path in [
+            "/v1/users/12345678/favorites/tracks",
+            "/v1/users/12345678/favorites/albums",
+            "/v1/users/12345678/favorites/videos",
+            "/v1/users/12345678/playlists",
+        ] {
+            server.on(
+                "GET",
+                path,
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+        }
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/artists",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":2,"items":[{"item":{"id":8847,"name":"Daft Punk"}},{"item":{"id":5534200,"name":"The Weeknd"}}]}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+        click(cx, window, "collection-section-artists");
+        until_visible(cx, window, "collection-artists-card-1").await;
+
+        // Os cards de perfil ocupam a coluna de 212 (vão de 16): o
+        // segundo cai ao lado do primeiro, com o passo de 228.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let first = window.find("collection-artists-card-0").bounds();
+            let second = window.find("collection-artists-card-1").bounds();
+            assert_eq!((first.size.width, first.size.height), (px(212.), px(286.)));
+            assert_eq!(second.origin.y, first.origin.y);
+            assert_eq!(second.origin.x - first.origin.x, px(228.));
+            assert!(
+                window.find("collection-artists-card-0-title").visible(),
+                "o nome do perfil aparece no card"
+            );
+        })
+        .unwrap();
     }
 
     /// O grant no cofre para a conta dada (id do usuário), válido por uma

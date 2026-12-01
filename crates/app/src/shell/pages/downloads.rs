@@ -613,6 +613,7 @@ impl DownloadsView {
                     .child(cards::collection_grid(
                         &format!("downloads-kept-{slug}"),
                         cards,
+                        cards::COLLECTION_CARD_WIDTH,
                         &self.router,
                         &self.player,
                         tidal,

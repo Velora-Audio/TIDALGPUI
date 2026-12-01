@@ -301,6 +301,7 @@ impl SaveLaterView {
                         Some(Detail::Ready(item)) => cards::grid_card(
                             &id,
                             &this.card_of(item),
+                            width,
                             &this.router,
                             &this.player,
                             &tidal,

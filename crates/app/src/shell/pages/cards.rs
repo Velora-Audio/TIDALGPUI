@@ -3,8 +3,8 @@
 //! da página da shelf. A fileira de cards (com "View all") serve a Home,
 //! a shelf e o artista; a grade cheia e virtualizada de cada seção do
 //! artista mora na página dela. Os grids da Coleção têm o card de 232 deles
-//! ([`collection_card`]), com o play no hover ([`ContextPlay`], o mesmo das
-//! linhas da sidebar).
+//! ([`collection_card`]), e o de perfis o redondo de 212, com o play no
+//! hover ([`ContextPlay`], o mesmo das linhas da sidebar).
 //!
 //! O card: capa, título, subtítulo e o menu `…` (Play para faixa e vídeo,
 //! Go to para o que tem rota — sem nenhum dos dois, sem menu). O clique
@@ -413,6 +413,19 @@ impl ContextPlay {
 /// Largura do card da Coleção.
 pub(crate) const COLLECTION_CARD_WIDTH: f32 = 232.0;
 
+/// A largura mínima do card de perfil: o grid de artistas deriva as
+/// colunas dela, com o mesmo vão dos cards.
+pub(crate) const PROFILE_CARD_MIN: f32 = 212.0;
+
+/// Quantas colunas de perfis cabem em `width`: tantos cards de 212
+/// quantos couberem com 16 de vão (4 em 1000, 1 em 439 ou menos).
+/// Espelha a conta do grid virtualizado, que deriva as colunas da
+/// largura da célula.
+#[cfg(test)]
+pub(crate) fn profile_columns(width: f32) -> usize {
+    (((width + CARD_GAP) / (PROFILE_CARD_MIN + CARD_GAP)).floor() as usize).max(1)
+}
+
 /// Título e subtítulo dos cards da Coleção: 14/20 w600.
 const COLLECTION_LINE: typography::TextStyle = typography::TextStyle {
     size: 14.0,
@@ -508,17 +521,18 @@ fn video_play_button(
         .into_any_element()
 }
 
-/// O card de 232 da Coleção: a capa que escurece e mostra o play com o
-/// ponteiro no card e as linhas sob ela; o clique abre a rota.
+/// O card da Coleção com `width` de largura: a capa que escurece e
+/// mostra o play com o ponteiro no card e as linhas sob ela; o clique
+/// abre a rota. Com `round`, a capa é redonda e o título é centralizado.
 pub(crate) fn collection_card(
     id: &str,
     card: &CollectionCard,
+    width: f32,
     router: &Entity<Router>,
     player: &Entity<Player>,
     tidal: &Palette,
     cx: &App,
 ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
-    let width = COLLECTION_CARD_WIDTH;
     let track = match &card.extra {
         Some(CardExtra::Track(track)) => Some(track.as_ref()),
         _ => None,
@@ -668,10 +682,13 @@ pub(crate) fn collection_card(
 }
 
 /// Os cards da Coleção em grid que quebra linha e monta só o que está à
-/// vista: os ids são `{id}-card-{i}`.
+/// vista: os ids são `{id}-card-{i}`. Cada card tem `card_width` de
+/// largura, e as colunas saem dela com o vão dos cards (os perfis usam
+/// [`PROFILE_CARD_MIN`]).
 pub(crate) fn collection_grid(
     id: &str,
     cards: Vec<CollectionCard>,
+    card_width: f32,
     router: &Entity<Router>,
     player: &Entity<Player>,
     tidal: &Palette,
@@ -680,7 +697,7 @@ pub(crate) fn collection_grid(
         .iter()
         .map(|card| card.text_height)
         .fold(0.0, f32::max)
-        + COLLECTION_CARD_WIDTH;
+        + card_width;
     let count = cards.len();
     let (prefix, router, player, tidal) = (
         id.to_string(),
@@ -691,11 +708,19 @@ pub(crate) fn collection_grid(
     let grid = page_grid(
         format!("{id}-grid"),
         count,
-        size(px(COLLECTION_CARD_WIDTH), px(height)),
+        size(px(card_width), px(height)),
         px(CARD_GAP),
         move |index, _, cx| {
             let card_id = format!("{prefix}-card-{index}");
-            grid_card(&card_id, &cards[index], &router, &player, &tidal, cx)
+            grid_card(
+                &card_id,
+                &cards[index],
+                card_width,
+                &router,
+                &player,
+                &tidal,
+                cx,
+            )
         },
     );
     div()
@@ -710,12 +735,13 @@ pub(crate) fn collection_grid(
 pub(crate) fn grid_card(
     id: &str,
     card: &CollectionCard,
+    width: f32,
     router: &Entity<Router>,
     player: &Entity<Player>,
     tidal: &Palette,
     cx: &App,
 ) -> AnyElement {
-    let element = collection_card(id, card, router, player, tidal, cx);
+    let element = collection_card(id, card, width, router, player, tidal, cx);
     match (&card.extra, &card.subject) {
         (Some(CardExtra::Track(track)), _) => track_menu::on_right_click(
             element,
