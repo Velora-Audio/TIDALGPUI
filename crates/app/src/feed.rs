@@ -164,6 +164,7 @@ impl FeedStore {
         }
         self.loading = true;
         let (era, marks) = (self.era, self.marks);
+        let start = std::time::Instant::now();
         let read = crate::runtime::spawn(async move { api.feed().await });
         cx.spawn(async move |this, cx| {
             let result = read.await;
@@ -190,6 +191,7 @@ impl FeedStore {
                         });
                     }
                 }
+                log::info!(target: "tidalgpui::perf", "feed {} ms", start.elapsed().as_millis());
                 cx.notify();
             });
         })
