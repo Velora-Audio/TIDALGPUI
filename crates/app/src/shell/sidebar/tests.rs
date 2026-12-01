@@ -871,7 +871,8 @@ async fn playlist_menu_hides_recently_played_without_custom_order(cx: &mut TestA
 }
 
 /// O topo do rail tem a marca (glifo genérico de música, sem logo da
-/// TIDAL) ao lado do botão expandir.
+/// TIDAL) ao lado do botão expandir — no macOS, a faixa é dos semáforos
+/// e o expandir mora na top bar, depois deles (como o Talune).
 #[gpui_kit::test]
 async fn rail_header_has_mark_and_expand(cx: &mut TestAppContext) {
     let server = local_server();
@@ -881,14 +882,31 @@ async fn rail_header_has_mark_and_expand(cx: &mut TestAppContext) {
     click(cx, app.window, "collapse-sidebar");
     until_visible(cx, app.window, "expand-sidebar").await;
 
+    if cfg!(target_os = "macos") {
+        assert!(
+            !visible(cx, app.window, "sidebar-rail-mark"),
+            "a marca sai do topo do rail no macOS"
+        );
+    }
     cx.update_window(app.window, |_, window, cx| {
         window.render_frame(cx);
-        let header = window.find("sidebar-rail-header").bounds();
-        let mark = window.find("sidebar-rail-mark").bounds();
         let expand = window.find("expand-sidebar").bounds();
-        assert!(header.contains(&mark.center()), "{header:?} {mark:?}");
-        assert!(header.contains(&expand.center()), "{header:?} {expand:?}");
-        assert!(mark.right() <= expand.left(), "{mark:?} {expand:?}");
+        if cfg!(target_os = "macos") {
+            assert!(
+                expand.left() >= px(80.0),
+                "o expandir fica depois dos semáforos: {expand:?}"
+            );
+            assert!(
+                expand.bottom() <= px(crate::theme::tokens::layout::HEADER_HEIGHT),
+                "o expandir fica na faixa da top bar: {expand:?}"
+            );
+        } else {
+            let header = window.find("sidebar-rail-header").bounds();
+            let mark = window.find("sidebar-rail-mark").bounds();
+            assert!(header.contains(&mark.center()), "{header:?} {mark:?}");
+            assert!(header.contains(&expand.center()), "{header:?} {expand:?}");
+            assert!(mark.right() <= expand.left(), "{mark:?} {expand:?}");
+        }
     })
     .unwrap();
 }

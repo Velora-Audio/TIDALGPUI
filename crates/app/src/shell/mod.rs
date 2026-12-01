@@ -1409,6 +1409,8 @@ impl Render for Shell {
                                     self.session.clone(),
                                     self.router.clone(),
                                     self.search.clone(),
+                                    self.settings.clone(),
+                                    is_narrow(window),
                                 )),
                         )
                         .children(offline::banner(&self.offline, &tidal, cx)),
