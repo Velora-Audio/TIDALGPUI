@@ -100,13 +100,14 @@ impl FeedView {
                 .test_support()
                 .into_any_element();
         }
+        let zone = jiff::tz::TimeZone::system();
         let today = jiff::Timestamp::now()
-            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .to_zoned_datetime(zone.clone())
             .date();
         let mut column = v_flex().w_full();
         let mut shown = None;
         for (index, entry) in feed.entries.iter().enumerate() {
-            let group = feed_group(&entry.date, today);
+            let group = feed_group(&entry.date, today, &zone);
             if shown != Some(group) {
                 let title = match group {
                     0 => messages::FEED_THIS_WEEK.text(),

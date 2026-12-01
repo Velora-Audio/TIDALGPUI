@@ -508,6 +508,7 @@ impl Pages {
         let era = self.home_tabs[index].era;
         let epoch = self.home_tab_epoch;
         self.home_tabs_in_flight.push(feed);
+        let started = std::time::Instant::now();
         let load = crate::runtime::spawn(async move { api.home_tab(feed).await });
         let task = cx.spawn(async move |this, cx| {
             let result = load
@@ -519,6 +520,12 @@ impl Pages {
                         (api_error_text(&error), offline)
                     })
                 });
+            let name = match feed {
+                HomeFeed::Static => "static",
+                HomeFeed::Editorial => "editorial",
+                HomeFeed::Uploads => "uploads",
+            };
+            log::info!(target: "tidalgpui::perf", "home-tab {name} {} ms", started.elapsed().as_millis());
             let _ = this.update(cx, |pages, cx| {
                 pages.apply_home_tab(feed, epoch, era, result, cx)
             });
@@ -1242,6 +1249,7 @@ impl Pages {
         api: Arc<TidalApi>,
         cx: &mut Context<Self>,
     ) {
+        let started = std::time::Instant::now();
         let load = crate::runtime::spawn({
             let route = route.clone();
             async move { load_window(&api, &route, offset, limit).await }
@@ -1251,6 +1259,7 @@ impl Pages {
                 .await
                 .map_err(|_| messages::SOMETHING_WRONG.text().to_string())
                 .and_then(|window| window.map_err(|error| api_error_text(&error)));
+            log::info!(target: "tidalgpui::perf", "{} window {offset}-{limit} {} ms", log_key(&route), started.elapsed().as_millis());
             let _ = this.update(cx, |pages, cx| {
                 pages.apply_window(route, era, offset, limit, result, cx)
             });
@@ -1291,6 +1300,7 @@ impl Pages {
         api: Arc<TidalApi>,
         cx: &mut Context<Self>,
     ) {
+        let started = std::time::Instant::now();
         let load = crate::runtime::spawn({
             let route = route.clone();
             async move { load_section_window(&api, &route, offset, limit).await }
@@ -1300,6 +1310,7 @@ impl Pages {
                 .await
                 .map_err(|_| messages::SOMETHING_WRONG.text().to_string())
                 .and_then(|window| window.map_err(|error| api_error_text(&error)));
+            log::info!(target: "tidalgpui::perf", "{} section-window {offset}-{limit} {} ms", log_key(&route), started.elapsed().as_millis());
             let _ = this.update(cx, |pages, cx| {
                 pages.apply_section_window(route, era, offset, limit, result, cx)
             });
@@ -1392,15 +1403,18 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
 async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
     match route {
         Route::Album(id) => {
+            let joined_at = std::time::Instant::now();
             let (album, tracks, shelves) = tokio::join!(
                 api.album(*id),
                 api.album_tracks(*id, 0, WINDOW),
                 api.album_page(*id),
             );
+            log::info!(target: "tidalgpui::perf", "{} header-join {} ms", log_key(route), joined_at.elapsed().as_millis());
             let mut album = album?;
             // O v1 omite a foto do artista em vários discos: completa com
             // a chamada de artista (o cliente já a tem); sem ela, o herói
             // desenha o círculo do placeholder.
+            let photo_at = std::time::Instant::now();
             if album
                 .artists
                 .first()
@@ -1411,6 +1425,7 @@ async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiE
             {
                 held.picture = artist.picture;
             }
+            log::info!(target: "tidalgpui::perf", "{} artist-photo {} ms", log_key(route), photo_at.elapsed().as_millis());
             Ok(PageData::Album(AlbumData {
                 album,
                 tracks: windowed(tracks?),
@@ -1420,7 +1435,20 @@ async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiE
         }
         Route::AlbumCredits(id) => {
             let (album, first) = tokio::join!(api.album(*id), api.album_tracks(*id, 0, WINDOW));
-            let album = album?;
+            let mut album = album?;
+            // O v1 omite a foto do artista em vários discos: completa com
+            // a chamada de artista (a mesma da página do álbum); sem ela,
+            // o herói desenha o círculo do placeholder.
+            if album
+                .artists
+                .first()
+                .is_some_and(|artist| artist.picture.is_none())
+                && let Some(held) = album.artists.first().map(|artist| artist.id)
+                && let Ok(artist) = api.artist(held).await
+                && let Some(held) = album.artists.first_mut()
+            {
+                held.picture = artist.picture;
+            }
             let first = first?;
             // A lista cheia das faixas (os cards precisam de todas): até
             // mil, em janelas.

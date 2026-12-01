@@ -65,10 +65,11 @@ fn entry(value: &Value) -> Option<model::FeedEntry> {
         }
         model::FeedItem::Mix(mix)
     };
+    // O `occurredAt` completo (RFC 3339): a data civil sai na zona do
+    // sistema, em `feed_group` (o prefixo UTC errava a semana em UTC−3).
     let date = activity
         .get("occurredAt")
         .and_then(Value::as_str)
-        .and_then(|at| at.get(..10))
         .unwrap_or_default()
         .to_string();
     Some(model::FeedEntry {

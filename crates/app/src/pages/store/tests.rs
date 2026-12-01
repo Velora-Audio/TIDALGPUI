@@ -1706,16 +1706,16 @@ impl log::Log for PerfCapture {
     fn flush(&self) {}
 }
 
-/// Instala o capturador uma vez e limpa as linhas: cada teste parte do zero.
+/// Instala o capturador (uma vez por processo) e limpa as linhas: cada
+/// teste parte do zero (o `let _` evita o pânico quando outro teste já
+/// instalou o registrador global).
 fn install_perf_capture() {
-    static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| {
-        PERF_LINES.get_or_init(|| std::sync::Mutex::new(Vec::new()));
-        log::set_boxed_logger(Box::new(PerfCapture)).expect("registrador de perf do teste");
-        log::set_max_level(log::LevelFilter::Info);
-    });
+    PERF_LINES.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let _ = log::set_boxed_logger(Box::new(PerfCapture));
+    log::set_max_level(log::LevelFilter::Info);
     PERF_LINES
-        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .get()
+        .expect("o capturador existe")
         .lock()
         .expect("limpa as linhas")
         .clear();
@@ -1730,9 +1730,10 @@ fn perf_lines() -> Vec<String> {
         .clone()
 }
 
-/// A carga da página deixa uma linha `tidalgpui::perf` com a rota e os
-/// milissegundos: o temporizador do ponto de entrada de `load_page`
-/// (medir antes de otimizar).
+/// A carga da página deixa linhas `tidalgpui::perf` com a rota, o estágio
+/// e os milissegundos: o total no ponto de entrada de `load_page` e os
+/// estágios (`header-join`, `artist-photo` no álbum, `home-tab` nas abas
+/// da Home) — medir antes de otimizar.
 #[gpui_kit::test]
 async fn load_page_logs_elapsed_under_perf_target(cx: &mut TestAppContext) {
     install_perf_capture();
@@ -1744,6 +1745,20 @@ async fn load_page_logs_elapsed_under_perf_target(cx: &mut TestAppContext) {
         ScriptedResponse::json(200, USER_JSON),
     );
     script_album(&server, 1, "Album One");
+    server.on(
+        "GET",
+        "/v2/home/feed/static",
+        ScriptedResponse::json(
+            200,
+            r#"{"page":{"cursor":null},"items":[{"type":"HORIZONTAL_LIST","title":"Live shelf","items":[{"type":"PLAYLIST","data":{"uuid":"bbbbbbbb-0000-4000-8000-000000000004","title":"Sample Pick","squareImage":"cccc1111-2222-3333-4444-555566667780","numberOfTracks":30,"duration":1800}}]}]}"#,
+        ),
+    );
+    server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
+    server.on(
+        "GET",
+        "/v2/home/feed/editorial",
+        ScriptedResponse::json(200, r#"{"page":{"cursor":null},"items":[]}"#),
+    );
     let session = signed_in_session(cx, &server).await;
     let pages = cx.new(|cx| Pages::new(session, test_dirs().1, cx));
 
@@ -1758,5 +1773,40 @@ async fn load_page_logs_elapsed_under_perf_target(cx: &mut TestAppContext) {
             .iter()
             .any(|line| line.contains(&key) && line.contains("ms")),
         "a carga logou a rota com os ms em tidalgpui::perf: {lines:?}"
+    );
+    for stage in ["header-join", "artist-photo"] {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(&key) && line.contains(stage)),
+            "a carga do álbum logou o estágio {stage}: {lines:?}"
+        );
+    }
+
+    // A aba Seleções loga a sua linha de estágio.
+    let home = Route::Home;
+    pages.update(cx, |pages, cx| pages.ensure_loaded(&home, cx));
+    wait_ready(cx, &pages, &home).await;
+    pages.update(cx, |pages, cx| {
+        pages.ensure_home_tab(tidalgpui_tidal::pages::HomeFeed::Editorial, cx);
+    });
+    until(cx, std::time::Duration::from_secs(3), || {
+        pages.read_with(cx, |pages, _| {
+            matches!(
+                pages.page(&home),
+                Some(Loadable::Ready {
+                    data: PageData::Home(home),
+                    ..
+                }) if home.editorial.is_some()
+            )
+        })
+    })
+    .await;
+    let lines = perf_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("home-tab") && line.contains("editorial")),
+        "a aba Seleções logou a sua linha de estágio: {lines:?}"
     );
 }
