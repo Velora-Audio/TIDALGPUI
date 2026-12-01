@@ -3830,6 +3830,8 @@ fn prefetch_a_30s_inclui_capa() {
             &engine.blocked,
         );
         engine.output = Some(output);
+        // Sem despacho aqui: quem chama decide quando bombear (o teste do
+        // gatilho troca o aquecedor antes da primeira volta).
         engine.current = Some(super::Current {
             track: first,
             manifest: ManifestSpec::HttpFile {
@@ -3848,28 +3850,65 @@ fn prefetch_a_30s_inclui_capa() {
             attempts: 0,
             starved: false,
         });
-        engine.maybe_preload();
         engine
     }
 
-    let early = engine_at(69);
+    // O aquecedor de mentira: grava os ids aquecidos, na ordem.
+    struct WarmRecorder {
+        warmed: Mutex<Vec<u64>>,
+    }
+
+    impl super::CoverWarmer for WarmRecorder {
+        fn warm(&self, track_id: u64) {
+            self.warmed.lock().expect("mutex").push(track_id);
+        }
+    }
+
+    // O motor com o aquecedor de mentira no lugar do nada-padrão.
+    fn engine_warming_at(position_secs: u64) -> (super::Engine, Arc<WarmRecorder>) {
+        let mut engine = engine_at(position_secs);
+        let warmer = Arc::new(WarmRecorder {
+            warmed: Mutex::new(Vec::new()),
+        });
+        engine.cover_warmer = Arc::clone(&warmer) as Arc<dyn super::CoverWarmer>;
+        engine.maybe_preload();
+        (engine, warmer)
+    }
+
+    // A 31 s do fim, nada despacha — e nada aquece.
+    let (early, early_warm) = engine_warming_at(69);
     assert!(
         early.pending_preload.is_none(),
         "a 31 s do fim, nada despacha"
     );
-    let mut late = engine_at(71);
+    assert!(
+        early_warm.warmed.lock().expect("mutex").is_empty(),
+        "sem despacho, sem aquecimento"
+    );
+
+    // A 29 s do fim, despacha a próxima e aquece a capa dela, uma vez só.
+    let (mut late, late_warm) = engine_warming_at(71);
     let pending = late
         .pending_preload
         .as_ref()
         .expect("a 29 s do fim, despacha");
     assert_eq!(pending.track.id, 2, "a pré-carga é a próxima faixa");
     let dispatched = pending.id;
+    assert_eq!(
+        *late_warm.warmed.lock().expect("mutex"),
+        vec![2],
+        "o gatilho aquece a capa da próxima"
+    );
     // O gatilho não repete: a bomba chama a cada volta, mas o despacho
-    // sai uma vez por faixa (é esse ponto único que o aquecimento da
-    // capa vai engatar).
+    // (e o aquecimento) sai uma vez por faixa.
     late.maybe_preload();
     late.maybe_preload();
     let pending = late.pending_preload.as_ref().expect("segue pendente");
     assert_eq!(pending.id, dispatched, "sem redespacho");
     assert_eq!(pending.track.id, 2, "segue a próxima faixa");
+    assert_eq!(
+        *late_warm.warmed.lock().expect("mutex"),
+        vec![2],
+        "sem reaquescer"
+    );
 }

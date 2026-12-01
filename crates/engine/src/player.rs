@@ -789,6 +789,23 @@ struct VideoSlot {
     generation: u64,
 }
 
+/// Quem aquece a capa da próxima faixa quando o prefetch despacha. O
+/// motor só conhece o id (a capa mora no app); a implementação de verdade
+/// chega com o cache de capas e não bloqueia: só agenda o aquece.
+pub trait CoverWarmer: Send + Sync {
+    /// A próxima faixa (`track_id`) vai tocar em seguida: aquece a capa
+    /// dela sem pintar nada.
+    fn warm(&self, track_id: u64);
+}
+
+/// Sem cache de capas, o aquecimento é nada: o despacho do prefetch
+/// segue igual, só sem aquecer.
+struct NoWarm;
+
+impl CoverWarmer for NoWarm {
+    fn warm(&self, _track_id: u64) {}
+}
+
 /// O motor: mora na thread de comandos.
 struct Engine {
     factory: Box<dyn OutputFactory>,
@@ -876,6 +893,9 @@ struct Engine {
     /// (adaptativo) Mede a busca de cada faixa e sugere a direção da
     /// qualidade da próxima; a contagem de folga atravessa faixas.
     meter: Meter,
+    /// Quem aquece a capa da próxima quando o prefetch despacha (o cache
+    /// de capas põe a implementação de verdade aqui).
+    cover_warmer: Arc<dyn CoverWarmer>,
 }
 
 impl Engine {
@@ -936,6 +956,7 @@ impl Engine {
             eq_proc: Processor::new(EqSettings::new(), 44_100.0),
             eq: EqSettings::new(),
             meter: Meter::new(),
+            cover_warmer: Arc::new(NoWarm),
         }
     }
 
@@ -2199,8 +2220,7 @@ impl Engine {
 
     /// Faltando ≤ 30 s para o fim, pré-carrega o que a fila diz que vem
     /// num segundo anel (gapless). O despacho sai num ponto só, uma vez
-    /// por faixa: é aqui que o aquecimento da capa da próxima engata
-    /// (quando o cache de capas existir).
+    /// por faixa, e chama o aquecedor da capa da próxima junto.
     ///
     /// O manifesto da pré-carga também resolve fora da thread de
     /// comandos: despacha numa thread própria e instala o anel em
@@ -2279,11 +2299,15 @@ impl Engine {
                 result,
             });
         });
+        let warmed = track.id;
         self.pending_preload = Some(PendingResolve {
             id,
             track,
             kind: ResolveKind::Preload,
         });
+        // O gatilho do prefetch também aquece a capa da próxima (sem o
+        // cache, não faz nada).
+        self.cover_warmer.warm(warmed);
     }
 
     /// Ativa a corrente se for a primeira vez que os params aparecem.

@@ -13,6 +13,9 @@ use crate::{LibraryError, LibraryHandle};
 
 /// A marca em `meta` de que a conta já teve uma sincronização completa.
 const SYNCED_KEY: &str = "favorites.synced";
+/// A marca em `meta` de quando a última sincronização começou (Unix ms):
+/// diz se o que está no banco é recente sem ler as linhas.
+const LAST_SYNC_KEY: &str = "favorites.last_sync_ms";
 
 /// Um favorito guardado, com o que serve para mostrá-lo sem rede. Sem o
 /// que o TIDAL não mandou (um sync só de ids), os textos vêm vazios.
@@ -41,6 +44,9 @@ pub enum FavoritesState {
 pub struct FavoritesSync {
     handle: LibraryHandle,
     reads: Vec<(&'static str, Vec<FavoriteRow>)>,
+    /// Quando a sincronização começou (Unix ms): o carimbo das linhas que
+    /// ela traz e o corte do que ela apaga.
+    started_ms: i64,
 }
 
 /// Tipo e id de um item como ficam na tabela.
@@ -99,25 +105,43 @@ fn item_of(kind: &str, id: &str) -> Option<FavoriteItem> {
     })
 }
 
-/// Grava ou atualiza uma linha. Um texto vazio ou uma capa ausente não
-/// apagam o que já estava guardado.
-fn upsert(conn: &Connection, row: &FavoriteRow) -> rusqlite::Result<usize> {
+/// Unix ms agora.
+fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+/// Grava ou atualiza uma linha, carimbando `synced_at`. Um texto vazio ou
+/// uma capa ausente não apagam o que já estava guardado.
+fn upsert(conn: &Connection, row: &FavoriteRow, synced_at: i64) -> rusqlite::Result<usize> {
     let (kind, id) = key(&row.item);
     conn.execute(
-        "INSERT INTO favorites (kind, id, added_ms, title, subtitle, cover)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO favorites (kind, id, added_ms, title, subtitle, cover, synced_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(kind, id) DO UPDATE SET
             title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE favorites.title END,
             subtitle = CASE WHEN excluded.subtitle <> '' THEN excluded.subtitle ELSE favorites.subtitle END,
-            cover = COALESCE(excluded.cover, favorites.cover)",
-        params![kind, id, row.added_ms, row.title, row.subtitle, row.cover],
+            cover = COALESCE(excluded.cover, favorites.cover),
+            synced_at = excluded.synced_at",
+        params![
+            kind,
+            id,
+            row.added_ms,
+            row.title,
+            row.subtitle,
+            row.cover,
+            synced_at
+        ],
     )
 }
 
-/// As leituras de uma sincronização, numa transação só.
+/// As leituras de uma sincronização, numa transação só: o que cada tipo
+/// lido trouxe é carimbado com o início da sincronização, e só sai o que
+/// é mais velho que ela. Assim uma escrita confirmada entre o início e o
+/// commit (carimbada com depois) sobrevive em vez de ser apagada.
 fn write_reads(
     conn: &mut Connection,
     reads: &[(&'static str, Vec<FavoriteRow>)],
+    started_ms: i64,
 ) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     for (kind, read) in reads {
@@ -132,18 +156,23 @@ fn write_reads(
             .collect::<Result<Vec<_>, _>>()?;
         for id in stored.iter().filter(|id| !wanted.contains(*id)) {
             tx.execute(
-                "DELETE FROM favorites WHERE kind = ?1 AND id = ?2",
-                params![kind, id],
+                "DELETE FROM favorites WHERE kind = ?1 AND id = ?2 AND synced_at < ?3",
+                params![kind, id, started_ms],
             )?;
         }
         for row in rows {
-            upsert(&tx, row)?;
+            upsert(&tx, row, started_ms)?;
         }
     }
     tx.execute(
         "INSERT INTO meta (key, value) VALUES (?1, '1')
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [SYNCED_KEY],
+    )?;
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![LAST_SYNC_KEY, started_ms.to_string()],
     )?;
     tx.commit()
 }
@@ -189,10 +218,11 @@ impl LibraryHandle {
 
     /// Guarda (ou atualiza) um favorito, depois de o TIDAL confirmar a
     /// escrita. Entra na fila do banco sem esperar: a ordem com as chamadas
-    /// seguintes é preservada.
+    /// seguintes é preservada. O carimbo é o de agora: uma sincronização
+    /// em voo não apaga o que foi confirmado depois que ela começou.
     pub fn put_favorite_detached(&self, row: FavoriteRow) {
         self.enqueue(move |conn| {
-            if let Err(error) = upsert(conn, &row) {
+            if let Err(error) = upsert(conn, &row, now_ms()) {
                 log::warn!("a biblioteca não guardou um favorito: {error}");
             }
         });
@@ -269,11 +299,20 @@ impl LibraryHandle {
         .await
     }
 
-    /// Começa uma sincronização (sem tocar no banco ainda).
+    /// Começa uma sincronização (sem tocar no banco ainda), carimbada com
+    /// o agora.
     pub fn favorites_sync(&self) -> FavoritesSync {
+        self.favorites_sync_at(now_ms())
+    }
+
+    /// Começa uma sincronização carimbada com `started_ms` (relógio
+    /// explícito, para testes): o que as leituras trouxerem leva esse
+    /// carimbo, e o commit só apaga o mais velho que ele.
+    pub fn favorites_sync_at(&self, started_ms: i64) -> FavoritesSync {
         FavoritesSync {
             handle: self.clone(),
             reads: Vec::new(),
+            started_ms,
         }
     }
 }
@@ -290,16 +329,17 @@ impl FavoritesSync {
         self.reads.push((kind, rows));
     }
 
-    /// Grava as leituras na fila do banco (uma transação: apaga o que saiu
-    /// de cada tipo lido, grava o que veio e marca a conta como
-    /// sincronizada). Sem leitura nenhuma, não faz nada.
+    /// Grava as leituras na fila do banco (uma transação: carimba o que
+    /// veio, apaga de cada tipo lido só o mais velho que o início e marca
+    /// a conta como sincronizada). Sem leitura nenhuma, não faz nada.
     pub fn commit_detached(self) {
         if self.reads.is_empty() {
             return;
         }
         let reads = self.reads;
+        let started_ms = self.started_ms;
         self.handle.enqueue(move |conn| {
-            if let Err(error) = write_reads(conn, &reads) {
+            if let Err(error) = write_reads(conn, &reads, started_ms) {
                 log::warn!("a biblioteca não guardou a sincronização dos favoritos: {error}");
             }
         });
@@ -387,18 +427,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lib = Library::open(dir.path(), "42").unwrap();
         let album = FavoriteItem::Album(AlbumId(9));
-        let mut first = lib.favorites_sync();
+        let mut first = lib.favorites_sync_at(1000);
         first.read("track", vec![row(track(1)), row(track(2))]);
         first.read("album", vec![row(album.clone())]);
         first.commit_detached();
         assert_eq!(known(&lib).len(), 3);
+        assert_eq!(
+            block_on(lib.meta("favorites.last_sync_ms"))
+                .unwrap()
+                .as_deref(),
+            Some("1000")
+        );
 
         // Leitura inteira de novo, sem a faixa 2 (saiu da conta): só ela sai.
-        let mut second = lib.favorites_sync();
+        let mut second = lib.favorites_sync_at(2000);
         second.read("track", vec![row(track(1))]);
         second.read("album", vec![row(album.clone())]);
         second.commit_detached();
         assert_eq!(known(&lib), HashSet::from([track(1), album]));
+    }
+
+    /// R7-1: a escrita confirmada no meio do voo sobrevive ao commit — o
+    /// carimbo dela é depois do início da sincronização, e o delete só
+    /// leva o mais velho.
+    #[test]
+    fn a_put_during_sync_survives_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path(), "42").unwrap();
+        let mut first = lib.favorites_sync_at(1000);
+        first.read("track", vec![row(track(1))]);
+        first.commit_detached();
+        assert_eq!(known(&lib), HashSet::from([track(1)]));
+
+        // A sincronização começa (carimbo 2000) e, antes do commit, o
+        // TIDAL confirma a faixa 2: ela entra com o agora (bem depois).
+        let mut sync = lib.favorites_sync_at(2000);
+        sync.read("track", vec![row(track(1))]);
+        lib.put_favorite_detached(row(track(2)));
+        sync.commit_detached();
+        assert_eq!(known(&lib), HashSet::from([track(1), track(2)]));
     }
 
     #[test]
