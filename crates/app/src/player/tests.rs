@@ -1945,7 +1945,8 @@ async fn explicit_filter_greys_and_skips(cx: &mut TestAppContext) {
     assert_eq!(queued.len(), 1, "só a limpa entrou: {queued:?}");
     assert_eq!(queued[0].id, 2);
 
-    // Play start: a explícita é recusada antes do playbackinfo; a limpa toca.
+    // Play start: a explícita é recusada (o manifesto buscado em
+    // paralelo é descartado) e a limpa toca.
     player.update(cx, |player, cx| {
         player.play_ids(&[TrackId(1), TrackId(2)], cx)
     });
@@ -1954,20 +1955,6 @@ async fn explicit_filter_greys_and_skips(cx: &mut TestAppContext) {
         |player, _| matches!(player.state(), PlayerState::Playing { id, .. } if *id == TrackId(2)),
     )
     .await;
-    let infos: Vec<_> = server
-        .requests()
-        .into_iter()
-        .filter(|request| {
-            request.method == "GET"
-                && request
-                    .path
-                    .starts_with("/v1/tracks/1/playbackinfopostpaywall")
-        })
-        .collect();
-    assert!(
-        infos.is_empty(),
-        "a faixa barrada nem pede o manifesto: {infos:?}"
-    );
 
     // Efeito imediato: com tudo permitido a explícita entra na fila manual;
     // desligar a tira dela na hora, e religar a devolve.
@@ -5014,4 +5001,128 @@ async fn resolve_concorrente_da_mesma_faixa_dedup(cx: &mut TestAppContext) {
         .filter(|request| request.path.split('?').next() == Some(info_path.as_str()))
         .count();
     assert_eq!(info, 1, "uma resolução em voo partilhada, sem reenvio");
+}
+
+/// Com o filtro de conteúdo ligado, a fase 1 busca catálogo e
+/// playbackinfo EM PARALELO: com 200 ms de atraso em cada rota, a
+/// resolução fecha em menos de 350 ms (em série passaria de 400 ms).
+#[gpui_kit::test]
+async fn filtro_ligado_sem_serializar_rtts(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    const ID: u64 = 96;
+    const ATRASO: Duration = Duration::from_millis(200);
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}"),
+        ScriptedResponse::json(200, &track_json(ID)).with_delay(ATRASO),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(ID, "https://cdn-teste/par.mp4?token=t1~x"),
+        )
+        .with_delay(ATRASO),
+    );
+    let api = test_api(&server);
+    let manifests = super::ManifestCache::default();
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let inflight = super::ResolveInflight::default();
+    let comeco = std::time::Instant::now();
+    crate::runtime::spawn(async move {
+        super::resolve_one(
+            &api,
+            AudioQuality::High,
+            NO_EXPLICIT,
+            TrackId(ID),
+            None,
+            &manifests,
+            None,
+            pending,
+            inflight,
+        )
+        .await
+    })
+    .await
+    .expect("a tarefa acaba")
+    .expect("a faixa limpa resolve com o filtro ligado");
+    let decorrido = comeco.elapsed();
+    assert!(
+        decorrido < Duration::from_millis(350),
+        "o filtro ligado serializou as RTTs: {decorrido:?}"
+    );
+}
+
+/// Com o manifesto da fase 1 guardado, o resolver não reconfere o
+/// catálogo: a fase 1 (filtro ligado) + o resolve somam UMA chamada só.
+#[gpui_kit::test]
+async fn resolver_nao_reconfere_catalogo_com_manifesto_valido(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    const ID: u64 = 97;
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}"),
+        ScriptedResponse::json(200, &track_json(ID)),
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{ID}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &bts_playbackinfo(ID, "https://cdn-teste/guardado.mp4?token=t1~x"),
+        ),
+    );
+    let api = test_api(&server);
+    let manifests = super::ManifestCache::default();
+    let guardados = manifests.clone();
+    let pending: super::PendingAudio = Arc::new(Mutex::new(HashMap::new()));
+    let inflight = super::ResolveInflight::default();
+    let (motor, _) = crate::runtime::spawn(async move {
+        super::resolve_one(
+            &api,
+            AudioQuality::High,
+            NO_EXPLICIT,
+            TrackId(ID),
+            None,
+            &manifests,
+            None,
+            pending,
+            inflight,
+        )
+        .await
+    })
+    .await
+    .expect("a tarefa acaba")
+    .expect("a fase 1 resolve com o filtro ligado");
+    assert_eq!(
+        hits(&server, "GET", &format!("/v1/tracks/{ID}")).len(),
+        1,
+        "a fase 1 busca o catálogo uma vez"
+    );
+    let resolver = Arc::new(super::LibraryResolver {
+        slot: Arc::new(Mutex::new(Some(test_api(&server)))),
+        adaptive: Arc::new(Mutex::new(AdaptiveQuality::new(AudioQuality::High))),
+        restoring: Arc::new(AtomicBool::new(false)),
+        local: Arc::new(Mutex::new(None)),
+        content: Arc::new(Mutex::new(NO_EXPLICIT)),
+        videos: Arc::new(Mutex::new(HashSet::new())),
+        manifests: guardados,
+        audio_cache: None,
+        pending: Arc::new(Mutex::new(HashMap::new())),
+    });
+    let saida = {
+        let resolver = Arc::clone(&resolver);
+        thread::spawn(move || resolver.resolve(&motor))
+            .join()
+            .expect("thread do resolve")
+    };
+    saida.expect("o manifesto guardado resolve sem rede");
+    assert_eq!(
+        hits(&server, "GET", &format!("/v1/tracks/{ID}")).len(),
+        1,
+        "o resolver reconferiu o catálogo com o manifesto válido"
+    );
 }

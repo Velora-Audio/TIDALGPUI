@@ -247,3 +247,89 @@ fn he_aac_mp4_decodes_at_the_sbr_rate() {
     let total = drain(&mut stream);
     assert!(total > 40_000, "só {total} frames decodificados");
 }
+
+/// O 1.º PCM sai sem o arquivo inteiro: o fetch libera o 1.º MiB por
+/// `get_range` e trava o resto (o `get_bytes` inteiro estaciona — o
+/// caminho em fluxo nunca o usa). Se o decode voltasse a baixar tudo
+/// antes do 1.º PCM, o `recv_timeout` estouraria em vez de passar.
+#[test]
+fn primeiro_pcm_antes_do_arquivo_inteiro() {
+    use std::time::Duration;
+
+    /// Libera só o 1.º MiB por janelas; o resto (e o `get_bytes`
+    /// inteiro) trava estacionado.
+    struct LiberaUmMebi {
+        bytes: Vec<u8>,
+        servidos: AtomicU64,
+    }
+
+    impl Fetch for LiberaUmMebi {
+        fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+            // O caminho inteiro não existe mais: estacionar aqui prova
+            // que ninguém o usa (só o `get_range` serve).
+            std::thread::park();
+            unreachable!("o get_bytes inteiro voltou a ser usado");
+        }
+
+        fn get_range(
+            &self,
+            _url: &str,
+            offset: u64,
+            sink: &mut dyn FnMut(&[u8], Option<u64>) -> bool,
+        ) -> Result<RangeDone, FetchError> {
+            const TETO_LIBERADO: u64 = 1024 * 1024;
+            assert!(
+                offset < TETO_LIBERADO,
+                "o fluxo pediu além do 1.º MiB antes do 1.º PCM: {offset}"
+            );
+            let total = self.bytes.len() as u64;
+            let mut at = offset.min(total);
+            let mut completo = true;
+            while at < total {
+                let fim = (at + PEDACO).min(total);
+                let pedaco = &self.bytes[at as usize..fim as usize];
+                self.servidos
+                    .fetch_add(pedaco.len() as u64, Ordering::SeqCst);
+                if !sink(pedaco, Some(total)) {
+                    completo = false;
+                    break;
+                }
+                at = fim;
+            }
+            Ok(RangeDone {
+                resumed: true,
+                complete: completo,
+                total: Some(total),
+            })
+        }
+    }
+
+    let fetch = Arc::new(LiberaUmMebi {
+        bytes: fixture_bytes("long.mp4"),
+        servidos: AtomicU64::new(0),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let leitor = RangeReader::open(
+            Arc::clone(&fetch) as Arc<dyn Fetch>,
+            "http://exemplo/faixa.m4a".to_string(),
+        )
+        .expect("abre o leitor por janelas");
+        let mut fluxo = decode(leitor, Container::Mp4).expect("decodifica MP4 em fluxo");
+        let primeiro = fluxo
+            .next_pcm()
+            .expect("next_pcm")
+            .expect("primeiro chunk não vazio");
+        let servidos = fetch.servidos.load(Ordering::SeqCst);
+        tx.send((primeiro.bytes.len(), servidos))
+            .expect("devolve o 1.º PCM");
+    });
+    let (tamanho, servidos) = rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("o 1.º PCM sai sem o resto: travou esperando o arquivo inteiro");
+    assert!(tamanho > 0, "primeiro chunk vazio");
+    assert!(
+        servidos <= 1024 * 1024,
+        "o 1.º PCM precisou de {servidos} bytes: o resto chegou antes dele"
+    );
+}

@@ -4747,26 +4747,28 @@ async fn resolve_one_uncached(
             (Err(error), _) | (_, Err(error)) => return Err(api_error_text(&error)),
         }
     }
-    let online = async {
-        let track = api.track(id).await?;
-        // (T41) r7 §1 etapa 4: o catálogo voltou (GET 1).
-        tidalgpui_engine::latency::span(id.0, "f1_track_get");
-        if let Some(reason) = content.refusal(&track) {
-            return Ok(Err(reason.to_string()));
+    // Com filtro ligado, o catálogo e o manifesto vêm EM PARALELO (o
+    // mesmo `join!` do caminho sem filtro): o filtro é aplicado depois,
+    // sobre a faixa já buscada — o manifesto de uma faixa barrada é
+    // descartado sem entrar na fila.
+    let (track, info) = match tokio::join!(api.track(id), api.playback_info(id, quality)) {
+        (Ok(track), Ok(info)) => {
+            // (T41) r7 §1 etapa 4: o catálogo voltou (GET 1).
+            tidalgpui_engine::latency::span(id.0, "f1_track_get");
+            if let Some(reason) = content.refusal(&track) {
+                return Err(reason.to_string());
+            }
+            // (T41) r7 §1 etapa 5: o filtro de conteúdo passou.
+            tidalgpui_engine::latency::span(id.0, "f1_filter");
+            // (T41) r7 §1 etapa 6: o playbackinfo voltou (GET 2).
+            tidalgpui_engine::latency::span(id.0, "f1_playbackinfo");
+            (track, info)
         }
-        // (T41) r7 §1 etapa 5: o filtro de conteúdo passou.
-        tidalgpui_engine::latency::span(id.0, "f1_filter");
-        let info = api.playback_info(track.id, quality).await?;
-        // (T41) r7 §1 etapa 6: o playbackinfo voltou (GET 2).
-        tidalgpui_engine::latency::span(id.0, "f1_playbackinfo");
-        Ok::<_, ApiError>(Ok((track, info)))
-    }
-    .await;
-    let (track, info) = match online {
-        Ok(answer) => answer?,
         // Sem rede, a cópia que houver toca, qualquer que seja a qualidade:
         // a loja local primeiro, o cache de áudio depois (T45).
-        Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
+        (Err(error), _) | (_, Err(error))
+            if matches!(error, ApiError::Network(_) | ApiError::Offline) =>
+        {
             if let Some(store) = &local
                 && let Some(found) = resolve_local(store, id, ANY_COPY, content).await?
             {
@@ -4779,7 +4781,7 @@ async fn resolve_one_uncached(
             }
             return Err(api_error_text(&error));
         }
-        Err(error) => return Err(api_error_text(&error)),
+        (Err(error), _) | (_, Err(error)) => return Err(api_error_text(&error)),
     };
     // (T45) O lado + o registro do cache saem com a fase 1.
     note_online_cached(audio_cache.as_ref(), &pending_audio, id.0, &track, &info);
@@ -5082,10 +5084,9 @@ impl Resolver for LibraryResolver {
         if let Some(cached) = self.cached_file(track, quality, true, content) {
             return cached.map_err(|reason| self.refused(reason));
         }
-        // (T42) A fase 1 já buscou o manifesto: consome SEM refetch (uso
-        // único — o retry de um expirado resolve de novo na rede). Com
-        // filtro ativo, o catálogo é reconferido (o filtro pode ter mudado
-        // desde a fase 1); com tudo permitido, zero GET.
+        // A fase 1 já buscou o manifesto e aplicou o filtro: consome SEM
+        // refetch e sem reconferir o catálogo (uso único — o retry de um
+        // expirado resolve de novo na rede).
         if let Some((cached_quality, spec)) = self
             .manifests
             .lock()
@@ -5093,53 +5094,6 @@ impl Resolver for LibraryResolver {
             .remove(&track.id)
             && cached_quality == quality
         {
-            // Clone curto dentro do lock; a conferência corre fora dele.
-            let api = self.slot.lock().expect("slot da api").clone();
-            if !content.allows_all() {
-                let Some(api) = api else {
-                    return Err(FetchError::Permanent(api_error_text(
-                        &ApiError::NotSignedIn,
-                    )));
-                };
-                // O filtro pode ter mudado desde a fase 1: o catálogo é
-                // reconferido (só ele — o manifesto já está guardado). A
-                // classe do erro espelha o caminho online abaixo.
-                let catalog = crate::runtime::runtime()
-                    .block_on(async { api.track(TrackId(track.id)).await });
-                match catalog {
-                    Ok(catalog) => {
-                        // (T45) O lado do cache ancora a fila sem rede (a
-                        // restauração não passou pela fase 1).
-                        self.note_catalog(track.id, &catalog);
-                        if let Some(reason) = content.refusal(&catalog) {
-                            return Err(self.refused(reason));
-                        }
-                    }
-                    Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
-                        if let Some(file) = self.local_file(track, ANY_COPY, content) {
-                            return file.map_err(|reason| self.refused(reason));
-                        }
-                        // (T45) A rede caiu entre a fase 1 e o motor: o
-                        // cache serve a melhor que há.
-                        if let Some(cached) = self.cached_file(track, quality, false, content) {
-                            return cached.map_err(|reason| self.refused(reason));
-                        }
-                        return Err(FetchError::Permanent(api_error_text(&error)));
-                    }
-                    Err(ApiError::Status { status, .. })
-                        if status == 429 || (500..600).contains(&status) =>
-                    {
-                        return Err(FetchError::Transient);
-                    }
-                    Err(ApiError::RateLimited(_)) => return Err(FetchError::Transient),
-                    // (regra 9) Na janela da restauração a recusa segura,
-                    // como no caminho online.
-                    Err(_) if self.restoring.load(Ordering::SeqCst) => {
-                        return Err(FetchError::Transient);
-                    }
-                    Err(error) => return Err(FetchError::Permanent(api_error_text(&error))),
-                }
-            }
             // (T41) r7 etapa 8: o manifesto voltou (da fase 1, sem rede).
             tidalgpui_engine::latency::span(track.id, "resolver_playbackinfo");
             return Ok(spec);

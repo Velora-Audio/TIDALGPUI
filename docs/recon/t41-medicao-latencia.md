@@ -77,3 +77,16 @@ RTTs — e **não atrasa o som** (o `started_ui` sai 500 ms antes dela).
   ALSA real (H5 do r7).
 - BTS baixa o arquivo inteiro antes do 1.º PCM (`load_first_byte` 1.8 ms
   aqui, com fixture local); em WAN esse Δ vira o tamanho da faixa (C4).
+
+## Estado após a auditoria v1 (B1)
+
+- Fase 1 com filtro ligado em paralelo: catálogo + playbackinfo no mesmo
+  `join!` do caminho sem filtro; o filtro é aplicado depois e o manifesto
+  de uma faixa barrada é descartado (`crates/app/src/player.rs`,
+  `resolve_one_uncached`).
+- O resolver consome o manifesto da fase 1 sem reconferir o catálogo
+  (`LibraryResolver::resolve`): fase 1 + resolve somam 1 GET de catálogo.
+- BTS em fluxo por janelas de `Range` (`RangeReader` em
+  `crates/engine/src/source.rs`): o 1.º PCM sai sem o arquivo inteiro —
+  o `load_first_byte` acima passa a marcar a abertura do fluxo, não o
+  fim do download.
