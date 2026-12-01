@@ -25,9 +25,8 @@ use crate::theme::media;
 
 /// A altura da caixa do fundo de capa.
 pub const BACKDROP_HEIGHT: f32 = 450.0;
-// O borrado pré-renderizado ainda não tem tela que o prepare: a estreia
-// do `Blurred` (T29, o herói da playlist) usa a capa direta com o véu
-// dele, e o cache chega com o `prepare_blurred` quando uma tela o pedir.
+// A playlist prepara o borrado ao carregar (a capa do 1.º disco); sem
+// ele pronto, o `Blurred` usa a capa direta com o véu dele.
 // O lado da capa que o Blurred desfoca (tamanho válido do TIDAL).
 #[allow(dead_code)]
 const BLUR_SOURCE: u32 = 320;

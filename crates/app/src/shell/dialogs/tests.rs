@@ -17,6 +17,8 @@ use tidalgpui_model as model;
 
 /// A playlist da conta que já existe.
 const FRIDAY: &str = "aaaaaaaa-1111-4222-8333-444444444444";
+/// Uma playlist fora da conta (alheia): edita nada.
+const OTHER: &str = "cccccccc-1111-4222-8333-444444444444";
 /// A que o servidor devolve quando se cria uma.
 const FRESH: &str = "bbbbbbbb-1111-4222-8333-444444444444";
 
@@ -681,6 +683,127 @@ async fn playlist_page_refreshes_after_edit(cx: &mut TestAppContext) {
     assert!(body.contains(r#""name":"Saturday""#), "{body}");
     assert!(!body.contains("accessType"), "{body}");
     assert!(!body.contains("description"), "{body}");
+    until_gone(cx, app.window, "dialog-card").await;
+    until_toast(cx, &app, "Playlist updated").await;
+}
+
+/// Um PNG válido para mandar como capa (o preparo re-encodea para JPEG).
+fn cover_png() -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 128, 255, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("png");
+    png.into_inner()
+}
+
+/// O diálogo de edição (só a playlist própria tem) mostra o campo de
+/// imagem; a alheia nem oferece Editar no `…`.
+#[gpui_kit::test]
+async fn edit_playlist_shows_image_field(cx: &mut TestAppContext) {
+    let server = local_server();
+    account(&server);
+    server.on("GET", &items_path(FRIDAY), items_reply(&[11, 12], "v-7"));
+    server.on(
+        "GET",
+        &format!("/v1/playlists/{OTHER}"),
+        ScriptedResponse::json(200, &playlist_json(OTHER, "Other", 1)),
+    );
+    server.on("GET", &items_path(OTHER), items_reply(&[11], "o-1"));
+    let app = start(cx, server).await;
+    go(cx, &app, Route::Playlist(model::PlaylistId(FRIDAY.into())));
+    until_label(cx, app.window, "playlist-hero-title", "My Friday").await;
+    click(cx, app.window, "playlist-more");
+    pick(cx, app.window, "popup-menu", "Edit playlist").await;
+    until_visible(cx, app.window, "dialog-card").await;
+    assert!(
+        visible(cx, app.window, "dialog-cover"),
+        "a edição mostra o campo de imagem"
+    );
+    press(cx, app.window, "escape");
+    until_gone(cx, app.window, "dialog-card").await;
+    // A alheia não tem Editar no `…`.
+    go(cx, &app, Route::Playlist(model::PlaylistId(OTHER.into())));
+    until_label(cx, app.window, "playlist-hero-title", "Other").await;
+    click(cx, app.window, "playlist-more");
+    wait(cx, "o menu", |cx| visible(cx, app.window, "popup-menu")).await;
+    assert!(
+        menu_index(cx, app.window, "popup-menu", "Edit playlist").is_none(),
+        "a alheia não oferece Editar"
+    );
+}
+
+/// Editar com capa nova anuncia o artwork, manda os bytes ao link assinado
+/// e amarra o artwork na playlist.
+#[gpui_kit::test]
+async fn edit_playlist_uploads_image(cx: &mut TestAppContext) {
+    let server = local_server();
+    account(&server);
+    server.on("GET", &items_path(FRIDAY), items_reply(&[11, 12], "v-7"));
+    let upload_path = "/upload/x9";
+    server.on(
+        "POST",
+        "/openapi/artworks",
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"data":{{"id":"art-9","attributes":{{"sourceFile":{{"uploadLink":{{"href":"{}{upload_path}","meta":{{"method":"PUT","headers":{{}}}}}}}}}}}}}}"#,
+                server.base_url(),
+            ),
+        ),
+    );
+    server.on("PUT", upload_path, ScriptedResponse::json(200, "{}"));
+    let cover_art = format!("/openapi/playlists/{FRIDAY}/relationships/coverArt");
+    server.on("PATCH", &cover_art, ScriptedResponse::json(200, "{}"));
+    server.on(
+        "PATCH",
+        &format!("/openapi/playlists/{FRIDAY}"),
+        ScriptedResponse::json(200, "{}"),
+    );
+    let app = start(cx, server).await;
+    go(cx, &app, Route::Playlist(model::PlaylistId(FRIDAY.into())));
+    until_label(cx, app.window, "playlist-hero-title", "My Friday").await;
+    click(cx, app.window, "playlist-more");
+    pick(cx, app.window, "popup-menu", "Edit playlist").await;
+    until_visible(cx, app.window, "dialog-card").await;
+    // O clique na capa abre o diálogo de arquivo do sistema: o teste põe
+    // os bytes direto no formulário e submete.
+    cx.update(|cx| {
+        let dialogs = cx
+            .try_global::<super::Shared>()
+            .expect("diálogos instalados")
+            .0
+            .clone();
+        dialogs.update(cx, |dialogs, _cx| {
+            let Some(super::Open::Form(form)) = &mut dialogs.open else {
+                panic!("o diálogo de edição abriu");
+            };
+            form.cover = Some((std::path::PathBuf::from("capa.png"), cover_png()));
+        });
+    });
+    click(cx, app.window, "dialog-title-input");
+    press(cx, app.window, "ctrl-a");
+    typed(cx, app.window, "Saturday");
+    click(cx, app.window, "dialog-submit");
+    let post = until_sent(cx, &app, "POST", "/openapi/artworks").await;
+    assert!(
+        post.body_text().contains("md5Hash"),
+        "o anúncio leva o md5: {}",
+        post.body_text()
+    );
+    let put = until_sent(cx, &app, "PUT", upload_path).await;
+    assert_eq!(
+        put.header("content-type"),
+        Some("image/jpeg"),
+        "os bytes sobem como JPEG"
+    );
+    assert!(!put.body.is_empty(), "os bytes da capa subiram");
+    let patch = until_sent(cx, &app, "PATCH", &cover_art).await;
+    assert!(
+        patch.body_text().contains("art-9"),
+        "a amarração leva o artwork: {}",
+        patch.body_text()
+    );
     until_gone(cx, app.window, "dialog-card").await;
     until_toast(cx, &app, "Playlist updated").await;
 }
