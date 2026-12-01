@@ -31,7 +31,7 @@ use crate::shell::item_menu::ItemMenu;
 use crate::shell::{icon, toast, with_text_style};
 use crate::theme::media;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{layout, space, typography};
+use crate::theme::tokens::{space, typography};
 
 /// Os ids dos botões de uma linha de ações: a do cabeçalho e a da barra
 /// fixa moram na mesma janela e não repetem ids.
@@ -157,7 +157,7 @@ pub fn sticky_visible(scrolled: f32, header: f32) -> bool {
     scrolled > header
 }
 
-/// A barra fixa, abaixo do overlay da barra superior, sobre a página: a capa, o
+/// A barra fixa, no topo da área de conteúdo, sobre a página: a capa, o
 /// título com a linha do autor e as ações. 88 de altura, a capa de 64, o
 /// fundo opaco com a capa a 0.4 (só no escuro) e o fade de 10 px embaixo.
 /// Bloqueia o ponteiro (nada passa por ela).
@@ -232,9 +232,7 @@ pub fn sticky_bar(sticky: Sticky, inset: f32, tidal: &Palette, cx: &App) -> AnyE
         .child(sticky.actions);
     div()
         .absolute()
-        // Encaixa abaixo do overlay da barra superior (que ocupa o clique
-        // no topo da coluna).
-        .top(px(layout::HEADER_HEIGHT))
+        .top_0()
         .left_0()
         .right_0()
         .child(bar)

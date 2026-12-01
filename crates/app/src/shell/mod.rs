@@ -1076,7 +1076,9 @@ impl Shell {
                 v_flex()
                     .on_children_prepainted(move |children, _, _| {
                         // O topo da coluna: o recuo do overlay é interno e
-                        // fica fora da medida do cabeçalho.
+                        // fica fora da medida do cabeçalho (par do `.pt()`
+                        // na `page-column` abaixo: ambos usam
+                        // `HEADER_HEIGHT` e mudam juntos).
                         page_top.set(
                             children
                                 .first()
@@ -1093,7 +1095,8 @@ impl Shell {
                     .min_h_full()
                     .w_full()
                     // O recuo do overlay: a página nasce abaixo da barra e
-                    // rola por baixo dela.
+                    // rola por baixo dela (par do desconto no `page_top`
+                    // acima: ambos usam `HEADER_HEIGHT` e mudam juntos).
                     .pt(px(layout::HEADER_HEIGHT))
                     .px(px(inset))
                     .pb(px(layout::CONTENT_BOTTOM_PADDING))
@@ -1111,7 +1114,17 @@ impl Shell {
             .overflow_hidden()
             .child(ScrollBounce::new("content-bounce", &handle, area))
             .vertical_scrollbar(&handle)
-            .children(sticky)
+            // A barra fixa encaixa abaixo do overlay: o topo da coluna é
+            // dele (com o clique dele), então a barra nasceria embaixo.
+            .children(sticky.map(|bar| {
+                div()
+                    .absolute()
+                    .top(px(layout::HEADER_HEIGHT))
+                    .left_0()
+                    .right_0()
+                    .child(bar)
+                    .into_any_element()
+            }))
             .into_any_element()
     }
 

@@ -461,3 +461,62 @@ async fn top_bar_overlays_content_column(cx: &mut TestAppContext) {
         assert_eq!(router.current(), &Route::Home, "a volta no overlay navega");
     });
 }
+
+/// Com o modo offline ligado, a faixa vai para dentro do overlay (que
+/// cresce além do header) e ele segue ancorado no topo da coluna.
+#[gpui_kit::test]
+async fn top_bar_overlay_keeps_offline_banner_inside(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, _shell) = open_shell_with(
+        cx,
+        session.clone(),
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("offline-banner".to_string()).is_none(),
+            "online não tem faixa"
+        );
+    })
+    .unwrap();
+    session.update(cx, |session, cx| session.set_offline_mode(true, cx));
+    for _ in 0..500 {
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("offline-banner".to_string()).is_some()
+            })
+            .unwrap();
+        if found {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    let overlay = edges(cx, window, "top-bar-overlay");
+    let banner = edges(cx, window, "offline-banner");
+    let page = edges(cx, window, "page-column");
+    assert!(
+        banner[0] >= overlay[0]
+            && banner[2] <= overlay[2]
+            && banner[1] >= overlay[1]
+            && banner[3] <= overlay[3],
+        "a faixa mora dentro do overlay: {banner:?} {overlay:?}"
+    );
+    assert_eq!(
+        overlay[1], page[1],
+        "o overlay segue no topo da coluna: {overlay:?} {page:?}"
+    );
+}
