@@ -2819,6 +2819,34 @@ msgctxt "settings.storage.audio-cache.512mb"
 msgid "512 MB"
 msgstr "512 MB"
 
+msgctxt "settings.storage.cover-cache"
+msgid "Cover cache"
+msgstr "Cache de capas"
+
+msgctxt "settings.storage.cover-cache.help"
+msgid "Album covers and animated cover clips are saved on disk and reused instead of downloading again."
+msgstr "Capas dos álbuns e trechos animados ficam guardados no disco e são reaproveitados em vez de baixar de novo."
+
+msgctxt "settings.storage.cover-cache.size"
+msgid "Cover cache size"
+msgstr "Tamanho do cache de capas"
+
+msgctxt "settings.storage.cover-cache.size.help"
+msgid "Older saved covers are deleted past this limit. Lowering it deletes the excess right away. Clear cache below removes everything saved."
+msgstr "Capas guardadas além deste limite são apagadas. Baixar o limite apaga o excedente na hora. Limpar o cache abaixo apaga tudo o que foi guardado."
+
+msgctxt "settings.storage.cover-cache.1gb"
+msgid "1 GB"
+msgstr "1 GB"
+
+msgctxt "settings.storage.cover-cache.512mb"
+msgid "512 MB"
+msgstr "512 MB"
+
+msgctxt "settings.storage.cover-cache.256mb"
+msgid "256 MB"
+msgstr "256 MB"
+
 msgctxt "settings.updates"
 msgid "Updates"
 msgstr "Atualizações"

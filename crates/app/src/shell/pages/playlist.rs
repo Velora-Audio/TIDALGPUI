@@ -221,7 +221,20 @@ impl PlaylistView {
         let asked = url.clone();
         let task = cx.spawn(async move |this, cx| {
             let prepared = crate::runtime::spawn(async move {
-                let bytes = reqwest::get(&url).await.ok()?.bytes().await.ok()?;
+                // A capa sai do cache (na máxima) ou baixa uma vez e guarda.
+                let bytes = match crate::image_cache::global().cloned() {
+                    Some(cache) => cache
+                        .fetch(&url)
+                        .await
+                        .and_then(|caminho| std::fs::read(caminho).ok()),
+                    None => reqwest::get(&url)
+                        .await
+                        .ok()?
+                        .bytes()
+                        .await
+                        .ok()
+                        .map(|corpo| corpo.to_vec()),
+                }?;
                 tokio::task::spawn_blocking(move || cover_backdrop::prepare_blurred(url, &bytes))
                     .await
                     .ok()?

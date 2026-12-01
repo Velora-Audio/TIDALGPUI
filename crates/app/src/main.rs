@@ -8,6 +8,7 @@ mod feed;
 mod handoff;
 mod http;
 mod i18n;
+mod image_cache;
 mod library;
 mod listen_library;
 mod lyrics;
@@ -162,6 +163,13 @@ fn main() {
             let state_dir = dirs.as_ref().map(|dirs| dirs.state.clone());
             // O áudio guardado: a 2.ª reprodução não paga rede.
             let cache_dir = dirs.as_ref().map(settings::Settings::audio_cache_dir);
+            // As capas guardadas: a 2.ª pintura não paga rede (o 1.º
+            // quadro sai do disco, sem flash).
+            if let Some(dirs) = &dirs {
+                let max = image_cache::ImageCache::max_bytes_override()
+                    .unwrap_or(settings.cover_cache_max_bytes);
+                image_cache::init_global(settings::Settings::cover_cache_dir(dirs), max);
+            }
             // A biblioteca da conta: uma só para o app, antes do player (que
             // segue o banco dela) e da shell (que o favorito lê).
             shared_library::install(session.clone(), state_dir.clone(), cx);

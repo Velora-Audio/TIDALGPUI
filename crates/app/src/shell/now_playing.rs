@@ -747,19 +747,87 @@ impl NowPlaying {
         if let Some(cover) = track.album.and_then(|album| album.cover) {
             self.load_backdrop(cover, cx);
         }
+        // A próxima da fila aquece o cache: a troca não paga rede.
+        self.prefetch_next_cover(cx);
     }
 
-    /// Baixa a capa 256, desfoca/satura e monta a tira de rotação fora da
-    /// thread da UI; a resposta de uma geração velha é descartada.
+    /// Aquece o cache com a capa da próxima faixa (a enfileirada à mão
+    /// primeiro, senão a continuação do contexto): a troca de faixa pinta
+    /// a capa do disco.
+    fn prefetch_next_cover(&self, cx: &App) {
+        let next = {
+            let player = self.player.read(cx);
+            let view = player.whole_queue();
+            view.queued
+                .first()
+                .or_else(|| view.next_up.first())
+                .cloned()
+        };
+        let Some(row) = next else {
+            return;
+        };
+        let url = {
+            let player = self.player.read(cx);
+            player
+                .queue_row_track(&row)
+                .album
+                .and_then(|album| album.cover)
+                .map(|cover| {
+                    cover.url(
+                        crate::image_cache::MAX_COVER_PX,
+                        crate::image_cache::MAX_COVER_PX,
+                    )
+                })
+        };
+        if let Some(url) = url {
+            crate::image_cache::prefetch(vec![url]);
+        }
+    }
+
+    /// Baixa a capa (na máxima do cache de disco), desfoca/satura e monta
+    /// a tira de rotação fora da thread da UI; a resposta de uma geração
+    /// velha é descartada. A desfocada pronta sai do cache sem rede nem
+    /// blur; senão, a original baixa uma vez e a desfocada é guardada
+    /// para as próximas trocas.
     fn load_backdrop(&mut self, cover: model::Image, cx: &mut Context<Self>) {
         let generation = self.generation;
         let url = cover.url(256, 256);
         let task = cx.spawn(async move |this, cx| {
             let prepared = runtime::spawn(async move {
-                let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
-                tokio::task::spawn_blocking(move || backdrop::prepare(&bytes))
-                    .await
-                    .ok()?
+                if let Some(tira) = crate::image_cache::global()
+                    .and_then(|cache| cache.get_blurred(&url))
+                    .and_then(|caminho| std::fs::read(caminho).ok())
+                    .and_then(|jpeg| image::load_from_memory(&jpeg).ok())
+                    .map(|imagem| imagem.to_rgba8())
+                {
+                    return tokio::task::spawn_blocking(move || backdrop::assemble(tira))
+                        .await
+                        .ok();
+                }
+                let bytes = match crate::image_cache::global().cloned() {
+                    Some(cache) => cache
+                        .fetch(&url)
+                        .await
+                        .and_then(|caminho| std::fs::read(caminho).ok()),
+                    None => reqwest::get(&url)
+                        .await
+                        .ok()?
+                        .bytes()
+                        .await
+                        .ok()
+                        .map(|corpo| corpo.to_vec()),
+                }?;
+                let (jpeg, tira) = tokio::task::spawn_blocking(move || {
+                    let tira = backdrop::prepare(&bytes)?;
+                    let jpeg = backdrop::desfocada_jpeg(&bytes)?;
+                    Some((jpeg, tira))
+                })
+                .await
+                .ok()??;
+                if let Some(cache) = crate::image_cache::global() {
+                    let _ = cache.store_blurred(&url, &jpeg);
+                }
+                Some(tira)
             })
             .await
             .ok()
@@ -862,7 +930,20 @@ impl NowPlaying {
         let download_url = url.clone();
         let task = cx.spawn(async move |this, cx| {
             let images = runtime::spawn(async move {
-                let bytes = reqwest::get(download_url).await.ok()?.bytes().await.ok()?;
+                // O mp4 sai do cache (na máxima) ou baixa uma vez e guarda.
+                let bytes = match crate::image_cache::global().cloned() {
+                    Some(cache) => cache
+                        .fetch(&download_url)
+                        .await
+                        .and_then(|caminho| std::fs::read(caminho).ok()),
+                    None => reqwest::get(download_url)
+                        .await
+                        .ok()?
+                        .bytes()
+                        .await
+                        .ok()
+                        .map(|corpo| corpo.to_vec()),
+                }?;
                 tokio::task::spawn_blocking(move || {
                     let mut decoder = tidalgpui_engine::h264::Decoder::load()?;
                     let frames = video_cover::decode_loop_frames_cancelavel(
@@ -1502,7 +1583,11 @@ impl NowPlaying {
                 );
                 cx.notify();
             }))
-            .child(img(url).size_full().object_fit(ObjectFit::Cover))
+            .child(
+                crate::image_cache::cover_img(&url)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
             .when_some(loop_frame, |cover, frame| {
                 cover.child(
                     div()
@@ -1663,7 +1748,7 @@ impl NowPlaying {
         };
         let cover = track.album.as_ref().and_then(|album| album.cover.as_ref());
         let cover: AnyElement = match cover {
-            Some(cover) => img(cover.url(160, 160))
+            Some(cover) => crate::image_cache::cover_img(&cover.url(160, 160))
                 .w(px(44.0))
                 .h(px(44.0))
                 .flex_shrink_0()

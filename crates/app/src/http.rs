@@ -126,15 +126,42 @@ impl HttpClient for AppHttpClient {
             let (parts, _body) = request.into_parts();
             let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())?;
             let url = parts.uri.to_string();
+            // Cache quente: serve do disco sem rede. O `cover_image`
+            // pinta o caminho local no 1.º quadro; isto cobre os demais
+            // `img` (barra, fila, compacto, herói) sem mudar cada tela.
+            if method == reqwest::Method::GET
+                && let Some(caminho) = crate::image_cache::global_get(&url)
+                && let Ok(bytes) = std::fs::read(&caminho)
+            {
+                let mut builder = Response::builder().status(200);
+                builder
+                    .headers_mut()
+                    .expect("resposta do cache com headers")
+                    .insert(
+                        "content-type",
+                        HeaderValue::from_static(tipo_do_cache(&caminho)),
+                    );
+                return Ok(builder.body(AsyncBody::from(bytes))?);
+            }
             crate::runtime::spawn(async move {
-                let mut request = client.request(method, url);
+                let mut request = client.request(method, url.clone());
                 for (name, value) in parts.headers.iter() {
                     request = request.header(name.as_str(), value.as_bytes());
                 }
                 let response = request.send().await?;
                 let status = response.status().as_u16();
                 let headers = response.headers().clone();
+                let tipo = headers
+                    .get("content-type")
+                    .and_then(|valor| valor.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
                 let bytes = response.bytes().await?;
+                // Cache frio: guarda o que a rede trouxe (a allowlist
+                // recusa o que não é capa; o próximo `img` sai do disco).
+                if let Some(cache) = crate::image_cache::global() {
+                    let _ = cache.store(&url, &bytes, &tipo);
+                }
                 let mut builder = Response::builder().status(status);
                 builder
                     .headers_mut()
@@ -147,5 +174,19 @@ impl HttpClient for AppHttpClient {
             .await
             .map_err(anyhow::Error::from)?
         })
+    }
+}
+
+/// O content-type pelo sufixo do arquivo guardado (para a resposta do
+/// cache quente dizer o que é).
+fn tipo_do_cache(caminho: &std::path::Path) -> &'static str {
+    let ext = caminho
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        _ => "image/jpeg",
     }
 }

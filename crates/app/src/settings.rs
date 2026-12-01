@@ -267,6 +267,11 @@ pub struct Settings {
     /// carregam com ele.
     #[serde(default = "default_audio_cache_max_bytes")]
     pub audio_cache_max_bytes: u64,
+    /// O teto do cache de capas em bytes (um de
+    /// [`crate::image_cache::COVER_CACHE_SIZES`] pelos Ajustes). Padrão
+    /// 1 GiB; arquivos antigos, sem o campo, carregam com ele.
+    #[serde(default = "default_cover_cache_max_bytes")]
+    pub cover_cache_max_bytes: u64,
 }
 
 /// A faixa válida do buffer da saída, em ms.
@@ -330,6 +335,11 @@ fn default_audio_cache_max_bytes() -> u64 {
     AUDIO_CACHE_DEFAULT_BYTES
 }
 
+/// O teto padrão do cache de capas: 1 GiB.
+fn default_cover_cache_max_bytes() -> u64 {
+    crate::image_cache::COVER_CACHE_DEFAULT_BYTES
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -381,6 +391,7 @@ impl Default for Settings {
             start_minimized: false,
             audio_cache_enabled: true,
             audio_cache_max_bytes: AUDIO_CACHE_DEFAULT_BYTES,
+            cover_cache_max_bytes: crate::image_cache::COVER_CACHE_DEFAULT_BYTES,
         }
     }
 }
@@ -446,6 +457,7 @@ impl fmt::Debug for Settings {
             .field("start_minimized", &self.start_minimized)
             .field("audio_cache_enabled", &self.audio_cache_enabled)
             .field("audio_cache_max_bytes", &self.audio_cache_max_bytes)
+            .field("cover_cache_max_bytes", &self.cover_cache_max_bytes)
             .finish()
     }
 }
@@ -870,6 +882,29 @@ impl Settings {
         self.audio_cache_max_bytes = max;
         if let Some(dirs) = dirs {
             AudioCache::new(Self::audio_cache_dir(dirs), max).prune();
+            return self.save(dirs);
+        }
+        Ok(())
+    }
+
+    /// O dir das capas guardadas dentro do cache do app.
+    pub fn cover_cache_dir(dirs: &AppDirs) -> PathBuf {
+        dirs.cache.join(crate::image_cache::COVER_CACHE_DIR)
+    }
+
+    /// O teto do cache de capas em bytes e grava o arquivo: baixar o
+    /// teto apaga o excedente do disco na hora (e o global passa a
+    /// respeitar o teto novo sem recriar). Sem diretórios, só a memória
+    /// muda (sem poda).
+    pub fn set_cover_cache_max_bytes(
+        &mut self,
+        max: u64,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.cover_cache_max_bytes = max;
+        if let Some(dirs) = dirs {
+            crate::image_cache::ImageCache::new(Self::cover_cache_dir(dirs), max).prune();
+            crate::image_cache::apply_budget(max);
             return self.save(dirs);
         }
         Ok(())
@@ -1886,5 +1921,49 @@ mod tests {
             .set_audio_cache_enabled(false, Some(&dirs))
             .unwrap();
         assert!(!Settings::load(&dirs).audio_cache_enabled);
+    }
+
+    /// O cache de capas nasce com 1 GiB, e baixar o teto apaga o
+    /// excedente do disco na hora (o Limpar dos Ajustes leva o resto).
+    #[test]
+    fn limpar_cache_nas_configuracoes() {
+        use crate::image_cache::{COVER_CACHE_DEFAULT_BYTES, ImageCache};
+
+        let defaults = Settings::default();
+        assert_eq!(
+            defaults.cover_cache_max_bytes, COVER_CACHE_DEFAULT_BYTES,
+            "o teto nasce em 1 GiB"
+        );
+        // Arquivos antigos, sem o campo, carregam o padrão.
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), br#"{"audio_buffer_ms":100}"#).unwrap();
+        let loaded = Settings::load(&dirs);
+        assert_eq!(loaded.cover_cache_max_bytes, COVER_CACHE_DEFAULT_BYTES);
+
+        // Três capas de 40 bytes no dir do cache (o teto de 300 cabe
+        // duas: o orçamento das fixas é 100).
+        let covers = Settings::cover_cache_dir(&dirs);
+        let seed = ImageCache::new(covers.clone(), 300);
+        for id in ["a", "b", "c"] {
+            seed.store(
+                &format!("https://resources.tidal.com/images/{id}/{id}/80x80.jpg"),
+                &[7u8; 40],
+                "image/jpeg",
+            )
+            .unwrap();
+        }
+
+        // Baixar o teto para 300 grava e apaga o excedente na hora.
+        let mut settings = Settings::default();
+        settings
+            .set_cover_cache_max_bytes(300, Some(&dirs))
+            .unwrap();
+        assert_eq!(Settings::load(&dirs).cover_cache_max_bytes, 300);
+        assert!(
+            ImageCache::new(covers, 300).usage().still_bytes <= 100,
+            "o excedente saiu do disco"
+        );
     }
 }

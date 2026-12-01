@@ -377,7 +377,20 @@ impl PlayerBar {
         let generation = self.blur_generation;
         cx.spawn(async move |this, cx| {
             let prepared = runtime::spawn(async move {
-                let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
+                // A capa sai do cache (na máxima) ou baixa uma vez e guarda.
+                let bytes = match crate::image_cache::global().cloned() {
+                    Some(cache) => cache
+                        .fetch(&url)
+                        .await
+                        .and_then(|caminho| std::fs::read(caminho).ok()),
+                    None => reqwest::get(url)
+                        .await
+                        .ok()?
+                        .bytes()
+                        .await
+                        .ok()
+                        .map(|corpo| corpo.to_vec()),
+                }?;
                 tokio::task::spawn_blocking(move || backdrop::prepare_blur(&bytes))
                     .await
                     .ok()?
@@ -579,7 +592,7 @@ impl PlayerBar {
                     .bg(tidal.image_placeholder)
                     .when_some(cover, |div, url| {
                         div.child(
-                            img(url)
+                            crate::image_cache::cover_img(&url)
                                 .object_fit(ObjectFit::Cover)
                                 .size_full()
                                 .rounded(px(radius::COVER))

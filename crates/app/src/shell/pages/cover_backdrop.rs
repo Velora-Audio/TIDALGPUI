@@ -176,7 +176,7 @@ pub fn cover_backdrop_url(
         }
         // Sem o borrado pronto, só o fundo (sem a capa nítida).
         BackdropStyle::Blurred => div().size_full().bg(tidal.window_bg).into_any_element(),
-        BackdropStyle::Sharp => img(url.to_string())
+        BackdropStyle::Sharp => crate::image_cache::cover_img(url)
             .size_full()
             .object_fit(ObjectFit::Cover)
             .id("cover-backdrop-sharp")

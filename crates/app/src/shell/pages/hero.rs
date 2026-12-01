@@ -13,7 +13,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, BoxShadow, Entity, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, point, px,
+    StatefulInteractiveElement, Styled, StyledImage, div, point, px,
 };
 use tidalgpui_model as model;
 
@@ -189,7 +189,7 @@ pub fn hero(
 /// 32 preto 40%). Sem capa, o bloco do placeholder.
 fn cover_element(id: &str, cover: Option<&str>, size: f32, tidal: &Palette) -> AnyElement {
     let art: AnyElement = match cover {
-        Some(url) => img(url.to_string())
+        Some(url) => crate::image_cache::cover_img(url)
             .w_full()
             .h_full()
             .object_fit(ObjectFit::Cover)
@@ -316,7 +316,7 @@ fn byline_element(
                 .bg(tidal.image_placeholder)
                 .into_any_element()
         } else {
-            img(avatar.to_string())
+            crate::image_cache::cover_img(avatar)
                 .w_full()
                 .h_full()
                 .object_fit(ObjectFit::Cover)

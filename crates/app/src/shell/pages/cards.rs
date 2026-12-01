@@ -25,7 +25,7 @@ use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    ScrollHandle, StatefulInteractiveElement, Styled, StyledImage, div, img, linear_color_stop,
+    ScrollHandle, StatefulInteractiveElement, Styled, StyledImage, div, linear_color_stop,
     linear_gradient, px, size,
 };
 use tidalgpui_library::CollectionRef;
@@ -161,7 +161,7 @@ pub(crate) fn promo_element(
 ) -> AnyElement {
     let image_h = promo_image_height(width);
     let art = match &promo.cover {
-        Some(url) => img(url.clone())
+        Some(url) => crate::image_cache::cover_img(url)
             .w_full()
             .h(px(image_h))
             .rounded(px(radius::EXTRA_SMALL))
@@ -546,7 +546,7 @@ pub(crate) fn collection_card(
         wide_cover_image(&card.cover, width, tidal)
     } else {
         match &card.cover {
-            Some(url) => img(url.clone())
+            Some(url) => crate::image_cache::cover_img(url)
                 .size(px(width))
                 .rounded(px(corner))
                 .object_fit(ObjectFit::Cover)
@@ -721,6 +721,9 @@ pub(crate) fn collection_grid(
         .fold(0.0, f32::max)
         + cover;
     let count = cards.len();
+    // Aquece o cache com as capas do grid (o `img` de cada célula já
+    // sai do disco no quente): só baixa o que falta.
+    crate::image_cache::prefetch(cards.iter().filter_map(|card| card.cover.clone()).collect());
     let (prefix, router, player, tidal) = (
         id.to_string(),
         router.clone(),
@@ -997,7 +1000,7 @@ pub(crate) fn video_thumb_height(width: f32) -> f32 {
 pub(crate) fn wide_cover_image(cover: &Option<String>, width: f32, tidal: &Palette) -> AnyElement {
     let height = video_thumb_height(width);
     match cover {
-        Some(url) => img(url.clone())
+        Some(url) => crate::image_cache::cover_img(url)
             .w(px(width))
             .h(px(height))
             .flex_shrink_0()
@@ -1014,7 +1017,9 @@ pub(crate) fn wide_cover_image(cover: &Option<String>, width: f32, tidal: &Palet
     }
 }
 
-/// O elemento da capa: `img()` com a URL, ou o placeholder.
+/// O elemento da capa: o arquivo local no cache quente (pinta no 1.º
+/// quadro, sem flash) ou o `img()` com a URL (que o cliente HTTP guarda
+/// ao baixar); sem capa, o placeholder.
 pub(crate) fn cover_image(
     cover: &Option<String>,
     size: f32,
@@ -1027,7 +1032,7 @@ pub(crate) fn cover_image(
         px(radius::EXTRA_SMALL)
     };
     match cover {
-        Some(url) => img(url.clone())
+        Some(url) => crate::image_cache::cover_img(url)
             .w(px(size))
             .h(px(size))
             .flex_shrink_0()
@@ -1056,6 +1061,11 @@ pub(crate) fn card_element(
     tidal: &Palette,
     width: f32,
 ) -> AnyElement {
+    // Aquece o cache com a capa visível: só baixa o que falta, sem
+    // travar a tela (o `img` abaixo já sai do disco no quente).
+    if let Some(url) = &card.cover {
+        crate::image_cache::prefetch(vec![url.clone()]);
+    }
     let has_menu = card.play.is_some() || card.route.is_some() || card.video.is_some();
     let item = card
         .subject
