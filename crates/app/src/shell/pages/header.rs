@@ -1,7 +1,8 @@
 //! Os controles do cabeçalho que as páginas de álbum, playlist, mix,
 //! Liked Songs e artista compartilham (b-paginas §4–§5, §12): o Play
-//! (desligado numa vista sem faixa tocável), o Shuffle, o Share (copia o
-//! link) e o More (Refresh + o menu do item, o mesmo dos cards).
+//! (desligado numa vista sem faixa tocável), o Shuffle, o Share (abre o
+//! modal de compartilhar) e o More (Refresh + o menu do item, o mesmo dos
+//! cards).
 //!
 //! Os pills Play/Shuffle medem 160×48 e os botões da direita 80×48 com a
 //! legenda sob o ícone ([`captioned_button`]); abaixo de
@@ -15,9 +16,9 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, div,
-    img, linear_color_stop, linear_gradient, px,
+    AnyElement, App, Div, Entity, FontWeight, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img,
+    linear_color_stop, linear_gradient, px,
 };
 use tidalgpui_library::CollectionRef;
 use tidalgpui_model as model;
@@ -28,7 +29,7 @@ use crate::messages;
 use crate::pages::store::Pages;
 use crate::router::{Route, Router};
 use crate::shell::item_menu::ItemMenu;
-use crate::shell::{icon, toast, with_text_style};
+use crate::shell::{icon, share_sheet, with_text_style};
 use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
@@ -347,15 +348,15 @@ pub fn share_link(route: &Route) -> Option<String> {
     Some(format!("https://tidal.com/browse/{kind}/{id}"))
 }
 
-/// O Share: copia o link da página e avisa.
+/// O Share: abre o modal de compartilhar com o link da página (o mesmo
+/// do artista e dos menus — nunca copia direto).
 pub fn share_button(id: &'static str, route: &Route) -> Option<Button> {
     let link = share_link(route)?;
     Some(
         captioned_button(id, icon("share", 20.0), messages::SHARE.text())
-            .tooltip(messages::COPY_LINK.text())
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                toast::info(messages::LINK_COPIED.text(), cx);
+            .tooltip(messages::SHARE.text())
+            .on_click(move |_, window, cx| {
+                share_sheet::open_share_sheet(link.clone(), window, cx);
             }),
     )
 }

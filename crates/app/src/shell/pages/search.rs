@@ -1072,6 +1072,19 @@ mod tests {
         until_visible(cx, window, "search-section-albums-card-0").await;
         until_visible(cx, window, "search-section-albums-previous").await;
 
+        // A seta desligada é inerte: clicar nela não navega nem pagina.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("search-section-albums-previous", cx);
+        })
+        .unwrap();
+        router.read_with(cx, |router, _| {
+            assert!(
+                matches!(router.current(), Route::Search { .. }),
+                "a seta desligada não tem área de clique"
+            );
+        });
+
         // A borda esquerda do card (sob a seta desligada) abre a rota.
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);

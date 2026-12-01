@@ -1591,6 +1591,31 @@ async fn artist_share_opens_share_sheet(cx: &mut TestAppContext) {
     );
 }
 
+/// O Compartilhar do álbum abre o modal de compartilhar: nada vai para o
+/// clipboard até clicar Copiar.
+#[gpui_kit::test]
+async fn album_header_share_opens_sheet(cx: &mut TestAppContext) {
+    let app = on_album_page(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("album-share", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render(cx, app.window);
+    assert!(
+        visible(cx, app.window, "share-sheet"),
+        "o compartilhar do álbum abre o modal"
+    );
+    let copied = cx
+        .update(|cx| cx.read_from_clipboard())
+        .and_then(|item| item.text());
+    assert_eq!(
+        copied, None,
+        "nada no clipboard até clicar Copiar: {copied:?}"
+    );
+}
+
 /// O lápis do botão de editar existe nos assets do app.
 #[test]
 fn edit_button_resolves_existing_icon() {
