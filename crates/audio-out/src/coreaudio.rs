@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use coreaudio::audio_unit::audio_format::{AudioFormat, LinearPcmFlags};
+use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::{
     audio_unit_from_device_id, get_default_device_id, AliveListener,
 };
@@ -19,9 +19,7 @@ use coreaudio::audio_unit::{AudioUnit, Element, SampleFormat, Scope, StreamForma
 use objc2_audio_toolbox::kAudioUnitProperty_StreamFormat;
 use rtrb::{Consumer as RingConsumer, Producer as RingProducer, RingBuffer};
 
-use crate::output::{
-    Output, OutputError, OutputFactory, OutputOptions, PcmBuffer, PcmFormat, StreamParams,
-};
+use crate::output::{Output, OutputError, OutputFactory, PcmBuffer, PcmFormat, StreamParams};
 
 /// Segundos de áudio no anel entre o motor e o callback.
 const BUFFER_SECONDS: usize = 2;
@@ -33,7 +31,7 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEVICE_REMOVED: &str = "dispositivo removido";
 
 /// Largura da amostra do formato pedido.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     I16,
     I32,
@@ -65,7 +63,6 @@ struct OpenStream {
     unit: AudioUnit,
     sink: Sink,
     alive: Box<AliveListener>,
-    params: StreamParams,
     started: bool,
 }
 
@@ -160,7 +157,6 @@ impl CoreAudioOutput {
             unit,
             sink,
             alive,
-            params: *params,
             started: false,
         })
     }
