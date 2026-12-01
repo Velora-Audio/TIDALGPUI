@@ -1121,4 +1121,76 @@ mod tests {
         assert!(!done.resumed);
         assert_eq!(calls, 0);
     }
+
+    /// O caminho feliz fim a fim no `open_source`: o manifesto HLS
+    /// válido abre um fluxo ADTS que o `decode` do motor toca (sem
+    /// decodificador por perto, só o som — a página mostra a capa).
+    #[test]
+    fn hls_valido_abre_fluxo_adts_para_o_decode() {
+        use std::collections::HashMap;
+
+        /// O fetch roteirizado: serve os bytes por URL e conta as chamadas.
+        struct Mapa {
+            arquivos: HashMap<String, Vec<u8>>,
+            chamadas: std::sync::atomic::AtomicUsize,
+        }
+
+        impl Fetch for Mapa {
+            fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+                self.chamadas.fetch_add(1, Ordering::SeqCst);
+                self.arquivos
+                    .get(url)
+                    .cloned()
+                    .ok_or_else(|| FetchError::Permanent("HTTP 404".into()))
+            }
+        }
+
+        let base = "https://video-teste";
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n";
+        let media = "#EXTINF:1.0,\nseg0.ts\n";
+        let mut arquivos = HashMap::new();
+        arquivos.insert(format!("{base}/master.m3u8"), master.as_bytes().to_vec());
+        arquivos.insert(format!("{base}/low.m3u8"), media.as_bytes().to_vec());
+        arquivos.insert(
+            format!("{base}/seg0.ts"),
+            crate::ts::fixture::playable_segment(0, 4),
+        );
+        let fetch = Arc::new(Mapa {
+            arquivos,
+            chamadas: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let rede: Arc<dyn Fetch> = fetch.clone();
+        let compartilhado = Arc::new(LoadShared::new(false));
+        let slot = Arc::new(Mutex::new(None));
+        let manifesto = ManifestSpec::Video {
+            mpd: None,
+            hls_master: Some(format!("{base}/master.m3u8")),
+            quality: crate::video::VideoQuality::P360,
+        };
+        let mut aberto =
+            open_source(&manifesto, 0.0, &rede, &compartilhado, &slot).expect("HLS válido abre");
+        assert_eq!(aberto.container, Container::Adts);
+        assert_eq!(aberto.discard_secs, 0.0);
+        let mut adts = Vec::new();
+        aberto
+            .reader
+            .read_to_end(&mut adts)
+            .expect("o fluxo lê até o fim");
+        assert_eq!(
+            fetch.chamadas.load(Ordering::SeqCst),
+            3,
+            "mestre + mídia + segmento"
+        );
+        assert!(slot.lock().expect("slot").is_none(), "sem falha de busca");
+        // O ADTS em fluxo toca no `decode` do motor.
+        let mut fluxo = decode(Cursor::new(adts), Container::Adts).expect("ADTS do HLS");
+        let params = fluxo.params();
+        assert_eq!(params.sample_rate, 44_100);
+        assert_eq!(params.channels, 2);
+        let mut pcm = 0usize;
+        while let Some(pedaco) = fluxo.next_pcm().expect("decodifica o som") {
+            pcm += pedaco.bytes.len();
+        }
+        assert!(pcm > 0, "silêncio também é PCM");
+    }
 }

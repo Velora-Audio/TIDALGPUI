@@ -4205,6 +4205,20 @@ async fn video_refusal_stops_old_audio(cx: &mut TestAppContext) {
             "nada segue tocando sob o aviso"
         );
     });
+    // O áudio velho parou de verdade: os frames ouvidos estabilizam (se
+    // ele seguisse, cada janela de 200 ms traria ~10 escritas do passo).
+    let mut ouvido = stats.played_frames();
+    let mut parou = false;
+    for _ in 0..25 {
+        cx.executor().timer(Duration::from_millis(200)).await;
+        let agora = stats.played_frames();
+        if agora == ouvido {
+            parou = true;
+            break;
+        }
+        ouvido = agora;
+    }
+    assert!(parou, "o áudio velho parou: played_frames estabiliza");
 }
 
 /// (F8-FixA/F2) O id do vídeo não vaza para o espaço de faixas: com um id

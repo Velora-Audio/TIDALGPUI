@@ -1649,9 +1649,9 @@ impl Engine {
         if let Some(current) = self.current.take() {
             current.shared.cancel();
         }
-        // O canal velho desconecta (a carga leva o coletor): a página
-        // volta para a capa até o próximo clipe publicar o dela.
-        *self.video_slot.lock().expect("quadros de vídeo") = VideoSlot::default();
+        // Sem limpar o canal aqui: o seek publica o novo na mesma tacada
+        // e a página retoma pelo disconnect — limpar no meio criaria uma
+        // janela onde a bomba da página pararia sem motivo.
         self.pending_current = None;
         self.pending_finished = None;
         self.hold = None;
@@ -2605,9 +2605,8 @@ impl Engine {
         params: StreamParams,
         origin: u64,
     ) {
-        // A pré-carga nunca é HLS (o `adopt_preloaded` pula): sem canal
-        // de quadros aqui, como no resto fora do HLS.
-        *self.video_slot.lock().expect("quadros de vídeo") = VideoSlot::default();
+        // A pré-carga nunca é HLS (o `adopt_preloaded` pula): o canal
+        // que vale é o publicado no `begin_video_stream` de cada carga.
         self.current = Some(Current {
             track,
             manifest,

@@ -25,7 +25,7 @@ use tidalgpui_model as model;
 
 use super::cards;
 use crate::messages;
-use crate::player::Player;
+use crate::player::{Player, PlayerState};
 use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shell::{icon, with_text_style};
@@ -300,6 +300,9 @@ impl VideoView {
         }
         self.frames_token = self.frames_token.wrapping_add(1);
         let token = self.frames_token;
+        // Só a bomba vigente vive: as aposentadas já saíram pelo token —
+        // soltar aqui evita acumular uma `Task` morta por clipe.
+        self.tasks.clear();
         let task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(FRAME_POLL).await;
@@ -329,6 +332,15 @@ impl VideoView {
         let na_rota = matches!(self.router.read(cx).current(), Route::Video(id) if *id == video);
         if !na_rota {
             return true;
+        }
+        // Sem canal e fora de resolução (DASH, recusa, fim): a bomba para
+        // em vez de girar para sempre. Em resolução (`Loading`), segue
+        // tentando — o canal do HLS nasce no `adopt` do motor.
+        if self.frames_rx.is_none()
+            && self.frame_gate.is_none()
+            && !matches!(self.player.read(cx).state(), PlayerState::Loading { .. })
+        {
+            return false;
         }
         // Na rota e com clipe: a vista está viva — carimba para a carga
         // seguir decodificando (sem carimbo, a guarda fecha e só o som
