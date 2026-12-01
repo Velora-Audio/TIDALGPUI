@@ -63,7 +63,7 @@ async fn settings_frame_layout(cx: &mut TestAppContext) {
 
     // O interruptor ocupa a faixa 42x26 do TIDAL.
     click(cx, window, "settings-tab-playback");
-    let (w, h) = size_of(cx, window, "settings-offline").expect("falta o offline");
+    let (w, h) = size_of(cx, window, "settings-adaptive").expect("falta o adaptável");
     assert!((w - 42.0).abs() < 0.6, "o switch tem 42 de largura: {w}");
     assert!((h - 26.0).abs() < 0.6, "o switch tem 26 de altura: {h}");
 
@@ -432,11 +432,13 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-output-default"));
     assert!(shown(cx, window, "settings-output-status"));
 
-    // O modo offline liga e desliga a sessão, e grava.
-    click(cx, window, "settings-offline");
+    // O modo offline mora só nos Downloads: liga e desliga a sessão, e
+    // grava.
+    click(cx, window, "settings-tab-downloads");
+    click(cx, window, "settings-downloads-offline");
     session.read_with(cx, |session, _| assert!(session.is_offline()));
     assert!(Settings::load(&dirs).offline_mode, "gravado");
-    click(cx, window, "settings-offline");
+    click(cx, window, "settings-downloads-offline");
     assert!(!Settings::load(&dirs).offline_mode);
     // Voltar sonda a rede antes.
     cx.condition(&session, |session, _| !session.is_offline())
@@ -1467,11 +1469,15 @@ async fn download_prefs_persist_and_stay_in_range(cx: &mut TestAppContext) {
     click(cx, window, "settings-download-metered");
     assert!(!Settings::load(&dirs).download_metered);
 
-    // A ajuda é honesta: sem detecção do sistema — ligada, o fundo
-    // espera e só o pedido manual parte.
+    // A ajuda é honesta: ligada, o fundo espera e só o pedido manual
+    // parte.
+    assert_eq!(
+        messages::DOWNLOAD_METERED.text(),
+        "Save data on metered connections"
+    );
     assert_eq!(
         messages::DOWNLOAD_METERED_HELP.text(),
-        "On: automatic downloads wait in the background; only the ones you start yourself go ahead."
+        "On: automatic downloads wait while the connection is metered; the ones you start yourself still go ahead."
     );
 
     // O modo offline daqui vale como o da página de Downloads.
@@ -1793,4 +1799,224 @@ async fn audio_cache_controls_persist(cx: &mut TestAppContext) {
         "a busca acha o storage"
     );
     assert!(shown(cx, window, "settings-audio-cache"));
+}
+
+/// O topo e o rodapé de um elemento com o id, em pontos (`None` = fora
+/// da tela).
+fn vertical_span(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<(f32, f32)> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).map(|found| {
+            let bounds = found.bounds();
+            let top = f32::from(bounds.top());
+            (top, top + f32::from(bounds.size.height))
+        })
+    })
+    .unwrap()
+}
+
+/// O rótulo da rede limitada diz o efeito real: ligado, os automáticos
+/// esperam e os manuais seguem. Em pt-BR, a aba Downloads mostra o
+/// texto novo.
+#[gpui_kit::test]
+async fn settings_downloads_metered_label(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let before = i18n::current();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    i18n::set_current(Locale::PortugueseBrazil);
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-downloads");
+    assert!(
+        shown(cx, window, "settings-download-metered"),
+        "falta a limitada nos Downloads"
+    );
+    assert_eq!(
+        messages::DOWNLOAD_METERED.text(),
+        "Economizar dados em conexões limitadas"
+    );
+    assert_eq!(
+        messages::DOWNLOAD_METERED_HELP.text(),
+        "Ligado: em conexão limitada, os downloads automáticos esperam; os que você iniciar seguem normalmente."
+    );
+    i18n::set_current(before);
+}
+
+/// O Auto do vídeo é traduzido: em pt-BR a aba Reprodução mostra
+/// "Automática" no rádio.
+#[gpui_kit::test]
+async fn video_quality_auto_is_translated(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let before = i18n::current();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    i18n::set_current(Locale::PortugueseBrazil);
+    cx.run_until_parked();
+    click(cx, window, "settings-tab-playback");
+    assert!(
+        shown(cx, window, "settings-video-auto"),
+        "falta o rádio Auto"
+    );
+    assert_eq!(messages::VIDEO_QUALITY_AUTO.text(), "Automática");
+    i18n::set_current(before);
+}
+
+/// O adaptável mora na seção de qualidade, logo após os rádios (o teto
+/// dele é a qualidade escolhida ali).
+#[gpui_kit::test]
+async fn adaptive_streaming_in_quality_section(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    click(cx, window, "settings-tab-playback");
+    let (quality_top, quality_bottom) =
+        vertical_span(cx, window, "settings-section-quality").expect("falta a qualidade");
+    let (adaptive_top, adaptive_bottom) =
+        vertical_span(cx, window, "settings-adaptive").expect("falta o adaptável");
+    assert!(
+        adaptive_top >= quality_top && adaptive_bottom <= quality_bottom,
+        "o adaptável sai da qualidade: [{adaptive_top}, {adaptive_bottom}] fora de [{quality_top}, {quality_bottom}]"
+    );
+    let (content_top, _) =
+        vertical_span(cx, window, "settings-section-content").expect("falta o conteúdo");
+    assert!(
+        adaptive_bottom <= content_top,
+        "o adaptável passa do conteúdo"
+    );
+}
+
+/// O offline mora só nos Downloads: a busca "offline" mostra os
+/// Downloads, esconde a Reprodução e só há um interruptor.
+#[gpui_kit::test]
+async fn offline_mode_only_in_downloads(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    search(cx, window, "offline");
+    assert!(
+        shown(cx, window, "settings-section-downloads"),
+        "a busca acha os Downloads"
+    );
+    assert!(
+        !shown(cx, window, "settings-section-playback"),
+        "a Reprodução não tem mais o offline"
+    );
+    assert!(shown(cx, window, "settings-downloads-offline"));
+    assert!(
+        !shown(cx, window, "settings-offline"),
+        "só há um interruptor de offline"
+    );
+}
+
+/// A busca ainda acha o Avançado pelo título (a ajuda fantasma saiu do
+/// índice junto com a constante).
+#[gpui_kit::test]
+async fn settings_search_finds_advanced(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    i18n::set_current(Locale::English);
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let player = test_player(cx, &session);
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player,
+        Settings::default(),
+        dirs,
+        (1200., 3600.),
+    );
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| router.open(Route::Settings, cx));
+    cx.run_until_parked();
+
+    search(cx, window, "advanced");
+    assert!(
+        shown(cx, window, "settings-section-advanced"),
+        "o Avançado aparece pelo título"
+    );
 }
