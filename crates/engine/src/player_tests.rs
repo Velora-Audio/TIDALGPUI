@@ -319,6 +319,36 @@ struct FakeFetch {
     errors: Mutex<VecDeque<(String, FetchError)>>,
     /// Latência artificial por busca (os testes do medidor adaptativo).
     delay: Duration,
+    /// Travas por URL (só teste): a busca da URL estaciona até liberar.
+    gates: HashMap<String, Arc<Trava>>,
+}
+
+/// Trava de uma URL: a busca estaciona em `esperar` até `liberar` (a
+/// troca de faixa com a busca presa prova o cancelamento da thread).
+struct Trava {
+    liberado: Mutex<bool>,
+    cvar: std::sync::Condvar,
+}
+
+impl Trava {
+    fn nova() -> Self {
+        Self {
+            liberado: Mutex::new(false),
+            cvar: std::sync::Condvar::new(),
+        }
+    }
+
+    fn liberar(&self) {
+        *self.liberado.lock().expect("trava") = true;
+        self.cvar.notify_all();
+    }
+
+    fn esperar(&self) {
+        let mut liberado = self.liberado.lock().expect("trava");
+        while !*liberado {
+            liberado = self.cvar.wait(liberado).expect("trava");
+        }
+    }
 }
 
 impl FakeFetch {
@@ -328,7 +358,14 @@ impl FakeFetch {
             files: HashMap::new(),
             errors: Mutex::new(VecDeque::new()),
             delay: Duration::ZERO,
+            gates: HashMap::new(),
         }
+    }
+
+    /// A busca de `url` estaciona até `trava.liberar()`.
+    fn com_trava(mut self, url: &str, trava: Arc<Trava>) -> Self {
+        self.gates.insert(url.to_string(), trava);
+        self
     }
 
     fn with_file(mut self, url: &str, bytes: Vec<u8>) -> Self {
@@ -361,6 +398,9 @@ impl FakeFetch {
 impl Fetch for FakeFetch {
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
         self.calls.lock().expect("mutex").push(url.to_string());
+        if let Some(trava) = self.gates.get(url) {
+            trava.esperar();
+        }
         if !self.delay.is_zero() {
             thread::sleep(self.delay);
         }
@@ -2718,6 +2758,60 @@ fn dash_seek_lands_within_one_second() {
         "o seek precisa rebuscar o segmento do alvo: {calls:?}"
     );
     assert_eq!(calls.iter().filter(|url| *url == URL_SEG[0]).count(), 1);
+}
+
+/// Troca de faixa cancela a thread de busca: com o 3.º segmento do DASH
+/// travado, a faixa A começa a tocar, o Next abandona a carga — a thread
+/// da A morre no cancelamento (nada além do travado é pedido) e a B toca
+/// até o fim da fila.
+#[test]
+fn troca_de_faixa_cancela_a_thread_de_busca() {
+    let (init, segments) = dash_parts();
+    assert_eq!(segments.len(), 3, "o fixture tem 3 fragmentos");
+    // MPD com 6 segmentos (os 3 fragmentos em rodada): a busca da A nunca
+    // pode passar do 3.º.
+    let mpd = r#"<MPD mediaPresentationDuration="PT12.12S"><Period><AdaptationSet>
+<Representation id="audio" codecs="mp4a.40.2" audioSamplingRate="44100" bandwidth="128000">
+<SegmentTemplate initialization="https://dash.test/init.mp4" media="https://dash.test/6/$Number$.m4s" startNumber="1" timescale="44100">
+<SegmentTimeline><S t="0" d="89088" r="5"/></SegmentTimeline>
+</SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+        .to_string();
+    let urls: Vec<String> = (1..=6)
+        .map(|indice| format!("https://dash.test/6/{indice}.m4s"))
+        .collect();
+    let trava = Arc::new(Trava::nova());
+    let mut fetch = FakeFetch::new()
+        .with_file(URL_INIT, init)
+        .com_trava(&urls[2], Arc::clone(&trava))
+        .with_file(URL_B, fixture("gapless.mp4"));
+    for (indice, url) in urls.iter().enumerate() {
+        fetch = fetch.with_file(url, segments[indice % segments.len()].clone());
+    }
+    let fetch = Arc::new(fetch);
+    let resolver = FakeResolver::new()
+        .dash(7, &mpd)
+        .file(8, URL_B, Container::Mp4);
+    let calls = Arc::clone(&fetch);
+    let (harness, stats) = Harness::on_fake(fetch, resolver);
+    harness.send(load_tracks(vec![long_track(7), long_track(8)]));
+    wait_for(&harness.events, started(7));
+    // A thread da A chegou ao 3.º segmento e travou nele.
+    wait_until(|| calls.calls().iter().any(|url| url == &urls[2]));
+    // A troca abandona a carga da A: a B toca até o fim da fila.
+    harness.send(Command::Next);
+    wait_for(&harness.events, started(8));
+    wait_for(&harness.events, queue_ended);
+    // Libera a trava: a thread da A, cancelada, morre sem pedir o resto.
+    trava.liberar();
+    thread::sleep(Duration::from_millis(300));
+    let chamadas = calls.calls();
+    for url in &urls[3..] {
+        assert!(
+            !chamadas.iter().any(|pedido| pedido == url),
+            "a thread cancelada buscou {url} depois da troca: {chamadas:?}"
+        );
+    }
+    assert!(stats.played_frames() > 0, "a B tocou até o fim");
 }
 
 #[test]
