@@ -88,6 +88,16 @@ impl TidalApi {
                 response.headers(),
             )));
         }
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
+            // O pedido passou do fim (sem `Content-Length` a leitura no
+            // fim pede `bytes=N-` com N == tamanho): não é erro — o
+            // recurso acaba aqui.
+            return Ok(RangeDone {
+                resumed: true,
+                complete: true,
+                total: Some(offset),
+            });
+        }
         if !status.is_success() {
             return Err(ApiError::Status {
                 status: status.as_u16(),
@@ -287,6 +297,37 @@ mod tests {
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].header("range"), Some("bytes=1000-"));
         assert_eq!(requests[1].header("range"), None);
+    }
+
+    /// 416 com offset no tamanho é fim, não erro: o `RangeReader`
+    /// termina sem pulo.
+    #[tokio::test]
+    async fn range_416_no_fim_e_eof() {
+        let body = body();
+        let server = TestServer::start().await;
+        server.on_range("GET", "/audio", body.clone());
+        let (_tokens, api) = testing::api(&server);
+        let url = format!("{}/audio?token=segredo-do-stream", server.base_url());
+
+        let mut calls = 0u32;
+        let mut sink = |_: &[u8], _: Option<u64>| -> bool {
+            calls += 1;
+            true
+        };
+        let fim = api
+            .download_range(&url, body.len() as u64, IDLE_TIMEOUT, &mut sink)
+            .await
+            .expect("416 no fim não é erro");
+        assert!(fim.resumed, "o pedido cobriu o que havia");
+        assert!(fim.complete, "nada mais a buscar");
+        assert_eq!(fim.total, Some(body.len() as u64));
+        assert_eq!(calls, 0, "nada a entregar no fim");
+        let pedidos = audio_requests(&server);
+        assert_eq!(pedidos.len(), 1);
+        assert_eq!(
+            pedidos[0].header("range"),
+            Some(format!("bytes={}-", body.len()).as_str())
+        );
     }
 
     #[tokio::test]

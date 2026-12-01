@@ -766,12 +766,12 @@ impl HlsReader {
         std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "carga cancelada")
     }
 
-    /// Puxa o próximo segmento: o som vai para o tampão e o vídeo passa
-    /// no decodificador do segmento, com os quadros no coletor. `Ok(false)`
-    /// é fim; sem coletor ou sem vista, só o som.
-    fn load_next(&mut self) -> std::io::Result<bool> {
+    /// Puxa o próximo segmento: busca e demuxa, com o som no tampão NA
+    /// HORA (antes de qualquer decode de vídeo) e as amostras de vídeo
+    /// devolvidas para o laço. `Ok(None)` é fim.
+    fn puxa_segmento(&mut self) -> std::io::Result<Option<Vec<VideoSample>>> {
         let Some(segment) = self.segments.get(self.index) else {
-            return Ok(false);
+            return Ok(None);
         };
         self.index += 1;
         if self.shared.is_cancelled() {
@@ -781,19 +781,37 @@ impl HlsReader {
             .timed_get(&segment.url)
             .map_err(|error| self.fail(error))?;
         let demuxed = crate::ts::demux(&bytes);
+        let amostras = samples_of(&demuxed, segment.start_ms);
+        // O som sai antes do vídeo do mesmo segmento: o tampão estende
+        // aqui, sem esperar os 100+ decodes do laço.
+        self.audio
+            .extend(demuxed.audio.into_iter().flat_map(|pes| pes.data));
+        Ok(Some(amostras))
+    }
+
+    /// Puxa o próximo segmento: o som vai para o tampão e o vídeo passa
+    /// no decodificador do segmento, com os quadros no coletor. `Ok(false)`
+    /// é fim; sem coletor ou sem vista, só o som.
+    fn load_next(&mut self) -> std::io::Result<bool> {
+        let Some(amostras) = self.puxa_segmento()? else {
+            return Ok(false);
+        };
         if let Some(ref coletor) = self.shared.video_target() {
             let mut decoder = (self.factory)();
-            for sample in samples_of(&demuxed, segment.start_ms) {
+            for sample in &amostras {
                 if self.shared.is_cancelled() {
                     return Err(Self::cancelled());
                 }
                 if !coletor.gate.should_decode() {
                     break; // a vista fechou: o resto do vídeo deste segmento cai
                 }
+                // O descarte do seek é no ENVIO, não no decode: pular o
+                // decode quebraria as referências dos P-frames seguintes.
+                let quadro = decoder.decode(&sample.bytes);
                 if sample.pts_ms < self.from_ms {
                     continue;
                 }
-                if let Some(quadro) = decoder.decode(&sample.bytes) {
+                if let Some(quadro) = quadro {
                     self.send_frame(
                         coletor,
                         TimedFrame {
@@ -804,8 +822,6 @@ impl HlsReader {
                 }
             }
         }
-        self.audio
-            .extend(demuxed.audio.into_iter().flat_map(|pes| pes.data));
         Ok(true)
     }
 
@@ -1344,6 +1360,156 @@ mod tests {
                 "o vídeo nunca passa do áudio: {relogio:?}"
             );
         }
+    }
+
+    /// O som do segmento entra no tampão antes de qualquer decode de
+    /// vídeo: o 1.º som nunca espera os 100+ quadros do laço.
+    #[test]
+    fn hls_som_sai_antes_do_video_do_segmento() {
+        use std::io::Read;
+
+        let base = "https://video-teste";
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n";
+        let media = "#EXTM3U\n#EXTINF:1.0,\nseg0.ts\n";
+        let mut files = std::collections::HashMap::new();
+        files.insert(format!("{base}/master.m3u8"), master.as_bytes().to_vec());
+        files.insert(format!("{base}/low.m3u8"), media.as_bytes().to_vec());
+        files.insert(format!("{base}/seg0.ts"), hls_segment(0, 4));
+        let fetch = Arc::new(RouteFetch {
+            files,
+            calls: AtomicUsize::new(0),
+        });
+        let rede: Arc<dyn Fetch> = fetch.clone();
+
+        let shared = Arc::new(crate::source::LoadShared::new(false));
+        let (coletor, _rx) = super::video_channel();
+        shared.set_video_sink(coletor);
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let decodificados = Arc::new(AtomicUsize::new(0));
+        let conta = Arc::clone(&decodificados);
+        let factory: super::DecodeFactory = Arc::new(move || {
+            Box::new(Falso {
+                largura: 640,
+                altura: 360,
+                contador: Arc::clone(&conta),
+            }) as Box<dyn super::SegmentDecode>
+        });
+        let (mut leitor, _) = super::open_hls_stream(
+            &rede,
+            &format!("{base}/master.m3u8"),
+            super::VideoQuality::P360,
+            &shared,
+            &slot,
+            0,
+            factory,
+        )
+        .expect("HLS limpo");
+
+        // O puxo demuxa e estende o áudio sem passar no decodificador.
+        let amostras = leitor
+            .puxa_segmento()
+            .expect("o puxo não falha")
+            .expect("há segmento");
+        assert!(!amostras.is_empty(), "o segmento tem amostras de vídeo");
+        assert!(
+            !leitor.audio.is_empty(),
+            "o tampão já tem o som do segmento"
+        );
+        assert_eq!(
+            decodificados.load(Ordering::SeqCst),
+            0,
+            "nenhum decode de vídeo antes do laço"
+        );
+        // O fluxo de som sai do tampão sem esperar o laço de vídeo.
+        let mut primeiro = [0u8; 64];
+        let n = leitor.read(&mut primeiro).expect("o som sai");
+        assert!(n > 0, "o 1.º som sai do tampão cheio");
+    }
+
+    /// O decodificador com referência: o 1.º decode ancora, os seguintes
+    /// rendem quadro (como os P-frames sobre o IDR do segmento).
+    struct ComReferencia {
+        decodificados: Arc<AtomicUsize>,
+    }
+
+    impl super::SegmentDecode for ComReferencia {
+        fn decode(&mut self, bytes: &[u8]) -> Option<crate::h264::Frame> {
+            let nals = crate::h264::split_annex_b(bytes);
+            assert!(
+                nals.iter().any(|nal| nal.is_slice()),
+                "a amostra tem que ter fatia de vídeo"
+            );
+            let vistos = self.decodificados.fetch_add(1, Ordering::SeqCst);
+            if vistos == 0 {
+                return None; // sem referência anterior, nada rende
+            }
+            Some(crate::h264::Frame {
+                width: 16,
+                height: 16,
+                rgb: vec![0x80; 16 * 16 * 3],
+            })
+        }
+    }
+
+    /// Seek no meio do segmento decodifica as referências: as amostras
+    /// antes do alvo passam no decodificador (o descarte é no envio) e
+    /// chega quadro com `pts >= from_ms`.
+    #[test]
+    fn hls_seek_decodifica_referencias() {
+        use std::io::Read;
+
+        let base = "https://video-teste";
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n";
+        let media = "#EXTM3U\n#EXTINF:1.0,\nseg0.ts\n";
+        let mut files = std::collections::HashMap::new();
+        files.insert(format!("{base}/master.m3u8"), master.as_bytes().to_vec());
+        files.insert(format!("{base}/low.m3u8"), media.as_bytes().to_vec());
+        files.insert(format!("{base}/seg0.ts"), hls_segment(0, 3));
+        let fetch = Arc::new(RouteFetch {
+            files,
+            calls: AtomicUsize::new(0),
+        });
+        let rede: Arc<dyn Fetch> = fetch.clone();
+
+        let shared = Arc::new(crate::source::LoadShared::new(false));
+        let (coletor, quadros_rx) = super::video_channel();
+        shared.set_video_sink(coletor);
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let decodificados = Arc::new(AtomicUsize::new(0));
+        let conta = Arc::clone(&decodificados);
+        let factory: super::DecodeFactory = Arc::new(move || {
+            Box::new(ComReferencia {
+                decodificados: Arc::clone(&conta),
+            }) as Box<dyn super::SegmentDecode>
+        });
+        // Seek para 41 ms: as amostras de 0 e 40 ms decodificam (referência)
+        // e só a de 80 ms é enviada.
+        let (mut leitor, _) = super::open_hls_stream(
+            &rede,
+            &format!("{base}/master.m3u8"),
+            super::VideoQuality::P360,
+            &shared,
+            &slot,
+            41,
+            factory,
+        )
+        .expect("HLS limpo");
+        let mut adts = Vec::new();
+        leitor.read_to_end(&mut adts).expect("o som sai");
+        assert_eq!(
+            decodificados.load(Ordering::SeqCst),
+            3,
+            "todas as amostras passam no decodificador"
+        );
+        let quadros: Vec<super::TimedFrame> = quadros_rx.try_iter().collect();
+        assert!(
+            quadros.iter().any(|quadro| quadro.pts_ms >= 41),
+            "chega quadro do alvo do seek: {quadros:?}"
+        );
+        assert!(
+            quadros.iter().all(|quadro| quadro.pts_ms >= 41),
+            "nada antes do alvo é enviado: {quadros:?}"
+        );
     }
 
     /// Protegido (`EXT-X-KEY`) recusa antes de baixar qualquer segmento.

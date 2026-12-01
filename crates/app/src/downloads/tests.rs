@@ -1094,19 +1094,19 @@ fn the_download_fetcher_asks_for_ranges_and_types_refusals() {
 
 /// O 429 com `Retry-After` recua a fila pelo recuo do servidor, não pela
 /// escada fixa — e sem enxurrada: três faixas levam 429 com
-/// `Retry-After: 2`, nenhuma retenta antes de ~2 s, e com o recuo
+/// `Retry-After: 30`, nenhuma retenta antes de ~30 s, e com o recuo
 /// cumprido cada uma retenta UMA vez e baixa.
 #[gpui_kit::test]
 async fn rate_limit_obedece_retry_after_sem_enxurrada(cx: &mut TestAppContext) {
     let server = server();
     for id in [1, 2, 3] {
         server.on("GET", &info_path(id), info(&server, id, "LOSSLESS", "flac"));
-        // O primeiro áudio de cada faixa é 429 com `Retry-After: 2`; o
+        // O primeiro áudio de cada faixa é 429 com `Retry-After: 30`; o
         // seguinte baixa de verdade.
         server.on(
             "GET",
             &audio_path(id),
-            status(429).with_header("Retry-After", "2"),
+            status(429).with_header("Retry-After", "30"),
         );
         server.on("GET", &audio_path(id), audio(id));
     }
@@ -1115,9 +1115,12 @@ async fn rate_limit_obedece_retry_after_sem_enxurrada(cx: &mut TestAppContext) {
     rig.download(cx, &[1, 2, 3]);
 
     // A fila falha com rate-limit e arma o recuo do servidor, não a
-    // escada fixa de 20 s.
+    // escada fixa de 20 s (os 429 simultâneos escalam no mesmo episódio).
     rig.until(cx, |downloads| {
-        downloads.cooldown() == Some(Duration::from_secs(2)) && downloads.quiet()
+        downloads
+            .cooldown()
+            .is_some_and(|cool| cool >= Duration::from_secs(30))
+            && downloads.quiet()
     })
     .await;
     for id in [1, 2, 3] {
@@ -1131,7 +1134,7 @@ async fn rate_limit_obedece_retry_after_sem_enxurrada(cx: &mut TestAppContext) {
         .iter()
         .map(|id| hits(&server, &audio_path(*id)))
         .sum();
-    // Antes de ~2 s nada reenvia...
+    // Antes de ~30 s nada reenvia...
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(
@@ -1142,9 +1145,10 @@ async fn rate_limit_obedece_retry_after_sem_enxurrada(cx: &mut TestAppContext) {
         sent,
         "nenhum reenvio antes do Retry-After"
     );
-    // ...e com o recuo cumprido a fila retenta (a escada fixa esperaria
-    // 20 s) e baixa tudo, com exatamente uma retentativa por faixa.
-    cx.executor().advance_clock(Duration::from_secs(2));
+    // ...e com o recuo cumprido a fila retenta e baixa tudo, com
+    // exatamente uma retentativa por faixa.
+    let cool = rig.read(cx, |downloads| downloads.cooldown().expect("recuo armado"));
+    cx.executor().advance_clock(cool + Duration::from_secs(1));
     rig.settled(cx).await;
     assert_eq!(rig.downloaded(cx), [1, 2, 3]);
     for id in [1, 2, 3] {
@@ -1159,4 +1163,135 @@ async fn rate_limit_obedece_retry_after_sem_enxurrada(cx: &mut TestAppContext) {
             "o manifesto volta uma vez só"
         );
     }
+}
+
+/// Um `Retry-After` menor que o recuo vigente não o encolhe: 429 com 30 s
+/// e depois com 2 s mantém o recuo em ao menos ~30 s (com escala).
+#[gpui_kit::test]
+async fn retry_after_nao_encolhe_recuo(cx: &mut TestAppContext) {
+    use super::{COOL_FIRST, COOL_LONGEST};
+    let server = server();
+    server.on("GET", &info_path(1), info(&server, 1, "LOSSLESS", "flac"));
+    server.on(
+        "GET",
+        &audio_path(1),
+        status(429).with_header("Retry-After", "30"),
+    );
+    server.on(
+        "GET",
+        &audio_path(1),
+        status(429).with_header("Retry-After", "2"),
+    );
+    server.on("GET", &audio_path(1), audio(1));
+    let rig = Rig::new(cx, &server).await;
+    rig.download(cx, &[1]);
+
+    rig.until(cx, |downloads| {
+        downloads.cooldown() == Some(Duration::from_secs(30)) && downloads.quiet()
+    })
+    .await;
+    // O recuo cumpre e a retentativa leva o segundo 429 (menor): o recuo
+    // escala em vez de encolher para 2 s.
+    cx.executor().advance_clock(Duration::from_secs(30));
+    rig.until(cx, |downloads| {
+        downloads
+            .cooldown()
+            .is_some_and(|cool| cool >= Duration::from_secs(30))
+            && hits(&server, &audio_path(1)) == 2
+    })
+    .await;
+    let cool = rig.read(cx, |downloads| {
+        downloads.cooldown().expect("recuo armado no segundo 429")
+    });
+    assert!(
+        cool >= Duration::from_secs(30) && cool <= COOL_LONGEST,
+        "o segundo 429 (2 s) não encolheu o recuo de 30 s: {cool:?}"
+    );
+    assert!(cool >= COOL_FIRST);
+    // Com o recuo cumprido, baixa de verdade.
+    cx.executor().advance_clock(cool + Duration::from_secs(1));
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1]);
+}
+
+/// `Retry-After: 0` tem piso: o recuo nunca cai abaixo do primeiro degrau.
+#[gpui_kit::test]
+async fn retry_after_zero_tem_piso(cx: &mut TestAppContext) {
+    use super::COOL_FIRST;
+    let server = server();
+    server.on("GET", &info_path(1), info(&server, 1, "LOSSLESS", "flac"));
+    server.on(
+        "GET",
+        &audio_path(1),
+        status(429).with_header("Retry-After", "0"),
+    );
+    server.on("GET", &audio_path(1), audio(1));
+    let rig = Rig::new(cx, &server).await;
+    rig.download(cx, &[1]);
+
+    rig.until(cx, |downloads| {
+        downloads.cooldown().is_some_and(|cool| cool >= COOL_FIRST) && downloads.quiet()
+    })
+    .await;
+    let cool = rig.read(cx, |downloads| {
+        downloads.cooldown().expect("recuo armado no 429")
+    });
+    assert!(
+        cool >= COOL_FIRST,
+        "Retry-After: 0 respeita o piso de {COOL_FIRST:?}: {cool:?}"
+    );
+    cx.executor().advance_clock(cool + Duration::from_secs(1));
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1]);
+}
+
+/// Um aviso por episódio de 429: três 429 seguidos (com expiração entre
+/// eles) disparam um aviso só; o sucesso abre episódio novo.
+#[gpui_kit::test]
+async fn um_warn_por_episodio(cx: &mut TestAppContext) {
+    let server = server();
+    for id in [1, 2] {
+        server.on("GET", &info_path(id), info(&server, id, "LOSSLESS", "flac"));
+    }
+    // Três 429 em série para a faixa 1, depois o áudio de verdade; a
+    // faixa 2 baixa de primeira (o sucesso dela não zera o episódio).
+    for _ in 0..3 {
+        server.on(
+            "GET",
+            &audio_path(1),
+            status(429).with_header("Retry-After", "30"),
+        );
+    }
+    server.on("GET", &audio_path(1), audio(1));
+    server.on("GET", &audio_path(2), audio(2));
+    let rig = Rig::new(cx, &server).await;
+    rig.download(cx, &[1]);
+
+    // Primeiro 429: um aviso; os seguintes (mesmo episódio) calam.
+    rig.until(cx, |downloads| {
+        downloads.cooldown().is_some() && downloads.quiet() && hits(&server, &audio_path(1)) == 1
+    })
+    .await;
+    assert_eq!(rig.read(cx, |downloads| downloads.warns_429()), 1);
+    for esperado in [2, 3] {
+        let cool = rig.read(cx, |downloads| downloads.cooldown().expect("recuo armado"));
+        cx.executor().advance_clock(cool);
+        rig.until(cx, |downloads| {
+            downloads.cooldown().is_some()
+                && downloads.quiet()
+                && hits(&server, &audio_path(1)) == esperado
+        })
+        .await;
+        assert_eq!(
+            rig.read(cx, |downloads| downloads.warns_429()),
+            1,
+            "só o primeiro 429 do episódio avisa"
+        );
+    }
+    // O episódio termina no sucesso: a faixa baixa e nenhum aviso a mais sai.
+    let cool = rig.read(cx, |downloads| downloads.cooldown().expect("recuo armado"));
+    cx.executor().advance_clock(cool + Duration::from_secs(1));
+    rig.settled(cx).await;
+    assert_eq!(rig.downloaded(cx), [1]);
+    assert_eq!(rig.read(cx, |downloads| downloads.warns_429()), 1);
 }

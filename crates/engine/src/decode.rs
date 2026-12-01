@@ -102,6 +102,76 @@ impl DecodedStream {
         self.params
     }
 
+    /// Seek para `secs` pelo formato (Accurate, com Coarse de reserva):
+    /// devolve `(descartar, pouso)` — o que descartar por PCM até o alvo
+    /// e onde o formato pousou, em quadros (`(0, 0)` já está nele). Só
+    /// para seeks que valem a pena (acima de 1 s); abaixo disso, ou sem
+    /// seek no formato (ADTS), devolve `None` e o chamador descarta tudo
+    /// decodificando. O formato pousa no pacote (antes do alvo): o resto
+    /// sai no descarte fino. O priming do gapless cai (já passou) e o
+    /// fim do corte desconta o alvo, no arredondamento do pacote.
+    pub fn try_seek_secs(&mut self, secs: f64) -> Option<(u64, u64)> {
+        if secs <= 0.0 {
+            return Some((0, 0));
+        }
+        if secs <= 1.0 {
+            return None;
+        }
+        let Inner::Symphonia {
+            format,
+            decoder,
+            track_id,
+        } = &mut self.inner
+        else {
+            return None;
+        };
+        let inteiros = secs.floor().max(0.0) as i64;
+        let nanos = ((secs - secs.floor()) * 1_000_000_000.0) as u32;
+        let tempo = symphonia::core::units::Time::try_new(inteiros, nanos.min(999_999_999))?;
+        let track_id = *track_id;
+        let taxa = f64::from(self.params.sample_rate);
+        let mut busca = |modo| {
+            format.seek(
+                modo,
+                symphonia::core::formats::SeekTo::Time {
+                    time: tempo,
+                    track_id: Some(track_id),
+                },
+            )
+        };
+        let pouso = match busca(symphonia::core::formats::SeekMode::Accurate)
+            .or_else(|_| busca(symphonia::core::formats::SeekMode::Coarse))
+        {
+            Ok(pouso) => pouso,
+            Err(_) => return None,
+        };
+        decoder.reset();
+        self.pending.clear();
+        self.pending_frames = 0;
+        self.skip_frames = 0;
+        let alvo = (secs.max(0.0) * taxa).round() as u64;
+        self.remaining_frames = self
+            .remaining_frames
+            .map(|restam| restam.saturating_sub(alvo));
+        // O pouso vem na base de tempo da faixa: o descarte fino cobre
+        // do pouso ao alvo (travado no alvo, por segurança).
+        let base = format
+            .tracks()
+            .iter()
+            .find(|faixa| faixa.id == track_id)
+            .and_then(|faixa| faixa.time_base);
+        let pouso_quadros = base.map(|base| {
+            (pouso.actual_ts.get() as f64 * f64::from(base.numer.get())
+                / f64::from(base.denom.get())
+                * taxa)
+                .round()
+                .max(0.0) as u64
+        });
+        let pouso_quadros = pouso_quadros.unwrap_or(alvo);
+        let fino = alvo.saturating_sub(pouso_quadros).min(alvo);
+        Some((fino, pouso_quadros))
+    }
+
     /// Próximo bloco de PCM (~100 ms), `None` no fim da faixa.
     pub fn next_pcm(&mut self) -> Result<Option<PcmBuffer>, DecodeError> {
         let target = u64::from(self.params.sample_rate / 10).max(1);

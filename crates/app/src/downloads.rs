@@ -132,6 +132,10 @@ pub struct Downloads {
     paused: Option<PauseReason>,
     cool: Duration,
     cool_until: Option<Instant>,
+    /// Avisos de 429 emitidos no episódio vigente (só em teste: prova um
+    /// aviso por episódio).
+    #[cfg(test)]
+    warns_429: u64,
     /// As coleções à espera de leitura, e a que está sendo lida.
     to_read: VecDeque<CollectionRef>,
     reading: Option<CollectionRef>,
@@ -355,6 +359,8 @@ impl Downloads {
             paused: None,
             cool: Duration::ZERO,
             cool_until: None,
+            #[cfg(test)]
+            warns_429: 0,
             to_read: VecDeque::new(),
             reading: None,
             done_run: 0,
@@ -517,6 +523,12 @@ impl Downloads {
     /// O recuo em curso, quando o TIDAL pediu calma.
     pub fn cooldown(&self) -> Option<Duration> {
         self.cool_until.map(|_| self.cool)
+    }
+
+    /// Avisos de 429 do episódio vigente (só em teste).
+    #[cfg(test)]
+    pub fn warns_429(&self) -> u64 {
+        self.warns_429
     }
 
     /// Há uma cópia da faixa no disco (em qualquer qualidade).
@@ -1390,23 +1402,41 @@ impl Downloads {
             JobError::DiskFull => job.state = JobState::Waiting,
             JobError::RateLimited => {
                 job.state = JobState::Waiting;
-                // Um aviso por episódio de 429: com o recuo armado,
-                // repetir o aviso a cada tentativa é a enxurrada de 429 repetidos
-                // (as tentativas seguem em `debug` no `job`).
-                if self.cool_until.is_none_or(|until| now >= until) {
+                // Um aviso por episódio de 429 (o zero do sucesso marca o
+                // fim dele): repetir o aviso a cada tentativa é a
+                // enxurrada de 429 repetidos.
+                if self.cool.is_zero() {
                     log::warn!("o TIDAL está limitando as requisições; downloads em espera");
+                    #[cfg(test)]
+                    {
+                        self.warns_429 += 1;
+                    }
                 }
                 match retry_after {
-                    // O recuo que o servidor pediu vale, não a escada.
+                    // O pedido do servidor nunca encolhe o recuo vigente
+                    // e tem piso: sem escala, o retry imediato repete a
+                    // cada segundo para sempre.
                     Some(asked) => {
-                        self.cool = asked.min(COOL_LONGEST);
-                        self.cool_until = Some(now + self.cool);
+                        let piso = asked.max(COOL_FIRST);
+                        let dobrado = if self.cool.is_zero() {
+                            piso
+                        } else {
+                            piso.max(self.cool.saturating_mul(2))
+                        };
+                        self.cool = dobrado.min(COOL_LONGEST);
+                        let vigente = self
+                            .cool_until
+                            .map(|ate| ate.saturating_duration_since(now));
+                        self.cool_until = Some(now + vigente.unwrap_or_default().max(self.cool));
                         wait = Some(self.cool);
                     }
                     None => {
                         self.cool =
                             (self.cool.max(COOL_FIRST / 2) * 2).clamp(COOL_FIRST, COOL_LONGEST);
-                        self.cool_until = Some(now + self.cool);
+                        let vigente = self
+                            .cool_until
+                            .map(|ate| ate.saturating_duration_since(now));
+                        self.cool_until = Some(now + vigente.unwrap_or_default().max(self.cool));
                         wait = Some(self.cool);
                     }
                 }

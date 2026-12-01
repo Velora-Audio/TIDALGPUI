@@ -43,6 +43,12 @@ const PIP_MIN: f32 = 240.0;
 const PIP_MIN_HEIGHT: f32 = 135.0;
 /// O ritmo da bomba de quadros: 25 por segundo, como o clipe.
 const FRAME_POLL: Duration = Duration::from_millis(40);
+/// O teto da espera de quadros na página: com ele cheio, o canal cheio
+/// faz a carga cochilar (backpressure) em vez de reter RGB sem teto.
+const PENDING_TETO: usize = 12;
+/// Quanto a espera pode passar do relógio do som: além disso, parar de
+/// drenar (o canal cheio segura a carga, como no teto).
+const PENDING_ADIANTO_MS: u32 = 500;
 
 /// O título do vídeo: 27/32 w700 (o título da página de vídeos).
 const VIDEO_TITLE: typography::TextStyle = typography::TextStyle {
@@ -159,6 +165,9 @@ pub struct VideoView {
     _session: Subscription,
     /// O receptor dos quadros do clipe (`None` fora do HLS ou antes de tomar).
     frames_rx: Option<mpsc::Receiver<TimedFrame>>,
+    /// A geração do canal tomado (a do motor sobe a cada carga nova: o
+    /// `tick` toma o canal novo sem esperar a thread velha morrer).
+    video_slot_gen: u64,
     /// A guarda da vista do clipe (a bomba carimba enquanto drena).
     frame_gate: Option<Arc<VideoGate>>,
     /// Os quadros na espera, em ordem (os mais velhos primeiro).
@@ -194,6 +203,7 @@ impl VideoView {
             _player,
             _session,
             frames_rx: None,
+            video_slot_gen: 0,
             frame_gate: None,
             pending: VecDeque::new(),
             shown_any: false,
@@ -290,9 +300,15 @@ impl VideoView {
     }
 
     /// Toma o canal do clipe novo (uso único) e liga a bomba de quadros.
+    /// Só troca quando há canal novo no slot: o `tick` pode já tê-lo
+    /// tomado pela geração (a leitura é atômica, como a dele).
     fn take_video_stream(&mut self, cx: &mut Context<Self>) {
-        self.frames_rx = self.player.read(cx).video_frames();
-        self.frame_gate = self.player.read(cx).video_gate();
+        let (geracao, canal, guarda) = self.player.read(cx).video_stream();
+        if let Some(rx) = canal {
+            self.frames_rx = Some(rx);
+            self.frame_gate = guarda;
+            self.video_slot_gen = geracao;
+        }
         self.pending.clear();
         self.shown_any = false;
         if let Some(velha) = self.image.take() {
@@ -348,16 +364,25 @@ impl VideoView {
         if let Some(guarda) = &self.frame_gate {
             guarda.painted();
         }
-        if self.frames_rx.is_none() {
-            // O seek e a troca de clipe publicam um canal novo; o velho
-            // desconecta.
-            self.frames_rx = self.player.read(cx).video_frames();
-            self.frame_gate = self.player.read(cx).video_gate();
-            if self.frames_rx.is_none() {
-                return true;
+        // O seek e a troca de clipe publicam um canal novo com geração
+        // nova: toma sem esperar a thread velha desconectar (a leitura é
+        // atômica — receptor e guarda sempre da mesma geração).
+        let (geracao, canal, guarda) = self.player.read(cx).video_stream();
+        if self.frames_rx.is_none() || geracao != self.video_slot_gen {
+            self.video_slot_gen = geracao;
+            match canal {
+                Some(rx) => {
+                    self.frames_rx = Some(rx);
+                    self.frame_gate = guarda;
+                    self.pending.clear();
+                    self.shown_any = false;
+                }
+                None => {
+                    self.frames_rx = None;
+                    self.frame_gate = None;
+                    return true;
+                }
             }
-            self.pending.clear();
-            self.shown_any = false;
         }
         if self.drain_frames(cx) {
             cx.notify();
@@ -368,9 +393,23 @@ impl VideoView {
     /// Drena o canal e pinta o quadro devido no relógio do som: o último
     /// vencido mostra, os anteriores caem como atrasados. Sem nada
     /// vencido e sem nada à mostra, o primeiro vale como espera.
+    ///
+    /// Com teto: para de drenar quando a espera enche
+    /// ([`PENDING_TETO`]) ou passa do relógio ([`PENDING_ADIANTO_MS]) —
+    /// o canal cheio faz a carga cochilar (backpressure), em vez de a
+    /// página reter RGB sem teto.
     fn drain_frames(&mut self, cx: &mut Context<Self>) -> bool {
+        let relogio = (self.player.read(cx).position_secs() * 1000.0).max(0.0) as u32;
         if let Some(rx) = &self.frames_rx {
             loop {
+                if self.pending.len() >= PENDING_TETO {
+                    break;
+                }
+                if self.pending.back().is_some_and(|ultimo| {
+                    ultimo.pts_ms.saturating_sub(relogio) > PENDING_ADIANTO_MS
+                }) {
+                    break;
+                }
                 match rx.try_recv() {
                     Ok(quadro) => self.pending.push_back(quadro),
                     Err(mpsc::TryRecvError::Empty) => break,
@@ -382,9 +421,8 @@ impl VideoView {
                 }
             }
         }
-        let clock_ms = (self.player.read(cx).position_secs() * 1000.0).max(0.0) as u32;
         let tempos: Vec<u32> = self.pending.iter().map(|quadro| quadro.pts_ms).collect();
-        let vencidos = due(tempos, clock_ms);
+        let vencidos = due(tempos, relogio);
         let take = if vencidos == 0 && !self.shown_any {
             usize::from(!self.pending.is_empty())
         } else {
@@ -1448,5 +1486,63 @@ mod tests {
         view.update(cx, |view, cx| view.inject_frames(rx, gate, cx));
 
         until_visible(cx, window, "video-frame").await;
+    }
+
+    /// O dreno respeita o teto: com 100 quadros no canal e o relógio
+    /// parado, a espera para em 12 e o resto fica no canal (o canal
+    /// cheio segura a carga — backpressure, não RAM sem teto).
+    #[gpui_kit::test]
+    async fn drain_frames_respeita_teto(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (_window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let view = shell.read_with(cx, |shell, _| shell.video_view().clone());
+
+        // 100 quadros 2x2 junto do relógio (1 ms entre eles): sem teto,
+        // todos cairiam na espera.
+        let (tx, rx) = std::sync::mpsc::channel();
+        for pts in 0..100u32 {
+            tx.send(tidalgpui_engine::video::TimedFrame {
+                pts_ms: pts,
+                frame: tidalgpui_engine::h264::Frame {
+                    width: 2,
+                    height: 2,
+                    rgb: vec![0x99; 2 * 2 * 3],
+                },
+            })
+            .expect("canal de teste");
+        }
+        let gate = std::sync::Arc::new(tidalgpui_engine::video::VideoGate::primed());
+        view.update(cx, |view, cx| view.inject_frames(rx, gate, cx));
+        view.update(cx, |view, cx| {
+            view.drain_frames(cx);
+        });
+        view.read_with(cx, |view, _| {
+            let espera = view.pending.len();
+            let resto = view
+                .frames_rx
+                .as_ref()
+                .map(|rx| rx.try_iter().count())
+                .unwrap_or(0);
+            assert!(
+                espera <= super::PENDING_TETO,
+                "a espera para no teto: {espera}"
+            );
+            // 12 drenados (11 na espera + 1 pintado): o resto segue no canal.
+            assert_eq!(
+                espera + resto,
+                99,
+                "só o teto saiu do canal: espera {espera}, resto {resto}"
+            );
+            assert!(resto > 0, "o canal ainda guarda o resto");
+        });
     }
 }
