@@ -1422,13 +1422,23 @@ async fn all_failed_shows_notice(cx: &mut TestAppContext) {
     });
 }
 
-/// O 429 do stream é TRANSITÓRIO (o motor segura a faixa e retenta com
-/// backoff), nunca definitivo; o 4xx segue definitivo. Unitário sobre o
-/// mapeamento do fetcher, com servidor local como nos testes do `tidal`.
+/// O 429 do stream limita com recuo (o motor segura a faixa com o teto
+/// do expirado e honra o `Retry-After`), nunca definitivo; o 4xx segue
+/// definitivo. Unitário sobre o mapeamento do fetcher, com servidor
+/// local como nos testes do `tidal`.
 #[test]
 fn stream_429_is_transient_not_permanent() {
     let server = crate::runtime::runtime().block_on(TestServer::start());
-    server.on("GET", "/stream/a.mp4", ScriptedResponse::json(429, "{}"));
+    server.on(
+        "GET",
+        "/stream/a.mp4",
+        ScriptedResponse::json(429, "{}").with_header("Retry-After", "7"),
+    );
+    server.on(
+        "GET",
+        "/stream/a.mp4",
+        ScriptedResponse::json(429, "{}").with_header("Retry-After", "7"),
+    );
     server.on(
         "GET",
         "/stream/a.mp4",
@@ -1441,16 +1451,79 @@ fn stream_429_is_transient_not_permanent() {
     *slot.lock().expect("slot da api") = Some(test_api(&server));
     let url = format!("{}/stream/a.mp4?token=t1~x", server.base_url());
 
-    // O 429 segura a faixa…
+    // O 429 segura a faixa com o recuo do servidor…
     assert_eq!(
         fetcher.get_bytes(&url),
-        Err(FetchError::Transient),
-        "429 do stream é transitório"
+        Err(FetchError::RateLimited(None)),
+        "429 cru do stream limita com recuo"
     );
-    // …e o 4xx pula.
+    // …o encanado viaja com o `Retry-After`, e o 4xx pula.
+    assert_eq!(
+        fetcher.get_range(&url, 0, &mut |_, _| true),
+        Err(FetchError::RateLimited(Some(Duration::from_secs(7)))),
+        "429 com Retry-After honra o pedido"
+    );
     assert_eq!(
         fetcher.get_bytes(&url),
         Err(FetchError::Permanent("TIDAL answered with HTTP 403".into()))
+    );
+}
+
+/// O 429 do playbackinfo vira `RateLimited` com o `Retry-After` do
+/// servidor (o motor segura com o teto do expirado), nunca transitório
+/// sem prazo.
+#[gpui_kit::test]
+async fn resolver_429_vira_rate_limited(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/tracks/1",
+        ScriptedResponse::json(200, &track_json(1)),
+    );
+    // O cliente re-tenta o 429 (3 tentativas, honrando o pedido): as três
+    // respostas limitam para esgotar as tentativas e provar o erro final.
+    for _ in 0..3 {
+        server.on(
+            "GET",
+            "/v1/tracks/1/playbackinfopostpaywall",
+            ScriptedResponse::json(429, "{}").with_header("Retry-After", "7"),
+        );
+    }
+    let restoring = Arc::new(AtomicBool::new(false));
+    let resolver = Arc::new(super::LibraryResolver {
+        slot: Arc::new(Mutex::new(Some(test_api(&server)))),
+        adaptive: Arc::new(Mutex::new(AdaptiveQuality::new(AudioQuality::Lossless))),
+        restoring: Arc::clone(&restoring),
+        local: Arc::new(Mutex::new(None)),
+        content: Arc::new(Mutex::new(NO_EXPLICIT)),
+        videos: Arc::new(Mutex::new(HashSet::new())),
+        manifests: Arc::new(Mutex::new(HashMap::new())),
+        audio_cache: None,
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        video_quality: Arc::new(Mutex::new(super::VideoQuality::default())),
+    });
+    let saida = thread::spawn({
+        let resolver = Arc::clone(&resolver);
+        move || {
+            resolver.resolve(&tidalgpui_engine::Track {
+                id: 1,
+                title: String::new(),
+                artist: String::new(),
+                duration_secs: 369,
+                isrc: None,
+                artist_ids: Vec::new(),
+            })
+        }
+    })
+    .join()
+    .expect("thread do resolve");
+    assert!(
+        matches!(
+            saida,
+            Err(FetchError::RateLimited(Some(prazo))) if prazo == Duration::from_secs(7)
+        ),
+        "429 com Retry-After: 7 limita com o prazo do servidor: {saida:?}"
     );
 }
 

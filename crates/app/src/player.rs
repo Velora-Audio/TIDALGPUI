@@ -5185,12 +5185,14 @@ impl Resolver for LibraryResolver {
             let manifest = crate::runtime::runtime()
                 .block_on(async { api.video_playbackinfo(model::VideoId(track.id)).await });
             let answer = manifest.map_err(|error: ApiError| match error {
-                ApiError::Status { status, .. }
-                    if status == 429 || (500..600).contains(&status) =>
-                {
+                // O 429 do vídeo limita com recuo: o motor segura com o
+                // teto do expirado e honra o `Retry-After`.
+                ApiError::RateLimited(prazo) => FetchError::RateLimited(prazo),
+                ApiError::Status { status: 429, .. } => FetchError::RateLimited(None),
+                ApiError::Status { status, .. } if (500..600).contains(&status) => {
                     FetchError::Transient
                 }
-                ApiError::RateLimited(_) | ApiError::Network(_) => FetchError::Transient,
+                ApiError::Network(_) => FetchError::Transient,
                 _error if self.restoring.load(Ordering::SeqCst) => FetchError::Transient,
                 error => FetchError::Permanent(api_error_text(&error)),
             })?;
@@ -5263,12 +5265,15 @@ impl Resolver for LibraryResolver {
             }
         }
         let answer = manifest.map_err(|error: ApiError| match error {
-            // 5xx e 429 são transitórios: o motor segura a faixa e
-            // retenta com backoff (a mesma política do fetch de bytes).
-            ApiError::Status { status, .. } if status == 429 || (500..600).contains(&status) => {
+            // 5xx é transitório e 429 limita com recuo: o motor segura a
+            // faixa e retenta (o 429 com o teto do expirado e o
+            // `Retry-After` do servidor).
+            ApiError::RateLimited(prazo) => FetchError::RateLimited(prazo),
+            ApiError::Status { status: 429, .. } => FetchError::RateLimited(None),
+            ApiError::Status { status, .. } if (500..600).contains(&status) => {
                 FetchError::Transient
             }
-            ApiError::RateLimited(_) | ApiError::Network(_) => FetchError::Transient,
+            ApiError::Network(_) => FetchError::Transient,
             // (regra 9) Na janela da restauração a recusa definitiva
             // segura: o contexto da sessão ainda não chegou e o pulo
             // sairia para fora dele — o retry (2 s) decide com o
@@ -5822,15 +5827,16 @@ impl Fetch for TidalFetcher {
         let api = self.api()?;
         match crate::runtime::runtime().block_on(api.get_bytes(url)) {
             Ok(bytes) => Ok(bytes),
-            // 5xx e 429 são transitórios: o motor segura a faixa e retenta
-            // com backoff. O 429 do stream chega como `Status` (a busca é
-            // crua) e como `RateLimited` pelo pipeline — os dois seguram.
-            Err(ApiError::Status { status, .. })
-                if status == 429 || (500..600).contains(&status) =>
-            {
+            // 5xx é transitório e 429 limita com recuo: o motor segura a
+            // faixa (o 429 com o teto do expirado e o `Retry-After`). O
+            // 429 do stream chega como `Status` (a busca é crua) e como
+            // `RateLimited` pelo pipeline — os dois seguram com recuo.
+            Err(ApiError::RateLimited(prazo)) => Err(FetchError::RateLimited(prazo)),
+            Err(ApiError::Status { status: 429, .. }) => Err(FetchError::RateLimited(None)),
+            Err(ApiError::Status { status, .. }) if (500..600).contains(&status) => {
                 Err(FetchError::Transient)
             }
-            Err(ApiError::RateLimited(_) | ApiError::Network(_)) => Err(FetchError::Transient),
+            Err(ApiError::Network(_)) => Err(FetchError::Transient),
             // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
             Err(error) => Err(FetchError::Permanent(api_error_text(&error))),
         }
