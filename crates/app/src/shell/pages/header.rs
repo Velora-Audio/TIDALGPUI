@@ -66,8 +66,10 @@ pub const ACTION_BUTTON_HEIGHT: f32 = 48.0;
 /// Abaixo desta largura de conteúdo, a linha de ações mostra só o
 /// Reproduzir e o Mais.
 pub const NARROW_ACTIONS_WIDTH: f32 = 600.0;
-/// O lado do botão redondo sem rótulo do cabeçalho do artista (T21).
-pub const ROUND_BUTTON: f32 = 48.0;
+/// O lado do botão compacto sem rótulo do cabeçalho do artista (T21).
+pub const ROUND_BUTTON: f32 = 40.0;
+/// O ícone das ações do artista: 20, centralizado no botão.
+pub const ACTION_ICON: f32 = 20.0;
 
 /// A linha de ações cabe no estreito: só o Reproduzir e o Mais.
 pub fn is_narrow(content_width: f32) -> bool {
@@ -98,16 +100,21 @@ pub fn captioned_button(id: &'static str, icon: Icon, label: impl Into<SharedStr
                 ),
         )
 }
-/// O botão redondo sem rótulo do cabeçalho do artista (T21): 48×48,
-/// só o ícone — o nome vai no tooltip e no rótulo acessível, nunca no
-/// botão.
-pub fn round_button(id: &'static str, icon: Icon, label: impl Into<SharedString>) -> Button {
+/// O botão compacto sem rótulo do cabeçalho do artista (T21): sem
+/// círculo, só o ícone centralizado sobre a pastilha semitransparente —
+/// o nome vai no tooltip e no rótulo acessível, nunca no botão.
+pub fn round_button(
+    id: &'static str,
+    icon: Icon,
+    label: impl Into<SharedString>,
+    tidal: &Palette,
+) -> Button {
     let label: SharedString = label.into();
     Button::new(id)
         .ghost()
         .w(px(ROUND_BUTTON))
         .h(px(ROUND_BUTTON))
-        .rounded_full()
+        .bg(tidal.fill_30)
         .icon(icon)
         .accessibility_label(label.clone())
         .tooltip(label)
@@ -263,21 +270,17 @@ pub fn play_button(id: &'static str, table: &Entity<TrackTable>, cx: &App) -> Bu
 }
 
 /// O Editar da playlist própria: abre o diálogo dela (T30). O ícone é o
-/// `pencil` do kit (o `assets/icons` do app não tem um de edição).
+/// lápis dos assets do app.
 pub fn edit_button(id: &'static str, playlist: model::PlaylistId) -> Button {
-    captioned_button(
-        id,
-        Icon::empty().path("icons/pencil.svg").with_size(px(20.0)),
-        messages::EDIT_PLAYLIST.text(),
-    )
-    .tooltip(messages::EDIT_PLAYLIST.text())
-    .on_click(move |_, window, cx| {
-        crate::shell::dialogs::show(
-            crate::shell::dialogs::Request::Edit(playlist.clone()),
-            window,
-            cx,
-        );
-    })
+    captioned_button(id, icon("pencil", 20.0), messages::EDIT_PLAYLIST.text())
+        .tooltip(messages::EDIT_PLAYLIST.text())
+        .on_click(move |_, window, cx| {
+            crate::shell::dialogs::show(
+                crate::shell::dialogs::Request::Edit(playlist.clone()),
+                window,
+                cx,
+            );
+        })
 }
 
 /// O Baixar da playlist: mantém a coleção baixada, ou a solta (T30). É o

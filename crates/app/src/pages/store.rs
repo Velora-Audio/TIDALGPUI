@@ -30,6 +30,7 @@ use tidalgpui_model as model;
 use tidalgpui_model::{WindowNeed, WindowedList};
 use tidalgpui_tidal::api::TidalApi;
 use tidalgpui_tidal::error::ApiError;
+use tidalgpui_tidal::pages::HomeFeed;
 
 use crate::account_cache::{AccountCache, HomeSnapshot};
 use crate::error_text::api_error_text;
@@ -125,16 +126,45 @@ pub enum PageData {
 }
 
 /// A Home: as shelves do feed — offline-first: o snapshot da conta pinta
-/// a página na hora e a resposta viva vem por cima.
+/// a página na hora e a resposta viva vem por cima. O Para você vive em
+/// `shelves`; Seleções e Uploads carregam sob demanda, quando a aba abre.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HomeData {
     pub shelves: Vec<model::Shelf>,
+    /// As shelves da aba Seleções (`home/feed/editorial`) — `None` até a
+    /// aba ser aberta.
+    pub editorial: Option<Vec<model::Shelf>>,
+    /// As shelves da aba Uploads (`home/feed/uploads`) — `None` até a aba
+    /// ser aberta.
+    pub uploads: Option<Vec<model::Shelf>>,
+}
+
+impl HomeData {
+    /// As shelves guardadas da aba (`None` até a aba ser aberta).
+    fn tab(&self, feed: HomeFeed) -> Option<&Vec<model::Shelf>> {
+        match feed {
+            HomeFeed::Static => Some(&self.shelves),
+            HomeFeed::Editorial => self.editorial.as_ref(),
+            HomeFeed::Uploads => self.uploads.as_ref(),
+        }
+    }
+
+    /// O lugar das shelves da aba no armazenamento.
+    fn tab_mut(&mut self, feed: HomeFeed) -> &mut Option<Vec<model::Shelf>> {
+        match feed {
+            HomeFeed::Static => unreachable!("o Para você pinta com a carga da Home"),
+            HomeFeed::Editorial => &mut self.editorial,
+            HomeFeed::Uploads => &mut self.uploads,
+        }
+    }
 }
 
 impl From<HomeSnapshot> for HomeData {
     fn from(snapshot: HomeSnapshot) -> Self {
         Self {
             shelves: snapshot.shelves,
+            editorial: None,
+            uploads: None,
         }
     }
 }
@@ -333,6 +363,13 @@ pub struct Pages {
     /// A geração da leitura do snapshot em voo (a conta trocar durante
     /// a leitura descarta o que leu).
     snapshot_era: u64,
+    /// A geração do pedido de aba da Home em voo: a resposta atrasada de
+    /// uma aba que já não é a pedida é descartada, nunca sobrescreve a
+    /// atual.
+    home_tab_era: u64,
+    /// As abas da Home com pedido em voo — a aba pedida não pede de novo
+    /// até a resposta chegar.
+    home_tabs_in_flight: Vec<HomeFeed>,
     /// Observa a sessão: a conta entra no `SignedIn` e a saída purga o
     /// cache dela e derruba as páginas.
     _observe: Subscription,
@@ -361,6 +398,8 @@ impl Pages {
             account: None,
             home_snapshot: None,
             snapshot_era: 0,
+            home_tab_era: 0,
+            home_tabs_in_flight: Vec::new(),
             _observe: observe,
             _tasks: Vec::new(),
         };
@@ -410,6 +449,65 @@ impl Pages {
         self.pages
             .insert(route.clone(), cached_home.unwrap_or(Loadable::Loading));
         self.fetch_page(route.clone(), api, era, cx);
+    }
+
+    /// Garante as shelves de uma aba da Home (Seleções ou Uploads): o
+    /// Para você já pinta com a carga da Home; as outras abas pedem UMA
+    /// vez, sob demanda, e a resposta entra pela geração — a resposta
+    /// atrasada de uma aba que já não é a pedida é descartada.
+    pub fn ensure_home_tab(&mut self, feed: HomeFeed, cx: &mut Context<Self>) {
+        if feed == HomeFeed::Static {
+            return;
+        }
+        let loaded = matches!(
+            self.pages.get(&Route::Home),
+            Some(Loadable::Ready {
+                data: PageData::Home(home),
+                ..
+            }) if home.tab(feed).is_some()
+        );
+        if loaded || self.home_tabs_in_flight.contains(&feed) {
+            return;
+        }
+        let Some(api) = self.session.read(cx).api() else {
+            return;
+        };
+        self.home_tab_era = self.home_tab_era.wrapping_add(1);
+        let era = self.home_tab_era;
+        self.home_tabs_in_flight.push(feed);
+        let load = crate::runtime::spawn(async move { api.home_tab(feed).await });
+        let task = cx.spawn(async move |this, cx| {
+            let shelves = load.await.ok().and_then(|result| result.ok());
+            let _ = this.update(cx, |pages, cx| pages.apply_home_tab(feed, era, shelves, cx));
+        });
+        self._tasks.push(task);
+    }
+
+    /// A resposta da aba da Home chegou: só entra na geração que a pediu
+    /// (a atrasada é descartada) e na Home pronta — a falha só libera a
+    /// aba para pedir de novo.
+    fn apply_home_tab(
+        &mut self,
+        feed: HomeFeed,
+        era: u64,
+        shelves: Option<Vec<model::Shelf>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.home_tabs_in_flight.retain(|pending| *pending != feed);
+        if self.home_tab_era != era {
+            return;
+        }
+        let Some(shelves) = shelves else {
+            return;
+        };
+        if let Some(Loadable::Ready {
+            data: PageData::Home(home),
+            ..
+        }) = self.pages.get_mut(&Route::Home)
+        {
+            *home.tab_mut(feed) = Some(shelves);
+            cx.notify();
+        }
     }
 
     /// A janela da lista de lançamentos da seção, se ela é janelada
@@ -1335,6 +1433,8 @@ async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiE
         }
         Route::Home => Ok(PageData::Home(HomeData {
             shelves: api.home().await?,
+            editorial: None,
+            uploads: None,
         })),
         Route::Shelf { path, .. } => Ok(PageData::Shelf(ShelfData {
             shelves: api.page_shelves(path).await?,

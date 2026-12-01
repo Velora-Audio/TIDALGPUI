@@ -20,11 +20,32 @@ const MAX_FEED_PAGES: u32 = 3;
 /// Itens por página do feed.
 const FEED_LIMIT: u32 = 20;
 
+/// Uma aba da Home: cada uma lê o seu feed v2 (`home/feed/{feed}`) — Para
+/// você o `static`, Seleções dos Editores o `editorial`, Uploads o
+/// `uploads`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeFeed {
+    Static,
+    Editorial,
+    Uploads,
+}
+
+impl HomeFeed {
+    /// O trecho do caminho do feed (`home/feed/{feed}`).
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Editorial => "editorial",
+            Self::Uploads => "uploads",
+        }
+    }
+}
+
 impl TidalApi {
     /// A Home: o feed v2 `home/feed/static`, seguindo o cursor até 3
     /// páginas; se o feed falhar ou vier vazio, a página v1 `pages/home`.
     pub async fn home(&self) -> Result<Vec<model::Shelf>, ApiError> {
-        let feed = self.home_feed_v2().await;
+        let feed = self.home_feed_v2(HomeFeed::Static).await;
         let feed_error = match feed {
             Ok(shelves) if !shelves.is_empty() => return Ok(shelves),
             Ok(_) => None,
@@ -36,8 +57,15 @@ impl TidalApi {
         }
     }
 
+    /// As shelves do feed v2 de uma aba da Home, seguindo o cursor até 3
+    /// páginas. Sem fallback v1 — ele é a página do Para você.
+    pub async fn home_tab(&self, feed: HomeFeed) -> Result<Vec<model::Shelf>, ApiError> {
+        self.home_feed_v2(feed).await
+    }
+
     /// O feed v2 da Home, seguindo o cursor.
-    async fn home_feed_v2(&self) -> Result<Vec<model::Shelf>, ApiError> {
+    async fn home_feed_v2(&self, feed: HomeFeed) -> Result<Vec<model::Shelf>, ApiError> {
+        let path = format!("home/feed/{}", feed.slug());
         let mut shelves = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_FEED_PAGES {
@@ -50,7 +78,7 @@ impl TidalApi {
             if let Some(cursor) = &cursor {
                 query.push(("cursor", cursor.clone()));
             }
-            let feed: Value = self.get_json(Base::V2, "home/feed/static", &query).await?;
+            let feed: Value = self.get_json(Base::V2, &path, &query).await?;
             cursor = dto::pages::feed_cursor(&feed);
             shelves.extend(dto::pages::feed_shelves(&feed));
             if cursor.is_none() {
@@ -125,6 +153,7 @@ mod tests {
     use tidalgpui_model as model;
 
     use crate::api::testing;
+    use crate::pages::HomeFeed;
     use crate::test_server::{ScriptedResponse, TestServer};
 
     const HOME_FEED_V2: &str = include_str!("../tests/fixtures/home_feed_v2.json");
@@ -271,6 +300,47 @@ mod tests {
         // Card sem flag nenhuma: sem marcas.
         assert!(shelves[3].items[0].marks.is_empty());
         assert!(shelves[1].items[0].marks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn home_tab_maps_editorial_and_uploads() {
+        let server = TestServer::start().await;
+        server.on(
+            "GET",
+            "/v2/home/feed/static",
+            ScriptedResponse::json(200, HOME_FEED_V2),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/editorial",
+            ScriptedResponse::json(200, HOME_FEED_V2),
+        );
+        server.on(
+            "GET",
+            "/v2/home/feed/uploads",
+            ScriptedResponse::json(200, HOME_FEED_V2),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        // Cada aba lê o seu feed e mapeia as shelves como o Para você.
+        for feed in [HomeFeed::Static, HomeFeed::Editorial, HomeFeed::Uploads] {
+            let shelves = api.home_tab(feed).await.expect("aba da home");
+            assert_eq!(shelves.len(), 5, "{feed:?}");
+            assert_eq!(shelves[0].layout, model::ShelfLayout::Shortcuts);
+            assert_eq!(
+                shelves[1].more.as_deref(),
+                Some("v2/home/pages/recommended_playlists"),
+                "{feed:?}"
+            );
+        }
+
+        // Cada feed foi pedido uma vez, no caminho dele.
+        assert_eq!(testing::gets_to(&server, "/v2/home/feed/static").len(), 1);
+        assert_eq!(
+            testing::gets_to(&server, "/v2/home/feed/editorial").len(),
+            1
+        );
+        assert_eq!(testing::gets_to(&server, "/v2/home/feed/uploads").len(), 1);
     }
 
     #[tokio::test]

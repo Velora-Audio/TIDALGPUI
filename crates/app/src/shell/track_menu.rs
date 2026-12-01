@@ -40,7 +40,7 @@ use crate::messages;
 use crate::save_later::SaveKey;
 
 use super::pages::cards::cover_image;
-use super::{icon, like, now_playing, playlist_picker, toast, with_text_style};
+use super::{icon, like, now_playing, playlist_picker, share_sheet, toast, with_text_style};
 use crate::downloads;
 use crate::player::Player;
 use crate::playlists;
@@ -754,11 +754,6 @@ pub(super) fn link(id: TrackId) -> String {
     format!("https://tidal.com/browse/track/{}", id.0)
 }
 
-fn copy_link(id: TrackId, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string(link(id)));
-    toast::info(messages::LINK_COPIED.text(), cx);
-}
-
 /// Os nomes dos artistas da faixa, juntos por vírgula.
 fn artist_names(track: &model::Track) -> String {
     track
@@ -804,7 +799,9 @@ fn share_submenu(sub: PopupMenu, id: TrackId) -> PopupMenu {
         .item(
             PopupMenuItem::new(messages::COPY_LINK.text())
                 .icon(icon("link", 16.0))
-                .on_click(move |_, _, cx| copy_link(link_id, cx)),
+                .on_click(move |_, window, cx| {
+                    share_sheet::open_share_sheet(link(link_id), window, cx)
+                }),
         )
         .item(
             PopupMenuItem::new(messages::COPY_EMBED.text())

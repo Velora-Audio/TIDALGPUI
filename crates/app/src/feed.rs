@@ -427,18 +427,30 @@ fn tell_again(error: &ApiError) -> bool {
     }
 }
 
-/// O grupo de uma data `YYYY-MM-DD` visto de `today`: 0 este mês, 1 o mês
-/// passado, 2 mais antigo (ou sem data).
-pub fn month_group(date: &str, today: &str) -> usize {
-    let month = |text: &str| -> Option<i32> {
-        let year: i32 = text.get(..4)?.parse().ok()?;
-        let month: i32 = text.get(5..7)?.parse().ok()?;
-        Some(year * 12 + month - 1)
+/// O grupo de uma data `YYYY-MM-DD` visto de `today`: 0 esta semana
+/// (segunda–domingo, ISO), 1 a semana anterior, 2 este mês fora delas,
+/// 3 mais antigo (ou sem data).
+pub fn feed_group(date: &str, today: jiff::civil::Date) -> usize {
+    let Ok(date) = date.parse::<jiff::civil::Date>() else {
+        return 3;
     };
-    match (month(date), month(today)) {
-        (Some(date), Some(today)) if date >= today => 0,
-        (Some(date), Some(today)) if date == today - 1 => 1,
-        _ => 2,
+    let back = i64::from(today.weekday().to_monday_zero_offset());
+    let monday = today
+        .checked_sub(jiff::Span::new().days(back))
+        .unwrap_or(today);
+    if date >= monday {
+        return 0;
+    }
+    let previous = monday
+        .checked_sub(jiff::Span::new().days(7))
+        .unwrap_or(monday);
+    if date >= previous {
+        return 1;
+    }
+    if date.year() == today.year() && date.month() == today.month() {
+        2
+    } else {
+        3
     }
 }
 
@@ -447,11 +459,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn months_group_as_this_last_and_older() {
-        assert_eq!(month_group("2026-10-01", "2026-10-14"), 0);
-        assert_eq!(month_group("2026-09-30", "2026-10-14"), 1);
-        assert_eq!(month_group("2026-08-28", "2026-10-14"), 2);
-        assert_eq!(month_group("2025-12-31", "2026-01-02"), 1);
-        assert_eq!(month_group("", "2026-01-02"), 2);
+    fn weeks_group_as_this_last_month_and_older() {
+        let today: jiff::civil::Date = "2026-10-14".parse().expect("quarta de referência");
+        assert_eq!(feed_group("2026-10-13", today), 0);
+        assert_eq!(feed_group("2026-10-11", today), 1);
+        assert_eq!(feed_group("2026-10-05", today), 1);
+        assert_eq!(feed_group("2026-10-01", today), 2);
+        assert_eq!(feed_group("2026-09-30", today), 3);
+        assert_eq!(feed_group("", today), 3);
+        let november: jiff::civil::Date = "2026-11-02".parse().expect("segunda de referência");
+        assert_eq!(feed_group("2026-10-26", november), 1);
     }
 }

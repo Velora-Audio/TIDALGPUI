@@ -21,7 +21,7 @@ use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
@@ -704,6 +704,8 @@ pub(crate) fn grid_card(
 pub(crate) struct CardView {
     pub cover: Option<String>,
     pub round: bool,
+    /// O thumb largo 16:9 (só o card de vídeo liga).
+    pub wide: bool,
     pub title: String,
     pub subtitle: String,
     pub route: Option<Route>,
@@ -719,6 +721,7 @@ pub(crate) fn album_card(album: &model::Album) -> CardView {
     CardView {
         cover: album.cover.as_ref().map(cover_url),
         round: false,
+        wide: false,
         title: album.title.clone(),
         subtitle: artists_names(&album.artists),
         route: Some(Route::Album(album.id)),
@@ -733,6 +736,7 @@ pub(crate) fn artist_card(artist: &model::Artist) -> CardView {
     CardView {
         cover: artist.picture.as_ref().map(cover_url),
         round: true,
+        wide: false,
         title: artist.name.clone(),
         subtitle: messages::ARTIST.text().into(),
         route: Some(Route::Artist(artist.id)),
@@ -751,6 +755,7 @@ pub(crate) fn playlist_card(playlist: &model::Playlist) -> CardView {
             .or(playlist.image.as_ref())
             .map(cover_url),
         round: false,
+        wide: false,
         title: playlist.title.clone(),
         subtitle: playlist
             .creator_name
@@ -768,6 +773,7 @@ pub(crate) fn mix_card(mix: &model::Mix) -> CardView {
     CardView {
         cover: mix.image_url.clone(),
         round: false,
+        wide: false,
         title: mix.title.clone(),
         subtitle: mix.subtitle.clone().unwrap_or_default(),
         route: Some(Route::Mix(mix.id.clone())),
@@ -783,6 +789,7 @@ pub(crate) fn video_card(video: &model::Video) -> CardView {
     CardView {
         cover: video.cover.as_ref().map(cover_url),
         round: false,
+        wide: true,
         title: video.title.clone(),
         subtitle: artists_names(&video.artists),
         route: Some(Route::Video(video.id)),
@@ -802,6 +809,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
                 .and_then(|album| album.cover.as_ref())
                 .map(cover_url),
             round: false,
+            wide: false,
             title: track.title.clone(),
             subtitle: artists_names(&track.artists),
             route: track.album.as_ref().map(|album| Route::Album(album.id)),
@@ -820,6 +828,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             // Promo só serve 550x400 (único tamanho válido).
             cover: image.as_ref().map(|image| image.url(550, 400)),
             round: false,
+            wide: false,
             title: title.clone().unwrap_or_default(),
             subtitle: String::new(),
             route: path.as_deref().and_then(promo_route),
@@ -830,6 +839,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
         model::ShelfItem::Shortcut { title, image, path } => Some(CardView {
             cover: image.as_ref().map(cover_url),
             round: path.starts_with("tidal:artist:"),
+            wide: false,
             title: title.clone(),
             subtitle: String::new(),
             route: router::parse_tidal_uri(path),
@@ -872,6 +882,32 @@ pub(crate) fn cover_url(image: &model::Image) -> String {
     image.url(320, 320)
 }
 
+/// A altura do thumb de um vídeo `width` largo: sempre 16:9.
+pub(crate) fn video_thumb_height(width: f32) -> f32 {
+    (width * 9.0 / 16.0).round()
+}
+
+/// O elemento da capa larga de um vídeo: a URL em 16:9, ou o placeholder.
+pub(crate) fn wide_cover_image(cover: &Option<String>, width: f32, tidal: &Palette) -> AnyElement {
+    let height = video_thumb_height(width);
+    match cover {
+        Some(url) => img(url.clone())
+            .w(px(width))
+            .h(px(height))
+            .flex_shrink_0()
+            .rounded(px(radius::EXTRA_SMALL))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => div()
+            .w(px(width))
+            .h(px(height))
+            .flex_shrink_0()
+            .rounded(px(radius::EXTRA_SMALL))
+            .bg(tidal.image_placeholder)
+            .into_any_element(),
+    }
+}
+
 /// O elemento da capa: `img()` com a URL, ou o placeholder.
 pub(crate) fn cover_image(
     cover: &Option<String>,
@@ -905,6 +941,7 @@ pub(crate) fn cover_image(
 /// Um card: capa, título, subtítulo e o menu `…` (Play para faixa e
 /// vídeo, Go to para o que tem rota — sem nenhum dos dois, sem menu). O
 /// clique abre a rota. A `width` vem da fileira ([`fitted_card_width`]).
+/// O thumb do vídeo é largo 16:9; os outros, quadrados.
 pub(crate) fn card_element(
     id: &str,
     card: &CardView,
@@ -924,7 +961,11 @@ pub(crate) fn card_element(
         .w(px(width))
         .flex_shrink_0()
         .gap(px(space::SCALE[1]))
-        .child(cover_image(&card.cover, width, card.round, tidal))
+        .child(if card.wide {
+            wide_cover_image(&card.cover, width, tidal)
+        } else {
+            cover_image(&card.cover, width, card.round, tidal)
+        })
         .child(
             h_flex()
                 .w_full()
@@ -1188,9 +1229,10 @@ pub(crate) fn shelf_section_with_route(
 /// o "Porque você ouviu/gostou" em duas linhas (o kicker pequeno + o
 /// disco grande) com a capa de 32 —, as setas `‹`/`›` e o "Ver tudo";
 /// abaixo, a fileira rolada de lado (a roda vertical passa direto para a
-/// página). As setas e o "Ver tudo" só aparecem quando a fileira passa da
-/// coluna (`max_offset > 1.0`, medido depois do layout): sem o véu antigo
-/// sobre os cards. Os ids saem de `prefix`, `index` e `slug` como na
+/// página). As setas sempre aparecem — desligadas sem para onde rolar — e
+/// o "Ver tudo" só quando a fileira passa da coluna (`max_offset > 1.0`,
+/// medido depois do layout): sem o véu antigo sobre os cards. Os ids
+/// saem de `prefix`, `index` e `slug` como na
 /// [`shelf_section`] (o cabeçalho `{prefix}-shelf-{index}-{slug}`, a
 /// fileira `{prefix}-shelf-cards-{index}-{slug}` e o "Ver tudo"
 /// `view-all-{index}-{slug}`); os cards chegam prontos, com os ids
@@ -1215,13 +1257,17 @@ pub(crate) fn shelf(
     let shown = explore::arrows(&handle);
     let overflow = f32::from(handle.max_offset().x) > 1.0;
     let watched = handle.clone();
-    // À direita do título: as setas e o "Ver tudo" — só quando a fileira
-    // passa da coluna.
+    // À direita do título: sempre as duas setas (desligadas sem para onde
+    // rolar) e o "Ver tudo" — só quando a fileira passa da coluna.
     let mut trailing = h_flex().items_center().gap(px(space::SCALE[2]));
     for (back, visible) in [(true, shown.0), (false, shown.1)] {
-        if overflow && visible {
-            trailing = trailing.child(header_arrow(&row_id, back, &handle, tidal));
-        }
+        trailing = trailing.child(header_arrow(
+            &row_id,
+            back,
+            visible && overflow,
+            &handle,
+            tidal,
+        ));
     }
     if let Some(route) = overflow.then_some(view_all).flatten() {
         trailing = trailing.child(view_all_button(index, slug, route, router));
@@ -1346,7 +1392,14 @@ fn shelf_header(
 /// A seta do cabeçalho de uma shelf: o botão redondo de 24 que pagina
 /// a fileira `id`; o id é `{id}-previous` ou `{id}-next`. Botão de
 /// verdade: Tab alcança, Enter/Espaço pagina e o foco desenha o anel.
-fn header_arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette) -> AnyElement {
+/// Desligada sem para onde rolar, em vez de sumir.
+fn header_arrow(
+    id: &str,
+    back: bool,
+    enabled: bool,
+    handle: &ScrollHandle,
+    tidal: &Palette,
+) -> AnyElement {
     let (name, label, glyph) = if back {
         ("previous", messages::PREVIOUS.text(), IconName::ChevronLeft)
     } else {
@@ -1355,6 +1408,7 @@ fn header_arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette) ->
     let handle = handle.clone();
     Button::new(format!("{id}-{name}"))
         .ghost()
+        .disabled(!enabled)
         .icon(
             Icon::new(glyph)
                 .with_size(px(16.0))
@@ -1733,9 +1787,7 @@ fn paged_row(id: &str, cards: Vec<AnyElement>, tidal: &Palette, marked: bool) ->
         .w_full()
         .child(cards);
     for (back, visible) in [(true, shown.0), (false, shown.1)] {
-        if visible {
-            row = row.child(explore::arrow(id, back, &handle, tidal));
-        }
+        row = row.child(explore::arrow(id, back, &handle, tidal, visible));
     }
     row.into_any_element()
 }
@@ -1809,5 +1861,29 @@ pub(crate) fn slugify(title: &str) -> String {
         "untitled".into()
     } else {
         slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_video() -> model::Video {
+        model::Video {
+            id: model::VideoId(7),
+            title: "Video".to_string(),
+            artists: Vec::new(),
+            cover: None,
+            duration_secs: 60,
+            release_date: None,
+        }
+    }
+
+    #[test]
+    fn video_card_renders_16_by_9() {
+        // O thumb do vídeo é largo 16:9, não quadrado como os outros cards.
+        let card = video_card(&test_video());
+        assert!(card.wide);
+        assert_eq!(video_thumb_height(320.0), 180.0);
     }
 }

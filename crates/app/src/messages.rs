@@ -318,6 +318,7 @@ messages! {
     HOME = "common.home" => "Home";
     QUIT = "common.quit" => "Quit";
     CREDITS = "common.credits" => "Credits";
+    COPY = "common.copy" => "Copy";
     COPY_LINK = "common.copy-link" => "Copy link";
     LINK_COPIED = "common.link-copied" => "Link copied";
     OFFLINE_TITLE = "common.offline.title" => "You're offline";
@@ -547,8 +548,8 @@ messages! {
     APPEARS_ON = "artist.appears-on" => "Appears on";
     FANS_ALSO_LIKE = "artist.fans-also-like" => "Fans also like";
     ARTIST_ABOUT = "artist.about" => "About";
-    SHOW_LESS = "artist.show-less" => "Show less";
-    READ_MORE = "artist.read-more" => "Read more";
+    ARTIST_OVERVIEW = "artist.overview" => "Overview";
+    ARTIST_ABOUT_TAB = "artist.about-tab" => "About";
     VIEW_ALL = "shelf.view-all" => "View all";
     PROFILES = "collection.profiles" => "Profiles";
     NO_SAVED_ALBUMS = "collection.albums.empty" => "No saved albums";
@@ -571,6 +572,7 @@ messages! {
     RECENTLY_PLAYED = "home.recently-played" => "Recently played";
     FOR_YOU = "home.tab.for-you" => "For you";
     STAFF_PICKS = "home.tab.staff-picks" => "Staff Picks";
+    UPLOADS_TAB = "home.tab.uploads" => "Uploads";
     MY_MUSIC = "home.my-music" => "My music";
     FILTER_PLAYLIST = "playlist.filter" => "Filter playlist on title, artist or album";
     RECOMMENDED = "playlist.recommended" => "Recommended";
@@ -727,8 +729,9 @@ messages! {
     NAV_EXPLORE = "sidebar.explore" => "Explore";
     NAV_FEED = "sidebar.feed" => "Feed";
     FEED_EMPTY = "feed.empty" => "New releases from artists you follow will show up here.";
+    FEED_THIS_WEEK = "feed.this-week" => "This week";
+    FEED_LAST_WEEK = "feed.last-week" => "Last week";
     FEED_THIS_MONTH = "feed.this-month" => "This month";
-    FEED_LAST_MONTH = "feed.last-month" => "Last month";
     FEED_OLDER = "feed.older" => "Older";
     FEED_SINGLE_BY = "feed.single-by" => "Single by {artists}";
     FEED_EP_BY = "feed.ep-by" => "EP by {artists}";

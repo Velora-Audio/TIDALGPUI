@@ -978,6 +978,15 @@ async fn on_artist_route(cx: &mut TestAppContext, route: Route, ready: &str) -> 
         "/v1/artists/8847/radio",
         ScriptedResponse::json(200, &page),
     );
+    // O similar (JSON:API): a aba Sobre mostra o "Fãs também curtem".
+    server.on(
+        "GET",
+        "/openapi/artists/8847/relationships/similarArtists",
+        ScriptedResponse::json(
+            200,
+            r#"{"data":[{"id":"77","type":"artists"}],"included":[{"id":"77","type":"artists","attributes":{"name":"Air"}}],"links":{"meta":{"total":1}}}"#,
+        ),
+    );
     let session = signed_in_session(cx, &server).await;
     let (player, gate) = gated_player(cx, &session);
     let (window, shell) = open_shell(cx, session, player.clone());
@@ -1086,7 +1095,8 @@ async fn sticky_bar_on_radio_page(cx: &mut TestAppContext) {
     }
 }
 
-/// *Bio* do menu do artista abre o "About" inteiro e o traz para a vista.
+/// *Bio* do menu do artista abre a aba Sobre com o "About" inteiro e o
+/// traz para a vista.
 #[gpui_kit::test]
 async fn artist_bio_item_shows_about(cx: &mut TestAppContext) {
     let route = Route::Artist(ArtistId(8847));
@@ -1096,8 +1106,10 @@ async fn artist_bio_item_shows_about(cx: &mut TestAppContext) {
         app.window,
         gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(700.)),
     );
-    let (before, bottom) = edges(cx, app.window, "artist-bio");
-    let collapsed = bottom - before;
+    assert!(
+        !visible(cx, app.window, "artist-bio"),
+        "a bio mora na aba Sobre, não na Visão geral"
+    );
     cx.update_window(app.window, |_, window, cx| {
         window.render_frame(cx);
         window.click("artist-more", cx);
@@ -1121,9 +1133,16 @@ async fn artist_bio_item_shows_about(cx: &mut TestAppContext) {
         cx.run_until_parked();
         render(cx, app.window);
     }
-    let (top, bottom) = edges(cx, app.window, "artist-bio");
-    assert!(bottom - top > collapsed, "o texto inteiro aparece");
-    assert!(top < 200.0, "o About vem à vista: {top} (era {before})");
+    assert!(
+        visible(cx, app.window, "artist-bio"),
+        "a Sobre mostra a bio"
+    );
+    assert!(
+        !visible(cx, app.window, "artist-bio-more"),
+        "a bio da Sobre é inteira, sem clamp"
+    );
+    let (top, _) = edges(cx, app.window, "artist-bio");
+    assert!(top < 200.0, "o About vem à vista: {top}");
 }
 
 /// No layout estreito, com a fila aberta, o cabeçalho e as linhas cabem na
@@ -1373,4 +1392,211 @@ fn added_date_hides_1970_and_columns_follow_data() {
         (true, true),
         "com adder, as duas colunas"
     );
+}
+
+/// A shell logada na página do artista com um álbum só na discografia: a
+/// shelf "Álbuns" rende um card, sem transbordo para rolar.
+async fn on_artist_page_with_album(cx: &mut TestAppContext) -> Harness {
+    cx.executor().allow_parking();
+    let server = local_server();
+    server.on(
+        "GET",
+        "/v1/users/12345678",
+        ScriptedResponse::json(200, USER_JSON),
+    );
+    server.on(
+        "GET",
+        IDS,
+        ScriptedResponse::json(200, r#"{"TRACK":[],"ALBUM":[],"ARTIST":[]}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/8847",
+        ScriptedResponse::json(200, r#"{"id":8847,"name":"Artista"}"#),
+    );
+    server.on(
+        "GET",
+        "/v1/artists/8847/toptracks",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[{"id":42,"title":"Rosewood","duration":200,"explicit":true,"artists":[{"id":8847,"name":"Artista"}]},{"id":43,"title":"Limpa","duration":200,"allowStreaming":true,"artists":[{"id":8847,"name":"Artista"}]}]}"#,
+        ),
+    );
+    // Um álbum só: a shelf "Álbuns" nasce com um card, sem para onde rolar.
+    server.on(
+        "GET",
+        "/v1/artists/8847/albums",
+        ScriptedResponse::json(
+            200,
+            r#"{"limit":10,"offset":0,"totalNumberOfItems":1,"items":[{"id":1,"title":"Album Um","artists":[{"id":8847,"name":"Artista"}],"numberOfTracks":2,"duration":500}]}"#,
+        ),
+    );
+    let session = signed_in_session(cx, &server).await;
+    let (player, gate) = gated_player(cx, &session);
+    let (window, shell) = open_shell(cx, session, player.clone());
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    router.update(cx, |router, cx| {
+        router.open(Route::Artist(ArtistId(8847)), cx)
+    });
+    for _ in 0..500 {
+        cx.run_until_parked();
+        let found = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("artist-top-row-0").is_some()
+            })
+            .unwrap();
+        if found {
+            return Harness {
+                server,
+                window,
+                shell,
+                player,
+                _gate: gate,
+            };
+        }
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!("a tabela do artista não apareceu");
+}
+
+/// O corpo da função `marker` na fonte, até o `}` que a fecha na coluna
+/// zero.
+fn fn_body(source: &str, marker: &str) -> String {
+    let start = source.find(marker).expect("a função existe na fonte");
+    let rest = &source[start..];
+    let end = rest
+        .lines()
+        .position(|line| line == "}")
+        .expect("a função fecha na coluna zero");
+    rest.lines().take(end + 1).collect::<Vec<_>>().join("\n")
+}
+
+/// Os botões do artista são compactos e semitransparentes: menores que os
+/// 48 de antes, quadrados com o ícone centralizado, com o fundo vindo de
+/// um token com alfa e sem o círculo cheio — e os ícones ficam entre 16
+/// e 20.
+#[gpui_kit::test]
+async fn artist_action_buttons_are_small_translucent(cx: &mut TestAppContext) {
+    let app = on_artist_page_with_album(cx).await;
+    for id in [
+        "artist-play",
+        "artist-follow",
+        "artist-share",
+        "artist-more",
+    ] {
+        let (width, height) = cx
+            .update_window(app.window, |_, window, cx| {
+                window.render_frame(cx);
+                let found = window.find(id.to_string());
+                let size = found.bounds().size;
+                (f32::from(size.width), f32::from(size.height))
+            })
+            .unwrap();
+        assert!(
+            width < 48.0 && height < 48.0,
+            "{id} compacto, mediu {width}x{height}"
+        );
+        assert!(
+            (width - height).abs() < 1.0,
+            "{id} quadrado com o ícone centralizado, mediu {width}x{height}"
+        );
+    }
+    // O contrato da fonte: a pastilha translúcida vem de um token, sem o
+    // círculo cheio — e os tamanhos do botão e do ícone seguem os limites.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shell/pages");
+    let header = std::fs::read_to_string(dir.join("header.rs")).expect("fonte do header");
+    let body = fn_body(&header, "pub fn round_button");
+    assert!(body.contains(".bg(tidal."), "o botão tem fundo de token");
+    assert!(!body.contains("rounded_full"), "sem círculo cheio");
+    const {
+        assert!(
+            crate::shell::pages::header::ROUND_BUTTON < 48.0,
+            "o botão compacto é menor que 48"
+        )
+    }
+    assert!(
+        (16.0..=20.0).contains(&crate::shell::pages::header::ACTION_ICON),
+        "o ícone das ações fica entre 16 e 20"
+    );
+}
+
+/// O carrossel sem transbordo mostra as duas setas, desligadas: sem para
+/// onde voltar nem para onde ir.
+#[gpui_kit::test]
+async fn shelf_arrows_disabled_without_overflow(cx: &mut TestAppContext) {
+    let app = on_artist_page_with_album(cx).await;
+    let slug = crate::shell::pages::cards::slugify(crate::messages::ALBUMS_TITLE.text());
+    let row = format!("artist-shelf-cards-0-{slug}");
+    let route = Route::Artist(ArtistId(8847));
+    // A shelf nasce abaixo da dobra: desce até as setas aparecerem.
+    for step in 0..10 {
+        let found = cx
+            .update_window(app.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(format!("{row}-previous")).is_some()
+                    && window.try_find(format!("{row}-next")).is_some()
+            })
+            .unwrap();
+        if found {
+            break;
+        }
+        app.shell.update(cx, |shell, cx| {
+            shell
+                .scroll_handle_for_test(&route)
+                .set_offset(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-400. * (step + 1) as f32),
+                ));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    let (previous, next) = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.find(format!("{row}-previous")),
+                window.find(format!("{row}-next")),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        previous.disabled(),
+        Some(true),
+        "sem para onde voltar, a seta desliga"
+    );
+    assert_eq!(
+        next.disabled(),
+        Some(true),
+        "sem para onde ir, a seta desliga"
+    );
+}
+
+/// O Compartilhar do artista abre o modal de compartilhar, em vez de só
+/// copiar o link.
+#[gpui_kit::test]
+async fn artist_share_opens_share_sheet(cx: &mut TestAppContext) {
+    let app = on_artist_page_with_album(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("artist-share", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render(cx, app.window);
+    assert!(
+        visible(cx, app.window, "share-sheet"),
+        "o compartilhar abre o modal"
+    );
+}
+
+/// O lápis do botão de editar existe nos assets do app.
+#[test]
+fn edit_button_resolves_existing_icon() {
+    use gpui_kit::AssetSource as _;
+    let bytes = crate::theme::AppAssets
+        .load("tidal/icons/pencil.svg")
+        .expect("lê o asset");
+    assert!(bytes.is_some(), "o lápis do editar existe no app");
 }

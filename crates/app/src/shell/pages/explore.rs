@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
@@ -138,8 +138,9 @@ pub(super) fn arrows(handle: &ScrollHandle) -> (bool, bool) {
     (at > 0.5, at < end - 0.5)
 }
 
-/// Um módulo de pílulas: a fileira rolada de lado e, quando passa da
-/// coluna, o esmaecido com a seta que a pagina.
+/// Um módulo de pílulas: a fileira rolada de lado com o esmaecido e a
+/// seta que a pagina — a seta desliga sem para onde rolar, em vez de
+/// sumir.
 pub(super) fn pill_module(
     index: usize,
     shelf: &model::Shelf,
@@ -191,14 +192,13 @@ pub(super) fn pill_module(
                 .children(pills),
         );
     for (back, visible) in [(true, shown.0), (false, shown.1)] {
-        if visible {
-            row = row.child(arrow(
-                &format!("explore-pills-{index}"),
-                back,
-                handle,
-                tidal,
-            ));
-        }
+        row = row.child(arrow(
+            &format!("explore-pills-{index}"),
+            back,
+            handle,
+            tidal,
+            visible,
+        ));
     }
     v_flex()
         .w_full()
@@ -229,8 +229,14 @@ pub(super) fn page_row(handle: &ScrollHandle, back: bool, window: &mut Window) {
 /// A seta (com o esmaecido) que pagina a fileira rolada por `handle`; o id
 /// é `{id}-previous` ou `{id}-next`. Ocupa a altura toda da fileira.
 /// Botão de verdade: Tab alcança, Enter/Espaço pagina e o foco desenha
-/// o anel.
-pub(super) fn arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette) -> AnyElement {
+/// o anel. Desligada sem para onde rolar, em vez de sumir.
+pub(super) fn arrow(
+    id: &str,
+    back: bool,
+    handle: &ScrollHandle,
+    tidal: &Palette,
+    enabled: bool,
+) -> AnyElement {
     let (name, label, glyph) = if back {
         ("previous", messages::PREVIOUS.text(), IconName::ChevronLeft)
     } else {
@@ -261,6 +267,7 @@ pub(super) fn arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette
         .child(
             Button::new(format!("{id}-{name}"))
                 .ghost()
+                .disabled(!enabled)
                 .icon(
                     Icon::new(glyph)
                         .with_size(px(24.0))

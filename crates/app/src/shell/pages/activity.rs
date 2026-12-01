@@ -937,6 +937,7 @@ fn artist_card(entry: &TopEntry) -> Option<cards::CardView> {
         route: Some(Route::Artist(id)),
         play: None,
         video: None,
+        wide: false,
         subject: Some(Subject::Artist {
             id,
             name: entry.name.clone(),

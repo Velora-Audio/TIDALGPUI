@@ -624,6 +624,10 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "Créditos"
 
+msgctxt "common.copy"
+msgid "Copy"
+msgstr "Copiar"
+
 msgctxt "common.copy-link"
 msgid "Copy link"
 msgstr "Copiar link"
@@ -1416,13 +1420,13 @@ msgctxt "artist.about"
 msgid "About"
 msgstr "Sobre"
 
-msgctxt "artist.show-less"
-msgid "Show less"
-msgstr "Mostrar menos"
+msgctxt "artist.overview"
+msgid "Overview"
+msgstr "Visão geral"
 
-msgctxt "artist.read-more"
-msgid "Read more"
-msgstr "Ler mais"
+msgctxt "artist.about-tab"
+msgid "About"
+msgstr "Sobre"
 
 msgctxt "shelf.view-all"
 msgid "View all"
@@ -1527,6 +1531,10 @@ msgstr "Para você"
 msgctxt "home.tab.staff-picks"
 msgid "Staff Picks"
 msgstr "Escolhas da equipe"
+
+msgctxt "home.tab.uploads"
+msgid "Uploads"
+msgstr "Uploads"
 
 msgctxt "home.my-music"
 msgid "My music"
@@ -2064,13 +2072,17 @@ msgctxt "feed.empty"
 msgid "New releases from artists you follow will show up here."
 msgstr "Os lançamentos dos artistas que você segue aparecerão aqui."
 
+msgctxt "feed.this-week"
+msgid "This week"
+msgstr "Esta semana"
+
+msgctxt "feed.last-week"
+msgid "Last week"
+msgstr "Semana passada"
+
 msgctxt "feed.this-month"
 msgid "This month"
 msgstr "Este mês"
-
-msgctxt "feed.last-month"
-msgid "Last month"
-msgstr "Mês passado"
 
 msgctxt "feed.older"
 msgid "Older"
