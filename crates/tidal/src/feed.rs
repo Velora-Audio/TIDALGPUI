@@ -104,7 +104,9 @@ mod tests {
         assert_eq!(feed.unseen, 1);
         assert_eq!(feed.entries.len(), 3);
         let first = &feed.entries[0];
-        assert_eq!(first.date, "2026-10-01");
+        // O `occurredAt` completo: a data civil sai na zona do sistema,
+        // em `feed_group` (o prefixo UTC errava a semana em UTC−3).
+        assert_eq!(first.date, "2026-10-01T00:00:00.000Z");
         assert!(!first.seen);
         assert!(
             matches!(&first.item, model::FeedItem::Release { album, kind: model::ReleaseKind::Single }

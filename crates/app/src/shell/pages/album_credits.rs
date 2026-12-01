@@ -241,11 +241,17 @@ impl AlbumCreditsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let album = &data.album;
-        let avatar = album
-            .artists
-            .first()
-            .and_then(|artist| artist.picture.as_ref())
-            .map(|picture| picture.url(80, 80));
+        // A foto é a do primeiro artista (o `load_page` já a completou
+        // com o artista buscado); sem foto, o vazio — o herói desenha o
+        // círculo do placeholder nele.
+        let avatar = Some(
+            album
+                .artists
+                .first()
+                .and_then(|artist| artist.picture.as_ref())
+                .map(|picture| picture.url(80, 80))
+                .unwrap_or_default(),
+        );
         let byline = album
             .artists
             .iter()
@@ -904,6 +910,79 @@ mod tests {
             window.try_find(id).is_some()
         })
         .unwrap()
+    }
+
+    /// `credits_hero_avatar_placeholder` (D3): sem foto no 1.º artista, o
+    /// avatar do herói segue presente (o círculo do placeholder); com a
+    /// resposta do artista, a foto completa no armazenamento.
+    #[gpui_kit::test]
+    async fn credits_hero_avatar_placeholder(cx: &mut TestAppContext) {
+        // Sem foto em lugar nenhum: o avatar presente (placeholder).
+        let harness = on_credits_page(cx, ScriptedResponse::json(404, r#"{"status":404}"#)).await;
+        assert!(
+            found(cx, harness.window, "album-credits-hero-avatar"),
+            "sem foto, o avatar segue no herói (placeholder)"
+        );
+
+        // Com a resposta do artista, a foto completa no armazenamento.
+        let server = credits_server(ScriptedResponse::json(404, r#"{"status":404}"#));
+        server.on(
+            "GET",
+            "/v1/artists/8847",
+            ScriptedResponse::json(
+                200,
+                r#"{"id":8847,"name":"Ana","picture":"aaaaaaaa-1111-4222-8333-444444444444"}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let (player, gate) = gated_player(cx, &session);
+        let (window, shell) = open_shell(cx, session, player);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| {
+            router.open(Route::AlbumCredits(model::AlbumId(21)), cx)
+        });
+        for _ in 0..500 {
+            cx.run_until_parked();
+            let done = shell.read_with(cx, |shell, cx| {
+                matches!(
+                    shell
+                        .pages()
+                        .read(cx)
+                        .page(&Route::AlbumCredits(model::AlbumId(21))),
+                    Some(crate::pages::store::Loadable::Ready { .. })
+                )
+            });
+            if done {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        let picture =
+            shell.read_with(cx, |shell, cx| {
+                match shell
+                    .pages()
+                    .read(cx)
+                    .page(&Route::AlbumCredits(model::AlbumId(21)))
+                {
+                    Some(crate::pages::store::Loadable::Ready {
+                        data: crate::pages::store::PageData::AlbumCredits(data),
+                        ..
+                    }) => data.album.artists.first().and_then(|artist| {
+                        artist.picture.as_ref().map(|picture| picture.0.clone())
+                    }),
+                    _ => None,
+                }
+            });
+        assert_eq!(
+            picture.as_deref(),
+            Some("aaaaaaaa-1111-4222-8333-444444444444"),
+            "a resposta do artista completa a foto"
+        );
+        assert!(
+            found(cx, window, "album-credits-hero-avatar"),
+            "com foto, o avatar segue no herói"
+        );
+        drop(gate);
     }
 
     /// Os três cards da fixture, o herói e as ações sem o botão Créditos.

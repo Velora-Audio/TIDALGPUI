@@ -125,6 +125,25 @@ pub enum PageData {
     Video(VideoData),
 }
 
+/// O pedido de uma aba da Home (Seleções ou Uploads): a geração em voo
+/// e o aviso da última falha (`None` sem falha — a aba ou tem dado, ou
+/// está a caminho, ou falhou).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HomeTabState {
+    era: u64,
+    failed: Option<String>,
+}
+
+/// A posição do feed no par [`Pages::home_tabs`] (`None` para o Para
+/// você, que não tem pedido próprio).
+fn home_tab_index(feed: HomeFeed) -> Option<usize> {
+    match feed {
+        HomeFeed::Static => None,
+        HomeFeed::Editorial => Some(0),
+        HomeFeed::Uploads => Some(1),
+    }
+}
+
 /// A Home: as shelves do feed — offline-first: o snapshot da conta pinta
 /// a página na hora e a resposta viva vem por cima. O Para você vive em
 /// `shelves`; Seleções e Uploads carregam sob demanda, quando a aba abre.
@@ -149,12 +168,13 @@ impl HomeData {
         }
     }
 
-    /// O lugar das shelves da aba no armazenamento.
-    fn tab_mut(&mut self, feed: HomeFeed) -> &mut Option<Vec<model::Shelf>> {
+    /// O lugar das shelves da aba no armazenamento (`None` para o Para
+    /// você, que pinta com a carga da Home).
+    fn tab_mut(&mut self, feed: HomeFeed) -> Option<&mut Option<Vec<model::Shelf>>> {
         match feed {
-            HomeFeed::Static => unreachable!("o Para você pinta com a carga da Home"),
-            HomeFeed::Editorial => &mut self.editorial,
-            HomeFeed::Uploads => &mut self.uploads,
+            HomeFeed::Static => None,
+            HomeFeed::Editorial => Some(&mut self.editorial),
+            HomeFeed::Uploads => Some(&mut self.uploads),
         }
     }
 }
@@ -363,10 +383,15 @@ pub struct Pages {
     /// A geração da leitura do snapshot em voo (a conta trocar durante
     /// a leitura descarta o que leu).
     snapshot_era: u64,
-    /// A geração do pedido de aba da Home em voo: a resposta atrasada de
-    /// uma aba que já não é a pedida é descartada, nunca sobrescreve a
-    /// atual.
-    home_tab_era: u64,
+    /// O estado do pedido de cada aba da Home (Seleções e Uploads): a
+    /// geração do pedido em voo e o aviso da última falha. Cada feed
+    /// grava só no seu slot — a resposta de uma aba nunca sobrescreve a
+    /// outra, por isso não há era global entre elas.
+    home_tabs: [HomeTabState; 2],
+    /// O dono dos pedidos de aba em voo: cada invalidação (conta trocou,
+    /// releu, saiu) abre uma época nova e a resposta da época velha cai,
+    /// mesmo que a geração numérica coincida.
+    home_tab_epoch: u64,
     /// As abas da Home com pedido em voo — a aba pedida não pede de novo
     /// até a resposta chegar.
     home_tabs_in_flight: Vec<HomeFeed>,
@@ -398,7 +423,8 @@ impl Pages {
             account: None,
             home_snapshot: None,
             snapshot_era: 0,
-            home_tab_era: 0,
+            home_tabs: Default::default(),
+            home_tab_epoch: 0,
             home_tabs_in_flight: Vec::new(),
             _observe: observe,
             _tasks: Vec::new(),
@@ -434,6 +460,11 @@ impl Pages {
         let era = self.next_era;
         self.era_of.insert(route.clone(), era);
         self.kept_headers.remove(route);
+        // A Home relida (troca de idioma, releitura geral) derruba os
+        // pedidos de aba em voo: a resposta velha não entra na nova.
+        if route == &Route::Home {
+            self.reset_home_tabs();
+        }
         // A Home é offline-first: o snapshot da conta — JÁ NA MEMÓRIA (lido
         // no runtime quando a conta entrou) — pinta a página NA HORA; a
         // resposta viva vem por cima, com a MESMA geração: quem chega
@@ -453,12 +484,13 @@ impl Pages {
 
     /// Garante as shelves de uma aba da Home (Seleções ou Uploads): o
     /// Para você já pinta com a carga da Home; as outras abas pedem UMA
-    /// vez, sob demanda, e a resposta entra pela geração — a resposta
-    /// atrasada de uma aba que já não é a pedida é descartada.
+    /// vez, sob demanda. Cada feed grava só no seu slot — trocar de aba
+    /// não descarta a resposta da outra — e a falha fica guardada no
+    /// aviso da aba (o tentar de novo pede outra vez).
     pub fn ensure_home_tab(&mut self, feed: HomeFeed, cx: &mut Context<Self>) {
-        if feed == HomeFeed::Static {
+        let Some(index) = home_tab_index(feed) else {
             return;
-        }
+        };
         let loaded = matches!(
             self.pages.get(&Route::Home),
             Some(Loadable::Ready {
@@ -472,42 +504,98 @@ impl Pages {
         let Some(api) = self.session.read(cx).api() else {
             return;
         };
-        self.home_tab_era = self.home_tab_era.wrapping_add(1);
-        let era = self.home_tab_era;
+        self.home_tabs[index].era = self.home_tabs[index].era.wrapping_add(1);
+        let era = self.home_tabs[index].era;
+        let epoch = self.home_tab_epoch;
         self.home_tabs_in_flight.push(feed);
+        let started = std::time::Instant::now();
         let load = crate::runtime::spawn(async move { api.home_tab(feed).await });
         let task = cx.spawn(async move |this, cx| {
-            let shelves = load.await.ok().and_then(|result| result.ok());
-            let _ = this.update(cx, |pages, cx| pages.apply_home_tab(feed, era, shelves, cx));
+            let result = load
+                .await
+                .map_err(|_| (messages::SOMETHING_WRONG.text().to_string(), false))
+                .and_then(|shelves| {
+                    shelves.map_err(|error| {
+                        let offline = matches!(error, ApiError::Network(_) | ApiError::Offline);
+                        (api_error_text(&error), offline)
+                    })
+                });
+            let name = match feed {
+                HomeFeed::Static => "static",
+                HomeFeed::Editorial => "editorial",
+                HomeFeed::Uploads => "uploads",
+            };
+            log::info!(target: "tidalgpui::perf", "home-tab {name} {} ms", started.elapsed().as_millis());
+            let _ = this.update(cx, |pages, cx| {
+                pages.apply_home_tab(feed, epoch, era, result, cx)
+            });
         });
         self._tasks.push(task);
     }
 
-    /// A resposta da aba da Home chegou: só entra na geração que a pediu
-    /// (a atrasada é descartada) e na Home pronta — a falha só libera a
-    /// aba para pedir de novo.
+    /// A aba da Home está com pedido em voo (a tela não pede de novo).
+    pub fn home_tab_in_flight(&self, feed: HomeFeed) -> bool {
+        self.home_tabs_in_flight.contains(&feed)
+    }
+
+    /// O aviso da última falha da aba da Home (`None` sem falha).
+    pub fn home_tab_failed(&self, feed: HomeFeed) -> Option<String> {
+        let index = home_tab_index(feed)?;
+        self.home_tabs[index].failed.clone()
+    }
+
+    /// A resposta da aba da Home chegou: entra no slot do feed que a
+    /// pediu, SE a época e a geração ainda forem as dele (conta trocou
+    /// ou releu: a resposta velha cai). A falha guarda o aviso e avisa
+    /// no log.
     fn apply_home_tab(
         &mut self,
         feed: HomeFeed,
+        epoch: u64,
         era: u64,
-        shelves: Option<Vec<model::Shelf>>,
+        result: Result<Vec<model::Shelf>, (String, bool)>,
         cx: &mut Context<Self>,
     ) {
         self.home_tabs_in_flight.retain(|pending| *pending != feed);
-        if self.home_tab_era != era {
-            return;
-        }
-        let Some(shelves) = shelves else {
+        let Some(index) = home_tab_index(feed) else {
             return;
         };
-        if let Some(Loadable::Ready {
-            data: PageData::Home(home),
-            ..
-        }) = self.pages.get_mut(&Route::Home)
-        {
-            *home.tab_mut(feed) = Some(shelves);
-            cx.notify();
+        if self.home_tab_epoch != epoch || self.home_tabs[index].era != era {
+            return;
         }
+        match result {
+            Ok(shelves) => {
+                self.home_tabs[index].failed = None;
+                if let Some(Loadable::Ready {
+                    data: PageData::Home(home),
+                    ..
+                }) = self.pages.get_mut(&Route::Home)
+                    && let Some(slot) = home.tab_mut(feed)
+                {
+                    *slot = Some(shelves);
+                    cx.notify();
+                }
+            }
+            Err((notice, _)) => {
+                let name = match feed {
+                    HomeFeed::Static => "static",
+                    HomeFeed::Editorial => "editorial",
+                    HomeFeed::Uploads => "uploads",
+                };
+                log::warn!("a aba {name} da Home não carregou: {notice}");
+                self.home_tabs[index].failed = Some(notice);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Derruba o estado dos pedidos de aba da Home (conta trocou, releu
+    /// ou saiu): abre uma época nova e a resposta da época velha nunca
+    /// entra na nova, mesmo com a geração coincidindo.
+    fn reset_home_tabs(&mut self) {
+        self.home_tabs = Default::default();
+        self.home_tab_epoch = self.home_tab_epoch.wrapping_add(1);
+        self.home_tabs_in_flight.clear();
     }
 
     /// A janela da lista de lançamentos da seção, se ela é janelada
@@ -928,6 +1016,9 @@ impl Pages {
                 // O snapshot da conta nova é lido no FUNDO (nada de disco
                 // na thread da UI) e fica na memória.
                 self.home_snapshot = None;
+                // As abas pedidas pela conta velha morrem aqui: a resposta
+                // da conta A nunca entra na Home da conta B.
+                self.reset_home_tabs();
                 self.read_home_snapshot(&id, cx);
                 cx.notify();
             }
@@ -944,6 +1035,7 @@ impl Pages {
                 self.era_of.clear();
                 self.windows_in_flight.clear();
                 self.kept_headers.clear();
+                self.reset_home_tabs();
                 // Quem guarda estado sobre as páginas (a seleção das
                 // tabelas) fica sabendo na hora.
                 cx.notify();
@@ -1069,6 +1161,22 @@ impl Pages {
                     page.playlist.title = kept.title;
                     page.playlist.description = kept.description;
                 }
+                // A resposta viva da Home pinta o Para você de novo: as
+                // abas já carregadas (Seleções e Uploads) seguem nas
+                // delas, em vez de voltarem ao vazio.
+                if let PageData::Home(fresh) = &mut data
+                    && let Some(Loadable::Ready {
+                        data: PageData::Home(shown),
+                        ..
+                    }) = self.pages.get(&route)
+                {
+                    if fresh.editorial.is_none() {
+                        fresh.editorial = shown.editorial.clone();
+                    }
+                    if fresh.uploads.is_none() {
+                        fresh.uploads = shown.uploads.clone();
+                    }
+                }
                 // A resposta viva da Home vira o novo snapshot da conta
                 // (o cache é o que o usuário viu por último).
                 if let (PageData::Home(home), Some(cache)) = (&data, &self.account) {
@@ -1141,6 +1249,7 @@ impl Pages {
         api: Arc<TidalApi>,
         cx: &mut Context<Self>,
     ) {
+        let started = std::time::Instant::now();
         let load = crate::runtime::spawn({
             let route = route.clone();
             async move { load_window(&api, &route, offset, limit).await }
@@ -1150,6 +1259,7 @@ impl Pages {
                 .await
                 .map_err(|_| messages::SOMETHING_WRONG.text().to_string())
                 .and_then(|window| window.map_err(|error| api_error_text(&error)));
+            log::info!(target: "tidalgpui::perf", "{} window {offset}-{limit} {} ms", log_key(&route), started.elapsed().as_millis());
             let _ = this.update(cx, |pages, cx| {
                 pages.apply_window(route, era, offset, limit, result, cx)
             });
@@ -1190,6 +1300,7 @@ impl Pages {
         api: Arc<TidalApi>,
         cx: &mut Context<Self>,
     ) {
+        let started = std::time::Instant::now();
         let load = crate::runtime::spawn({
             let route = route.clone();
             async move { load_section_window(&api, &route, offset, limit).await }
@@ -1199,6 +1310,7 @@ impl Pages {
                 .await
                 .map_err(|_| messages::SOMETHING_WRONG.text().to_string())
                 .and_then(|window| window.map_err(|error| api_error_text(&error)));
+            log::info!(target: "tidalgpui::perf", "{} section-window {offset}-{limit} {} ms", log_key(&route), started.elapsed().as_millis());
             let _ = this.update(cx, |pages, cx| {
                 pages.apply_section_window(route, era, offset, limit, result, cx)
             });
@@ -1291,15 +1403,18 @@ async fn load_page(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> 
 async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiError> {
     match route {
         Route::Album(id) => {
+            let joined_at = std::time::Instant::now();
             let (album, tracks, shelves) = tokio::join!(
                 api.album(*id),
                 api.album_tracks(*id, 0, WINDOW),
                 api.album_page(*id),
             );
+            log::info!(target: "tidalgpui::perf", "{} header-join {} ms", log_key(route), joined_at.elapsed().as_millis());
             let mut album = album?;
             // O v1 omite a foto do artista em vários discos: completa com
             // a chamada de artista (o cliente já a tem); sem ela, o herói
             // desenha o círculo do placeholder.
+            let photo_at = std::time::Instant::now();
             if album
                 .artists
                 .first()
@@ -1310,6 +1425,7 @@ async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiE
             {
                 held.picture = artist.picture;
             }
+            log::info!(target: "tidalgpui::perf", "{} artist-photo {} ms", log_key(route), photo_at.elapsed().as_millis());
             Ok(PageData::Album(AlbumData {
                 album,
                 tracks: windowed(tracks?),
@@ -1319,7 +1435,20 @@ async fn load_page_inner(api: &TidalApi, route: &Route) -> Result<PageData, ApiE
         }
         Route::AlbumCredits(id) => {
             let (album, first) = tokio::join!(api.album(*id), api.album_tracks(*id, 0, WINDOW));
-            let album = album?;
+            let mut album = album?;
+            // O v1 omite a foto do artista em vários discos: completa com
+            // a chamada de artista (a mesma da página do álbum); sem ela,
+            // o herói desenha o círculo do placeholder.
+            if album
+                .artists
+                .first()
+                .is_some_and(|artist| artist.picture.is_none())
+                && let Some(held) = album.artists.first().map(|artist| artist.id)
+                && let Ok(artist) = api.artist(held).await
+                && let Some(held) = album.artists.first_mut()
+            {
+                held.picture = artist.picture;
+            }
             let first = first?;
             // A lista cheia das faixas (os cards precisam de todas): até
             // mil, em janelas.

@@ -38,7 +38,7 @@ use crate::messages;
 use crate::shell::skeleton;
 use crate::shell::track_menu::{self, TrackMenu};
 
-use crate::player::{PlayContext, Player};
+use crate::player::{PlayContext, Player, StartAt};
 use crate::router::{self, Route, Router};
 use crate::shell::item_menu::{self, ItemMenu, Subject};
 use crate::shell::{icon, with_text_style};
@@ -407,14 +407,9 @@ pub(crate) const COLLECTION_CARD_WIDTH: f32 = 232.0;
 /// colunas dela, com o mesmo vão dos cards.
 pub(crate) const PROFILE_CARD_MIN: f32 = 212.0;
 
-/// Quantas colunas de perfis cabem em `width`: tantos cards de 212
-/// quantos couberem com 16 de vão (4 em 1000, 1 em 439 ou menos).
-/// Espelha a conta do grid virtualizado, que deriva as colunas da
-/// largura da célula.
-#[cfg(test)]
-pub(crate) fn profile_columns(width: f32) -> usize {
-    (((width + CARD_GAP) / (PROFILE_CARD_MIN + CARD_GAP)).floor() as usize).max(1)
-}
+/// A largura mínima do card de vídeo: o grid de vídeos deriva as colunas
+/// dela, como as shelves de vídeo — o thumb 16:9 pede coluna mais larga.
+pub(crate) const VIDEO_CARD_MIN: f32 = 260.0;
 
 /// Título e subtítulo dos cards da Coleção: 14/20 w600.
 const COLLECTION_LINE: typography::TextStyle = typography::TextStyle {
@@ -439,6 +434,8 @@ pub(crate) struct CollectionCard {
     pub cover: Option<String>,
     /// Retrato redondo, com o nome centrado (artistas).
     pub round: bool,
+    /// O thumb largo 16:9 (só o card de vídeo liga).
+    pub wide: bool,
     pub title: String,
     pub subtitle: String,
     /// Quantas linhas o subtítulo pode ocupar.
@@ -463,8 +460,8 @@ pub(crate) enum CardExtra {
     Track(Box<model::Track>),
     /// Uma coleção baixada: o clique direito oferece "Remove download".
     Download(CollectionRef),
-    /// Um vídeo: o clique abre a rota (que toca por ela), e o play do
-    /// card toca e abre (o `PlayContext` não tem vídeo).
+    /// Um vídeo: o clique toca e abre a rota dele, e o play do card
+    /// toca e abre (o `PlayContext` não tem vídeo).
     Video(model::Video),
 }
 
@@ -514,6 +511,7 @@ fn video_play_button(
 /// O card da Coleção com `width` de largura: a capa que escurece e
 /// mostra o play com o ponteiro no card e as linhas sob ela; o clique
 /// abre a rota. Com `round`, a capa é redonda e o título é centralizado.
+/// Com `wide` (vídeos), a capa é o thumb 16:9 em vez do quadrado.
 pub(crate) fn collection_card(
     id: &str,
     card: &CollectionCard,
@@ -538,17 +536,27 @@ pub(crate) fn collection_card(
     let greyed = track.is_some_and(|track| player.read(cx).row_greyed(track, cx));
     let on_card = track.is_some().then(|| play.clone());
     let corner = if card.round { width / 2.0 } else { 3.0 };
-    let cover = match &card.cover {
-        Some(url) => img(url.clone())
-            .size(px(width))
-            .rounded(px(corner))
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => div()
-            .size(px(width))
-            .rounded(px(corner))
-            .bg(tidal.image_placeholder)
-            .into_any_element(),
+    // O vídeo mostra o thumb 16:9; o resto, o quadrado.
+    let thumb = if card.wide {
+        video_thumb_height(width)
+    } else {
+        width
+    };
+    let cover = if card.wide {
+        wide_cover_image(&card.cover, width, tidal)
+    } else {
+        match &card.cover {
+            Some(url) => img(url.clone())
+                .size(px(width))
+                .rounded(px(corner))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => div()
+                .size(px(width))
+                .rounded(px(corner))
+                .bg(tidal.image_placeholder)
+                .into_any_element(),
+        }
     };
     let secondary = tidal.text_secondary;
     let title_id = format!("{id}-title");
@@ -558,15 +566,17 @@ pub(crate) fn collection_card(
         .map(|subject| ItemMenu::new(subject, player, router));
     let router = router.clone();
     let route = card.route.clone();
-    // No canto de baixo; no retrato redondo, no centro.
+    let player = player.clone();
+    let video = video.cloned();
+    // No canto de baixo da capa; no retrato redondo, no centro.
     let (left, top) = if card.round {
         ((width - 40.0) / 2.0, (width - 40.0) / 2.0)
     } else {
-        (16.0, width - 16.0 - 40.0)
+        (16.0, thumb - 16.0 - 40.0)
     };
-    let play_button = match video {
+    let play_button = match &video {
         Some(video) => {
-            video_play_button(format!("{id}-play"), id, left, top, video, &router, player)
+            video_play_button(format!("{id}-play"), id, left, top, video, &router, &player)
         }
         None => play
             .button(format!("{id}-play"), id)
@@ -579,19 +589,30 @@ pub(crate) fn collection_card(
         .id(id.to_string())
         .group(id.to_string())
         .w(px(width))
-        .h(px(width + card.text_height))
+        .h(px(thumb + card.text_height))
         .flex_shrink_0()
         .cursor_pointer()
         .when(card.round, |el| el.text_center())
         .when(greyed, |el| el.opacity(0.5))
+        // Sem faixa (o clique toca por ela), o card de vídeo toca e abre;
+        // o resto só abre a rota.
         .on_click(move |event, _, cx| match &on_card {
             Some(play) => play.pressed(event, cx),
-            None => router.update(cx, |router, cx| router.open(route.clone(), cx)),
+            None => match &video {
+                Some(video) => {
+                    player.update(cx, |player, cx| player.play_video(video, cx));
+                    router.update(cx, |router, cx| router.open(route.clone(), cx));
+                }
+                None => router.update(cx, |router, cx| router.open(route.clone(), cx)),
+            },
         })
         .child(
             div()
                 .relative()
-                .size(px(width))
+                .w(px(width))
+                .h(px(thumb))
+                .id(format!("{id}-cover"))
+                .test_support()
                 .child(cover)
                 .child(
                     div()
@@ -614,12 +635,12 @@ pub(crate) fn collection_card(
                 )
                 .child(play_button)
                 .children(item.map(|menu| {
-                    // No canto de baixo à direita; no retrato redondo, sob
-                    // o play.
+                    // No canto de baixo à direita da capa; no retrato
+                    // redondo, sob o play.
                     let (left, top) = if card.round {
                         ((width - 28.0) / 2.0, (width - 40.0) / 2.0 + 48.0)
                     } else {
-                        (width - 12.0 - 28.0, width - 16.0 - 34.0)
+                        (width - 12.0 - 28.0, thumb - 16.0 - 34.0)
                     };
                     div()
                         .absolute()
@@ -674,7 +695,8 @@ pub(crate) fn collection_card(
 /// Os cards da Coleção em grid que quebra linha e monta só o que está à
 /// vista: os ids são `{id}-card-{i}`. Cada card tem `card_width` de
 /// largura, e as colunas saem dela com o vão dos cards (os perfis usam
-/// [`PROFILE_CARD_MIN`]).
+/// [`PROFILE_CARD_MIN`], os vídeos usam [`VIDEO_CARD_MIN`]). A célula
+/// soma a capa — o thumb 16:9 nos vídeos — mais o texto.
 pub(crate) fn collection_grid(
     id: &str,
     cards: Vec<CollectionCard>,
@@ -683,11 +705,21 @@ pub(crate) fn collection_grid(
     player: &Entity<Player>,
     tidal: &Palette,
 ) -> AnyElement {
+    let cover = cards
+        .iter()
+        .map(|card| {
+            if card.wide {
+                video_thumb_height(card_width)
+            } else {
+                card_width
+            }
+        })
+        .fold(0.0, f32::max);
     let height = cards
         .iter()
         .map(|card| card.text_height)
         .fold(0.0, f32::max)
-        + card_width;
+        + cover;
     let count = cards.len();
     let (prefix, router, player, tidal) = (
         id.to_string(),
@@ -700,12 +732,12 @@ pub(crate) fn collection_grid(
         count,
         size(px(card_width), px(height)),
         px(CARD_GAP),
-        move |index, _, cx| {
+        move |index, cell, _, cx| {
             let card_id = format!("{prefix}-card-{index}");
             grid_card(
                 &card_id,
                 &cards[index],
-                card_width,
+                f32::from(cell),
                 &router,
                 &player,
                 &tidal,
@@ -768,7 +800,8 @@ pub(crate) fn grid_card(
             item_menu::on_right_click(element, ItemMenu::new(subject.clone(), player, router))
                 .into_any_element()
         }
-        // O vídeo não tem menu na Coleção: o clique (e o play) abre a rota.
+        // O vídeo não tem menu na Coleção: o clique e o play tocam e
+        // abrem a rota dele.
         (Some(CardExtra::Video(_)), _) | (None, None) => element.into_any_element(),
     }
 }
@@ -1066,7 +1099,19 @@ pub(crate) fn card_element(
                 .overflow_hidden()
                 .text_ellipsis(),
         );
-    if let Some(route) = &card.route {
+    // O clique no card de vídeo toca e abre (como o play do card e o
+    // menu); nos outros, só abre a rota.
+    if let Some(video) = card.video.clone() {
+        let player = player.clone();
+        let router = router.clone();
+        let route = card.route.clone();
+        el = el.cursor_pointer().on_click(move |_, _, cx| {
+            player.update(cx, |player, cx| player.play_video(&video, cx));
+            if let Some(route) = &route {
+                router.update(cx, |router, cx| router.open(route.clone(), cx));
+            }
+        });
+    } else if let Some(route) = &card.route {
         let router = router.clone();
         let route = route.clone();
         el = el
@@ -1595,13 +1640,17 @@ pub(crate) fn compact_section(
         .gap(px(COMPACT_GAP));
     for column in 0..columns {
         let mut stack = v_flex().flex_1().min_w_0();
-        for (position, track) in tracks.iter().take(shown).enumerate() {
+        for position in 0..shown {
             // O TIDAL preenche a grade por coluna: a posição desce e a
             // coluna anda (`col = pos/fileiras`).
             if position / rows == column {
                 stack = stack.child(compact_row(
                     &format!("{prefix}-compact-song-{index}-{position}"),
-                    track,
+                    CompactPlay {
+                        tracks: &tracks,
+                        position,
+                        name: &title,
+                    },
                     router,
                     player,
                     tidal,
@@ -1638,17 +1687,30 @@ pub(crate) fn compact_section(
     )
 }
 
+/// O que o clique de uma faixa da grade compacta toca: a shelf com o
+/// índice clicado e o nome dela (o contexto do play).
+struct CompactPlay<'a> {
+    tracks: &'a [&'a model::Track],
+    position: usize,
+    name: &'a str,
+}
+
 /// Uma faixa da grade compacta: fileira de 72 com a capa de 56, título e
 /// artista truncados, o `E` de explícito e o `…` com o menu da faixa; o
-/// clique toca, a filtrada sai cinza. O id é o dado por quem chama.
+/// clique toca a shelf inteira a partir da linha (o contexto da shelf),
+/// a filtrada sai cinza. O id é o dado por quem chama.
 fn compact_row(
     id: &str,
-    track: &model::Track,
+    play: CompactPlay<'_>,
     router: &Entity<Router>,
     player: &Entity<Player>,
     tidal: &Palette,
     cx: &App,
 ) -> AnyElement {
+    let tracks = play.tracks;
+    let position = play.position;
+    let name = play.name;
+    let track = tracks[position];
     let greyed = player.read(cx).row_greyed(track, cx);
     let current = player.read(cx).current_track() == Some(track.id);
     let menu = TrackMenu {
@@ -1664,7 +1726,8 @@ fn compact_row(
         .as_ref()
         .and_then(|album| album.cover.as_ref())
         .map(cover_url);
-    let track_id = track.id;
+    let ids: Vec<model::TrackId> = tracks.iter().map(|track| track.id).collect();
+    let name = name.to_string();
     let player = player.clone();
     let row = h_flex()
         .id(id.to_string())
@@ -1676,7 +1739,16 @@ fn compact_row(
         .cursor_pointer()
         .when(greyed, |row| row.opacity(0.5))
         .on_click(move |_, _, cx| {
-            player.update(cx, |player, cx| player.play_ids(&[track_id], cx));
+            player.update(cx, |player, cx| {
+                player.play_context_from(
+                    PlayContext::List,
+                    Some(name.clone()),
+                    &ids,
+                    StartAt::Index(position),
+                    None,
+                    cx,
+                );
+            });
         })
         .child(cover_image(&cover, COMPACT_COVER, false, tidal))
         .child(

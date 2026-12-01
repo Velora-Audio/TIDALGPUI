@@ -584,6 +584,18 @@ impl Downloads {
         self.kept.iter().any(|kept| kept.collection == *collection)
     }
 
+    /// A coleção está pronta offline: mantida E sem pedido dela na fila
+    /// (em fila, falho ou esperando conexão não limitada — nada pendente).
+    /// Só ela vale para o chip "Offline" e o filtro da Coleção.
+    pub fn offline_ready(&self, collection: &CollectionRef) -> bool {
+        self.keeps(collection)
+            && !self.queue.iter().any(|job| {
+                job.contexts
+                    .iter()
+                    .any(|slot| slot.collection == *collection)
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn ready(&self) -> bool {
         self.store.is_some()

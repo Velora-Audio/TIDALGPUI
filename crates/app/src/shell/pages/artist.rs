@@ -795,13 +795,15 @@ fn artist_backdrop(url: &str, tidal: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// Os seguidores como o desktop do TIDAL: `1,951,000 followers`.
+/// Os seguidores como o desktop do TIDAL: `1,951,000 followers` (o
+/// separador de milhar segue o idioma em uso).
 fn format_followers(followers: u64) -> String {
+    let separator = crate::i18n::current().thousands_separator();
     let digits = followers.to_string();
     let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
+            grouped.push(separator);
         }
         grouped.push(digit);
     }
@@ -972,6 +974,14 @@ mod tests {
         assert_eq!(format_followers(0), "0 followers");
         assert_eq!(format_followers(999), "999 followers");
         assert_eq!(format_followers(1_000), "1,000 followers");
+        assert_eq!(format_followers(1_951_000), "1,951,000 followers");
+    }
+
+    #[test]
+    fn followers_use_locale_separator() {
+        crate::i18n::set_current(crate::i18n::Locale::PortugueseBrazil);
+        assert_eq!(format_followers(1_951_000), "1.951.000 seguidores");
+        crate::i18n::set_current(crate::i18n::Locale::English);
         assert_eq!(format_followers(1_951_000), "1,951,000 followers");
     }
 

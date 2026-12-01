@@ -653,6 +653,7 @@ fn card(
     Some(CollectionCard {
         cover: cover.map(|cover| cards::cover_url(&model::Image(cover))),
         round: false,
+        wide: false,
         title: title.to_string(),
         subtitle,
         subtitle_lines: 1,

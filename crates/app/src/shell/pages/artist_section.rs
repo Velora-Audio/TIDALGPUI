@@ -237,7 +237,7 @@ impl ArtistSectionView {
             total,
             size(px(cards::CARD_WIDTH), px(SECTION_CARD_HEIGHT)),
             px(cards::CARD_GAP),
-            move |index, _, cx: &mut App| {
+            move |index, cell, _, cx: &mut App| {
                 if index + 1 >= known && known < total {
                     let route = route.clone();
                     let pages = pages.clone();
@@ -245,6 +245,7 @@ impl ArtistSectionView {
                         pages.request_window(&route, known as u32, SECTION_WINDOW, cx);
                     });
                 }
+                let width = f32::from(cell);
                 match cards.get(index) {
                     Some(card) => cards::card_element(
                         &format!("{prefix}-card-{index}"),
@@ -252,11 +253,11 @@ impl ArtistSectionView {
                         &router,
                         &player,
                         &palette,
-                        cards::CARD_WIDTH,
+                        width,
                     ),
                     None => div()
-                        .w(px(cards::CARD_WIDTH))
-                        .h(px(SECTION_CARD_HEIGHT))
+                        .w(px(width))
+                        .h(px(SECTION_CARD_HEIGHT + (width - cards::CARD_WIDTH)))
                         .rounded(px(radius::EXTRA_SMALL))
                         .bg(palette.image_placeholder)
                         .into_any_element(),

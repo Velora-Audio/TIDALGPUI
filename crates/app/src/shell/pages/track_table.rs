@@ -599,11 +599,23 @@ impl TrackTable {
     /// do chip da Coleção).
     pub fn downloaded_count(&self, cx: &App) -> usize {
         let needle = self.view.filter.trim().to_lowercase();
+        self.downloaded_matching(cx, |track| matches_filter(track, &needle))
+    }
+
+    /// As baixadas entre as carregadas, sem o filtro de texto: o vazio
+    /// offline da Coleção decide por ela — digitar no filtro não esvazia
+    /// a seção nem some com o campo.
+    pub fn downloaded_count_unfiltered(&self, cx: &App) -> usize {
+        self.downloaded_matching(cx, |_| true)
+    }
+
+    /// As baixadas entre as carregadas que passam no `matches`.
+    fn downloaded_matching(&self, cx: &App, matches: impl Fn(&model::Track) -> bool) -> usize {
         let offline = crate::downloads::shared(cx);
         self.loaded_rows(cx)
             .iter()
             .filter(|(_, track)| {
-                matches_filter(track, &needle)
+                matches(track)
                     && offline
                         .as_ref()
                         .is_some_and(|downloads| downloads.read(cx).has_copy(track.id.0))

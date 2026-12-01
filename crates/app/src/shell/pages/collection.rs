@@ -18,6 +18,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt;
@@ -61,6 +63,10 @@ use crate::theme::tokens::{radius, space, typography};
 const PAGE_CAP: f32 = 1500.0;
 /// O tamanho de cada página pedida dos grids (o teto do TIDAL).
 const GRID_PAGE: u32 = 50;
+
+/// Quantos álbuns têm as faixas lidas em paralelo no `kick_album_tracks`:
+/// o bastante para andar, sem a rajada que toma 429.
+const ALBUM_TRACK_JOBS: usize = 4;
 /// Quantos itens de cada grid a Coleção lê no máximo (ordenar e filtrar
 /// pedem a lista inteira).
 const GRID_CAP: usize = 1000;
@@ -231,6 +237,10 @@ pub struct CollectionView {
     album_tracks: BTreeMap<u64, Vec<u64>>,
     /// Há uma leitura de faixas de álbum no ar.
     album_tracks_loading: bool,
+    /// A última leitura falhou em algum álbum: sem re-pedir a cada render
+    /// (a chave ausente não é dado), a próxima abertura do chip tenta de
+    /// novo.
+    album_tracks_failed: bool,
     /// A geração dos grids em voo.
     era: u64,
     /// Os grids já foram pedidos para a conta corrente?
@@ -383,6 +393,7 @@ impl CollectionView {
             offline_only: BTreeSet::new(),
             album_tracks: BTreeMap::new(),
             album_tracks_loading: false,
+            album_tracks_failed: false,
             era: 0,
             started: false,
             offline: false,
@@ -452,6 +463,7 @@ impl CollectionView {
         self.offline_only.clear();
         self.album_tracks.clear();
         self.album_tracks_loading = false;
+        self.album_tracks_failed = false;
         self.tracks
             .update(cx, |tracks, cx| tracks.set_offline_only(false, cx));
         // Com a Coleção aberta (ou vindo a abrir), a conta nova carrega
@@ -549,6 +561,7 @@ impl CollectionView {
 
     /// O chip "Offline" da seção: ligado, só os baixados; desligado, tudo.
     /// Na seção de músicas, a tabela partilhada recebe o estado junto.
+    /// Reabrir o chip tenta de novo a leitura que falhou.
     fn toggle_offline(&mut self, section: CollectionSection, cx: &mut Context<Self>) {
         let on = !self.offline_only.contains(&section);
         if on {
@@ -556,6 +569,7 @@ impl CollectionView {
         } else {
             self.offline_only.remove(&section);
         }
+        self.album_tracks_failed = false;
         if section == CollectionSection::Tracks {
             self.tracks
                 .update(cx, |tracks, cx| tracks.set_offline_only(on, cx));
@@ -565,12 +579,16 @@ impl CollectionView {
 
     /// Pede uma vez as faixas dos álbuns da grade ainda sem lista: o chip
     /// "Offline" precisa delas para achar os álbuns com todas as faixas
-    /// baixadas (sem a lista, só o espelhado vale).
+    /// baixadas (sem a lista, só o espelhado vale). Em paralelo limitado
+    /// (para não tomar 429 em série) e parando no primeiro 429; a falha
+    /// de um álbum não grava nada (a chave ausente pede de novo, na
+    /// próxima abertura do chip — sem martelar a cada render). Sem
+    /// `api()` (offline), nem tenta.
     fn kick_album_tracks(&mut self, cx: &mut Context<Self>) {
         let Some(grids) = &self.grids else {
             return;
         };
-        if self.album_tracks_loading {
+        if self.album_tracks_loading || self.album_tracks_failed {
             return;
         }
         let missing: Vec<u64> = grids
@@ -586,33 +604,65 @@ impl CollectionView {
             return;
         };
         let account = self.account_id.clone();
+        let total = missing.len();
         self.album_tracks_loading = true;
         // A rede roda no runtime (como os grids): o `spawn` da tela não é
         // Tokio e o `reqwest` travaria nele.
         let load = crate::runtime::spawn(async move {
-            let mut fetched = Vec::with_capacity(missing.len());
+            let throttle = Arc::new(tokio::sync::Semaphore::new(ALBUM_TRACK_JOBS));
+            let limited = Arc::new(AtomicBool::new(false));
+            let mut jobs = Vec::with_capacity(missing.len());
             for id in missing {
-                let tracks: Vec<u64> =
-                    read_all(|offset| api.album_tracks(model::AlbumId(id), offset, GRID_PAGE))
+                let api = api.clone();
+                let throttle = throttle.clone();
+                let limited = limited.clone();
+                jobs.push(tokio::spawn(async move {
+                    if limited.load(Ordering::Relaxed) {
+                        return (id, None);
+                    }
+                    let Ok(_permit) = throttle.acquire_owned().await else {
+                        return (id, None);
+                    };
+                    if limited.load(Ordering::Relaxed) {
+                        return (id, None);
+                    }
+                    match read_all(|offset| api.album_tracks(model::AlbumId(id), offset, GRID_PAGE))
                         .await
-                        .map(|tracks| tracks.into_iter().map(|track| track.id.0).collect())
-                        .unwrap_or_default();
-                fetched.push((id, tracks));
+                    {
+                        Ok(tracks) => (
+                            id,
+                            Some(tracks.into_iter().map(|track| track.id.0).collect()),
+                        ),
+                        Err(ApiError::RateLimited(_)) => {
+                            limited.store(true, Ordering::Relaxed);
+                            (id, None)
+                        }
+                        Err(_) => (id, None),
+                    }
+                }));
+            }
+            let mut fetched = Vec::new();
+            for job in jobs {
+                if let Ok((id, Some(tracks))) = job.await {
+                    fetched.push((id, tracks));
+                }
             }
             fetched
         });
         let task = cx.spawn(async move |this, cx| {
-            let Ok(fetched) = load.await else {
-                return;
-            };
+            let fetched: Vec<(u64, Vec<u64>)> = load.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
+                // Em toda saída o pedido sai do ar — inclusive no erro e
+                // na troca de conta (a chave ausente pede de novo na
+                // próxima abertura do chip, sem martelar a cada render).
+                this.album_tracks_loading = false;
+                this.album_tracks_failed = fetched.len() < total;
                 if this.account_id != account {
                     return;
                 }
                 for (id, tracks) in fetched {
                     this.album_tracks.insert(id, tracks);
                 }
-                this.album_tracks_loading = false;
                 cx.notify();
             });
         });
@@ -821,8 +871,12 @@ impl CollectionView {
                 if count > 0 {
                     body = body.child(offline_chip(section, only, downloaded, tidal, cx));
                 }
-                if only && downloaded == 0 {
-                    body.child(offline_empty("collection-tracks", downloaded, tidal))
+                // O vazio offline decide sem o filtro de texto: com filtro
+                // ativo que não casa nada, a tabela mostra o "sem
+                // resultados" dela (o campo segue na tela).
+                let downloaded_all = self.tracks.read(cx).downloaded_count_unfiltered(cx);
+                if only && downloaded_all == 0 {
+                    body.child(offline_empty("collection-tracks", downloaded_all, tidal))
                         .into_any_element()
                 } else {
                     body.child(self.tracks.clone()).into_any_element()
@@ -902,7 +956,7 @@ impl CollectionView {
                 let scoped = library::offline_view(&grids.albums, |album| {
                     downloads.as_ref().is_some_and(|downloads| {
                         let downloads = downloads.read(cx);
-                        downloads.keeps(&CollectionRef::new(
+                        downloads.offline_ready(&CollectionRef::new(
                             CollectionKind::Album,
                             album.id.to_string(),
                         )) || self.album_tracks.get(&album.id.0).is_some_and(|tracks| {
@@ -961,7 +1015,7 @@ impl CollectionView {
                     .collect();
                 let scoped = library::offline_view(&all, |playlist| {
                     downloads.as_ref().is_some_and(|downloads| {
-                        downloads.read(cx).keeps(&CollectionRef::new(
+                        downloads.read(cx).offline_ready(&CollectionRef::new(
                             CollectionKind::Playlist,
                             playlist.id.0.clone(),
                         ))
@@ -989,9 +1043,10 @@ impl CollectionView {
             Shelf::Mixes => {
                 let scoped = library::offline_view(&grids.mixes, |mix| {
                     downloads.as_ref().is_some_and(|downloads| {
-                        downloads
-                            .read(cx)
-                            .keeps(&CollectionRef::new(CollectionKind::Mix, mix.id.0.clone()))
+                        downloads.read(cx).offline_ready(&CollectionRef::new(
+                            CollectionKind::Mix,
+                            mix.id.0.clone(),
+                        ))
                     })
                 });
                 let downloaded = scoped.len();
@@ -1047,9 +1102,12 @@ impl CollectionView {
             .text_color(tidal.text_30)
             .into_any_element()
         } else {
-            // Os perfis usam o card redondo menor: as colunas saem dele.
+            // Os perfis usam o card redondo menor e os vídeos o thumb
+            // 16:9 mais largo: as colunas saem deles.
             let card_width = if shelf == Shelf::Artists {
                 cards::PROFILE_CARD_MIN
+            } else if shelf == Shelf::Videos {
+                cards::VIDEO_CARD_MIN
             } else {
                 cards::COLLECTION_CARD_WIDTH
             };
@@ -1084,6 +1142,7 @@ pub(super) fn album_card(album: &model::Album) -> CollectionCard {
     CollectionCard {
         cover: album.cover.as_ref().map(cards::cover_url),
         round: false,
+        wide: false,
         title: album.title.clone(),
         subtitle: cards::artists_names(&album.artists),
         subtitle_lines: 1,
@@ -1106,6 +1165,7 @@ pub(super) fn artist_card(artist: &model::Artist) -> CollectionCard {
     CollectionCard {
         cover: artist.picture.as_ref().map(cards::cover_url),
         round: true,
+        wide: false,
         title: artist.name.clone(),
         subtitle: String::new(),
         subtitle_lines: 1,
@@ -1128,6 +1188,7 @@ pub(super) fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionC
             .or(playlist.image.as_ref())
             .map(cards::cover_url),
         round: false,
+        wide: false,
         title: playlist.title.clone(),
         subtitle: playlist
             .creator_name
@@ -1144,12 +1205,13 @@ pub(super) fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionC
     }
 }
 
-/// O card de um vídeo: o clique abre a rota do vídeo, e o play do card
-/// toca e abre (como o Play do menu do card de fileira).
+/// O card de um vídeo: o clique toca e abre a rota do vídeo, e o play
+/// do card toca e abre (como o Play do menu do card de fileira).
 pub(super) fn video_card(video: &model::Video) -> CollectionCard {
     CollectionCard {
         cover: video.cover.as_ref().map(cards::cover_url),
         round: false,
+        wide: true,
         title: video.title.clone(),
         subtitle: cards::artists_names(&video.artists),
         subtitle_lines: 1,
@@ -1173,6 +1235,7 @@ fn mix_card(mix: &model::Mix) -> CollectionCard {
     CollectionCard {
         cover: mix.image_url.clone(),
         round: false,
+        wide: false,
         title: mix.title.clone(),
         subtitle: mix.subtitle.clone().unwrap_or_default(),
         subtitle_lines: 2,
@@ -1720,6 +1783,18 @@ mod tests {
         player: Entity<Player>,
         dirs: AppDirs,
     ) -> (AnyWindowHandle, Entity<Shell>) {
+        open_shell_sized(cx, session, player, dirs, size(px(1200.), px(800.)))
+    }
+
+    /// Liga o kit uma vez, abre a janela real com o `Shell` no tamanho
+    /// dado.
+    fn open_shell_sized(
+        cx: &mut TestAppContext,
+        session: Entity<Session>,
+        player: Entity<Player>,
+        dirs: AppDirs,
+        window_size: gpui_kit::Size<gpui_kit::Pixels>,
+    ) -> (AnyWindowHandle, Entity<Shell>) {
         let settings = cx.update(|cx| cx.new(|_| Settings::default()));
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1732,7 +1807,7 @@ mod tests {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(0.), px(0.)),
-                        size: size(px(1200.), px(800.)),
+                        size: window_size,
                     })),
                     ..Default::default()
                 },
@@ -1970,23 +2045,11 @@ mod tests {
         });
     }
 
-    /// `collection_artists_grid_uses_responsive_round_cards`: o grid de
-    /// perfis deriva as colunas da largura (1000 → 4 colunas de 212 com
-    /// 16 de vão) e o card do artista é redondo, com o nome centralizado
-    /// (o `round` arredonda a capa e centraliza o texto).
+    /// `video_card_click_plays_route_video` (D1): a shelf de vídeos com um
+    /// card — clicar no corpo do card toca o vídeo e abre a rota dele
+    /// (não a tela do que já tocava, nem vazia).
     #[gpui_kit::test]
-    async fn collection_artists_grid_uses_responsive_round_cards(cx: &mut TestAppContext) {
-        assert_eq!(cards::profile_columns(1000.0), 4);
-        assert_eq!(cards::profile_columns(439.0), 1);
-        assert_eq!(cards::profile_columns(100.0), 1);
-        let card = artist_card(&model::Artist {
-            id: model::ArtistId(8847),
-            name: "Daft Punk".to_string(),
-            picture: None,
-        });
-        assert!(card.round, "a capa do perfil é redonda");
-        assert_eq!(card.title, "Daft Punk");
-
+    async fn video_card_click_plays_route_video(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let server = local_server();
         server.on(
@@ -1997,7 +2060,7 @@ mod tests {
         for path in [
             "/v1/users/12345678/favorites/tracks",
             "/v1/users/12345678/favorites/albums",
-            "/v1/users/12345678/favorites/videos",
+            "/v1/users/12345678/favorites/artists",
             "/v1/users/12345678/playlists",
         ] {
             server.on(
@@ -2011,10 +2074,86 @@ mod tests {
         }
         server.on(
             "GET",
-            "/v1/users/12345678/favorites/artists",
+            "/v1/users/12345678/favorites/videos",
             ScriptedResponse::json(
                 200,
-                r#"{"limit":50,"offset":0,"totalNumberOfItems":2,"items":[{"item":{"id":8847,"name":"Daft Punk"}},{"item":{"id":5534200,"name":"The Weeknd"}}]}"#,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[
+                    {"created":"2026-10-01T12:00:00.000+0000",
+                     "item":{"id":113264,"title":"Around the World","duration":244,
+                      "imageId":"9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d",
+                      "artists":[{"id":8847,"name":"Daft Punk"}],
+                      "releaseDate":"2007-05-14"}}
+                ]}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player.clone(), dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+        click(cx, window, "collection-section-videos");
+        until_visible(cx, window, "collection-videos-card-0").await;
+
+        // O clique no corpo do card toca e abre a rota do vídeo.
+        click(cx, window, "collection-videos-card-0");
+        router.read_with(cx, |router, _| {
+            assert_eq!(
+                *router.current(),
+                Route::Video(model::VideoId(113_264)),
+                "o clique no card abre a rota do vídeo"
+            );
+        });
+        player.read_with(cx, |player, _| {
+            assert_eq!(
+                player.current_video(),
+                Some(model::VideoId(113_264)),
+                "o clique no card marca o vídeo corrente"
+            );
+        });
+    }
+
+    /// `collection_videos_grid_is_16_by_9`: a aba Vídeos mostra miniaturas
+    /// 16:9 — a capa do 1.º card mede largura × 9/16 (±1 px), não o
+    /// quadrado 232×232.
+    #[gpui_kit::test]
+    async fn collection_videos_grid_is_16_by_9(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        for path in [
+            "/v1/users/12345678/favorites/tracks",
+            "/v1/users/12345678/favorites/albums",
+            "/v1/users/12345678/favorites/artists",
+            "/v1/users/12345678/playlists",
+        ] {
+            server.on(
+                "GET",
+                path,
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+        }
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/videos",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[
+                    {"created":"2026-10-01T12:00:00.000+0000",
+                     "item":{"id":113264,"title":"Around the World","duration":244,
+                      "imageId":"9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d",
+                      "artists":[{"id":8847,"name":"Daft Punk"}],
+                      "releaseDate":"2007-05-14"}}
+                ]}"#,
             ),
         );
         let session = signed_in_session(cx, &server).await;
@@ -2025,24 +2164,131 @@ mod tests {
 
         router.update(cx, |router, cx| router.open(Route::Collection, cx));
         until_visible(cx, window, "collection-page").await;
-        click(cx, window, "collection-section-artists");
-        until_visible(cx, window, "collection-artists-card-1").await;
+        click(cx, window, "collection-section-videos");
+        until_visible(cx, window, "collection-videos-card-0-cover").await;
 
-        // Os cards de perfil ocupam a coluna de 212 (vão de 16): o
-        // segundo cai ao lado do primeiro, com o passo de 228.
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            let first = window.find("collection-artists-card-0").bounds();
-            let second = window.find("collection-artists-card-1").bounds();
-            assert_eq!((first.size.width, first.size.height), (px(212.), px(286.)));
-            assert_eq!(second.origin.y, first.origin.y);
-            assert_eq!(second.origin.x - first.origin.x, px(228.));
+            let cover = window.find("collection-videos-card-0-cover").bounds();
+            let width = f32::from(cover.size.width);
+            let height = f32::from(cover.size.height);
             assert!(
-                window.find("collection-artists-card-0-title").visible(),
-                "o nome do perfil aparece no card"
+                (height - width * 9.0 / 16.0).abs() <= 1.0,
+                "a capa do vídeo é 16:9 ({width}×{height})"
             );
         })
         .unwrap();
+    }
+
+    /// `profiles_grid_stretches_cells` (D1): o grid de perfis estica a
+    /// célula para encher a largura — as colunas saem da mínima de 212
+    /// (`floor((w+16)/(212+16))`) e a borda direita do último card da
+    /// linha fica a < 1 px da borda do grid, em 1000 e em 1200 px.
+    #[gpui_kit::test]
+    async fn profiles_grid_stretches_cells(cx: &mut TestAppContext) {
+        let card = artist_card(&model::Artist {
+            id: model::ArtistId(8847),
+            name: "Daft Punk".to_string(),
+            picture: None,
+        });
+        assert!(card.round, "a capa do perfil é redonda");
+        assert_eq!(card.title, "Daft Punk");
+
+        for width in [1000.0, 1200.0] {
+            cx.executor().allow_parking();
+            let server = local_server();
+            server.on(
+                "GET",
+                "/v1/users/12345678",
+                ScriptedResponse::json(200, USER_JSON),
+            );
+            for path in [
+                "/v1/users/12345678/favorites/tracks",
+                "/v1/users/12345678/favorites/albums",
+                "/v1/users/12345678/favorites/videos",
+                "/v1/users/12345678/playlists",
+            ] {
+                server.on(
+                    "GET",
+                    path,
+                    ScriptedResponse::json(
+                        200,
+                        r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                    ),
+                );
+            }
+            let artists: String = (0..8)
+                .map(|index| {
+                    let id = 8847 + index;
+                    format!(r#"{{"item":{{"id":{id},"name":"Artista {id}"}}}}"#)
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            server.on(
+                "GET",
+                "/v1/users/12345678/favorites/artists",
+                ScriptedResponse::json(
+                    200,
+                    &format!(
+                        r#"{{"limit":50,"offset":0,"totalNumberOfItems":8,"items":[{artists}]}}"#
+                    ),
+                ),
+            );
+            server.on(
+                "GET",
+                "/v2/favorites/mixes",
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+            let session = signed_in_session(cx, &server).await;
+            let player = test_player(cx, &session);
+            let (_dir, dirs) = test_dirs();
+            let (window, shell) =
+                open_shell_sized(cx, session, player, dirs, size(px(width), px(800.)));
+            let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+            router.update(cx, |router, cx| router.open(Route::Collection, cx));
+            until_visible(cx, window, "collection-page").await;
+            click(cx, window, "collection-section-artists");
+            until_visible(cx, window, "collection-artists-card-7").await;
+
+            // A célula enche a largura: as colunas saem da mínima e o
+            // último card da linha termina junto com o grid.
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let grid = window.find("collection-artists").bounds();
+                let grid_width = f32::from(grid.size.width);
+                let expected =
+                    ((grid_width + 16.0) / (cards::PROFILE_CARD_MIN + 16.0)).floor() as usize;
+                let first = window.find("collection-artists-card-0").bounds();
+                let mut row = 0;
+                for index in 0..8 {
+                    let card = window
+                        .find(format!("collection-artists-card-{index}"))
+                        .bounds();
+                    if (f32::from(card.origin.y) - f32::from(first.origin.y)).abs() < 1.0 {
+                        row += 1;
+                    }
+                }
+                assert_eq!(row, expected.max(1), "colunas em {width}: {expected}");
+                let last = window
+                    .find(format!("collection-artists-card-{}", expected.max(1) - 1))
+                    .bounds();
+                let grid_right = f32::from(grid.origin.x) + grid_width;
+                let last_right = f32::from(last.origin.x) + f32::from(last.size.width);
+                assert!(
+                    (last_right - grid_right).abs() < 1.0,
+                    "o último card termina com o grid em {width}: card {last_right}, grid {grid_right}"
+                );
+                assert!(
+                    f32::from(first.size.width) >= cards::PROFILE_CARD_MIN,
+                    "a célula nunca encolhe da mínima"
+                );
+            })
+            .unwrap();
+        }
     }
 
     /// O grant no cofre para a conta dada (id do usuário), válido por uma
@@ -2096,6 +2342,380 @@ mod tests {
         format!(
             r#"{{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{{"item":{{"id":{album_id},"title":"{title}","artists":[{{"id":8847,"name":"Daft Punk"}}],"numberOfTracks":10,"duration":600}}}}]}}"#
         )
+    }
+
+    /// O rótulo acessível de um elemento da janela (o texto do chip).
+    fn chip_label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> String {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find(id.to_string())
+                .unwrap_or_else(|| panic!("falta o elemento {id}"))
+                .label()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .unwrap()
+    }
+
+    /// `offline_chip_excludes_pending_collection` (D1): a playlist com o
+    /// download pedido e o job pendente não entra no chip (conta 0);
+    /// concluídos os jobs, conta 1.
+    #[gpui_kit::test]
+    async fn offline_chip_excludes_pending_collection(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        for path in [
+            "/v1/users/12345678/favorites/tracks",
+            "/v1/users/12345678/favorites/albums",
+            "/v1/users/12345678/favorites/artists",
+            "/v1/users/12345678/favorites/videos",
+            "/v1/users/12345678/playlistsAndFavoritePlaylists",
+        ] {
+            server.on(
+                "GET",
+                path,
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+        }
+        server.on(
+            "GET",
+            "/v2/favorites/mixes",
+            ScriptedResponse::json(200, r#"{"limit":50,"offset":0,"total":0,"items":[]}"#),
+        );
+        const PLAYLIST: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+        server.on(
+            "GET",
+            "/v1/users/12345678/playlists",
+            ScriptedResponse::json(
+                200,
+                &format!(
+                    r#"{{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{{"uuid":"{PLAYLIST}","title":"Fim de semana","numberOfTracks":2,"duration":400,"creator":{{"id":12345678,"name":"Ada Lovelace"}}}}]}}"#
+                ),
+            ),
+        );
+        server.on(
+            "GET",
+            &format!("/v1/playlists/{PLAYLIST}/items"),
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":100,"offset":0,"totalNumberOfItems":2,"items":[
+                    {"type":"track","item":{"id":91,"title":"Faixa 91","duration":200,"allowStreaming":true,"streamReady":true,"artists":[{"id":1,"name":"Artista"}]}},
+                    {"type":"track","item":{"id":92,"title":"Faixa 92","duration":200,"allowStreaming":true,"streamReady":true,"artists":[{"id":1,"name":"Artista"}]}}
+                ]}"#,
+            ),
+        );
+        for id in [91, 92] {
+            let bts = format!(
+                r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{}/audio/{}?token=segredo"]}}"#,
+                server.base_url(),
+                id
+            );
+            server.on(
+                "GET",
+                &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+                ScriptedResponse::json(
+                    200,
+                    &format!(
+                        r#"{{"trackId":{id},"assetPresentation":"FULL","audioQuality":"LOSSLESS","manifestMimeType":"application/vnd.tidal.bts","manifest":"{}"}}"#,
+                        base64::Engine::encode(
+                            &base64::engine::general_purpose::STANDARD,
+                            bts
+                        )
+                    ),
+                )
+                .with_delay(Duration::from_millis(1200)),
+            );
+            server.on(
+                "GET",
+                &format!("/audio/{id}"),
+                ScriptedResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: format!("audio da faixa {id}").into_bytes(),
+                    delay: None,
+                },
+            );
+        }
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session.clone(), player, dirs);
+
+        // Os downloads sobre a sessão, com espaço livre (a fila anda).
+        let library_root = tempfile::tempdir().expect("diretório temporário");
+        cx.update(|cx| {
+            crate::shared_library::install(
+                session.clone(),
+                Some(library_root.path().to_path_buf()),
+                cx,
+            );
+        });
+        let settings = shell.read_with(cx, |shell, _| shell.settings().clone());
+        let downloads = cx.update(|cx| {
+            let downloads = crate::downloads::install(session.clone(), settings, cx);
+            downloads.update(cx, |downloads, _| {
+                downloads.set_free_space(std::sync::Arc::new(|_| Some(u64::MAX)));
+            });
+            downloads
+        });
+        cx.condition(&downloads, |downloads, _| downloads.ready())
+            .await;
+
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+        click(cx, window, "collection-section-playlists");
+        until_visible(cx, window, "collection-playlists-offline-chip").await;
+
+        // Pede o download: mantida na hora, com os jobs na fila.
+        let collection = CollectionRef::new(CollectionKind::Playlist, PLAYLIST.to_string());
+        downloads.update(cx, |downloads, cx| {
+            downloads.download_collection(collection.clone(), "Fim de semana".into(), cx);
+        });
+        cx.condition(&downloads, |downloads, _| !downloads.queue().is_empty())
+            .await;
+        assert!(
+            downloads.read_with(cx, |downloads, _| downloads.keeps(&collection)),
+            "pedida: mantida na hora"
+        );
+        assert_eq!(
+            chip_label(cx, window, "collection-playlists-offline-count"),
+            "0 offline",
+            "com o job pendente, o chip conta 0"
+        );
+
+        // Concluídos os jobs, conta 1.
+        cx.condition(&downloads, |downloads, _| downloads.downloaded().len() == 2)
+            .await;
+        for _ in 0..400 {
+            if chip_label(cx, window, "collection-playlists-offline-count") == "1 offline" {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            chip_label(cx, window, "collection-playlists-offline-count"),
+            "1 offline",
+            "concluído o download, o chip conta 1"
+        );
+    }
+
+    /// `offline_filter_keeps_input_visible` (D1): com o chip ligado e 2
+    /// baixadas, digitar no filtro algo que não casa nenhuma ("zzz") não
+    /// some com o campo nem mostra o vazio offline — a tabela mostra o
+    /// "sem resultados" dela.
+    #[gpui_kit::test]
+    async fn offline_filter_keeps_input_visible(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/tracks",
+            ScriptedResponse::json(200, FAVORITES_TRACKS),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session.clone(), player, dirs);
+
+        // Os downloads com as 2 curtidas baixadas.
+        let library_root = tempfile::tempdir().expect("diretório temporário");
+        cx.update(|cx| {
+            crate::shared_library::install(
+                session.clone(),
+                Some(library_root.path().to_path_buf()),
+                cx,
+            );
+        });
+        let settings = shell.read_with(cx, |shell, _| shell.settings().clone());
+        let downloads = cx.update(|cx| crate::downloads::install(session.clone(), settings, cx));
+        cx.condition(&downloads, |downloads, _| downloads.ready())
+            .await;
+        // Semeia DEPOIS da loja pronta (a carga assíncrona dela parte do
+        // disco e apagaria o seed).
+        downloads.update(cx, |downloads, cx| {
+            downloads.seed_downloaded(&[31, 32], cx);
+        });
+
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-tracks-offline-chip").await;
+
+        // Liga o chip e filtra por algo que não casa nenhuma baixada.
+        click(cx, window, "collection-tracks-offline-chip");
+        until_visible(cx, window, "liked-row-0").await;
+        let table = shell.read_with(cx, |shell, cx| {
+            shell.collection_view().read(cx).tracks_table().clone()
+        });
+        table.update(cx, |table, cx| table.set_filter("zzz", cx));
+        cx.run_until_parked();
+
+        // O campo segue na árvore e a tabela mostra o "sem resultados"
+        // dela — não o vazio offline.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("liked-filter").is_some(),
+                "o campo de filtro não some no meio da digitação"
+            );
+            assert!(
+                window.try_find("liked-no-match").is_some(),
+                "a tabela mostra o sem resultados dela"
+            );
+            assert!(
+                window.try_find("collection-tracks-offline-empty").is_none(),
+                "o vazio offline não toma a seção com filtro ativo"
+            );
+        })
+        .unwrap();
+    }
+
+    /// `album_tracks_failure_retries` (D1): a 1.ª leitura das faixas falha
+    /// (500) — a chave não é gravada e o pedido sai do ar; reabrir o chip
+    /// pede de novo e guarda.
+    #[gpui_kit::test]
+    async fn album_tracks_failure_retries(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        for path in [
+            "/v1/users/12345678/favorites/tracks",
+            "/v1/users/12345678/favorites/artists",
+            "/v1/users/12345678/favorites/videos",
+            "/v1/users/12345678/playlists",
+            "/v1/users/12345678/playlistsAndFavoritePlaylists",
+        ] {
+            server.on(
+                "GET",
+                path,
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+        }
+        server.on(
+            "GET",
+            "/v2/favorites/mixes",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+            ),
+        );
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/albums",
+            ScriptedResponse::json(200, &albums_json(501, "Album X")),
+        );
+        // A 1.ª leitura falha (o 500 retenta no cliente e cai), a 2.ª vem.
+        server.on(
+            "GET",
+            "/v1/albums/501/tracks",
+            ScriptedResponse::json(500, "{}"),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/501/tracks",
+            ScriptedResponse::json(500, "{}"),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/501/tracks",
+            ScriptedResponse::json(500, "{}"),
+        );
+        server.on(
+            "GET",
+            "/v1/albums/501/tracks",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[{"id":71001,"title":"Faixa 1","duration":200}]}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+        click(cx, window, "collection-section-albums");
+        until_visible(cx, window, "collection-albums-offline-chip").await;
+
+        // Liga o chip: a leitura falha — chave ausente, pedido fora do ar.
+        click(cx, window, "collection-albums-offline-chip");
+        for _ in 0..500 {
+            let (loading, known) = shell.read_with(cx, |shell, cx| {
+                let view = shell.collection_view().read(cx);
+                (
+                    view.album_tracks_loading,
+                    view.album_tracks.contains_key(&501),
+                )
+            });
+            if !loading {
+                assert!(!known, "a falha não grava a chave (reabrir pede de novo)");
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        shell.read_with(cx, |shell, cx| {
+            let view = shell.collection_view().read(cx);
+            assert!(
+                !view.album_tracks_loading,
+                "o pedido saiu do ar inclusive no erro"
+            );
+            assert!(
+                !view.album_tracks.contains_key(&501),
+                "a falha não grava a chave"
+            );
+        });
+
+        // Desliga e religa o chip: pede de novo e guarda.
+        click(cx, window, "collection-albums-offline-chip");
+        click(cx, window, "collection-albums-offline-chip");
+        for _ in 0..500 {
+            let known = shell.read_with(cx, |shell, cx| {
+                shell
+                    .collection_view()
+                    .read(cx)
+                    .album_tracks
+                    .contains_key(&501)
+            });
+            if known {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        shell.read_with(cx, |shell, cx| {
+            let view = shell.collection_view().read(cx);
+            assert_eq!(
+                view.album_tracks.get(&501),
+                Some(&vec![71001]),
+                "reabrir o chip pede de novo e guarda"
+            );
+            assert!(!view.album_tracks_loading, "o pedido saiu do ar no sucesso");
+        });
+        assert!(
+            gets_to(&server, "/v1/albums/501/tracks").len() >= 2,
+            "a releitura pediu de novo"
+        );
     }
 
     /// `collection_resets_between_accounts`: os grids da Coleção são da

@@ -28,8 +28,10 @@ impl Feed {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeedEntry {
     pub item: FeedItem,
-    /// Quando aconteceu, `YYYY-MM-DD` (UTC), para os grupos por mês;
-    /// vazia quando o TIDAL não diz.
+    /// Quando aconteceu: o `occurredAt` completo (RFC 3339), ou
+    /// `YYYY-MM-DD` puro nos dados antigos; vazia quando o TIDAL não
+    /// diz. Os grupos por mês e semana saem da data civil na zona do
+    /// sistema (ver `feed_group`).
     pub date: String,
     /// O TIDAL já a mostrou (sem o ponto de não lido).
     pub seen: bool,

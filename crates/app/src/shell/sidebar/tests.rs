@@ -1185,6 +1185,11 @@ async fn collection_offline_chip_filters_each_section(cx: &mut TestAppContext) {
         ScriptedResponse::json(200, &tracks_page(&[11, 12])),
     );
     playlist_items(&server, CHARLIE, &[41, 42]);
+    // O áudio de verdade das faixas baixadas: o chip Offline só conta a
+    // coleção pronta, sem jobs na fila.
+    for id in [11, 12, 41, 42] {
+        serve_track_audio(&server, id);
+    }
     let app = start(cx, server).await;
     let state = tempfile::tempdir().expect("diretório temporário");
     let root = state.path().to_path_buf();
@@ -1205,6 +1210,14 @@ async fn collection_offline_chip_filters_each_section(cx: &mut TestAppContext) {
     right_click(cx, app.window, "collection-albums-card-0");
     pick(cx, app.window, "Download").await;
     until_toast(cx, &app, "Download started").await;
+
+    // O chip só conta a coleção pronta: espera os jobs concluírem.
+    wait(cx, "o álbum baixa", |cx| {
+        downloads.read_with(cx, |downloads, _| {
+            downloads.downloaded().contains(&11) && downloads.downloaded().contains(&12)
+        })
+    })
+    .await;
 
     // Ligado: só o baixado, com a contagem. Desligado: tudo de volta.
     click(cx, app.window, "collection-albums-offline-chip");
@@ -1228,6 +1241,12 @@ async fn collection_offline_chip_filters_each_section(cx: &mut TestAppContext) {
     until_toast(cx, &app, "Download started").await;
     let charlie = CollectionRef::new(CollectionKind::Playlist, CHARLIE);
     assert!(downloads.read_with(cx, |downloads, _| downloads.keeps(&charlie)));
+    wait(cx, "a playlist baixa", |cx| {
+        downloads.read_with(cx, |downloads, _| {
+            downloads.downloaded().contains(&41) && downloads.downloaded().contains(&42)
+        })
+    })
+    .await;
     click(cx, app.window, "collection-playlists-offline-chip");
     until_label(
         cx,
@@ -1651,12 +1670,31 @@ async fn collection_card_play_button_plays_without_opening(cx: &mut TestAppConte
         window.render_frame(cx);
         window.hover("collection-mixes-card-0", cx);
         window.render_frame(cx);
+        // A célula estica para encher a largura (mínimo 232): a largura
+        // é (grade − vãos)/colunas e a altura acompanha (232 de capa +
+        // 111 de texto na mínima).
+        let grid = window.find("collection-mixes").bounds();
+        let grid_width = f32::from(grid.size.width);
+        let columns = ((grid_width + 16.0) / (232.0 + 16.0)).floor().max(1.0);
+        let expected = (grid_width - 16.0 * (columns - 1.0)) / columns;
         let card = window.find("collection-mixes-card-0").bounds();
-        assert_eq!((card.size.width, card.size.height), (px(232.), px(343.)));
+        let width = f32::from(card.size.width);
+        assert!(
+            (width - expected).abs() < 1.0,
+            "a célula estica para encher a grade: {card:?} em {grid:?}"
+        );
+        assert!(
+            (f32::from(card.size.height) - (width + 111.0)).abs() < 1.0,
+            "a altura acompanha o esticado: {card:?}"
+        );
         let play = window.find("collection-mixes-card-0-play").bounds();
         assert_eq!((play.size.width, play.size.height), (px(40.), px(40.)));
         assert_eq!(play.origin.x - card.origin.x, px(16.));
-        assert_eq!(play.origin.y - card.origin.y, px(232. - 16. - 40.));
+        assert!(
+            (f32::from(play.origin.y) - f32::from(card.origin.y) - (width - 16.0 - 40.0)).abs()
+                < 1.0,
+            "o play segue no canto da capa: {play:?} no card {card:?}"
+        );
         window.click("collection-mixes-card-0-play", cx);
     })
     .unwrap();
@@ -1707,6 +1745,38 @@ fn menu_labels(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> 
             .collect()
     })
     .unwrap()
+}
+
+/// O `playbackinfo` e o áudio de uma faixa para os downloads a baixarem
+/// de verdade (o chip Offline só conta a coleção pronta, sem jobs na fila).
+fn serve_track_audio(server: &TestServer, id: u64) {
+    use base64::Engine as _;
+    let bts = format!(
+        r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{}/audio/{}?token=segredo"]}}"#,
+        server.base_url(),
+        id
+    );
+    server.on(
+        "GET",
+        &format!("/v1/tracks/{id}/playbackinfopostpaywall"),
+        ScriptedResponse::json(
+            200,
+            &format!(
+                r#"{{"trackId":{id},"assetPresentation":"FULL","audioQuality":"LOSSLESS","manifestMimeType":"application/vnd.tidal.bts","manifest":"{}"}}"#,
+                base64::engine::general_purpose::STANDARD.encode(bts)
+            ),
+        ),
+    );
+    server.on(
+        "GET",
+        &format!("/audio/{id}"),
+        ScriptedResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: format!("audio da faixa {id}").into_bytes(),
+            delay: None,
+        },
+    );
 }
 
 fn tracks_page(ids: &[u64]) -> String {
