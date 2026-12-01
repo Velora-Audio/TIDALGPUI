@@ -166,12 +166,21 @@ pub struct PlayerBar {
     quality_anchor_bounds: Option<Bounds<Pixels>>,
     /// O coração segue os favoritos.
     _favorites: Option<Subscription>,
+    /// A preferência Blur/Color (o preparo segue ela).
+    _settings: Subscription,
     /// A capa atual desfocada (preparada fora da UI quando a faixa muda).
     blur: Option<BlurredImage>,
     /// A capa para a qual o preparo vale (a troca dispara o próximo).
     blur_url: Option<String>,
     /// A geração do preparo em voo: resposta velha é descartada.
     blur_generation: u64,
+    /// Quantas texturas o teste viu soltas (só testes: o `drop_image`).
+    #[cfg(test)]
+    released_for_test: usize,
+    /// Quantos preparos o teste viu começar (só testes: o gate da
+    /// preferência).
+    #[cfg(test)]
+    prepares_for_test: usize,
     /// A faixa troca: o desfoque acompanha.
     _player: Subscription,
 }
@@ -221,6 +230,9 @@ impl PlayerBar {
     ) -> Self {
         let queue_panel_subscription = cx.observe(&queue_panel, |_, _, cx| cx.notify());
         let player_subscription = cx.observe(&player, |this, _, cx| this.sync_blur(cx));
+        // A preferência (Blur/Color) também rege o preparo: trocar
+        // Color→Blur prepara a capa atual; Blur→Color solta.
+        let settings_subscription = cx.observe(&settings, |this, _, cx| this.sync_blur(cx));
         let output_menu =
             cx.new(|_| AudioOutputMenu::new(player.clone(), settings.clone(), dirs.clone()));
         let mut this = Self {
@@ -246,6 +258,11 @@ impl PlayerBar {
             blur: None,
             blur_url: None,
             blur_generation: 0,
+            #[cfg(test)]
+            released_for_test: 0,
+            #[cfg(test)]
+            prepares_for_test: 0,
+            _settings: settings_subscription,
             _player: player_subscription,
         };
         this.sync_blur(cx);
@@ -303,9 +320,11 @@ impl PlayerBar {
 
     /// A capa mudou: prepara o desfoque da atual fora da UI (o mesmo
     /// desfoque do now playing) e pinta quando chegar; a resposta de uma
-    /// geração velha é descartada. Sem capa, volta ao chapado. O desfoque
-    /// velho fica até o novo chegar (sem clarão na troca).
+    /// geração velha é descartada. A troca solta a anterior na hora (sem o
+    /// desfoque da faixa velha sob a nova) e só prepara com a preferência
+    /// Blur — com Color, nada sai para a rede.
     fn sync_blur(&mut self, cx: &mut Context<Self>) {
+        let preference = self.settings.read(cx).player_background;
         let url = self
             .player
             .read(cx)
@@ -314,15 +333,47 @@ impl PlayerBar {
             .and_then(|album| album.cover)
             .map(|cover| cover.url(256, 256));
         if url == self.blur_url {
+            // Mesma capa: só garante o invariante da preferência (Color
+            // solta; voltar a Blur com a mesma capa prepara de novo).
+            if preference != PlayerBackground::Blur {
+                self.drop_blur(cx);
+            } else if self.blur.is_none() && url.is_some() {
+                self.prepare_blur(url, cx);
+            }
             return;
         }
         self.blur_url = url.clone();
+        self.drop_blur(cx);
+        if preference == PlayerBackground::Blur {
+            self.prepare_blur(url, cx);
+        }
+    }
+
+    /// Solta a capa desfocada do atlas e zera (na troca de capa e na
+    /// preferência Color): a textura velha não vaza.
+    fn drop_blur(&mut self, cx: &mut Context<Self>) {
+        if let Some(old) = self.blur.take() {
+            cx.drop_image(old.image().clone(), None);
+            #[cfg(test)]
+            {
+                self.released_for_test += 1;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Começa o preparo da capa `url` fora da UI; a resposta de uma
+    /// geração velha é descartada e a falha não ressuscita o desfoque
+    /// velho (ele já caiu na troca).
+    fn prepare_blur(&mut self, url: Option<String>, cx: &mut Context<Self>) {
         self.blur_generation = self.blur_generation.wrapping_add(1);
         let Some(url) = url else {
-            self.blur = None;
-            cx.notify();
             return;
         };
+        #[cfg(test)]
+        {
+            self.prepares_for_test += 1;
+        }
         let generation = self.blur_generation;
         cx.spawn(async move |this, cx| {
             let prepared = runtime::spawn(async move {
@@ -338,10 +389,18 @@ impl PlayerBar {
                 if bar.blur_generation != generation {
                     return;
                 }
-                if let Some(prepared) = prepared {
-                    bar.blur = Some(prepared);
+                let Some(prepared) = prepared else {
                     cx.notify();
+                    return;
+                };
+                if let Some(old) = bar.blur.replace(prepared) {
+                    cx.drop_image(old.image().clone(), None);
+                    #[cfg(test)]
+                    {
+                        bar.released_for_test += 1;
+                    }
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -1355,6 +1414,24 @@ impl PlayerBar {
     pub(crate) fn set_blur_for_test(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.blur = backdrop::prepare_blur(bytes);
         cx.notify();
+    }
+
+    /// Há desfoque pintável agora (só testes).
+    #[cfg(test)]
+    pub(crate) fn has_blur_for_test(&self) -> bool {
+        self.blur.is_some()
+    }
+
+    /// Quantos preparos começaram (só testes: o gate da preferência).
+    #[cfg(test)]
+    pub(crate) fn prepares_for_test(&self) -> usize {
+        self.prepares_for_test
+    }
+
+    /// Quantas texturas foram soltas (só testes: o `drop_image`).
+    #[cfg(test)]
+    pub(crate) fn released_for_test(&self) -> usize {
+        self.released_for_test
     }
 }
 

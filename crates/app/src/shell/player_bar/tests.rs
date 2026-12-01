@@ -1172,6 +1172,125 @@ async fn player_bar_paints_blurred_cover(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// `player_bar_blur_follows_track`: a troca de faixa solta o desfoque
+/// anterior na hora (o fetch que falha não o ressuscita) e a textura vai
+/// para o `drop_image`; com Color, nenhum preparo começa.
+#[gpui_kit::test]
+async fn player_bar_blur_follows_track(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let bytes = blur_cover_bytes();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let stream = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes: stream,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    let bar = shell.read_with(cx, |shell, _| shell.player_bar_for_test().clone());
+
+    // O desfoque velho (o da faixa anterior) pinta.
+    bar.update(cx, |bar, cx| bar.set_blur_for_test(&bytes, cx));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("player-bar-blur").is_some(),
+            "o velho pinta"
+        );
+    })
+    .unwrap();
+    let released_before = bar.read_with(cx, |bar, _| bar.released_for_test());
+
+    // Troca de faixa: solta o velho na hora, antes de qualquer rede.
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    cx.run_until_parked();
+    bar.read_with(cx, |bar, _| {
+        assert!(!bar.has_blur_for_test(), "a troca limpa o desfoque velho");
+        assert!(
+            bar.released_for_test() > released_before,
+            "a textura velha foi solta"
+        );
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("player-bar-blur").is_none(),
+            "sem camada do velho"
+        );
+    })
+    .unwrap();
+    // O fetch da capa (que falha sem rede) não ressuscita nada.
+    cx.executor().timer(Duration::from_secs(2)).await;
+    cx.run_until_parked();
+    bar.read_with(cx, |bar, _| {
+        assert!(!bar.has_blur_for_test(), "a falha não ressuscita o velho");
+    });
+
+    // Com Color, nenhum preparo começa (mesmo com capa na faixa).
+    let color_server = local_server();
+    serve_track(&color_server, "HIGH");
+    let color_stream = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (color_session, color_player) = signed_in_player(
+        cx,
+        &color_server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes: color_stream,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_color_dir, color_dirs) = test_dirs();
+    let (color_window, color_shell) = open_shell_with(
+        cx,
+        color_session,
+        color_player.clone(),
+        Settings {
+            player_background: PlayerBackground::Color,
+            ..Settings::default()
+        },
+        color_dirs,
+        (1200., 800.),
+    );
+    color_player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&color_player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    cx.run_until_parked();
+    let color_bar = color_shell.read_with(cx, |shell, _| shell.player_bar_for_test().clone());
+    color_bar.read_with(cx, |bar, _| {
+        assert_eq!(bar.prepares_for_test(), 0, "Color não prepara desfoque");
+        assert!(!bar.has_blur_for_test(), "Color não pinta desfoque");
+    });
+    cx.update_window(color_window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("player-bar-blur").is_none(),
+            "com Color não há camada"
+        );
+    })
+    .unwrap();
+}
+
 /// `options_cover_every_tier_in_order`: o modal oferece os quatro tiers em
 /// ordem crescente (Low → High → Lossless → HiResLossless).
 #[test]
@@ -1466,6 +1585,54 @@ async fn quality_pill_click_toggles_closed(cx: &mut TestAppContext) {
         assert!(
             window.try_find("quality-modal").is_some(),
             "a pílula reabre o modal"
+        );
+    })
+    .unwrap();
+}
+
+/// `quality_pill_button_metrics`: a pílula da barra mede 40 de altura e
+/// ao menos 121 de largura, como no player web.
+#[gpui_kit::test]
+async fn quality_pill_button_metrics(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    let (window, _shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings::default(),
+        dirs,
+        (1200., 800.),
+    );
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("quality-pill-hit").bounds();
+        assert_eq!(
+            f32::from(bounds.size.height),
+            40.0,
+            "a pílula da barra tem 40 de altura"
+        );
+        assert!(
+            f32::from(bounds.size.width) >= 121.0,
+            "a pílula da barra tem ao menos 121 de largura"
         );
     })
     .unwrap();

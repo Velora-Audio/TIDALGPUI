@@ -4,11 +4,16 @@
 //! downgrade ficar visível), com a cor do tier.
 //!
 //! Cores da paleta do tema ativo: MAX dourada (`quality_max`), LOSSLESS
-//! teal (`accent`), HIGH/LOW cinza (`text_20` sobre `fill_30`). Geometria do badge de qualidade do spec §6: 22 de altura,
-//! padding 0 8, raio pill, texto 8/12 w700 em maiúsculas com tracking 1.1.
+//! teal (`accent`), HIGH/LOW cinza (`text_20` sobre `fill_30`).
 //!
-//! O selo mostra `MAX`/`LOSSLESS`/`HIGH`/`LOW` conforme o tier; a geometria
-//! é a do spec §6.
+//! A pílula do herói do álbum segue o badge do spec §6: 22 de altura,
+//! padding 0 8, raio pill, texto 8/12 w700 em maiúsculas com tracking 1.1.
+//! A pílula da barra segue o player web: 40 de altura, largura mínima 121,
+//! padding 0 16, texto 12.
+//!
+//! O selo mostra `MAX`/`LOSSLESS`/`HIGH`/`LOW` conforme o tier; o player
+//! ainda não conhece o formato do stream (bit depth/sample rate), então
+//! não há texto de formato — só o rótulo do tier.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -27,6 +32,15 @@ const PILL_HEIGHT: f32 = 22.0;
 /// Padding horizontal da pílula (spec §6: `padding: 0 8`).
 const PILL_PADDING_X: f32 = 8.0;
 
+/// A pílula da barra segue o player web: 40 de altura, largura mínima
+/// 121, texto 12 — o formato real em reprodução, ou o rótulo do tier sem
+/// formato conhecido.
+const BAR_PILL_HEIGHT: f32 = 40.0;
+/// A largura mínima da pílula da barra (o texto manda acima dela).
+const BAR_PILL_MIN_WIDTH: f32 = 121.0;
+/// Padding horizontal da pílula da barra (`padding: 0 16`).
+const BAR_PILL_PADDING_X: f32 = 16.0;
+
 /// Rótulo da pílula para a qualidade `q`: `HiResLossless → "MAX"`,
 /// `Lossless → "LOSSLESS"`, `High → "HIGH"`, `Low → "LOW"`.
 pub fn quality_pill_label(q: AudioQuality) -> String {
@@ -43,6 +57,15 @@ pub fn quality_pill_label(q: AudioQuality) -> String {
 const PILL_LABEL: typography::TextStyle = typography::TextStyle {
     size: 8.0,
     line_height: 12.0,
+    weight: 700,
+    uppercase: true,
+    letter_spacing: 1.1,
+};
+
+/// Texto da pílula da barra: o mesmo rótulo em 12/18.
+const BAR_PILL_LABEL: typography::TextStyle = typography::TextStyle {
+    size: 12.0,
+    line_height: 18.0,
     weight: 700,
     uppercase: true,
     letter_spacing: 1.1,
@@ -80,15 +103,29 @@ pub(crate) fn quality_pill(
     pill(id, q, tidal).test_support()
 }
 
-/// A pílula clicável da qualidade `q` (o gatilho do modal na barra): o
-/// mesmo visual da [`quality_pill`], com cursor e realce de botão. O clique
-/// quem põe é quem chama.
+/// A pílula clicável da qualidade `q` (o gatilho do modal na barra): as
+/// medidas do player web (40 de altura, largura mínima 121, texto 12) com
+/// o rótulo do tier — o formato real em reprodução quando o player o
+/// conhecer —, cursor e realce de botão. O clique quem põe é quem chama.
 pub(crate) fn quality_pill_button(
     id: impl Into<ElementId>,
     q: AudioQuality,
     tidal: &Palette,
 ) -> impl StatefulInteractiveElement + IntoElement {
-    pill(id, q, tidal)
+    let label = quality_pill_label(q);
+    let (foreground, background) = pill_colors(q, tidal);
+    div()
+        .id(id)
+        .aria_label(label.clone())
+        .h(px(BAR_PILL_HEIGHT))
+        .min_w(px(BAR_PILL_MIN_WIDTH))
+        .px(px(BAR_PILL_PADDING_X))
+        .rounded(px(radius::PILL))
+        .bg(background)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(with_text_style(div().child(label), BAR_PILL_LABEL).text_color(foreground))
         .cursor_pointer()
         .hover(|style| style.opacity(0.8))
         .test_support()

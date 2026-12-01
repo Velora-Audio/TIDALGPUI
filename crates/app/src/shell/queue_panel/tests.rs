@@ -49,6 +49,58 @@ fn loaded(count: u64) -> Queue {
     queue
 }
 
+/// O realce de alvo acende só na seção do arraste (as seis combinações
+/// de seção × origem, incluindo a faixa vinda de fora).
+#[test]
+fn highlight_accepts_only_its_section() {
+    use super::{DropSection, accepts};
+    let playing = QueueDrag {
+        track: track(1),
+        allowed: true,
+        from: Some(0),
+        next_up_from: None,
+        cover_url: None,
+    };
+    let next_up = QueueDrag {
+        track: track(2),
+        allowed: true,
+        from: None,
+        next_up_from: Some(0),
+        cover_url: None,
+    };
+    let outside = QueueDrag {
+        track: track(3),
+        allowed: true,
+        from: None,
+        next_up_from: None,
+        cover_url: None,
+    };
+    assert!(
+        accepts(DropSection::PlayingNext, &playing),
+        "a linha da seção acende"
+    );
+    assert!(
+        !accepts(DropSection::PlayingNext, &next_up),
+        "a outra seção não acende"
+    );
+    assert!(
+        !accepts(DropSection::PlayingNext, &outside),
+        "a faixa de fora não acende"
+    );
+    assert!(
+        !accepts(DropSection::NextUp, &playing),
+        "a outra seção não acende"
+    );
+    assert!(
+        accepts(DropSection::NextUp, &next_up),
+        "a linha da seção acende"
+    );
+    assert!(
+        !accepts(DropSection::NextUp, &outside),
+        "a faixa de fora não acende"
+    );
+}
+
 /// Um clique numa linha de *Next up* pula uma vez só: o segundo
 /// clique de um duplo é ignorado (a linha já saiu e a seguinte subiu).
 #[gpui_kit::test]

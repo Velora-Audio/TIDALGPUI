@@ -72,6 +72,10 @@ const SUGGESTION_ROW_HEIGHT: f32 = 40.0;
 /// A linha de um resultado: capa, título e a linha do tipo.
 const HIT_ROW_HEIGHT: f32 = 64.0;
 const HIT_COVER: f32 = 48.0;
+/// A linha de uma busca recente: duas linhas de texto cabem sem
+/// transbordar, com a capa 40.
+const RECENT_ROW_HEIGHT: f32 = 56.0;
+const RECENT_COVER: f32 = 40.0;
 
 /// A top bar, conteúdo do overlay da coluna principal (`top-bar-overlay`):
 /// flutua sobre a página (a coluna recebe o recuo do header e o conteúdo
@@ -546,7 +550,7 @@ impl SearchBar {
                             .id(format!("recent-{index}"))
                             .test_support()
                             .w_full()
-                            .h(px(SUGGESTION_ROW_HEIGHT))
+                            .h(px(RECENT_ROW_HEIGHT))
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(space::SCALE[3]))
@@ -566,7 +570,7 @@ impl SearchBar {
                                     .id(format!("recent-{index}-cover"))
                                     .child(cover_image(
                                         &item.cover,
-                                        32.0,
+                                        RECENT_COVER,
                                         item.kind == RecentKind::Artist,
                                         tidal,
                                     ))
@@ -911,8 +915,12 @@ fn recent_of(hit: &SearchTopHit) -> RecentSearch {
             kind: RecentKind::Playlist,
             id: playlist.id.0.clone(),
             title: playlist.title.clone(),
-            subtitle: String::new(),
-            cover: playlist.image.as_ref().map(cover_url),
+            subtitle: playlist.creator_name.clone().unwrap_or_default(),
+            cover: playlist
+                .square_image
+                .as_ref()
+                .or(playlist.image.as_ref())
+                .map(cover_url),
         },
         SearchTopHit::Video(video) => RecentSearch {
             kind: RecentKind::Video,

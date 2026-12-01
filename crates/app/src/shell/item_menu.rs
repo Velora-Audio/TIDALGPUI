@@ -6,16 +6,16 @@
 //! A ordem e as condições dos menus (inventário c-reproducao §14):
 //!
 //! - **Álbum**: *Play now*, *Play next*, *Add to queue*, *Add to playlist*,
-//!   o coração da coleção, *Go to artist*, *Copy link*, *Download*,
+//!   o coração da coleção, *Go to artist*, *Share*, *Download*,
 //!   *Credits*.
 //! - **Playlist**: *Play now*, *Shuffle*, *Play next*, *Add to playlist* e,
 //!   da conta, o bloco de [`super::playlist_menu`] (*Move to folder*, *Edit
 //!   playlist*, *Make private*/*Make public*, *Delete playlist*); de outra
-//!   conta, *Follow*/*Unfollow*; *Share*, *Copy link* e *Download*.
+//!   conta, *Follow*/*Unfollow*; *Share* e *Download*.
 //! - **Artista**: *Bio*, *Go to artist radio*, *Block*/*Unblock*, *Credits*,
-//!   *Follow*/*Unfollow*, *Copy link*.
+//!   *Follow*/*Unfollow*, *Share*.
 //! - **Mix**: *Play next*, *Add to playlist*, o coração da coleção,
-//!   *Copy link*, *Download*.
+//!   *Share*, *Download*.
 //!
 //! *Download* (ou *Remove download*) mantém a coleção inteira baixada
 //! ([`crate::downloads`]).
@@ -254,9 +254,7 @@ pub(super) enum Entry {
     Block {
         blocked: bool,
     },
-    CopyLink,
-    /// Compartilhar da playlist: copia o link (playlist não tem embed
-    /// nem convite neste app, só o link).
+    /// Compartilhar: abre o modal com o link da página do item.
     Share,
     /// "Download" / "Remove download" da coleção; `kept`: já é mantida.
     Download {
@@ -297,7 +295,7 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
             if !artists.is_empty() {
                 list.push(Entry::GoToArtist(artists.clone()));
             }
-            list.push(Entry::CopyLink);
+            list.push(Entry::Share);
             list.push(Entry::Download { kept: facts.kept });
             list.push(Entry::Credits);
             list
@@ -318,7 +316,6 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
                 });
             }
             list.push(Entry::Share);
-            list.push(Entry::CopyLink);
             list.push(Entry::Download { kept: facts.kept });
             list
         }
@@ -333,13 +330,13 @@ pub(super) fn entries(subject: &Subject, facts: &Facts) -> Vec<Entry> {
                 following: facts.liked,
             },
             Entry::SaveLater { saved: facts.saved },
-            Entry::CopyLink,
+            Entry::Share,
         ],
         Subject::Mix { .. } => vec![
             Entry::PlayNext,
             Entry::AddToPlaylist,
             Entry::Collection { liked: facts.liked },
-            Entry::CopyLink,
+            Entry::Share,
             Entry::Download { kept: facts.kept },
         ],
     }
@@ -356,7 +353,7 @@ fn group_of(entry: &Entry) -> u8 {
         | Entry::Block { .. }
         | Entry::OwnPlaylist => 1,
         Entry::GoToArtist(_) | Entry::ArtistRadio | Entry::Bio => 2,
-        Entry::CopyLink | Entry::Share | Entry::Download { .. } | Entry::Credits => 3,
+        Entry::Share | Entry::Download { .. } | Entry::Credits => 3,
     }
 }
 
@@ -565,9 +562,9 @@ impl ItemMenu {
         }
         let mut previous = None;
         for entry in list {
-            // O menu do artista é um bloco só até o link.
+            // O menu do artista é um bloco só até o compartilhar.
             let group = match &self.subject {
-                Subject::Artist { .. } if *entry != Entry::CopyLink => 2,
+                Subject::Artist { .. } if *entry != Entry::Share => 2,
                 _ => group_of(entry),
             };
             if previous.is_some_and(|previous| previous != group) {
@@ -772,9 +769,6 @@ impl ItemMenu {
                     .icon(icon("mic", 16.0))
                     .on_click(move |_, _, cx| open(&router, route.clone(), cx))
             }
-            Entry::CopyLink => PopupMenuItem::new(messages::COPY_LINK.text())
-                .icon(icon("link", 16.0))
-                .on_click(move |_, window, cx| share_page_link(&subject, window, cx)),
             Entry::Share => PopupMenuItem::new(messages::SHARE.text())
                 .icon(icon("share", 16.0))
                 .on_click(move |_, window, cx| share_page_link(&subject, window, cx)),
@@ -988,6 +982,59 @@ mod tests {
             panic!("era artista");
         };
         assert!(cover.is_none(), "sem foto, sem capa");
+    }
+
+    /// Cada tipo tem exatamente um Compartilhar e nenhum Copiar link.
+    #[test]
+    fn item_menu_has_single_share_entry() {
+        let album = model::Album {
+            id: model::AlbumId(1),
+            title: "Um".to_string(),
+            artists: Vec::new(),
+            cover: None,
+            release_date: None,
+            number_of_tracks: 2,
+            duration_secs: 200,
+            explicit: false,
+            quality: None,
+            copyright: None,
+            copyrights: Vec::new(),
+            quality_tags: Vec::new(),
+            video_cover: None,
+        };
+        let artist = model::Artist {
+            id: model::ArtistId(8847),
+            name: "Daft Punk".to_string(),
+            picture: None,
+        };
+        let mix = model::Mix {
+            id: model::MixId("m-1".to_string()),
+            title: "Mix".to_string(),
+            subtitle: None,
+            image_url: None,
+            mix_type: None,
+            title_color: None,
+        };
+        let subjects = [
+            Subject::album(&album),
+            Subject::playlist(&playlist(None, None)),
+            Subject::artist(&artist),
+            Subject::mix(&mix),
+        ];
+        for subject in &subjects {
+            for owned in [true, false] {
+                let facts = Facts {
+                    owned,
+                    ..Facts::default()
+                };
+                let list = entries(subject, &facts);
+                assert_eq!(
+                    list.iter().filter(|entry| **entry == Entry::Share).count(),
+                    1,
+                    "um Compartilhar só: {subject:?}"
+                );
+            }
+        }
     }
 
     /// A capa do mix é a URL que o catálogo manda, sem redimensionar.

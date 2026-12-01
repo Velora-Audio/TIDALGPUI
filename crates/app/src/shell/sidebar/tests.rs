@@ -1792,7 +1792,7 @@ async fn card_right_click_opens_item_menu(cx: &mut TestAppContext) {
             "Add to My Collection",
             "Save for Later",
             "Go to artist",
-            "Copy link",
+            "Share",
             "Download",
             "Credits",
         ]
@@ -1905,7 +1905,7 @@ async fn artist_menu_block_toggles(cx: &mut TestAppContext) {
             "Credits",
             "Follow",
             "Save for Later",
-            "Copy link"
+            "Share"
         ]
     );
     pick(cx, app.window, "Block").await;
@@ -1950,7 +1950,7 @@ async fn playlist_menu_owned_has_edit_and_delete(cx: &mut TestAppContext) {
         "Move to folder",
         "Edit playlist",
         "Delete playlist",
-        "Copy link",
+        "Share",
         "Download",
     ] {
         assert!(
@@ -2014,7 +2014,7 @@ async fn playlist_menu_foreign_has_follow(cx: &mut TestAppContext) {
         "Shuffle",
         "Play next",
         "Add to playlist",
-        "Copy link",
+        "Share",
         "Download",
     ] {
         assert!(
@@ -2054,7 +2054,7 @@ async fn mix_menu_adds_to_collection(cx: &mut TestAppContext) {
             "Play next",
             "Add to playlist",
             "Add to My Collection",
-            "Copy link",
+            "Share",
             "Download"
         ]
     );

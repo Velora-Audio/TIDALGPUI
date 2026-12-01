@@ -81,6 +81,7 @@ fn menu_orders_queue_actions_first() {
             Entry::GoToAlbum(AlbumId(1)),
             Entry::GoToArtist(vec![(ArtistId(8847), "Artista".into())]),
             Entry::Share,
+            Entry::CopyEmbed,
             Entry::Download { requested: false },
         ]
     );
@@ -100,9 +101,10 @@ fn download_follows_the_link_and_names_the_state() {
         },
     );
     assert_eq!(
-        list[list.len() - 3..],
+        list[list.len() - 4..],
         [
             Entry::Share,
+            Entry::CopyEmbed,
             Entry::Download { requested: true },
             Entry::Block { blocked: false },
         ]
@@ -583,6 +585,67 @@ async fn share_sheet_copy_writes_clipboard(cx: &mut TestAppContext) {
         .shell
         .read_with(cx, |shell, cx| shell.toasts.read(cx).messages());
     assert!(toasts.contains(&expected), "copiou e avisou: {toasts:?}");
+}
+
+/// `track_menu_share_opens_sheet`: o "Compartilhar" da faixa abre o modal
+/// direto (sem submenu) e o "Copiar código de incorporação" é item próprio
+/// do mesmo grupo.
+#[gpui_kit::test]
+async fn track_menu_share_opens_sheet(cx: &mut TestAppContext) {
+    let app = on_artist_page(cx).await;
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("artist-top-row-1-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Estaciona o mouse fora do menu (o `within` exige um só popup-menu).
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("artist-top-row-0-menu-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(menu_open(cx, app.window), "o menu da faixa abriu");
+    assert!(
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("track-menu-share-heading").is_none()
+        })
+        .unwrap(),
+        "sem submenu de compartilhar"
+    );
+    let labels = (0..24)
+        .filter_map(|index| item_label(cx, app.window, index))
+        .collect::<Vec<_>>();
+    assert!(
+        labels.contains(&"Share".to_string()),
+        "Compartilhar é item do menu: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"Copy embed code".to_string()),
+        "o embed é item próprio: {labels:?}"
+    );
+    let share = (0..24)
+        .find(|index| item_label(cx, app.window, *index).as_deref() == Some("Share"))
+        .expect("Compartilhar no menu");
+    cx.update_window(app.window, |_, window, cx| {
+        window.within("popup-menu").click(share, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("share-sheet").is_some(),
+            "o Compartilhar abre o modal"
+        );
+        assert!(
+            window.try_find("popup-menu").is_none(),
+            "sem submenu pendente"
+        );
+    })
+    .unwrap();
 }
 
 /// O cabeçalho do menu do item: álbum com capa mostra o `img` 38; o artista

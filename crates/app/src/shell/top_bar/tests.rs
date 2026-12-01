@@ -218,6 +218,69 @@ impl HttpClient for RecordingImages {
     }
 }
 
+/// A recente de playlist usa a quadrada (não a larga) e mostra quem criou.
+#[test]
+fn recent_playlist_uses_square_image() {
+    use tidalgpui_model as model;
+    let square = model::Image("11111111-2222-3333-4444-555566667771".to_string());
+    let wide = model::Image("22222222-2222-3333-4444-555566667772".to_string());
+    let playlist = model::Playlist {
+        id: model::PlaylistId("aaaaaaaa-1111-4222-8333-444444444444".to_string()),
+        title: "Lista".to_string(),
+        description: None,
+        creator_name: Some("Ada".to_string()),
+        image: Some(wide),
+        square_image: Some(square.clone()),
+        number_of_tracks: 2,
+        duration_secs: 400,
+        last_updated: None,
+        public: None,
+        followers: None,
+    };
+    let item = super::recent_of(&model::SearchTopHit::Playlist(playlist));
+    assert_eq!(
+        item.cover,
+        Some(crate::shell::pages::cards::cover_url(&square)),
+        "a quadrada vence a larga"
+    );
+    assert!(
+        item.subtitle.contains("Ada"),
+        "o subtítulo mostra quem criou: {}",
+        item.subtitle
+    );
+}
+
+/// A linha de recente cabe em duas linhas de texto (44 px) sem transbordar.
+#[gpui_kit::test]
+async fn recent_row_fits_two_lines(cx: &mut TestAppContext) {
+    let search = search(cx, 3).await;
+    let bar = search
+        .shell
+        .read_with(cx, |shell, _| shell.search().clone());
+    // Campo vazio; sem banco no teste, a recente entra direto.
+    search.press(cx, "backspace");
+    bar.update(cx, |bar, cx| {
+        bar.recents = vec![RecentSearch {
+            kind: RecentKind::Playlist,
+            id: "400".to_string(),
+            title: "Uma lista com nome bem comprido".to_string(),
+            subtitle: "Ada Lovelace".to_string(),
+            cover: None,
+        }];
+        bar.open = true;
+        cx.notify();
+    });
+    let height = search.frame(cx, |window, _| {
+        window
+            .try_find("recent-0")
+            .map(|found| f32::from(found.bounds().size.height))
+    });
+    assert!(
+        height.is_some_and(|height| height >= 44.0),
+        "a recente cabe em duas linhas: {height:?}"
+    );
+}
+
 /// As buscas recentes mostram a capa (ou o placeholder sem capa), como as
 /// sugestões: cada linha tem o `recent-{i}-cover`, e a capa com URL sai
 /// para a rede (o `img` renderizou com ela).

@@ -6,7 +6,7 @@
 //! *Remove from queue*,
 //! *Add to playlist* (submenu), *Remove from playlist*, o coração da coleção,
 //! *Go to track radio*, *Go to album*, *Credits*, *Go to artist* (submenu com
-//! vários artistas), *Share* (submenu com o aviso e o embed) e
+//! vários artistas), *Share* (abre o modal), *Copy embed code* e
 //! *Download*/*Remove download*.
 //!
 //! - A faixa que está tocando não tem *Play next* (o menu "tocando").
@@ -55,9 +55,6 @@ mod tests;
 /// A largura do menu (`menus.rs:1-11`).
 const MENU_WIDTH: f32 = 240.0;
 
-/// A largura do submenu Compartilhar com o aviso (`menus.rs:32-33`).
-const SHARE_WIDTH: f32 = 345.0;
-
 /// A capa no cabeçalho do menu (`menus.rs`, a mesma do item).
 const HEAD_COVER: f32 = 38.0;
 
@@ -84,9 +81,11 @@ pub(super) enum Entry {
     Credits,
     /// Um artista: o item direto; vários: um submenu.
     GoToArtist(Vec<(ArtistId, String)>),
-    /// O submenu "Share": o aviso do que qualquer um abre, o link e o
-    /// código embed.
+    /// "Share": abre o modal de compartilhar com o link da faixa.
     Share,
+    /// "Copy embed code": o HTML do player do TIDAL, via área de
+    /// transferência (só faixa tem embed).
+    CopyEmbed,
     /// "Download" / "Remove download"; `requested`: guardada ou na fila.
     Download {
         requested: bool,
@@ -191,6 +190,7 @@ pub(super) fn entries(
         list.push(Entry::GoToArtist(artists));
     }
     list.push(Entry::Share);
+    list.push(Entry::CopyEmbed);
     list.push(Entry::Download {
         requested: facts.requested,
     });
@@ -266,12 +266,20 @@ impl TrackMenu {
                 }
                 Entry::Share => {
                     let id = track.id;
-                    menu.submenu_with_icon(
-                        Some(icon("share", 16.0)),
-                        messages::SHARE.text(),
-                        window,
-                        cx,
-                        move |sub, _, _| share_submenu(sub, id),
+                    menu.item(
+                        PopupMenuItem::new(messages::SHARE.text())
+                            .icon(icon("share", 16.0))
+                            .on_click(move |_, window, cx| {
+                                share_sheet::open_share_sheet(link(id), window, cx)
+                            }),
+                    )
+                }
+                Entry::CopyEmbed => {
+                    let id = track.id;
+                    menu.item(
+                        PopupMenuItem::new(messages::COPY_EMBED.text())
+                            .icon(icon("code", 16.0))
+                            .on_click(move |_, _, cx| copy_embed(id, cx)),
                     )
                 }
                 Entry::GoToArtist(artists) if artists.len() > 1 => {
@@ -409,8 +417,10 @@ impl TrackMenu {
                     .icon(icon("mic", 16.0))
                     .on_click(move |_, _, cx| open(&router, route.clone(), cx))
             }
-            // O submenu é montado no `fill`.
+            // O Compartilhar e o embed são montados no `fill` (o modal
+            // precisa da janela).
             Entry::Share => PopupMenuItem::new(messages::SHARE.text()),
+            Entry::CopyEmbed => PopupMenuItem::new(messages::COPY_EMBED.text()),
             Entry::Download { requested } => PopupMenuItem::new(like::download_label(requested))
                 .icon(icon("arrow-down-to-line", 16.0))
                 .on_click(move |_, _, cx| download(std::slice::from_ref(&track), requested, cx)),
@@ -721,7 +731,7 @@ fn group_of(entry: &Entry) -> u8 {
         | Entry::Like { .. }
         | Entry::SaveLater { .. } => 1,
         Entry::TrackRadio | Entry::GoToAlbum(_) | Entry::Credits | Entry::GoToArtist(_) => 2,
-        Entry::Share | Entry::Download { .. } => 3,
+        Entry::Share | Entry::CopyEmbed | Entry::Download { .. } => 3,
         Entry::Block { .. } => 4,
     }
 }
@@ -762,52 +772,6 @@ fn artist_names(track: &model::Track) -> String {
         .map(|artist| artist.name.as_str())
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// O aviso do Compartilhar: o que qualquer um abre (`menus.rs:304-338`).
-/// Não é clicável.
-fn share_heading() -> PopupMenuItem {
-    PopupMenuItem::element(move |_, cx| {
-        let tidal = cx.tidal().clone();
-        v_flex()
-            .id("track-menu-share-heading")
-            .test_support()
-            .w_full()
-            .gap(px(4.0))
-            .py(px(8.0))
-            .child(
-                with_text_style(div().child(messages::SHARE_WITH_ANYONE.text()), HEAD_TITLE)
-                    .text_color(tidal.text_10),
-            )
-            .child(
-                with_text_style(div().child(messages::SHARE_NOTE.text()), HEAD_SUBTITLE)
-                    .text_color(tidal.text_secondary),
-            )
-    })
-    .disabled(true)
-}
-
-/// O submenu Compartilhar da faixa: o aviso, o link e o código embed
-/// (`menus.rs:441-479`).
-fn share_submenu(sub: PopupMenu, id: TrackId) -> PopupMenu {
-    let link_id = id;
-    let embed_id = id;
-    sub.min_w(px(SHARE_WIDTH))
-        .max_w(px(SHARE_WIDTH))
-        .item(share_heading())
-        .separator()
-        .item(
-            PopupMenuItem::new(messages::COPY_LINK.text())
-                .icon(icon("link", 16.0))
-                .on_click(move |_, window, cx| {
-                    share_sheet::open_share_sheet(link(link_id), window, cx)
-                }),
-        )
-        .item(
-            PopupMenuItem::new(messages::COPY_EMBED.text())
-                .icon(icon("code", 16.0))
-                .on_click(move |_, _, cx| copy_embed(embed_id, cx)),
-        )
 }
 
 /// O HTML que embute o player do TIDAL para a faixa: só faixa tem embed.
