@@ -1,18 +1,17 @@
-//! A Home (T10, D1): o feed da conta como no desktop do TIDAL — coluna
-//! de até 1500px centrada, as 3 abas sempre visíveis (Para você, Seleções,
+//! A Home: o feed da conta como no desktop do TIDAL — coluna de até
+//! 1500px centrada, as 3 abas sempre visíveis (Para você, Seleções,
 //! Uploads — esta some com "Ocultar Uploads"), os 5 atalhos do
 //! `SHORTCUT_LIST` (senão do snapshot da biblioteca) mais o tile "Minhas
 //! músicas", e cada shelf como uma fileira de cards com "View all".
-//! Ao fim do feed, as seções finais: **Recently played** e **Top
-//! tracks** (T6, adiadas do T10) na tabela compartilhada em forma
-//! compacta (sem seção de artistas — T4).
+//! Ao fim do feed, as seções finais: **Recently played** e **Top tracks**
+//! na tabela compartilhada em forma compacta (sem seção de artistas).
 //!
-//! Offline-first (T8): o snapshot da conta pinta a página na hora e a
-//! resposta viva entra por cima, atrás da geração. Estados: `Loading` →
-//! 3 fileiras esqueleto; `Failed` → aviso + "Try again" (falha de rede →
-//! o estado vazio offline, sem spinner); `Ready` → o feed. Um card de
-//! faixa toca com `Player::play_ids` (sem fila nesta fase); o `…` abre
-//! Play (faixa) / Go to (álbum/artista/playlist/mix pelo roteador).
+//! Offline-first: o snapshot da conta pinta a página na hora e a resposta
+//! viva entra por cima, atrás da geração. Estados: `Loading` → 3 fileiras
+//! esqueleto; `Failed` → aviso + "Try again" (falha de rede → o estado
+//! vazio offline, sem spinner); `Ready` → o feed. Um card de faixa toca
+//! com `Player::play_ids` (sem fila nesta tela); o `…` abre Play (faixa)
+//! / Go to (álbum/artista/playlist/mix pelo roteador).
 //!
 //! Capas só nos tamanhos válidos do TIDAL (recon §6): álbum/faixa/vídeo
 //! 320, artista 320, playlist quadrada 320, promo 550x400 (único), mix é
@@ -49,16 +48,16 @@ use super::track_table::{TableConfig, TableLayout, TableSource, TrackTable};
 
 /// Teto da coluna do feed (recon §2: 1500px, centrado na página).
 const FEED_CAP: f32 = 1500.0;
-/// Quantas entradas do "Recently played" a seção final mostra (T6).
+/// Quantas entradas do "Recently played" a seção final mostra.
 const RECENTS_LIMIT: u32 = 20;
-/// Altura do tile de atalho (TidalFast `TILE_HEIGHT`).
+/// Altura do tile de atalho.
 const TILE_HEIGHT: f32 = 60.0;
-/// Capa do tile de atalho (TidalFast `TILE_ART`).
+/// Capa do tile de atalho.
 const TILE_ART: f32 = 44.0;
-/// Colunas da grade de atalhos (TidalFast: 3).
+/// Colunas da grade de atalhos.
 const TILE_COLUMNS: usize = 3;
 /// Os atalhos da fonte (feed ou biblioteca): os 5 primeiros — o sexto
-/// tile é sempre "Minhas músicas", que abre as curtidas (T27).
+/// tile é sempre "Minhas músicas", que abre as curtidas.
 const SHORTCUT_LIMIT: usize = 5;
 /// Fileiras esqueleto enquanto a Home carrega (recon §2: 3).
 const SKELETON_SHELVES: usize = 3;
@@ -105,7 +104,7 @@ impl HomeTab {
     }
 }
 
-/// A Home: observa o armazenamento de páginas (T8) e despacha a rota
+/// A Home: observa o armazenamento de páginas e despacha a rota
 /// `Home` — cache-first, resposta viva por cima, offline blank sem cache.
 pub struct HomeView {
     session: Entity<Session>,
@@ -117,8 +116,8 @@ pub struct HomeView {
     /// atalhos de fallback); `None` quando o sistema não deu.
     dirs: Option<AppDirs>,
     tab: HomeTab,
-    /// As seções finais (T11): "Recently played" e "Top tracks" (T6), na
-    /// tabela compartilhada em forma compacta. `None` enquanto carregam.
+    /// As seções finais: "Recently played" e "Top tracks", na tabela
+    /// compartilhada em forma compacta. `None` enquanto carregam.
     recent_table: Entity<TrackTable>,
     top_table: Entity<TrackTable>,
     recent_count: usize,
@@ -305,7 +304,7 @@ impl HomeView {
                 })
                 .unwrap_or_default();
             let top = api.user_top_tracks().await.unwrap_or_default();
-            // Sem seção de artistas (T4): nada de `favorites/artists`.
+            // Sem seção de artistas: nada de `favorites/artists`.
             (recents, played, top)
         });
         let task = cx.spawn(async move |this, cx| {
@@ -404,7 +403,7 @@ impl HomeView {
                 column = column.child(row);
             }
         }
-        // As seções finais: Recently played e Top tracks (T6) na tabela
+        // As seções finais: Recently played e Top tracks na tabela
         // compartilhada, forma compacta (sem Top artists — T4).
         let recent_table = self.recent_table.clone();
         let top_table = self.top_table.clone();
@@ -640,7 +639,7 @@ impl HomeView {
     }
 
     /// Uma shelf como fileira de cards — ou como grade compacta 3x3 quando
-    /// o módulo é `COMPACT_GRID_CARD` (T25): o módulo compartilhado
+    /// o módulo é `COMPACT_GRID_CARD`: o módulo compartilhado
     /// ([`super::cards`]) desenha — cabeçalho (título + "View all"), a
     /// linha rolável ou a grade, e o esqueleto das preguiçosas; o prefixo
     /// `home` mantém os ids dos testes da Home.
@@ -691,6 +690,7 @@ impl Render for HomeView {
                         )
                         .child(
                             Button::new("home-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
@@ -808,7 +808,7 @@ mod tests {
     //! `home_cache_then_live_wins` (janela real, rede só no servidor local
     //! do `tidal`): o snapshot da conta pinta as shelves na hora, a
     //! resposta viva com outras shelves entra por cima, e uma resposta
-    //! viva atrasada de geração VELHA é descartada (Review Focus 5).
+    //! viva atrasada de geração VELHA é descartada.
 
     use std::sync::Arc;
     use std::time::Duration;
@@ -1299,9 +1299,9 @@ mod tests {
         );
     }
 
-    /// `home_final_sections_render` (T11, adiado do T10): "Recently
-    /// played" e "Top tracks" (T6) aparecem ao fim do feed, na tabela
-    /// compacta — com as linhas tocáveis da tabela.
+    /// `home_final_sections_render`: "Recently played" e "Top tracks"
+    /// aparecem ao fim do feed, na tabela compacta — com as linhas
+    /// tocáveis da tabela.
     #[gpui_kit::test]
     async fn home_final_sections_render(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -1324,7 +1324,7 @@ mod tests {
             ScriptedResponse::json(200, &feed_json("Live shelf")),
         );
         server.on("GET", "/v1/pages/home", ScriptedResponse::json(404, "{}"));
-        // As seções finais (T6): um item de faixa no recently-played e
+        // As seções finais: um item de faixa no recently-played e
         // uma faixa no top tracks.
         server.on(
             "GET",
@@ -1355,7 +1355,7 @@ mod tests {
         until_visible(cx, window, "home-top-row-0").await;
     }
 
-    /// `home_top_artists_section_gone` (T4): mesmo com o feed trazendo
+    /// `home_top_artists_section_gone`: mesmo com o feed trazendo
     /// "Your listen history" e a conta seguindo artistas, a Home não
     /// renderiza a seção de artistas nem pede os favoritos.
     #[gpui_kit::test]
@@ -1525,7 +1525,7 @@ mod tests {
     /// `home_sections_reset_between_accounts`: o que a conta A carregou
     /// nas seções finais NÃO sobra na Home da conta B (logout → login B):
     /// as seções são re-pedidas e mostram o dado de B, nunca o de A
-    /// (Review Focus: uma conta não vê o que é da outra).
+    /// (uma conta não vê o que é da outra).
     #[gpui_kit::test]
     async fn home_sections_reset_between_accounts(cx: &mut TestAppContext) {
         cx.executor().allow_parking();

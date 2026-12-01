@@ -175,6 +175,7 @@ impl SettingsView {
                 .gap(px(space::SCALE[2]))
                 .child(
                     Button::new("settings-zoom-down")
+                        .rounded(px(radius::PILL))
                         .label("-")
                         .accessibility_label(
                             messages::ZOOM_VALUE
@@ -197,6 +198,7 @@ impl SettingsView {
                 )
                 .child(
                     Button::new("settings-zoom-up")
+                        .rounded(px(radius::PILL))
                         .label("+")
                         .accessibility_label(
                             messages::ZOOM_VALUE

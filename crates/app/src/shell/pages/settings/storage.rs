@@ -19,7 +19,7 @@ use crate::router::Route;
 use crate::settings::AUDIO_CACHE_SIZES;
 use crate::shell::with_text_style;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 use desktop_platform::diskspace::available_space;
 
 use super::SettingsView;
@@ -245,6 +245,7 @@ impl SettingsView {
                 messages::CLEAR_CACHE.text(),
                 Some(messages::CLEAR_CACHE_HELP),
                 Button::new("settings-clear-cache")
+                    .rounded(px(radius::PILL))
                     .label(messages::CLEAR_CACHE.text())
                     .disabled(sizes.clearable.unwrap_or(0) == 0)
                     .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx))),
@@ -252,6 +253,7 @@ impl SettingsView {
             ))
             .child(
                 Button::new("settings-open-downloads")
+                    .rounded(px(radius::PILL))
                     .label(messages::OPEN_DOWNLOADS.text())
                     .on_click(move |_, _, cx| {
                         router.update(cx, |router, cx| router.open(Route::Downloads, cx))

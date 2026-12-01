@@ -1,4 +1,4 @@
-//! O equalizador embutido na seção Áudio dos Ajustes (T40): o interruptor
+//! O equalizador embutido na seção Áudio dos Ajustes: o interruptor
 //! e o conteúdo da página do equalizador, com os mesmos ids e o mesmo
 //! commit; a rota do equalizador segue abrindo a página própria.
 

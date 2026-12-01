@@ -189,6 +189,8 @@ pub mod radius {
     pub const SMALL: f32 = 8.0;
     pub const REGULAR: f32 = 12.0;
     pub const FULL: f32 = 1000.0;
+    /// Botões e chips clicáveis: pill cheia (o raio do desenho do TIDAL).
+    pub const PILL: f32 = FULL;
     pub const COVER: f32 = 2.0;
     pub const NAV_ITEM: f32 = 12.0;
     pub const FLOATING_PANEL: f32 = 16.0;
@@ -287,14 +289,14 @@ pub mod typography {
         line_height: 20.0,
         weight: 500,
         uppercase: true,
-        letter_spacing: 0.6,
+        letter_spacing: 0.8,
     };
     pub const CAPITAL_DEMI: TextStyle = TextStyle {
         size: 10.0,
         line_height: 16.0,
         weight: 600,
         uppercase: true,
-        letter_spacing: 1.2,
+        letter_spacing: 1.5,
     };
     pub const PAGE_TITLE: TextStyle = TextStyle {
         size: 32.0,

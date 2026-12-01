@@ -1,5 +1,4 @@
-//! A moldura dos Ajustes como o TIDAL desenha (`ui/settings.rs` e
-//! `ui/widgets.rs` do TidalFast): a coluna de 816, o título 16/24 semibold
+//! A moldura dos Ajustes: a coluna de 816, o título 16/24 semibold
 //! com recuo 16, o cartão de raio 16 e borda #18181b, a linha 14/20 +
 //! 12/18, a faixa de controle 260 (desce abaixo de 140 de texto), o
 //! interruptor 42x26 e 48 entre as seções. Sem linhas de enfeite: só a

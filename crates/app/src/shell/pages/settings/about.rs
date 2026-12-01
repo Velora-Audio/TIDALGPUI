@@ -1,5 +1,5 @@
-//! A seção Sobre dos Ajustes: o logo, a versão, o crédito e os botões
-//! (novidades, atalhos e código-fonte).
+//! A seção Sobre dos Ajustes: o logo, a versão e os botões (novidades,
+//! atalhos e código-fonte).
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
@@ -10,8 +10,8 @@ use crate::messages;
 use crate::shell::whats_new::ShowWhatsNew;
 use crate::shell::{icon, with_text_style};
 use crate::theme::palette::Palette;
-use crate::theme::tokens::space;
 use crate::theme::tokens::typography::TextStyle;
+use crate::theme::tokens::{radius, space};
 
 use super::SettingsView;
 
@@ -39,18 +39,20 @@ const CREDIT: TextStyle = TextStyle {
 const SOURCE_URL: &str = "https://github.com/velora-audio/tidalgpui";
 
 impl SettingsView {
-    /// O logo, a versão com o crédito e os botões.
+    /// O logo, a versão e os botões.
     pub(super) fn about(&self, tidal: &Palette) -> AnyElement {
         let buttons = h_flex()
             .flex_wrap()
             .gap(px(space::SCALE[2]))
             .child(
                 Button::new("settings-whats-new")
+                    .rounded(px(radius::PILL))
                     .label(messages::WHATS_NEW.text())
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowWhatsNew), cx)),
             )
             .child(
                 Button::new("settings-shortcuts")
+                    .rounded(px(radius::PILL))
                     .label(messages::KEYBOARD_SHORTCUTS.text())
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(crate::shell::keys::ShowShortcuts), cx)
@@ -58,6 +60,7 @@ impl SettingsView {
             )
             .child(
                 Button::new("settings-source-code")
+                    .rounded(px(radius::PILL))
                     .label(messages::SOURCE_CODE.text())
                     .on_click(|_, _, cx| cx.open_url(SOURCE_URL)),
             );
@@ -99,10 +102,6 @@ impl SettingsView {
                                     CREDIT,
                                 )
                                 .text_color(tidal.text_30),
-                            )
-                            .child(
-                                with_text_style(div().child(messages::ABOUT_CREDIT.text()), CREDIT)
-                                    .text_color(tidal.text_30),
                             ),
                     ),
             )

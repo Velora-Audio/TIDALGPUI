@@ -3,9 +3,8 @@
 //! restauração na abertura e os avisos — mostrada na área de conteúdo
 //! enquanto a sessão não está `SignedIn`.
 //!
-//! A estrutura segue `labs/TidalFast/src/ui/login.rs` (egui), portada para os
-//! componentes do GPUI-KIT (`Button`, `Input`, `Spinner`) e os tokens do tema
-//! TIDAL. Os textos são os mesmos do TidalFast em inglês.
+//! A coluna usa os componentes do GPUI-KIT (`Button`, `Input`, `Spinner`)
+//! e os tokens do tema TIDAL.
 
 use desktop_platform::paths::AppDirs;
 use gpui_kit::AnyElement;
@@ -26,17 +25,17 @@ use crate::session::{AuthState, Session};
 use crate::settings::{ProxyMode, Settings};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 use super::with_text_style;
 
-/// Largura da coluna de login, a do TidalFast.
+/// Largura da coluna de login.
 const COLUMN_WIDTH: f32 = 340.0;
 
-/// Altura do botão pílula principal (spec do TidalFast: 48).
+/// Altura do botão pílula principal: 48.
 const PILL_HEIGHT: f32 = 48.0;
 
-/// Código do device code: 40/48 w700, como o TidalFast (`bold(40)`).
+/// Código do device code: 40/48 w700.
 const USER_CODE: typography::TextStyle = typography::TextStyle {
     size: 40.0,
     line_height: 48.0,
@@ -171,7 +170,7 @@ impl Render for LoginView {
 }
 
 impl LoginView {
-    /// Marca um modo; os sem endereço valem na hora, como no TidalFast.
+    /// Marca um modo; os sem endereço valem na hora.
     fn choose_proxy(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
         self.proxy_mode = mode;
         if matches!(mode, ProxyMode::Off | ProxyMode::System) {
@@ -209,6 +208,7 @@ fn proxy_expander(
     cx: &mut Context<LoginView>,
 ) -> impl IntoElement {
     let toggle = Button::new("login-proxy-toggle")
+        .rounded(px(radius::PILL))
         .link()
         .label(messages::LOGIN_PROXY.text())
         .on_click(cx.listener(|this, _, _, cx| {
@@ -293,7 +293,7 @@ fn proxy_expander(
     )
 }
 
-/// O título da coluna: o estado do fluxo manda no texto (como no TidalFast).
+/// O título da coluna: o estado do fluxo manda no texto.
 fn heading(screen: &Screen, tidal: &Palette) -> impl IntoElement {
     let title = match screen {
         Screen::SignedOut | Screen::SignedIn => messages::LOGIN_TITLE.text(),
@@ -422,6 +422,7 @@ fn redirect_paste(
         .child(cancel_button(view))
         .child(
             Button::new("login-reopen")
+                .rounded(px(radius::PILL))
                 .link()
                 .label(messages::LOGIN_REOPEN.text())
                 .on_click({

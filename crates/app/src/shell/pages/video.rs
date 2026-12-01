@@ -1,8 +1,8 @@
-//! A tela de vídeo (F8): a estrutura do now playing (`shell/now_playing`)
+//! A tela de vídeo: a estrutura do now playing (`shell/now_playing`)
 //! com o quadro 16:9 no lugar da capa — título, artistas, duração, os
 //! créditos e o PiP. O PiP ([`VideoPip`]) nunca toca sozinho: fecha/pausa
-//! com a sessão e descarta gerações velhas. Sem download offline (ruling
-//! da F8: streaming apenas).
+//! com a sessão e descarta gerações velhas. Sem download offline
+//! (streaming apenas).
 //!
 //! Sem `videoId` no catálogo do crate `tidal`, a tela lê o vídeo corrente
 //! do player (marcado pelo card que tocou) atrás de geração — como o now
@@ -1254,7 +1254,7 @@ mod tests {
         )
     }
 
-    /// (F8-FixA/F6) Tocar uma faixa limpa o vídeo: a tela esvazia e o PiP
+    /// Tocar uma faixa limpa o vídeo: a tela esvazia e o PiP
     /// aberto fecha junto (a guarda de geração do `sync_player`).
     #[gpui_kit::test]
     async fn pip_closes_when_audio_starts(cx: &mut TestAppContext) {

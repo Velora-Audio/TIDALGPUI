@@ -1,7 +1,7 @@
-//! A página de playlist (T11): o herói (capa quadrada 320, título, criador,
+//! A página de playlist: o herói (capa quadrada 320, título, criador,
 //! contagem + duração), o pill Play, a tabela de faixas virtualizada com
 //! capa na 1ª coluna (itens de playlist) e, ao fim, a seção **Recommended**
-//! (T4: `playlists/{id}/recommendations/items`) na mesma tabela, em forma
+//! (`playlists/{id}/recommendations/items`) na mesma tabela, em forma
 //! compacta.
 //!
 //! Como na página de álbum, tocar da página chama `Player::play_ids` com os
@@ -42,6 +42,7 @@ use crate::shell::{content_width, icon, like, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 
 /// Teto da coluna da página (como a Home e o álbum).
 const PAGE_CAP: f32 = 1500.0;
@@ -245,7 +246,7 @@ impl PlaylistView {
             .update(cx, |pages, cx| pages.ensure_loaded(&route, cx));
     }
 
-    /// Busca as recomendações (T4) no runtime, aplicando pela geração.
+    /// Busca as recomendações no runtime, aplicando pela geração.
     /// Só marca "pedido" DEPOIS de ter API na mão: sem sessão, a página
     /// aberta não trava o pedido — o login que chega busca as
     /// recomendações.
@@ -438,7 +439,7 @@ impl PlaylistView {
                 .id("playlist-kind")
                 .aria_label(kind.text())
                 .test_support()
-                .child(kind.text().to_uppercase()),
+                .child(tracked_caps(kind.text())),
             typography::PARAGRAPH_10,
         )
         .text_color(tidal.text_20);
@@ -473,7 +474,7 @@ impl PlaylistView {
             .child(hero)
             .child(header::measured(actions, &self.header_end));
         column = column.child(self.table.clone());
-        // Recomendações (T4), depois da tabela; só aparecem quando há faixas
+        // Recomendações, depois da tabela; só aparecem quando há faixas
         // recomendadas.
         let recs_len = self.recs.read(cx).len(cx);
         if recs_len > 0 {
@@ -563,6 +564,7 @@ impl Render for PlaylistView {
                         )
                         .child(
                             Button::new("playlist-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
@@ -658,7 +660,7 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
 mod tests {
     //! `playlist_page_renders_items_and_recommendations`: a página de
     //! playlist renderiza o herói, as linhas da tabela (com capa) e a seção
-    //! "Recommended" (T4) ao fim. Janela real, rede só no servidor local.
+    //! "Recommended" ao fim. Janela real, rede só no servidor local.
     //!
     //! O aceite da T29/T30: o herói mostra o tipo e o criador (que abre o
     //! perfil), a playlist própria tem Editar sem coração, a alheia tem
@@ -907,7 +909,7 @@ mod tests {
             ScriptedResponse::json(404, "{}"),
         );
         server.on("GET", "/v1/me/toptracks", ScriptedResponse::json(404, "{}"));
-        // A playlist com 2 itens e 2 recomendações (T4).
+        // A playlist com 2 itens e 2 recomendações.
         server.on(
             "GET",
             &format!("/v1/playlists/{UUID}"),

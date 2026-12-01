@@ -1,5 +1,5 @@
-//! Testes binding da Task 10: as regras interativas de `queue.md` no
-//! painel. A fila é o motor de verdade (`Queue`, sem áudio) e os eventos
+//! Testes binding: as regras interativas do painel. A fila é o motor de
+//! verdade (`Queue`, sem áudio) e os eventos
 //! de fila entram à mão (nada toca): o teste fixa o que o painel pede e
 //! como a fila responde.
 
@@ -49,7 +49,7 @@ fn loaded(count: u64) -> Queue {
     queue
 }
 
-/// (regra 5) Um clique numa linha de *Next up* pula uma vez só: o segundo
+/// Um clique numa linha de *Next up* pula uma vez só: o segundo
 /// clique de um duplo é ignorado (a linha já saiu e a seguinte subiu).
 #[gpui_kit::test]
 async fn panel_click_next_up_skips_once(_cx: &mut gpui_kit::TestAppContext) {
@@ -85,7 +85,7 @@ async fn panel_click_next_up_skips_once(_cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(ids(&view.next_up), [4, 5]);
 }
 
-/// (regra 10 + C5) O arraste reordena dentro da própria seção; soltar na
+/// (C5) O arraste reordena dentro da própria seção; soltar na
 /// outra seção é recusado.
 #[gpui_kit::test]
 async fn drag_reorders_only_within_its_section(_cx: &mut gpui_kit::TestAppContext) {
@@ -261,7 +261,7 @@ async fn queue_row_shows_album_cover(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-/// (regras 6/7) O Clear remove SÓ os manuais: a continuação do contexto
+/// O Clear remove SÓ os manuais: a continuação do contexto
 /// segue inteira.
 #[gpui_kit::test]
 async fn clear_removes_only_manual(_cx: &mut gpui_kit::TestAppContext) {
@@ -272,11 +272,7 @@ async fn clear_removes_only_manual(_cx: &mut gpui_kit::TestAppContext) {
     queue.clear_queued();
     let view = queue.view(100, &unblocked());
     assert!(view.queued.is_empty(), "Playing next esvaziou");
-    assert_eq!(
-        ids(&view.next_up),
-        [2, 3],
-        "o contexto continua embaixo (regra 7)"
-    );
+    assert_eq!(ids(&view.next_up), [2, 3], "o contexto continua embaixo");
     assert_eq!(view.current.expect("tocando").id, 1);
 }
 
@@ -329,7 +325,7 @@ async fn queue_follow_holds_playing_from_until_user_scrolls(_cx: &mut gpui_kit::
     assert!(follow.keeps_playing_from(), "reabrir re-ancora");
 }
 
-/// (regra 11) O X tira UMA ocorrência: a outra cópia da mesma faixa fica
+/// O X tira UMA ocorrência: a outra cópia da mesma faixa fica
 /// (na fila manual e no contexto).
 #[gpui_kit::test]
 async fn remove_from_queue_leaves_one_occurrence(_cx: &mut gpui_kit::TestAppContext) {

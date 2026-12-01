@@ -2979,10 +2979,6 @@ msgctxt "settings.account.plan.other"
 msgid "TIDAL {plan}"
 msgstr "TIDAL {plan}"
 
-msgctxt "settings.about.credit"
-msgid "Behavior based on TidalFast"
-msgstr "Comportamento baseado no TidalFast"
-
 msgctxt "settings.about.source"
 msgid "Source code"
 msgstr "Código-fonte"

@@ -1,4 +1,4 @@
-//! A página de álbum (T11–T14): o fundo de capa `Sharp`, o herói (capa
+//! A página de álbum: o fundo de capa `Sharp`, o herói (capa
 //! 240, título, foto + artista com link para a rota, contagem + duração
 //! total, ano + selo), a linha de ações (pills 160×48 à esquerda;
 //! Adicionar, Créditos, Compartilhar e Mais 80×48 à direita — o Download
@@ -8,13 +8,13 @@
 //!
 //! **Tocar da página**: o pill Play e o duplo clique numa linha chamam
 //! `Player::play_context_from` com a vista exibida (ver [`TrackTable`]) — uma
-//! faixa morta pula com aviso no player (Review Focus 1) e a página segue
+//! faixa morta pula com aviso no player e a página segue
 //! viva. O Shuffle liga o modo aleatório do player e toca o mesmo
 //! contexto; Share copia o link e More tem o Refresh ([`super::header`]).
 //!
 //! A página inteira rola junto (a tabela não tem rolagem própria).
 //!
-//! Estados como na Home (T10): `Loading` → esqueleto; `Failed` → aviso
+//! Estados como na Home: `Loading` → esqueleto; `Failed` → aviso
 //! legível + "Try again" (falha de rede → estado vazio offline).
 
 use gpui_kit::base::TestSupportExt;
@@ -113,7 +113,7 @@ impl AlbumView {
         table.update(cx, |table, _| {
             table.hide_album_column();
             table.enable_sorting();
-            // A página do álbum não tem filtro de faixas (T14).
+            // A página do álbum não tem filtro de faixas.
         });
         // O Play liga e desliga com a vista da tabela (filtro, ordem).
         let _table = cx.observe(&table, |_, _, cx| cx.notify());
@@ -262,9 +262,9 @@ impl AlbumView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let album = &data.album;
-        // A foto da byline é a do primeiro artista, como no TidalFast (o
-        // `load_page` já a completou com o artista buscado); sem foto, o
-        // vazio — o herói desenha o círculo do placeholder nele.
+        // A foto da byline é a do primeiro artista (o `load_page` já a
+        // completou com o artista buscado); sem foto, o vazio — o herói
+        // desenha o círculo do placeholder nele.
         let avatar = Some(
             album
                 .artists
@@ -324,8 +324,7 @@ impl AlbumView {
     }
 
     /// O rodapé: a data por extenso, a contagem de faixas, as linhas
-    /// `℗`/`©` e as shelves (`album_page`), com o `shelf()` novo (T20)
-    /// via [`cards::shelf_section`].
+    /// `℗`/`©` e as shelves (`album_page`) via [`cards::shelf_section`].
     fn footer(&self, data: &AlbumData, tidal: &Palette, cx: &App) -> AnyElement {
         let album = &data.album;
         let mut column = v_flex()
@@ -375,8 +374,8 @@ impl AlbumView {
     }
 }
 
-/// A data do lançamento por extenso ("September 27, 2011", como o
-/// TidalFast): sem dia válido, a data crua.
+/// A data do lançamento por extenso ("September 27, 2011"): sem dia
+/// válido, a data crua.
 pub(crate) fn long_date(iso: &str) -> String {
     let mut parts = iso.get(..10).unwrap_or(iso).split('-');
     let (year, month, day) = match (
@@ -395,7 +394,7 @@ pub(crate) fn long_date(iso: &str) -> String {
 }
 
 /// As linhas `℗`/`©` do lançamento: o mesmo texto sob os dois direitos sai
-/// numa linha só com as duas marcas (como o TidalFast).
+/// numa linha só com as duas marcas.
 fn copyright_lines(album: &model::Album) -> Vec<String> {
     let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
     for copyright in &album.copyrights {
@@ -456,6 +455,7 @@ impl Render for AlbumView {
                             )
                             .child(
                                 Button::new("album-retry")
+                                    .rounded(px(radius::PILL))
                                     .ghost()
                                     .label(messages::TRY_AGAIN.text())
                                     .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
@@ -550,7 +550,7 @@ fn offline_blank(tidal: &Palette) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    //! `dead_track_in_page_skips_not_freezes` (Review Focus 1): numa página
+    //! `dead_track_in_page_skips_not_freezes`: numa página
     //! com uma faixa morta, `play_ids` é chamado a partir da linha, o
     //! player mostra o aviso (`Notice`) e a página segue renderizada —
     //! nada trava. Janela real, rede só no servidor local do `tidal`.

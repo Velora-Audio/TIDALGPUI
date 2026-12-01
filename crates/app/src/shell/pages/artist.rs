@@ -1,28 +1,27 @@
-//! A página de artista (T12, herói e top tracks na T21/T22): o herói (o
-//! retrato centralizado com as laterais e o degradê, o nome e os
-//! seguidores no pé), as 4 ações compactas sem rótulo (Reproduzir,
-//! Seguir, Compartilhar, Mais — o Aleatório e o Rádio moram no Mais) e,
-//! abaixo delas, as abas Visão geral e Sobre (a D6, no padrão de abas de
-//! `album_credits.rs` com o sublinhado accent). A Visão geral traz as
-//! **top tracks** (as primeiras 5 na tabela compacta com capa +
-//! "Show all" → [`Route::ArtistTopTracks`], a lista até 300 janelada) e
-//! as **seções por tipo** (T23) menos o "Fãs também curtem": Álbuns,
-//! Singles & EPs, Coletâneas, Ao vivo, Aparece em, Playlists e Vídeos —
-//! cada uma um carrossel do [`cards::shelf_section`] com "Ver tudo" para
-//! a grade cheia (`Route::ArtistSection`, T24); a vazia some. A Sobre
-//! traz a bio inteira e o carrossel "Fãs também curtem". Os lançamentos
-//! do v1 dão álbuns, singles e o aparece-em (o ruling do T3: o
-//! COMPILATIONS do v1 é o "Appears On"); os módulos (`pages/artist`)
-//! dão as playlists, o ao vivo, as coletâneas e o aparece-em fino.
+//! A página de artista: o herói (o retrato centralizado com as laterais
+//! e o degradê, o nome e os seguidores no pé), as 4 ações compactas sem
+//! rótulo (Reproduzir, Seguir, Compartilhar, Mais — o Aleatório e o Rádio
+//! moram no Mais) e, abaixo delas, as abas Visão geral e Sobre (a D6, no
+//! padrão de abas de `album_credits.rs` com o sublinhado accent). A Visão
+//! geral traz as **top tracks** (as primeiras 5 na tabela compacta com
+//! capa + "Show all" → [`Route::ArtistTopTracks`], a lista até 300
+//! janelada) e as **seções por tipo** menos o "Fãs também curtem":
+//! Álbuns, Singles & EPs, Coletâneas, Ao vivo, Aparece em, Playlists e
+//! Vídeos — cada uma um carrossel do [`cards::shelf_section`] com "Ver
+//! tudo" para a grade cheia (`Route::ArtistSection`); a vazia some. A
+//! Sobre traz a bio inteira e o carrossel "Fãs também curtem". Os
+//! lançamentos do v1 dão álbuns, singles e o aparece-em (o COMPILATIONS
+//! do v1 é o "Appears On"); os módulos (`pages/artist`) dão as
+//! playlists, o ao vivo, as coletâneas e o aparece-em fino.
 //!
 //! A seção de top tracks desta página fica fora dos carrosséis de
 //! propósito — o cabeçalho dela é o par título + "Show all" para a rota,
 //! não um carrossel.
 //!
-//! Os dados todos vêm do armazenamento de páginas (T8): `ArtistData`
-//! carrega herói e seções de uma vez, com a geração de sempre. Estados
-//! como na Home (T10): `Loading` → esqueleto; `Failed` → aviso legível +
-//! "Try again" (falha de rede → estado vazio offline).
+//! Os dados todos vêm do armazenamento de páginas: `ArtistData` carrega
+//! herói e seções de uma vez, com a geração de sempre. Estados como na
+//! Home: `Loading` → esqueleto; `Failed` → aviso legível + "Try again"
+//! (falha de rede → estado vazio offline).
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -60,8 +59,8 @@ const PAGE_CAP: f32 = 1500.0;
 const HERO_PHOTO: f32 = 320.0;
 /// A foto do herói compacto da página de top tracks.
 const TOP_TRACKS_PHOTO: f32 = 160.0;
-/// A altura do retrato do herói (o retrato 575 do TidalFast, contido na
-/// coluna da página).
+/// A altura do retrato do herói (o retrato de 575, contido na coluna da
+/// página).
 const BACKDROP_HEIGHT: f32 = 420.0;
 /// As laterais do retrato a 40%: o GPUI não tem filtro de imagem — o
 /// desfoque real chega com o `Blurred` pré-renderizado (ver
@@ -82,7 +81,7 @@ pub(crate) fn show_about(id: model::ArtistId, cx: &mut App) {
     cx.set_global(AboutRequest(id));
 }
 
-/// Os ids dos 4 botões do cabeçalho e os da barra fixa (T21): sem o
+/// Os ids dos 4 botões do cabeçalho e os da barra fixa: sem o
 /// Aleatório e o Rádio, que moram no Mais.
 const HEADER_IDS: ArtistIds = ArtistIds {
     play: "artist-play",
@@ -174,7 +173,7 @@ impl ArtistView {
                 },
                 cx,
             );
-            // O cabeçalho TÍTULO ARTISTA ÁLBUM DUR. da seção (T22).
+            // O cabeçalho TÍTULO ARTISTA ÁLBUM DUR. da seção.
             table.enable_sorting();
             table
         });
@@ -188,7 +187,7 @@ impl ArtistView {
                     prefix: "artist-all",
                     layout: TableLayout::Virtual,
                     covers: true,
-                    // A página cheia mostra número + capa por linha (T22).
+                    // A página cheia mostra número + capa por linha.
                     number_with_cover: true,
                     // Sem teto aqui: o store corta a lista em 300
                     // (`ARTIST_TOP_TRACKS_CAP`), e a tabela para com ela.
@@ -255,7 +254,7 @@ impl ArtistView {
         self.about_pending(id, cx) && self.about.take().is_some()
     }
 
-    /// Os 4 botões do cabeçalho (T21): Reproduzir, Seguir, Compartilhar
+    /// Os 4 botões do cabeçalho: Reproduzir, Seguir, Compartilhar
     /// e Mais — compactos, sem rótulo, com tooltip; o Aleatório e o Rádio
     /// moram no Mais. O Reproduzir toca as top tracks carregadas; sem
     /// faixa tocável, fica desligado. Os mesmos botões vão na barra fixa,
@@ -319,7 +318,7 @@ impl ArtistView {
             .child(self.more_button(ids.more, artist, tidal))
     }
 
-    /// O Mais do artista (T21): com tooltip, com o Aleatório da página à
+    /// O Mais do artista: com tooltip, com o Aleatório da página à
     /// frente do menu do item (o Rádio já mora nele).
     fn more_button(&self, id: &'static str, artist: &model::Artist, tidal: &Palette) -> AnyElement {
         use gpui_kit::component::menu::DropdownMenu;
@@ -353,7 +352,7 @@ impl ArtistView {
         .into_any_element()
     }
 
-    /// A barra fixa da página do artista (T21): a foto, o nome e as ações.
+    /// A barra fixa da página do artista: a foto, o nome e as ações.
     pub fn sticky(&self, cx: &App) -> Option<header::Sticky> {
         let route = self.router.read(cx).current().clone();
         let Some(Loadable::Ready {
@@ -443,13 +442,12 @@ impl ArtistView {
         match self.tab {
             ArtistTab::Overview => {
                 column = column.child(self.top_section(id, tidal));
-                // As seções por tipo (T23) menos o "Fãs também curtem"
-                // (ele é da aba Sobre): um carrossel por tipo com "Ver
-                // tudo" para a grade cheia (`Route::ArtistSection`); a
-                // vazia some. Os lançamentos do v1 dão álbuns, singles e
-                // o aparece-em (o ruling do T3: o COMPILATIONS do v1 é o
-                // "Appears On"); os módulos dão as playlists, o ao vivo,
-                // as coletâneas e o aparece-em fino.
+                // As seções por tipo menos o "Fãs também curtem" (ele é da
+                // aba Sobre): um carrossel por tipo com "Ver tudo" para a
+                // grade cheia (`Route::ArtistSection`); a vazia some. Os
+                // lançamentos do v1 dão álbuns, singles e o aparece-em (o
+                // COMPILATIONS do v1 é o "Appears On"); os módulos dão as
+                // playlists, o ao vivo, as coletâneas e o aparece-em fino.
                 for (index, (section, shelf)) in artist_sections(data).iter().enumerate() {
                     if *section == ArtistSection::Related {
                         continue;
@@ -530,6 +528,7 @@ impl ArtistView {
                     )
                     .child(
                         Button::new("artist-top-show-all")
+                            .rounded(px(radius::PILL))
                             .ghost()
                             .label(messages::SHOW_ALL.text())
                             .on_click(move |_, _, cx| {
@@ -674,6 +673,7 @@ impl ArtistView {
                     .gap(px(space::SCALE[3]))
                     .child(
                         Button::new("toptracks-play")
+                            .rounded(px(radius::PILL))
                             .primary()
                             .label(messages::PLAY.text())
                             .icon(icon("play-filled", 14.0))
@@ -683,6 +683,7 @@ impl ArtistView {
                     )
                     .child(
                         Button::new("toptracks-shuffle")
+                            .rounded(px(radius::PILL))
                             .label(messages::SHUFFLE.text())
                             .icon(icon("shuffle", 14.0))
                             .on_click(move |_, _, cx| {
@@ -721,6 +722,7 @@ impl Render for ArtistView {
                         )
                         .child(
                             Button::new("artist-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
@@ -754,7 +756,7 @@ impl Render for ArtistView {
     }
 }
 
-/// O retrato do herói (T21): o retrato centralizado em três cópias
+/// O retrato do herói: o retrato centralizado em três cópias
 /// lado a lado, a do meio nítida e as laterais a 40% com o degradê até
 /// o fundo — sem foto, o herói mostra só o nome (não quebra).
 fn artist_backdrop(url: &str, tidal: &Palette) -> AnyElement {
@@ -806,7 +808,7 @@ fn format_followers(followers: u64) -> String {
     messages::FOLLOWERS.fill(followers, &[("count", &grouped)])
 }
 
-/// Uma seção do artista como shelf de cards (T23): o título e os itens —
+/// Uma seção do artista como shelf de cards: o título e os itens —
 /// a vazia não vira shelf (ela some na página).
 fn artist_shelf(title: &'static str, items: Vec<model::ShelfItem>) -> Option<model::Shelf> {
     if items.is_empty() {
@@ -829,9 +831,9 @@ fn artist_shelf(title: &'static str, items: Vec<model::ShelfItem>) -> Option<mod
     })
 }
 
-/// As seções por tipo da página do artista (T23), na ordem da página
+/// As seções por tipo da página do artista, na ordem da página
 /// ([`ArtistSection::ALL`]): os lançamentos do v1 (álbuns, singles e o
-/// aparece-em — o ruling do T3), os módulos (playlists, ao vivo,
+/// aparece-em), os módulos (playlists, ao vivo,
 /// coletâneas e aparece-em fino), os vídeos e os similares. A vazia fica
 /// de fora (ela some).
 fn artist_sections(data: &ArtistData) -> Vec<(ArtistSection, model::Shelf)> {
@@ -980,7 +982,7 @@ mod tests {
         assert_eq!(format_duration(75), "1:15");
     }
 
-    /// A seção de top tracks tem exato 5 linhas com capa (T22): nem 10
+    /// A seção de top tracks tem exato 5 linhas com capa: nem 10
     /// (o v1), nem a lista inteira (essa é a rota do "Show all").
     #[test]
     fn top_tracks_shows_exactly_five() {

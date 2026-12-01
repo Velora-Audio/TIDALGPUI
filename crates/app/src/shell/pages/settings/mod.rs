@@ -15,8 +15,8 @@
 //! nas configurações e no player. O equalizador mora na seção Áudio e
 //! segue como rota própria.
 //!
-//! Cada seção mora num módulo próprio, na ordem em que o TidalFast desenha
-//! cada aba (`ui/settings.rs`): a moldura comum (coluna, cartão, linha,
+//! Cada seção mora num módulo próprio, um por aba: a moldura comum
+//! (coluna, cartão, linha,
 //! faixa de controle) está em [`common`].
 
 pub(crate) mod about;
@@ -558,7 +558,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
         ],
         (SettingsTab::About, "about") => &[
             messages::NOT_AFFILIATED,
-            messages::ABOUT_CREDIT,
             messages::WHATS_NEW,
             messages::KEYBOARD_SHORTCUTS,
             messages::SOURCE_CODE,

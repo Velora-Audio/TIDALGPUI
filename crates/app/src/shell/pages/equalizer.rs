@@ -6,7 +6,7 @@
 //! A troca de conta reaplica o EQ dela pelo observador da sessão. Os
 //! textos vêm de [`crate::messages`] (o catálogo i18n é a F7/T4).
 //!
-//! O conteúdo é reutilizado embutido na seção Áudio dos Ajustes (T40):
+//! O conteúdo é reutilizado embutido na seção Áudio dos Ajustes:
 //! os construtores moram em [`Refs`] e a página só os compõe.
 
 #[cfg(test)]
@@ -52,7 +52,7 @@ fn preset_name(slug: &str) -> Message {
     }
 }
 
-/// A página do equalizador (F7/T2).
+/// A página do equalizador.
 pub struct EqualizerView {
     player: Entity<Player>,
     session: Entity<Session>,
@@ -109,7 +109,7 @@ impl EqualizerView {
 }
 
 /// Os handles que os controles capturam, partilhados com o embutido nos
-/// Ajustes (T40: o mesmo conteúdo, a mesma conta, o mesmo motor).
+/// Ajustes: o mesmo conteúdo, a mesma conta, o mesmo motor.
 #[derive(Clone)]
 pub(crate) struct Refs {
     player: Entity<Player>,
@@ -184,6 +184,7 @@ impl Refs {
         let enabled = eq.enabled();
         rows.push(
             Button::new("eq-reset")
+                .rounded(px(radius::PILL))
                 .label(messages::EQ_RESET.text())
                 .on_click(move |_, _, cx| {
                     this.commit(cx, &account, |eq| {
@@ -254,6 +255,7 @@ impl Refs {
                     .gap(px(space::SCALE[2]))
                     .child(
                         Button::new(down_id)
+                            .rounded(px(radius::PILL))
                             .label("-")
                             .accessibility_label(
                                 messages::EQ_DECREASE_NAMED.fill(&[("name", &name)]),
@@ -287,6 +289,7 @@ impl Refs {
                     )
                     .child(
                         Button::new(up_id)
+                            .rounded(px(radius::PILL))
                             .label("+")
                             .accessibility_label(
                                 messages::EQ_INCREASE_NAMED.fill(&[("name", &name)]),
@@ -321,6 +324,7 @@ impl Refs {
                 let account = account.to_string();
                 let preset = *preset;
                 Button::new(format!("eq-preset-{}", preset.slug))
+                    .rounded(px(radius::PILL))
                     .label(preset_name(preset.slug).text())
                     .on_click(move |_, _, cx| {
                         this.commit(cx, &account, |eq| {
@@ -361,6 +365,7 @@ impl Refs {
                 let account = account.to_string();
                 let model = *model;
                 Button::new(format!("eq-autoeq-{}", model.slug))
+                    .rounded(px(radius::PILL))
                     .label(model.name)
                     .on_click(move |_, _, cx| {
                         this.commit(cx, &account, |eq| {

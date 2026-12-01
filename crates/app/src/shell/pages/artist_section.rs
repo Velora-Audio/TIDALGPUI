@@ -1,4 +1,4 @@
-//! A grade cheia de uma seção do artista (T24): o "Ver tudo" de um
+//! A grade cheia de uma seção do artista: o "Ver tudo" de um
 //! carrossel da página abre a sua variante aqui — a mesma fileira de
 //! cards, agora numa grade virtualizada que quebra linha e monta só o que
 //! está à vista ([`super::grid::page_grid`], como a Coleção). O fim da
@@ -167,7 +167,7 @@ impl ArtistSectionView {
         column.into_any_element()
     }
 
-    /// A grade virtualizada da seção (T24): o fim dela pede a janela
+    /// A grade virtualizada da seção: o fim dela pede a janela
     /// seguinte; `None` quando a seção não tem item.
     fn section_grid(
         &mut self,
@@ -300,6 +300,7 @@ impl Render for ArtistSectionView {
                         )
                         .child(
                             Button::new("artist-section-retry")
+                                .rounded(px(radius::PILL))
                                 .ghost()
                                 .label(messages::TRY_AGAIN.text())
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),

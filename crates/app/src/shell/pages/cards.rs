@@ -1,4 +1,4 @@
-//! Os cards compartilhados (T10/T12): o card de uma shelf da Home é o
+//! Os cards compartilhados: o card de uma shelf da Home é o
 //! mesmo dos carrosséis do artista, das seções de resultados da busca e
 //! da página da shelf. A fileira de cards (com "View all") serve a Home,
 //! a shelf e o artista; a grade cheia e virtualizada de cada seção do
@@ -45,29 +45,22 @@ use crate::shell::{icon, with_text_style};
 use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 
-/// Largura do card (TidalFast `CARD_WIDTH`).
 pub(crate) const CARD_WIDTH: f32 = 204.0;
-/// Gap entre os cards.
 pub(crate) const CARD_GAP: f32 = 16.0;
-/// A largura mínima de um card (TidalFast `CARD_MIN_WIDTH`).
 pub(crate) const CARD_MIN_WIDTH: f32 = 170.0;
 
-/// A altura da fileira da grade compacta (TidalFast `SONG_ROW`).
 pub(crate) const COMPACT_ROW_HEIGHT: f32 = 72.0;
-/// A capa na fileira da grade compacta (TidalFast `SONG_COVER`).
 pub(crate) const COMPACT_COVER: f32 = 56.0;
-/// As fileiras da grade compacta (TidalFast `SONG_ROWS`): 3, seja qual
-/// for a largura — o estreito mostra menos colunas, não mais linhas.
+/// As fileiras da grade compacta: 3, seja qual for a largura — o estreito
+/// mostra menos colunas, não mais linhas.
 pub(crate) const COMPACT_ROWS: usize = 3;
-/// O máximo de colunas da grade compacta (TidalFast `SONG_COLUMNS`):
-/// 3→2→1 conforme a largura.
+/// O máximo de colunas da grade compacta: 3→2→1 conforme a largura.
 pub(crate) const COMPACT_MAX_COLUMNS: usize = 3;
 /// A coluna mais estreita da grade compacta: com a sidebar e os respiros
-/// da Home, 500 px de janela dão 1 coluna e 1085 px de fileira dão 3
-/// (o TidalFast usa 200 na página cheia dele).
+/// da Home, 500 px de janela dão 1 coluna e 1085 px de fileira dão 3.
 pub(crate) const COMPACT_COLUMN_MIN: f32 = 260.0;
-/// O vão entre as colunas da grade compacta (TidalFast `SONG_GAP`).
 pub(crate) const COMPACT_GAP: f32 = 32.0;
 
 /// Quantas colunas cabem em `width` e a largura de cada card: tantas
@@ -82,26 +75,23 @@ pub(crate) fn card_columns(width: f32) -> (usize, f32) {
     (columns, card)
 }
 
-/// Quantas colunas a grade compacta tem numa fileira `width` larga
-/// (TidalFast `song_columns`): 3→2→1, sempre com 3 fileiras.
+/// Quantas colunas a grade compacta tem numa fileira `width` larga:
+/// 3→2→1, sempre com 3 fileiras.
 pub(crate) fn compact_columns(width: f32) -> usize {
     (((width + COMPACT_GAP) / (COMPACT_COLUMN_MIN + COMPACT_GAP)).floor() as usize)
         .clamp(1, COMPACT_MAX_COLUMNS)
 }
 
-/// A imagem de um destaque: o TIDAL só serve promoção em 550x400
-/// (TidalFast `PROMO_ASPECT`).
+/// A imagem de um destaque: o TIDAL só serve promoção em 550x400.
 pub(crate) const PROMO_ASPECT: f32 = 400.0 / 550.0;
-/// A coluna de um destaque: ~300 como no TidalFast (a fileira do feed tem
-/// de 1 a 8 cards de 300 com 16 de vão).
+/// A coluna de um destaque: ~300 (a fileira do feed tem de 1 a 8 cards
+/// de 300 com 16 de vão).
 pub(crate) const PROMO_COLUMN_MIN: f32 = 300.0;
-/// O vão entre os destaques (TidalFast `Feed`: 16).
 pub(crate) const PROMO_GAP: f32 = 16.0;
-/// O máximo de colunas de destaques (TidalFast `Feed`: 8).
 pub(crate) const PROMO_MAX_COLUMNS: usize = 8;
 
-/// Quantas colunas de destaques cabem em `width` (TidalFast `Feed`):
-/// tantos cards de 300 quantos couberem, de 1 a 8.
+/// Quantas colunas de destaques cabem em `width`: tantos cards de 300
+/// quantos couberem, de 1 a 8.
 pub(crate) fn promo_columns(width: f32) -> usize {
     ((width / PROMO_COLUMN_MIN).floor() as usize).clamp(1, PROMO_MAX_COLUMNS)
 }
@@ -119,7 +109,7 @@ fn promo_card_width(width: f32) -> (usize, f32) {
     (columns, card)
 }
 
-/// O título de um destaque: 18/24 w600 (o `semibold(18)` do TidalFast).
+/// O título de um destaque.
 const PROMO_TITLE: typography::TextStyle = typography::TextStyle {
     size: 18.0,
     line_height: 24.0,
@@ -160,8 +150,8 @@ pub(crate) fn promo_view(item: &model::ShelfItem) -> Option<PromoView> {
 }
 
 /// Um destaque: a imagem 550:400 e, 16 abaixo, o kicker em maiúsculas, 8
-/// abaixo o título (≤2 linhas) e 4 abaixo o texto (≤2 linhas) — o bloco de
-/// texto do TidalFast. O clique abre a rota; sem destino, sem clique.
+/// abaixo o título (≤2 linhas) e 4 abaixo o texto (≤2 linhas). O clique
+/// abre a rota; sem destino, sem clique.
 pub(crate) fn promo_element(
     id: &str,
     promo: &PromoView,
@@ -200,7 +190,7 @@ pub(crate) fn promo_element(
     let mut gap = 16.0;
     if let Some(kicker) = promo.kicker.as_deref().filter(|kicker| !kicker.is_empty()) {
         el = el.child(
-            with_text_style(div().child(kicker.to_string()), COLLECTION_META)
+            with_text_style(div().child(tracked_caps(kicker)), COLLECTION_META)
                 .id(format!("{id}-kicker"))
                 .aria_label(kicker.to_string())
                 .test_support()
@@ -241,8 +231,8 @@ pub(crate) fn promo_element(
     el.into_any_element()
 }
 
-/// A capa do tile "Minhas músicas": o degradê roxo→verde do TidalFast
-/// (`liked_cover`) com o coração branco.
+/// A capa do tile "Minhas músicas": o degradê roxo→verde (`liked_cover`)
+/// com o coração branco.
 pub(crate) fn liked_cover(size: f32) -> AnyElement {
     let (top, bottom) = media::liked_cover();
     div()
@@ -253,7 +243,7 @@ pub(crate) fn liked_cover(size: f32) -> AnyElement {
         .justify_center()
         .rounded(px(radius::EXTRA_SMALL))
         // Só duas paradas no `linear_gradient`: o roxo do canto de cima
-        // com o verde do de baixo (o meio vira o azul do TidalFast).
+        // com o verde do de baixo (o meio vira azul).
         .bg(linear_gradient(
             135.0,
             linear_color_stop(top, 0.0),
@@ -441,7 +431,7 @@ const COLLECTION_META: typography::TextStyle = typography::TextStyle {
     line_height: 16.0,
     weight: 600,
     uppercase: true,
-    letter_spacing: 1.2,
+    letter_spacing: 1.5,
 };
 
 /// Um card da Coleção.
@@ -673,7 +663,7 @@ pub(crate) fn collection_card(
         })
         .when(!card.meta.is_empty(), |el| {
             el.child(
-                with_text_style(div().child(card.meta.to_uppercase()), COLLECTION_META)
+                with_text_style(div().child(tracked_caps(&card.meta)), COLLECTION_META)
                     .mt(px(2.0))
                     .text_color(secondary),
             )
@@ -793,7 +783,7 @@ pub(crate) struct CardView {
     pub subtitle: String,
     pub route: Option<Route>,
     pub play: Option<model::TrackId>,
-    /// O vídeo que o play do card toca (F8): `Some` só no card de vídeo.
+    /// O vídeo que o play do card toca: `Some` só no card de vídeo.
     pub video: Option<model::Video>,
     /// O menu do item (álbum, playlist, artista, mix).
     pub subject: Option<Subject>,
@@ -866,7 +856,7 @@ pub(crate) fn mix_card(mix: &model::Mix) -> CardView {
     }
 }
 
-/// O card de um vídeo (F8): abre a tela de vídeo e toca por ela — o
+/// O card de um vídeo: abre a tela de vídeo e toca por ela — o
 /// play marca o vídeo corrente no player (streaming, sem offline).
 pub(crate) fn video_card(video: &model::Video) -> CardView {
     CardView {
@@ -1138,6 +1128,7 @@ fn card_menu(
             let player = player.clone();
             column = column.child(
                 Button::new(format!("{menu_id}-play"))
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(messages::PLAY.text())
                     .w_full()
@@ -1151,6 +1142,7 @@ fn card_menu(
             let router = router.clone();
             column = column.child(
                 Button::new(format!("{menu_id}-play-video"))
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(messages::PLAY.text())
                     .w_full()
@@ -1165,6 +1157,7 @@ fn card_menu(
             let route = route.clone();
             column = column.child(
                 Button::new(format!("{menu_id}-go-to"))
+                    .rounded(px(radius::PILL))
                     .ghost()
                     .label(messages::GO_TO.text())
                     .w_full()
@@ -1205,7 +1198,7 @@ pub(crate) fn shelf_section(
     shelf_section_with_route(prefix, index, shelf, view_all, router, player, tidal)
 }
 
-/// Uma shelf como seção de cards com o "View all" dado (T23): o mesmo
+/// Uma shelf como seção de cards com o "View all" dado: o mesmo
 /// corpo da [`shelf_section`], mas o destino do "View all" é a rota da
 /// seção (a página do artista abre as suas `Route::ArtistSection`).
 /// `None` esconde o "View all"; seção vazia não aparece (sem `more`
@@ -1230,7 +1223,7 @@ pub(crate) fn shelf_section_with_route(
     if data.items.is_empty() {
         return None;
     }
-    // Só promoções: a fileira larga 550:400 (T28), não os cards.
+    // Só promoções: a fileira larga 550:400, não os cards.
     if data
         .items
         .iter()
@@ -1308,7 +1301,7 @@ pub(crate) fn shelf_section_with_route(
     ))
 }
 
-/// Uma shelf (T20/T26): o cabeçalho com o título — ou, com `header_title`,
+/// Uma shelf: o cabeçalho com o título — ou, com `header_title`,
 /// o "Porque você ouviu/gostou" em duas linhas (o kicker pequeno + o
 /// disco grande) com a capa de 32 —, as setas `‹`/`›` e o "Ver tudo";
 /// abaixo, a fileira rolada de lado (a roda vertical passa direto para a
@@ -1404,6 +1397,7 @@ pub(crate) fn shelf(
 fn view_all_button(index: usize, slug: &str, route: Route, router: &Entity<Router>) -> AnyElement {
     let router = router.clone();
     Button::new(format!("view-all-{index}-{slug}"))
+        .rounded(px(radius::PILL))
         .ghost()
         .label(messages::VIEW_ALL.text())
         .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
@@ -1529,7 +1523,7 @@ pub(crate) fn card_row(
     )
 }
 
-/// Uma shelf de grade compacta (T25): as listas compactas da Home
+/// Uma shelf de grade compacta: as listas compactas da Home
 /// ("Tocadas recentemente", "Novas e recomendadas" — `COMPACT_GRID_CARD`)
 /// como grade em vez de carrossel: fileira de 72 com capa de 56, título,
 /// artista e o `…` da faixa, preenchida por coluna (desce e depois anda,

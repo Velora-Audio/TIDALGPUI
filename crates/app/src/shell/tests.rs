@@ -1,4 +1,4 @@
-//! Testes da chrome viva (T9): a sidebar com as playlists do usuário
+//! Testes da chrome viva: a sidebar com as playlists do usuário
 //! (cache-first e clique que abre a rota) e a busca do topo com o dropdown
 //! de sugestões (debounce de ~200 ms + teclado numa janela real). A rede é
 //! só contra o servidor HTTP local do `tidal`, no runtime real do app.
@@ -321,7 +321,7 @@ async fn sidebar_opens_route(cx: &mut TestAppContext) {
 }
 
 /// `offline_indicator_shows_when_offline`: a top bar mostra "Offline" com a
-/// sessão guardada e esconde online (F6/T9, mínimo; a faixa completa é T10).
+/// sessão guardada e esconde online.
 #[gpui_kit::test]
 async fn offline_indicator_shows_when_offline(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -819,7 +819,7 @@ async fn suggestions_dropdown_debounces_and_navigates(cx: &mut TestAppContext) {
     });
 }
 
-/// `every_route_renders_a_view` (T12): o despacho da shell resolve TODA
+/// `every_route_renders_a_view`: o despacho da shell resolve TODA
 /// variante de [`Route`] numa tela — nenhuma rota deixa a área de
 /// conteúdo em branco. Cada rota é aberta no roteador e a sua página
 /// renderiza na janela (o id da raiz de cada tela aparece).
@@ -876,7 +876,7 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
     );
     // O artista 5: o núcleo (herói + top tracks); as seções que falharem
     // somem (404 padrão do servidor) e a página segue. A grade cheia de
-    // uma seção (T24) usa os mesmos stubs.
+    // uma seção usa os mesmos stubs.
     server.on(
         "GET",
         "/v1/artists/5",
@@ -1031,7 +1031,7 @@ async fn every_route_renders_a_view(cx: &mut TestAppContext) {
 }
 
 /// `artist_top_tracks_page_numbers_each_row_with_cover`: a página cheia das
-/// top tracks (T22) mostra a numeração junto da capa em cada linha (o
+/// top tracks mostra a numeração junto da capa em cada linha (o
 /// número à esquerda da capa), com Reproduzir e Aleatório no topo.
 #[gpui_kit::test]
 async fn artist_top_tracks_page_numbers_each_row_with_cover(cx: &mut TestAppContext) {
@@ -1120,7 +1120,7 @@ fn tracks_json(offset: u32, total: u32) -> String {
 
 /// `back_forward_restores_scroll`: a rolagem do conteúdo é da ROTA —
 /// rolar a Home, abrir um álbum e voltar devolve a Home com a rolagem
-/// onde estava (Review Focus 4: o dado é reusado E a rolagem volta).
+/// onde estava (o dado é reusado E a rolagem volta).
 #[gpui_kit::test]
 async fn back_forward_restores_scroll(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

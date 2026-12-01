@@ -1,15 +1,13 @@
-//! O herói de coleção (T12): a capa (240, 192 empilhada em ≤600, raio 2
-//! com sombra), o título (32 encolhendo até 18), a byline (foto redonda +
+//! O herói de coleção: a capa (240, 192 empilhada em ≤600, raio 2 com
+//! sombra), o título (32 encolhendo até 18), a byline (foto redonda +
 //! artista, foto = fonte do nome + 12), as metas em maiúsculas e o selo de
 //! qualidade fechando a última meta.
 //!
-//! A referência é o `hero` de `labs/TidalFast/src/ui/collection.rs`: a
-//! ordem é título, byline, metas; o TIDAL não imprime o tipo ("Álbum") —
+//! A ordem é título, byline, metas; o TIDAL não imprime o tipo ("Álbum") —
 //! ele só rotula a capa para leitor de tela. O selo segue o
 //! [`model::quality_badge_of`]: hi-res é MAX, lossless é HIGH, só perda é
-//! LOW; `DOLBY_ATMOS` sozinho não dá selo (como no TidalFast — o gap da
-//! T10 fica decidido assim: sem tag que dê selo, vale a qualidade
-//! declarada do álbum; sem ela, nenhum selo).
+//! LOW; `DOLBY_ATMOS` sozinho não dá selo: sem tag que dê selo, vale a
+//! qualidade declarada do álbum; sem ela, nenhum selo.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{h_flex, v_flex};
@@ -25,6 +23,7 @@ use crate::shell::with_text_style;
 use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
+use crate::theme::tracked_caps;
 
 /// A capa do herói lado a lado (o 240 do TIDAL).
 pub const HERO_COVER: f32 = 240.0;
@@ -34,11 +33,11 @@ pub const STACKED_COVER: f32 = 192.0;
 pub const STACKED_BELOW: f32 = 600.0;
 /// O raio da capa (o 2 do TIDAL).
 pub const COVER_RADIUS: f32 = 2.0;
-/// O título começa em 32 e encolhe até 18 (o loop do TidalFast).
+/// O título começa em 32 e encolhe até 18.
 pub const TITLE_MAX: f32 = 32.0;
 /// O piso do título encolhido.
 pub const TITLE_MIN: f32 = 18.0;
-/// A fonte dos nomes da byline (o semibold 14 do TidalFast).
+/// A fonte dos nomes da byline.
 const BYLINE_SIZE: f32 = 14.0;
 /// A foto da byline: a fonte do nome + 12 px, redonda, centralizada.
 pub const HERO_AVATAR: f32 = BYLINE_SIZE + 12.0;
@@ -63,8 +62,8 @@ pub struct Hero {
 }
 
 /// O tamanho do título: 32 encolhendo de 2 em 2 até 18 enquanto a largura
-/// estimada passa de `available` (o loop do TidalFast; a estimativa é
-/// 0.55em por caractere, pois o GPUI não mede o texto antes de desenhar).
+/// estimada passa de `available` (a estimativa é 0.55em por caractere,
+/// pois o GPUI não mede o texto antes de desenhar).
 pub fn hero_title_size(title: &str, available: f32) -> f32 {
     let mut size = TITLE_MAX;
     while size > TITLE_MIN {
@@ -79,7 +78,7 @@ pub fn hero_title_size(title: &str, available: f32) -> f32 {
 /// A meta em maiúsculas (o `with_text_style` não aplica o `uppercase` do
 /// token, então o texto já sai alto).
 pub fn hero_meta_text(meta: &str) -> String {
-    meta.to_uppercase()
+    tracked_caps(meta)
 }
 
 /// A cor do título: a que o TIDAL manda (`#rrggbb`, o mix), senão a do
@@ -89,7 +88,7 @@ fn title_tint(color: Option<&str>, tidal: &Palette) -> Hsla {
     color.and_then(hex_color).unwrap_or(tidal.text_10)
 }
 
-/// Um `#rrggbb` do TIDAL como cor da tela (o `hex_color` do TidalFast).
+/// Um `#rrggbb` do TIDAL como cor da tela.
 fn hex_color(text: &str) -> Option<Hsla> {
     let hex = text.strip_prefix('#')?;
     if hex.len() != 6 {
@@ -99,7 +98,7 @@ fn hex_color(text: &str) -> Option<Hsla> {
     Some(media::art(value))
 }
 
-/// A fonte dos nomes da byline (o semibold 14 do TidalFast).
+/// A fonte dos nomes da byline.
 const BYLINE: typography::TextStyle = typography::TextStyle {
     size: BYLINE_SIZE,
     line_height: 20.0,
@@ -108,14 +107,14 @@ const BYLINE: typography::TextStyle = typography::TextStyle {
     letter_spacing: 0.0,
 };
 
-/// As metas em maiúsculas (o semibold 10 do TidalFast; o maiúsculo sai do
-/// [`hero_meta_text`], pois o `with_text_style` não aplica o `uppercase`).
+/// As metas em maiúsculas (o maiúsculo sai do [`hero_meta_text`], pois o
+/// `with_text_style` não aplica o `uppercase`).
 const META: typography::TextStyle = typography::TextStyle {
     size: 10.0,
     line_height: 16.0,
     weight: 600,
     uppercase: true,
-    letter_spacing: 1.2,
+    letter_spacing: 1.5,
 };
 
 /// O título com o tamanho pedido (o 32 do [`typography::PAGE_TITLE`]
@@ -566,9 +565,13 @@ mod tests {
         assert_eq!(hero_title_size(&"M".repeat(200), 300.0), TITLE_MIN);
     }
 
-    /// As metas saem em maiúsculas.
+    /// As metas saem em maiúsculas com respiro.
     #[test]
     fn hero_meta_is_uppercase() {
-        assert_eq!(hero_meta_text("9 músicas · 56:13"), "9 MÚSICAS · 56:13");
+        use crate::theme::tracked_caps;
+        assert_eq!(
+            hero_meta_text("9 músicas · 56:13"),
+            tracked_caps("9 músicas · 56:13")
+        );
     }
 }

@@ -1,5 +1,5 @@
-//! O bloco de esqueleto com o brilho que varre a tela, como no TidalFast
-//! (`ui/skeleton.rs`): uma faixa de 420 px atravessa a janela a cada 1,2 s,
+//! O bloco de esqueleto com o brilho que varre a tela: uma faixa de 420 px
+//! atravessa a janela a cada 1,2 s,
 //! compartilhada por todos os blocos. O `Skeleton` do kit só pulsa a
 //! opacidade e o `ShimmerText` só vale para texto.
 

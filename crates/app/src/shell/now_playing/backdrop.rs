@@ -18,7 +18,7 @@ use std::sync::Arc;
 use gpui_kit::RenderImage;
 use image::{Rgba, RgbaImage};
 
-/// O lado da capa que o TidalFast usa para o backdrop (`images::LyricsBackdrop`).
+/// O lado da capa usado para o backdrop.
 pub(super) const COVER_SIZE: u32 = 256;
 /// O raio do `blur(28px)` da referência, aplicado na capa de 256 px.
 pub(super) const BLUR_RADIUS: f32 = 28.0;

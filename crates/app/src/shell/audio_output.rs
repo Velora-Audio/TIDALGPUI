@@ -3,8 +3,7 @@
 //! realmente acontece (bit-perfect, fallback com motivo, razões de não ser
 //! bit-perfect) e o popover da player bar que os mostra.
 //!
-//! Referência: `labs/TidalFast/src/ui/audio_output.rs` (builder do status
-//! e controles). No Linux o formato do dispositivo só é conhecido depois
+//! No Linux o formato do dispositivo só é conhecido depois
 //! que ele toca (não há sondagem sem abrir o `hw:`), então o status o
 //! mostra só então. A mesma lista ([`device_list`]) aparece num popover ao
 //! lado do volume e nos Ajustes. Trocar o dispositivo grava as
@@ -28,7 +27,7 @@ use crate::messages;
 use crate::player::{OutputState, Player};
 use crate::settings::Settings;
 use crate::theme::ActiveTidalTheme;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 use super::with_text_style;
 
@@ -350,6 +349,7 @@ pub fn device_list(menu: &Entity<AudioOutputMenu>, prefix: &str, cx: &App) -> Di
         };
         list = list.child(
             Button::new(format!("{prefix}-{}", row.id))
+                .rounded(px(radius::PILL))
                 .ghost()
                 .label(label)
                 .w_full()

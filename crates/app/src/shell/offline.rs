@@ -16,7 +16,7 @@ use crate::session::Session;
 use crate::settings::Settings;
 use crate::shell::{icon, with_text_style};
 use crate::theme::palette::Palette;
-use crate::theme::tokens::{space, typography};
+use crate::theme::tokens::{radius, space, typography};
 
 gpui_kit::actions!(offline, [GoOnline]);
 
@@ -24,6 +24,7 @@ gpui_kit::actions!(offline, [GoOnline]);
 /// o modo offline, sonda a rede e pede a página da rota de novo.
 pub(crate) fn page_go_online(id: impl Into<ElementId>) -> AnyElement {
     Button::new(id)
+        .rounded(px(radius::PILL))
         .label(messages::GO_ONLINE.text())
         .on_click(|_, window, cx| window.dispatch_action(Box::new(GoOnline), cx))
         .into_any_element()
@@ -63,6 +64,7 @@ impl OfflineSwitch {
             .flex_shrink_0()
             .child(
                 Button::new(format!("{id}-button"))
+                    .rounded(px(radius::PILL))
                     .label(messages::GO_ONLINE.text())
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(GoOnline), cx)),
             )

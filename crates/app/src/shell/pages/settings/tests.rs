@@ -34,12 +34,11 @@ fn size_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option
     .unwrap()
 }
 
-/// (T33) A moldura dos Ajustes segue o TidalFast (`ui/settings.rs` e
-/// `ui/widgets.rs`): coluna 816, cartão raio 16, linha 14/20 + 12/18,
+/// A moldura dos Ajustes: coluna 816, cartão raio 16, linha 14/20 + 12/18,
 /// faixa de controle 260 (desce abaixo de 140 de texto), interruptor
 /// 42x26 e 48 entre as seções.
 #[gpui_kit::test]
-async fn settings_frame_matches_tidalfast(cx: &mut TestAppContext) {
+async fn settings_frame_layout(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = local_server();
     server.on(
@@ -93,10 +92,10 @@ async fn settings_frame_matches_tidalfast(cx: &mut TestAppContext) {
     assert_eq!((help.size, help.line_height), (12.0, 18.0));
 }
 
-/// (T33) As seções seguem a ordem e os nomes do TidalFast
-/// (`ui/settings.rs`, na ordem em que a página desenha cada aba).
+/// As seções seguem a ordem e os nomes, na ordem em que a página
+/// desenha cada aba.
 #[gpui_kit::test]
-async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
+async fn settings_sections_order(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     i18n::set_current(Locale::English);
     let server = local_server();
@@ -120,7 +119,7 @@ async fn settings_sections_follow_tidalfast(cx: &mut TestAppContext) {
     router.update(cx, |router, cx| router.open(Route::Settings, cx));
     cx.run_until_parked();
 
-    // Os nomes, como o TidalFast os desenha.
+    // Os nomes das seções.
     assert_eq!(messages::APPEARANCE.text(), "Appearance");
     assert_eq!(messages::LANGUAGE.text(), "Language");
     assert_eq!(messages::ADVANCED.text(), "Advanced");
@@ -501,7 +500,7 @@ async fn saved_theme_applies_on_open(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(!gpui_kit::component::ActiveTheme::theme(cx).mode.is_dark()));
 }
 
-/// (regra 14) Os filtros de conteúdo valem no instante do clique: gravam e
+/// Os filtros de conteúdo valem no instante do clique: gravam e
 /// chegam ao player.
 #[gpui_kit::test]
 async fn content_switches_apply_at_once(cx: &mut TestAppContext) {
@@ -565,7 +564,7 @@ fn search_hint(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<Strin
     .unwrap()
 }
 
-/// (F7-fix) As fileiras dos ajustes persistidos: cada uma renderiza e o
+/// As fileiras dos ajustes persistidos: cada uma renderiza e o
 /// clique grava no `settings.json` (qualidade, report, crossfade, buffer,
 /// liberação da placa, autostart, fundo).
 #[gpui_kit::test]
@@ -950,7 +949,7 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
     assert_eq!(i18n::current(), Locale::English);
 }
 
-/// (T34/T35) Os controles de qualidade e reprodução: cada um grava no
+/// Os controles de qualidade e reprodução: cada um grava no
 /// `settings.json` e chega ao player (o motor recebe o comando).
 #[gpui_kit::test]
 async fn playback_controls_persist_and_reach_player(cx: &mut TestAppContext) {
@@ -1077,7 +1076,7 @@ fn cleared(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     }
 }
 
-/// (T36) Aparência/Janela: as fileiras novas renderizam, gravam e valem —
+/// Aparência/Janela: as fileiras novas renderizam, gravam e valem —
 /// o zoom muda o `rem` da janela na hora, os metadados somem da barra e a
 /// Coleção sai da sidebar.
 #[gpui_kit::test]
@@ -1167,7 +1166,7 @@ async fn appearance_and_window_prefs_persist_and_apply(cx: &mut TestAppContext) 
     assert!(shown(cx, window, "nav-collection"));
 }
 
-/// (T37) Avançado: o bloco nasce recolhido; aberto, ids e proxy editáveis
+/// Avançado: o bloco nasce recolhido; aberto, ids e proxy editáveis
 /// com Aplicar — o segredo vai ao cofre (nunca ao JSON/Debug) e a sessão
 /// aplica ids e proxy.
 #[gpui_kit::test]
@@ -1318,10 +1317,10 @@ async fn until_label_suffix(
     panic!("{id} não terminou com {suffix:?}");
 }
 
-/// (T38) As seções de Downloads e Sobre seguem a ordem do TidalFast: os
+/// As seções de Downloads e Sobre seguem a ordem: os
 /// Downloads antes do Armazenamento, o Sobre antes das Atualizações.
 #[gpui_kit::test]
-async fn downloads_and_about_sections_follow_tidalfast(cx: &mut TestAppContext) {
+async fn downloads_and_about_sections_order(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     i18n::set_current(Locale::English);
     let server = local_server();
@@ -1365,7 +1364,7 @@ async fn downloads_and_about_sections_follow_tidalfast(cx: &mut TestAppContext) 
     assert!(about < updates, "o sobre vem antes das atualizações");
 }
 
-/// (T38) Os tamanhos do Armazenamento caem fora da thread da UI: cada pasta
+/// Os tamanhos do Armazenamento caem fora da thread da UI: cada pasta
 /// mostra o seu tamanho e o cache soma o que a limpeza apaga.
 #[gpui_kit::test]
 async fn storage_sizes_appear_after_background_measure(cx: &mut TestAppContext) {
@@ -1414,7 +1413,7 @@ async fn storage_sizes_appear_after_background_measure(cx: &mut TestAppContext) 
     until_label(cx, window, "settings-cache-size", "0.0 MB").await;
 }
 
-/// (T38) As preferências de Downloads gravam no `settings.json`: qualidade,
+/// As preferências de Downloads gravam no `settings.json`: qualidade,
 /// simultâneos (1 a 6, segurados na faixa) e rede limitada.
 #[gpui_kit::test]
 async fn download_prefs_persist_and_stay_in_range(cx: &mut TestAppContext) {
@@ -1483,7 +1482,7 @@ async fn download_prefs_persist_and_stay_in_range(cx: &mut TestAppContext) {
         .await;
 }
 
-/// (T38) Remover tudo pede confirmação: o aviso cita o título e o corpo, o
+/// Remover tudo pede confirmação: o aviso cita o título e o corpo, o
 /// Cancelar desiste e o confirmar fecha o aviso.
 #[gpui_kit::test]
 async fn remove_all_downloads_requires_confirm(cx: &mut TestAppContext) {
@@ -1539,7 +1538,7 @@ async fn remove_all_downloads_requires_confirm(cx: &mut TestAppContext) {
     assert!(!shown(cx, window, "dialog-card"), "o confirmar fecha");
 }
 
-/// (T39) A Conta mostra o avatar 56, o nome e o plano da assinatura (lido
+/// A Conta mostra o avatar 56, o nome e o plano da assinatura (lido
 /// fora da thread da UI), com a saída à direita.
 #[gpui_kit::test]
 async fn account_shows_avatar_name_and_plan(cx: &mut TestAppContext) {
@@ -1591,9 +1590,9 @@ async fn account_shows_avatar_name_and_plan(cx: &mut TestAppContext) {
     });
 }
 
-/// (T39) O Sobre mostra o logo, a versão com o crédito e os botões.
+/// O Sobre mostra o logo, a versão e os botões.
 #[gpui_kit::test]
-async fn about_shows_logo_version_credit_and_buttons(cx: &mut TestAppContext) {
+async fn about_shows_logo_version_and_buttons(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     i18n::set_current(Locale::English);
     let server = local_server();
@@ -1630,7 +1629,7 @@ async fn about_shows_logo_version_credit_and_buttons(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "whats-new-card"), "o novidades abre");
 }
 
-/// (T40) O equalizador embutido na seção Áudio: o interruptor e o conteúdo
+/// O equalizador embutido na seção Áudio: o interruptor e o conteúdo
 /// da página moram nos Ajustes; mexer numa banda muda o EQ do player e
 /// grava na conta. A rota do equalizador segue abrindo a página própria.
 #[gpui_kit::test]
@@ -1710,7 +1709,7 @@ async fn embedded_equalizer_drives_player(cx: &mut TestAppContext) {
     );
 }
 
-/// (T46) Os controles do cache de áudio: o liga/desliga e os três tetos
+/// Os controles do cache de áudio: o liga/desliga e os três tetos
 /// (4 GiB, 1 GiB, 512 MiB) gravam no `settings.json`; a busca acha a
 /// seção pelo nome e pela ajuda.
 #[gpui_kit::test]

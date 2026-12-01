@@ -2268,7 +2268,7 @@ async fn videos_section_shows_empty_grid(cx: &mut TestAppContext) {
     assert!(visible(cx, app.window, "collection-options"));
 }
 
-/// O clique direito na playlist tem o menu completo (T32): Tocar,
+/// O clique direito na playlist tem o menu completo: Tocar,
 /// Aleatório, Tocar em seguida, Adicionar à playlist e Compartilhar,
 /// além da pasta (mover) e de fixar.
 #[gpui_kit::test]

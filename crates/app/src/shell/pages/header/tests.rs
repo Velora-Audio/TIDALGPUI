@@ -360,7 +360,7 @@ async fn header_has_shuffle_like_share_more(cx: &mut TestAppContext) {
 
 /// O selo do herói mostra a qualidade que o catálogo resolveu para o álbum
 /// (MAX), não a pedida nos ajustes (Lossless por padrão): ele fecha a
-/// última meta do herói (T12).
+/// última meta do herói.
 #[gpui_kit::test]
 async fn quality_badge_shows_actual_quality(cx: &mut TestAppContext) {
     let app = on_album_page(cx).await;
@@ -1040,7 +1040,7 @@ async fn sticky_bar_on_artist_page(cx: &mut TestAppContext) {
     }
 }
 
-/// A seção de top tracks tem exato 5 linhas com capa (T22): a 6ª faixa
+/// A seção de top tracks tem exato 5 linhas com capa: a 6ª faixa
 /// da fixture não vira linha, e a linha não tem o número (a capa toca).
 #[gpui_kit::test]
 async fn artist_top_tracks_section_shows_five_with_covers(cx: &mut TestAppContext) {
@@ -1057,7 +1057,7 @@ async fn artist_top_tracks_section_shows_five_with_covers(cx: &mut TestAppContex
     );
 }
 
-/// O Aleatório do artista mora no Mais (T21): abrindo o menu, o Shuffle
+/// O Aleatório do artista mora no Mais: abrindo o menu, o Shuffle
 /// está lá (o Rádio já morava nele).
 #[gpui_kit::test]
 async fn artist_more_menu_holds_shuffle(cx: &mut TestAppContext) {
@@ -1223,7 +1223,7 @@ async fn album_action_row_measures_orders_and_narrows(cx: &mut TestAppContext) {
     let app = on_album_page(cx).await;
     cx.update_window(app.window, |_, window, cx| {
         window.render_frame(cx);
-        // Sem o campo de filtro de faixas na página do álbum (T14).
+        // Sem o campo de filtro de faixas na página do álbum.
         assert!(window.try_find("album-filter").is_none());
         assert!(window.try_find("album-filter-input").is_none());
         for (id, width) in [

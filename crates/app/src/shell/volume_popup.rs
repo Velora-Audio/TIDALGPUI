@@ -1,4 +1,4 @@
-//! O popup vertical de volume da player bar (T8): só o ícone fica na
+//! O popup vertical de volume da player bar: só o ícone fica na
 //! barra; o trilho mora num cartão 32x98 que abre por hover ou foco e
 //! fecha 0,5 s depois de sair. Aqui ficam as medidas da spec e a conta
 //! pura (fração vertical, passo da roda); a `PlayerBar` monta o cartão.
