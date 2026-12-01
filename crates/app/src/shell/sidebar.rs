@@ -8,7 +8,8 @@
 //! capas. Com o "Hide Uploads tab" ([`Settings::hide_uploads_tab`], o
 //! padrão), a linha Upload sai da navegação.
 //!
-//! Passar o ponteiro em "Collection" abre o submenu das páginas da Coleção.
+//! Passar o ponteiro em "Collection" abre o submenu das páginas dela; o
+//! clique/Enter na linha fixam o submenu, sem navegar.
 
 use desktop_platform::paths::AppDirs;
 use gpui_kit::base::TestSupportExt;
@@ -19,9 +20,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Window, anchored, deferred, div, img, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Hsla,
+    InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, StatefulInteractiveElement,
+    Styled, StyledImage, Subscription, Window, anchored, deferred, div, img, px,
 };
 use tidalgpui_model as model;
 use tidalgpui_model::PlaylistId;
@@ -150,6 +151,10 @@ pub struct Sidebar {
     /// O ponteiro está na linha "Collection" ou no submenu dela.
     over_collection: bool,
     over_flyout: bool,
+    /// O clique/Enter na linha "Collection": fixa o submenu aberto.
+    collection_open: bool,
+    /// O foco da âncora "Collection" (o Enter alterna o submenu).
+    collection_focus: FocusHandle,
     _subscriptions: [Subscription; 4],
     /// O badge do Feed (`None` fora da shell).
     _feed: Option<Subscription>,
@@ -183,6 +188,8 @@ impl Sidebar {
             account,
             over_collection: false,
             over_flyout: false,
+            collection_open: false,
+            collection_focus: cx.focus_handle(),
             _subscriptions,
             _feed,
         }
@@ -270,8 +277,10 @@ impl Sidebar {
     }
 
     /// Recolhe/expande a sidebar (o botão dela; o Ctrl+B chama o mesmo
-    /// toggle pela shell): persiste em `Settings`.
+    /// toggle pela shell): persiste em `Settings`. Recolher fecha o
+    /// submenu, mesmo o fixado pelo clique.
     fn toggle_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.collection_open = false;
         let dirs = self.dirs.clone();
         if let Err(error) = self.settings.update(cx, |settings, _| {
             settings.toggle_sidebar_collapsed(dirs.as_ref())
@@ -376,7 +385,7 @@ impl Sidebar {
                         "nav-music",
                         icon("music", 18.0),
                         messages::NAV_MUSIC.text(),
-                        Route::Home,
+                        Some(Route::Home),
                         current == Route::Home,
                         &self.router,
                         tidal,
@@ -386,7 +395,7 @@ impl Sidebar {
                             "nav-feed",
                             icon("bell", 18.0),
                             messages::NAV_FEED.text(),
-                            Route::Feed,
+                            Some(Route::Feed),
                             current == Route::Feed,
                             &self.router,
                             tidal,
@@ -399,7 +408,7 @@ impl Sidebar {
                         "nav-explore",
                         icon("globe", 18.0),
                         messages::NAV_EXPLORE.text(),
-                        Route::Explore,
+                        Some(Route::Explore),
                         explore::is_explore(&current),
                         &self.router,
                         tidal,
@@ -409,23 +418,28 @@ impl Sidebar {
                             "nav-upload",
                             icon("arrow-up", 18.0),
                             messages::NAV_UPLOAD.text(),
-                            Route::Uploads,
+                            Some(Route::Uploads),
                             current == Route::Uploads,
                             &self.router,
                             tidal,
                         ))
                     })
-                    // A Coleção sai com a preferência dos Ajustes.
+                    // A Coleção sai com a preferência dos Ajustes. A linha
+                    // é só a âncora do submenu: sem rota, o clique/Enter
+                    // fixam o submenu em vez de navegar.
                     .when(collection_shown, |group| {
                         group.child(self.with_flyout(
-                            nav_row(
-                                "nav-collection",
-                                icon("library", 18.0),
-                                messages::NAV_COLLECTION.text(),
-                                Route::Collection,
-                                current == Route::Collection,
-                                &self.router,
-                                tidal,
+                            self.collection_anchor(
+                                nav_row(
+                                    "nav-collection",
+                                    icon("library", 18.0),
+                                    messages::NAV_COLLECTION.text(),
+                                    None,
+                                    current == Route::Collection,
+                                    &self.router,
+                                    tidal,
+                                ),
+                                cx,
                             ),
                             layout::SIDEBAR_WIDTH - 2.0 * space::SCALE[4] - 12.0,
                             tidal,
@@ -863,8 +877,25 @@ impl Sidebar {
         }
     }
 
-    /// A linha "Collection" com o submenu das páginas dela, aberto enquanto
-    /// o ponteiro está num dos dois; `left` é onde ele começa.
+    /// A âncora "Collection": sem rota, o clique alterna o submenu em
+    /// vez de navegar. Com o foco na linha, o Enter e o Espaço alternam
+    /// também (ativação de teclado do próprio GPUI, que vira clique).
+    fn collection_anchor(
+        &self,
+        row: impl StatefulInteractiveElement + ParentElement + Styled + IntoElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        row.on_click(cx.listener(|this, _, _, cx| {
+            this.collection_open = !this.collection_open;
+            cx.notify();
+        }))
+        .track_focus(&self.collection_focus)
+        .into_any_element()
+    }
+
+    /// A linha "Collection" com o submenu das páginas dela: abre com o
+    /// ponteiro num dos dois ou fixado pelo clique/Enter; `left` é onde
+    /// ele começa.
     fn with_flyout(
         &self,
         row: impl IntoElement,
@@ -872,7 +903,7 @@ impl Sidebar {
         tidal: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.over_collection || self.over_flyout;
+        let open = self.over_collection || self.over_flyout || self.collection_open;
         div()
             .id("collection-menu-anchor")
             .relative()
@@ -914,6 +945,7 @@ impl Sidebar {
                 move |this, _, _, cx| {
                     this.over_collection = false;
                     this.over_flyout = false;
+                    this.collection_open = false;
                     collection::show_section(section, cx);
                     this.router
                         .update(cx, |router, cx| router.open(Route::Collection, cx));
@@ -934,6 +966,7 @@ impl Sidebar {
                 move |this, _, _, cx| {
                     this.over_collection = false;
                     this.over_flyout = false;
+                    this.collection_open = false;
                     this.router
                         .update(cx, |router, cx| router.open(route.clone(), cx));
                     cx.notify();
@@ -948,7 +981,7 @@ impl Sidebar {
             .rounded(px(12.0))
             .border_1()
             .border_color(tidal.divider_20)
-            .bg(tidal.floating_surface)
+            .bg(collection_flyout_bg(tidal))
             .shadow_lg()
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 this.over_flyout = *inside;
@@ -1021,7 +1054,7 @@ impl Sidebar {
                 "nav-music",
                 icon("music", 18.0),
                 messages::NAV_MUSIC.text(),
-                Route::Home,
+                Some(Route::Home),
                 current == Route::Home,
                 &self.router,
                 tidal,
@@ -1031,7 +1064,7 @@ impl Sidebar {
                     "nav-feed",
                     icon("bell", 18.0),
                     messages::NAV_FEED.text(),
-                    Route::Feed,
+                    Some(Route::Feed),
                     current == Route::Feed,
                     &self.router,
                     tidal,
@@ -1055,7 +1088,7 @@ impl Sidebar {
                 "nav-explore",
                 icon("globe", 18.0),
                 messages::NAV_EXPLORE.text(),
-                Route::Explore,
+                Some(Route::Explore),
                 explore::is_explore(&current),
                 &self.router,
                 tidal,
@@ -1065,7 +1098,7 @@ impl Sidebar {
                     "nav-upload",
                     icon("arrow-up", 18.0),
                     messages::NAV_UPLOAD.text(),
-                    Route::Uploads,
+                    Some(Route::Uploads),
                     current == Route::Uploads,
                     &self.router,
                     tidal,
@@ -1073,14 +1106,17 @@ impl Sidebar {
             })
             .when(collection_shown, |rail| {
                 rail.child(self.with_flyout(
-                    rail_row(
-                        "nav-collection",
-                        icon("library", 18.0),
-                        messages::NAV_COLLECTION.text(),
-                        Route::Collection,
-                        current == Route::Collection,
-                        &self.router,
-                        tidal,
+                    self.collection_anchor(
+                        rail_row(
+                            "nav-collection",
+                            icon("library", 18.0),
+                            messages::NAV_COLLECTION.text(),
+                            None,
+                            current == Route::Collection,
+                            &self.router,
+                            tidal,
+                        ),
+                        cx,
                     ),
                     // Sobre a beirada da linha, como no painel.
                     36.0,
@@ -1424,6 +1460,12 @@ fn counter(count: u32, tidal: &Palette) -> impl IntoElement {
         .test_support()
 }
 
+/// O fundo do submenu da Coleção: o mesmo da barra do player (opaco),
+/// para a página não vazar por trás.
+fn collection_flyout_bg(tidal: &Palette) -> Hsla {
+    tidal.player_bar_bg
+}
+
 /// Uma linha do submenu da Coleção.
 fn flyout_row(
     slug: &str,
@@ -1451,12 +1493,13 @@ fn flyout_row(
 }
 
 /// Linha de navegação do painel: o ícone de 18 e o rótulo 14 w600 numa
-/// pílula de 40 com raio 12. O clique abre a rota no roteador.
+/// pílula de 40 com raio 12. Com rota, o clique abre a rota no roteador;
+/// sem rota (`None`), a linha é só âncora (a Coleção fixa o submenu nela).
 fn nav_row(
     id: &'static str,
     icon: Icon,
     label: &'static str,
-    route: Route,
+    route: Option<Route>,
     selected: bool,
     router: &Entity<Router>,
     tidal: &Palette,
@@ -1486,17 +1529,22 @@ fn nav_row(
         .when(!selected, |this| {
             this.hover(|style| style.bg(tidal.surface_10).text_color(tidal.text_10))
         })
-        .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
+        .when_some(route, |row, route| {
+            row.on_click(move |_, _, cx| {
+                router.update(cx, |router, cx| router.open(route.clone(), cx))
+            })
+        })
         .child(icon)
         .child(with_text_style(div().child(label), STRONG))
 }
 
-/// Linha de navegação só com ícone, no rail (40x40, centralizada).
+/// Linha de navegação só com ícone, no rail (40x40, centralizada). Com
+/// rota, o clique abre a rota; sem rota (`None`), só âncora (a Coleção).
 fn rail_row(
     id: &'static str,
     icon: Icon,
     label: &'static str,
-    route: Route,
+    route: Option<Route>,
     selected: bool,
     router: &Entity<Router>,
     tidal: &Palette,
@@ -1530,6 +1578,10 @@ fn rail_row(
         .when(id != "nav-collection", |el| {
             el.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
         })
-        .on_click(move |_, _, cx| router.update(cx, |router, cx| router.open(route.clone(), cx)))
+        .when_some(route, |row, route| {
+            row.on_click(move |_, _, cx| {
+                router.update(cx, |router, cx| router.open(route.clone(), cx))
+            })
+        })
         .child(icon)
 }
