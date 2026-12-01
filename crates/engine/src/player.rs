@@ -448,6 +448,12 @@ impl EngineHandle {
         self.video_slot.lock().expect("quadros de vídeo").rx.take()
     }
 
+    /// A geração do canal de vídeo: sobe a cada carga nova (a página
+    /// troca de canal quando ela muda, sem esperar desconexão).
+    pub fn video_generation(&self) -> u64 {
+        self.video_slot.lock().expect("quadros de vídeo").generation
+    }
+
     /// A guarda da vista do clipe corrente: a página a carimba enquanto
     /// drena e a carga só decodifica com carimbo recente.
     pub fn video_gate(&self) -> Option<Arc<VideoGate>> {
@@ -767,13 +773,16 @@ struct LoadingWindow {
     pages: Vec<Track>,
 }
 
-/// O canal de vídeo da carga corrente: o receptor (a página o toma UMA
-/// vez por clipe) e a guarda da vista (a página a carimba a cada
-/// pintura). Só carga HLS de vídeo preenche; o resto limpa.
+/// O canal de vídeo da carga corrente: o receptor (a página o toma a
+/// cada geração) e a guarda da vista (a página a carimba a cada
+/// pintura). Só carga HLS de vídeo preenche; o resto limpa. A geração
+/// sobe a cada carga nova: a página troca de canal sem esperar a thread
+/// velha morrer (o receptor velho desconecta quando o `rx` cai aqui).
 #[derive(Default)]
 struct VideoSlot {
     rx: Option<Receiver<TimedFrame>>,
     gate: Option<Arc<VideoGate>>,
+    generation: u64,
 }
 
 /// O motor: mora na thread de comandos.
@@ -806,6 +815,11 @@ struct Engine {
     /// a corrente que vai começar (ou o retry do hold) e a pré-carga.
     pending_current: Option<PendingResolve>,
     pending_preload: Option<PendingResolve>,
+    /// A pré-carga já tentada para o id: a resposta chegou (sucesso
+    /// recusado por ser HLS, falha, ou id que não é mais o próximo) e
+    /// repetir o `resolve` seria a enxurrada de 429. Limpa quando o
+    /// próximo muda (a pré-carga é consumida, cancelada ou a fila anda).
+    preload_done: Option<u64>,
     /// O próximo id único de resolução (respostas de ids que já
     /// saíram das pendências acima são ignoradas).
     next_resolve_id: u64,
@@ -898,6 +912,7 @@ impl Engine {
             next: None,
             pending_current: None,
             pending_preload: None,
+            preload_done: None,
             next_resolve_id: 0,
             pending_finished: None,
             hold: None,
@@ -1476,6 +1491,9 @@ impl Engine {
             .is_some_and(|pending| pending.id == id)
         {
             self.pending_preload = None;
+            // Tentada para este id: repetir o `resolve` a cada bomba
+            // seria a enxurrada de 429 — o avanço real resolve de novo.
+            self.preload_done = Some(track.id);
             // Sem pré-carga: o avanço real resolve de novo e trata a
             // falha (a mesma política do caminho síncrono antigo).
             let Ok(manifest) = result else {
@@ -1486,11 +1504,16 @@ impl Engine {
         // Id morto: um comando mais novo já tomou a fila — ignora.
     }
 
-    /// Publica o canal de vídeo da carga que vai nascer: HLS cria
-    /// receptor + guarda novos (a página toma); o resto limpa o slot
-    /// (a página volta para a capa). Devolve o coletor da carga.
+    /// Publica o canal de vídeo da carga que vai nascer: derruba o canal
+    /// velho e sobe a geração antes de publicar o novo — a página toma o
+    /// canal da geração nova sem esperar a thread velha morrer. HLS cria
+    /// receptor + guarda novos (a página toma); o resto limpa o slot (a
+    /// página volta para a capa). Devolve o coletor da carga.
     fn begin_video_stream(&mut self, manifest: &ManifestSpec) -> Option<VideoSink> {
         let mut slot = self.video_slot.lock().expect("quadros de vídeo");
+        slot.rx = None;
+        slot.gate = None;
+        slot.generation += 1;
         match manifest {
             ManifestSpec::Video {
                 hls_master: Some(_),
@@ -1501,11 +1524,7 @@ impl Engine {
                 slot.gate = Some(Arc::clone(&sink.gate));
                 Some(sink)
             }
-            _ => {
-                slot.rx = None;
-                slot.gate = None;
-                None
-            }
+            _ => None,
         }
     }
 
@@ -1610,12 +1629,17 @@ impl Engine {
                     self.give_up_hold(track.id, reason);
                     return;
                 }
+                // O pedido do servidor vale quando maior que o recuo.
+                let espera = match error {
+                    FetchError::RateLimited(Some(prazo)) => hold_backoff(attempt).max(prazo),
+                    _ => hold_backoff(attempt),
+                };
                 self.hold = Some(Hold {
                     track: track.clone(),
                     manifest: None,
                     base_secs,
                     attempt,
-                    retry_at: self.clock.now() + hold_backoff(attempt),
+                    retry_at: self.clock.now() + espera,
                     ever_started,
                 });
                 // o despertar ANTES do evento: quem vê o `Held` pode
@@ -1660,12 +1684,14 @@ impl Engine {
         self.outgoing = None;
     }
 
-    /// Cancela a pré-carga (o slot e a resolução em voo, T43).
+    /// Cancela a pré-carga (o slot e a resolução em voo, T43): o próximo
+    /// mudou — a marca de "já tentada" cai junto.
     fn cancel_next_slot(&mut self) {
         if let Some(slot) = self.next.take() {
             slot.cancel();
         }
         self.pending_preload = None;
+        self.preload_done = None;
     }
 
     /// `Next`: abandona a atual e anda a fila (a linha de cima sai NA
@@ -1800,8 +1826,10 @@ impl Engine {
         self.emit(Event::NeedAutoplay { seed });
     }
 
-    /// Tira a pré-carga quando ela é a faixa que vem; senão a cancela.
+    /// Tira a pré-carga quando ela é a faixa que vem; senão a cancela. O
+    /// próximo mudou — a marca de "já tentada" cai junto.
     fn take_slot_for(&mut self, track: &Track) -> Option<NextSlot> {
+        self.preload_done = None;
         match self.next.take() {
             Some(slot) if slot.track_id() == track.id => Some(slot),
             Some(slot) => {
@@ -2141,17 +2169,17 @@ impl Engine {
         }
     }
 
-    /// A pré-carga morreu: transitória é solta na hora (o avanço real
-    /// trata); definitiva consome a linha dela (regra 3) e a seguinte é
-    /// pré-carregada no lugar.
+    /// A pré-carga morreu: transitória, expirada ou limitada é solta na
+    /// hora (o avanço real trata, com teto); definitiva consome a linha
+    /// dela (regra 3) e a seguinte é pré-carregada no lugar.
     fn on_next_failed(&mut self, error: LoadError) {
         let Some(slot) = self.next.take() else {
             return;
         };
         match error {
             // Solta sem evento: o avanço real resolve de novo (o expirado
-            // busca manifesto novo; o transitório retenta).
-            LoadError::Transient(_) | LoadError::Expired(_) => {}
+            // busca manifesto novo; o transitório e o limitado retentam).
+            LoadError::Transient(_) | LoadError::Expired(_) | LoadError::RateLimited(..) => {}
             LoadError::Permanent(reason) => {
                 let id = slot.track_id();
                 if self.register_skip(id, reason) {
@@ -2217,6 +2245,18 @@ impl Engine {
                 return;
             }
         };
+        // Já tentada para este id (HLS recusado, falha, ou id que não
+        // era mais o próximo): não despacha de novo — o avanço real
+        // resolve quando chegar a vez.
+        if self.preload_done == Some(track.id) {
+            return;
+        }
+        // Vídeo HLS nunca pré-carrega (os quadros nascem com a carga
+        // corrente): marca como tentada e deixa o avanço real resolver.
+        if self.resolver.is_video(&track) {
+            self.preload_done = Some(track.id);
+            return;
+        }
         // Despacha a resolução e instala o anel na volta: sem
         // pré-carga agora, o avanço real resolve e trata a falha.
         self.next_resolve_id += 1;
@@ -2267,6 +2307,9 @@ impl Engine {
             current.base = base;
             current.ever_started = true;
             current.announce_at_ready = false;
+            // A recarga voltou a produzir PCM: os soluços antigos não
+            // contam para o teto do próximo hold.
+            current.attempts = 0;
         }
         if !self.ensure_output(params) {
             return; // a saída falhou: o handler já recolheu o estado
@@ -2638,8 +2681,14 @@ impl Engine {
             ever_started,
             base_secs,
             attempts,
+            written,
             ..
         } = current;
+        // A recarga voltou a produzir PCM audível: os soluços antigos
+        // não contam para o teto do próximo hold (vale o que chegou à
+        // saída, não a abertura — observar a fase tem corrida com a
+        // falha rápida).
+        let attempts = if written > 0 { 0 } else { attempts };
         match error {
             LoadError::Transient(_) => {
                 // segura: retenta de onde foi ouvido, 2 s dobrando (teto 15 s)
@@ -2678,6 +2727,34 @@ impl Engine {
                     base_secs: heard,
                     attempt,
                     retry_at: self.clock.now() + hold_backoff(attempt),
+                    ever_started,
+                });
+                // o despertar antes do evento (ver on_resolve_failed)
+                self.schedule_retry();
+                self.emit(Event::Held { id, attempt });
+                // o status não muda: a thread espera o prazo no run()
+            }
+            // O TIDAL está limitando: o manifesto vale (só o ritmo
+            // aperta), então o hold volta COM ele — com o mesmo teto
+            // do expirado e honrando o `Retry-After` do servidor.
+            LoadError::RateLimited(prazo, _) => {
+                let attempt = attempts + 1;
+                if attempt > MAX_HOLD_RETRIES {
+                    self.give_up_hold(
+                        track.id,
+                        "o TIDAL segue limitando as requisições".to_string(),
+                    );
+                    return;
+                }
+                let espera = hold_backoff(attempt).max(prazo.unwrap_or(Duration::ZERO));
+                let heard = self.position.position_secs().unwrap_or(base_secs.max(0.0));
+                let id = track.id;
+                self.hold = Some(Hold {
+                    track,
+                    manifest: Some(manifest),
+                    base_secs: heard,
+                    attempt,
+                    retry_at: self.clock.now() + espera,
                     ever_started,
                 });
                 // o despertar antes do evento (ver on_resolve_failed)
