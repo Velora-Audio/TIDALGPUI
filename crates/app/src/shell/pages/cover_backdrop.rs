@@ -117,11 +117,11 @@ pub fn cover_backdrop(
     cx: &App,
 ) -> Option<AnyElement> {
     let cover = cover?;
-    let size = match style {
-        BackdropStyle::Sharp => SHARP_SOURCE,
-        BackdropStyle::Blurred => BLUR_SOURCE,
+    let url = match style {
+        BackdropStyle::Sharp => sharp_cover_url(cover),
+        BackdropStyle::Blurred => cover.url(BLUR_SOURCE, BLUR_SOURCE),
     };
-    cover_backdrop_url(Some(&cover.url(size, size)), style, blurred, cx)
+    cover_backdrop_url(Some(&url), style, blurred, cx)
 }
 
 /// A URL da capa nítida do fundo (a maior servida, não a de 320 px do

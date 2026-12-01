@@ -48,7 +48,7 @@ fn fitted_screen_width(window: &Window) -> f32 {
     if measured > 0.0 {
         return measured;
     }
-    f32::from(window.bounds().size.width).min(960.0).max(0.0)
+    f32::from(window.bounds().size.width).clamp(0.0, 960.0)
 }
 
 /// Guarda a largura medida do quadro; devolve se mudou (e a tela se

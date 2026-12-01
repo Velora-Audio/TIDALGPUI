@@ -1646,9 +1646,11 @@ pub(crate) fn compact_section(
             if position / rows == column {
                 stack = stack.child(compact_row(
                     &format!("{prefix}-compact-song-{index}-{position}"),
-                    &tracks,
-                    position,
-                    &title,
+                    CompactPlay {
+                        tracks: &tracks,
+                        position,
+                        name: &title,
+                    },
                     router,
                     player,
                     tidal,
@@ -1685,20 +1687,29 @@ pub(crate) fn compact_section(
     )
 }
 
+/// O que o clique de uma faixa da grade compacta toca: a shelf com o
+/// índice clicado e o nome dela (o contexto do play).
+struct CompactPlay<'a> {
+    tracks: &'a [&'a model::Track],
+    position: usize,
+    name: &'a str,
+}
+
 /// Uma faixa da grade compacta: fileira de 72 com a capa de 56, título e
 /// artista truncados, o `E` de explícito e o `…` com o menu da faixa; o
 /// clique toca a shelf inteira a partir da linha (o contexto da shelf),
 /// a filtrada sai cinza. O id é o dado por quem chama.
 fn compact_row(
     id: &str,
-    tracks: &[&model::Track],
-    position: usize,
-    name: &str,
+    play: CompactPlay<'_>,
     router: &Entity<Router>,
     player: &Entity<Player>,
     tidal: &Palette,
     cx: &App,
 ) -> AnyElement {
+    let tracks = play.tracks;
+    let position = play.position;
+    let name = play.name;
     let track = tracks[position];
     let greyed = player.read(cx).row_greyed(track, cx);
     let current = player.read(cx).current_track() == Some(track.id);

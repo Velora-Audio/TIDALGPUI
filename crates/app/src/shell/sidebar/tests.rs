@@ -1733,9 +1733,9 @@ fn menu_labels(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> 
 fn serve_track_audio(server: &TestServer, id: u64) {
     use base64::Engine as _;
     let bts = format!(
-        r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{}{}?token=segredo"]}}"#,
+        r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{}/audio/{}?token=segredo"]}}"#,
         server.base_url(),
-        format!("/audio/{id}")
+        id
     );
     server.on(
         "GET",

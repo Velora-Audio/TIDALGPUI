@@ -2415,9 +2415,9 @@ mod tests {
         );
         for id in [91, 92] {
             let bts = format!(
-                r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{}{}?token=segredo"]}}"#,
+                r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{}/audio/{}?token=segredo"]}}"#,
                 server.base_url(),
-                format!("/audio/{id}")
+                id
             );
             server.on(
                 "GET",
