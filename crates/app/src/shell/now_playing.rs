@@ -798,16 +798,8 @@ impl NowPlaying {
         let url = cover.url(256, 256);
         let task = cx.spawn(async move |this, cx| {
             let prepared = runtime::spawn(async move {
-                if let Some(tira) = crate::image_cache::global()
-                    .and_then(|cache| cache.get_blurred(&url))
-                    .and_then(|caminho| std::fs::read(caminho).ok())
-                    .and_then(|jpeg| image::load_from_memory(&jpeg).ok())
-                    .map(|imagem| imagem.to_rgba8())
-                {
-                    return tokio::task::spawn_blocking(move || backdrop::assemble(tira))
-                        .await
-                        .ok();
-                }
+                // Os bytes originais (cache em disco ou rede): a tinta da
+                // opção COLOR sai deles, não do jpeg desfocado.
                 let bytes = match crate::image_cache::global().cloned() {
                     Some(cache) => cache
                         .fetch(&url)
@@ -821,6 +813,17 @@ impl NowPlaying {
                         .ok()
                         .map(|corpo| corpo.to_vec()),
                 }?;
+                let tint = backdrop::accent_tint(&bytes).unwrap_or(media::TINT_FALLBACK);
+                if let Some(tira) = crate::image_cache::global()
+                    .and_then(|cache| cache.get_blurred(&url))
+                    .and_then(|caminho| std::fs::read(caminho).ok())
+                    .and_then(|jpeg| image::load_from_memory(&jpeg).ok())
+                    .map(|imagem| imagem.to_rgba8())
+                {
+                    return tokio::task::spawn_blocking(move || backdrop::assemble(tira, tint))
+                        .await
+                        .ok();
+                }
                 let (jpeg, tira) = tokio::task::spawn_blocking(move || {
                     let tira = backdrop::prepare(&bytes)?;
                     let jpeg = backdrop::desfocada_jpeg(&bytes)?;

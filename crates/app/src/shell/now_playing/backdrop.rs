@@ -10,9 +10,12 @@
 //! escala 1.18→1.26 como tamanho do elemento) e o GPUI só desenha; a
 //! rotação nunca custa um pixel de CPU na thread da UI.
 //!
-//! A cor da opção COLOR sai da média da capa desfocada, clareada sem mudar
-//! o matiz (o "brightened keeping hue" da referência).
+//! A cor da opção COLOR sai do acento vibrante da capa original (média
+//! ponderada que privilegia matizes saturados de meio-tom; bordas pretas
+//! e texto branco perdem), com o canal mais vivo em 190 e sem mistura de
+//! branco — o `accent_color` + `vivid` do TidalFast (MIT).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::RenderImage;
@@ -45,7 +48,7 @@ impl BlurredImage {
     }
 }
 
-/// O fundo pronto: a tira de rotação e a cor média clareada para a opção
+/// O fundo pronto: a tira de rotação e o acento vibrante para a opção
 /// COLOR. Os quadros são `RenderImage`s independentes (o GPUI não cacheia
 /// `ImageSource::Render`, e a entidade solta a tira velha quando troca).
 pub(super) struct Backdrop {
@@ -71,7 +74,7 @@ impl Backdrop {
 
 /// Vira RGBA em `RenderImage`: o GPUI lê os dados como BGRA (o `loader`
 /// em `platform.rs` troca R↔B), então a troca acontece aqui, antes de
-/// guardar. A tinta (`brightened_average`) sai do RGBA original, antes.
+/// guardar.
 pub(crate) fn rgba_to_render_image(mut img: RgbaImage) -> Arc<RenderImage> {
     for pixel in img.pixels_mut() {
         pixel.0.swap(0, 2);
@@ -104,14 +107,14 @@ fn blurred_small(bytes: &[u8]) -> Option<RgbaImage> {
 /// Decodifica, desfoca, satura e monta a tira de rotação. Roda numa thread
 /// de bloqueio do runtime (nunca na UI); bytes inválidos devolvem `None`.
 pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
-    blurred_small(bytes).map(assemble)
+    let tint = accent_tint(bytes).unwrap_or(crate::theme::media::TINT_FALLBACK);
+    blurred_small(bytes).map(|pequena| assemble(pequena, tint))
 }
 
 /// Monta a tira de rotação a partir da desfocada de 128 px — fresca ou
 /// lida do cache de disco (o jpeg guardado decodifica para os mesmos
-/// 128 px).
-pub(super) fn assemble(pequena: RgbaImage) -> Backdrop {
-    let tint = brightened_average(&pequena);
+/// 128 px). A tinta vem dos bytes originais (ver `accent_tint`).
+pub(super) fn assemble(pequena: RgbaImage, tint: u32) -> Backdrop {
     let frames = (0..FRAME_COUNT)
         .map(|index| {
             let rotated = rotate_cover(&pequena, index as f32 * FRAME_STEP_DEGREES);
@@ -158,37 +161,46 @@ fn saturate(image: &RgbaImage, factor: f32) -> RgbaImage {
     out
 }
 
-/// A cor média da capa, clareada mantendo o matiz: o valor máximo sobe até
-/// 0.55 e um toque de branco aquece o tom (o "brightened keeping hue").
-fn brightened_average(image: &RgbaImage) -> u32 {
-    let mut sums = [0u64; 3];
-    let mut count = 0u64;
-    for pixel in image.pixels() {
-        sums[0] += u64::from(pixel.0[0]);
-        sums[1] += u64::from(pixel.0[1]);
-        sums[2] += u64::from(pixel.0[2]);
-        count += 1;
+/// O acento da capa para a opção COLOR: média ponderada que privilegia
+/// matizes saturados de meio-tom (bordas pretas e texto branco perdem),
+/// com o canal mais vivo em 190 e sem mistura de branco. Portado de
+/// `tidalfast/src/images.rs::accent_color` +
+/// `ui/player_background.rs::vivid` (MIT); bytes inválidos ou capa preta
+/// devolvem `None` (o chamador usa o `TINT_FALLBACK`).
+pub(super) fn accent_tint(bytes: &[u8]) -> Option<u32> {
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let small = decoded.thumbnail(48, 48).to_rgb8();
+    let mut buckets: HashMap<(u8, u8, u8), (u64, [u64; 3])> = HashMap::new();
+    for pixel in small.pixels() {
+        let [r, g, b] = pixel.0;
+        let (max, min) = (r.max(g).max(b) as f32, r.min(g).min(b) as f32);
+        let saturation = if max == 0.0 { 0.0 } else { (max - min) / max };
+        let lightness = (max + min) / 510.0;
+        let weight = (1.0 + saturation * 6.0) * (1.0 - (lightness - 0.5).abs() * 1.4).max(0.05);
+        let weight = (weight * 100.0) as u64;
+        let key = (r >> 4, g >> 4, b >> 4);
+        let bucket = buckets.entry(key).or_insert((0, [0, 0, 0]));
+        bucket.0 += weight;
+        bucket.1[0] += u64::from(r) * weight;
+        bucket.1[1] += u64::from(g) * weight;
+        bucket.1[2] += u64::from(b) * weight;
     }
-    if count == 0 {
-        return crate::theme::media::TINT_FALLBACK;
+    let (_, (weight, sum)) = buckets.into_iter().max_by_key(|(_, (weight, _))| *weight)?;
+    if weight == 0 {
+        return None;
     }
-    let mut rgb = [
-        (sums[0] / count) as f32 / 255.0,
-        (sums[1] / count) as f32 / 255.0,
-        (sums[2] / count) as f32 / 255.0,
-    ];
-    let brightest = rgb.iter().copied().fold(0.0, f32::max);
-    if brightest > f32::EPSILON && brightest < 0.55 {
-        let gain = 0.55 / brightest;
-        for channel in &mut rgb {
-            *channel = (*channel * gain).min(1.0);
-        }
+    let (r, g, b) = (
+        (sum[0] / weight) as u8,
+        (sum[1] / weight) as u8,
+        (sum[2] / weight) as u8,
+    );
+    let max = r.max(g).max(b);
+    if max == 0 {
+        return None;
     }
-    for channel in &mut rgb {
-        *channel = (*channel * 0.85 + 0.15).clamp(0.0, 1.0);
-    }
-    let channel = |value: f32| (value * 255.0).round() as u32;
-    (channel(rgb[0]) << 16) | (channel(rgb[1]) << 8) | channel(rgb[2])
+    let scale = 190.0 / f32::from(max);
+    let channel = |value: u8| (f32::from(value) * scale).round().min(255.0) as u32;
+    Some((channel(r) << 16) | (channel(g) << 8) | channel(b))
 }
 
 /// Gira a capa com zoom de cobertura (1/√2) e amostragem bilinear: o
@@ -274,10 +286,42 @@ mod tests {
         let a = backdrop.frame(0.0).id;
         let b = backdrop.frame(360.0).id;
         assert_eq!(a, b);
-        // A tinta clareada mantém o matiz dominante (vermelho/azul).
-        let red = (backdrop.tint >> 16) & 0xff;
-        let blue = backdrop.tint & 0xff;
-        assert!(red.max(blue) > 90, "tinta escura: {:#06x}", backdrop.tint);
+        // O azul domina em área: a tinta é o azul vivido (canal no 190).
+        assert_eq!(backdrop.tint & 0xff, 190, "tinta: {:#06x}", backdrop.tint);
+        assert!((backdrop.tint >> 16) & 0xff < 40);
+    }
+
+    /// Capa sintética: canto azul sobre fundo branco — o matiz saturado
+    /// ganha do branco, como no TidalFast.
+    fn blue_corner_bytes() -> Vec<u8> {
+        let mut image = image::RgbImage::from_pixel(48, 48, image::Rgb([255, 255, 255]));
+        for y in 0..36 {
+            for x in 0..36 {
+                image.put_pixel(x, y, image::Rgb([20, 120, 200]));
+            }
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png");
+        png.into_inner()
+    }
+
+    #[test]
+    fn accent_prefers_saturated_hue_over_white() {
+        let tint = accent_tint(&blue_corner_bytes()).expect("tinta");
+        let (red, green, blue) = ((tint >> 16) & 0xff, (tint >> 8) & 0xff, tint & 0xff);
+        assert_eq!(blue, 190, "o canal mais vivo vai a 190: {tint:#06x}");
+        assert!(red < blue && green < blue, "azul domina: {tint:#06x}");
+    }
+
+    #[test]
+    fn black_cover_has_no_accent() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(48, 48, image::Rgb([0, 0, 0])))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png");
+        assert!(accent_tint(&png.into_inner()).is_none());
     }
 
     #[test]

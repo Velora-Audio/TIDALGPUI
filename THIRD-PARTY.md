@@ -164,6 +164,11 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
   portadas do TidalFast (mesmo autor), adaptadas aos tipos e contratos
   daqui. `h264.rs`/`video.rs` da engine são implementação própria, sem
   código copiado.
+- A cor da opção COLOR do now playing (`accent_tint` em
+  `crates/app/src/shell/now_playing/backdrop.rs`): acento vibrante
+  ponderado + escala `vivid` portados de `src/images.rs::accent_color` e
+  `src/ui/player_background.rs::vivid` do TidalFast (mesmo autor), com os
+  testes de matiz correspondente.
 - Aviso exigido pela licença MIT: o código acima é fornecido "AS IS", sem
   garantias de qualquer tipo; os textos completos da licença estão em
   `labs/TidalFast/LICENSE`.
