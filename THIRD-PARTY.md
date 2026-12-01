@@ -143,7 +143,7 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
 
 ### TidalFast (MIT)
 
-- Projeto TidalFast (do mesmo autor), licença MIT — cópia local em
+- Projeto TidalFast (Carmine Paolino e CIoudGuy), licença MIT — cópia local em
   `labs/TidalFast/` com a licença em `labs/TidalFast/LICENSE`.
 - Fixtures da API em `crates/tidal/tests/fixtures/*.json`: dados da API do
   TIDAL (o TIDAL é o autor desses dados, não o TidalFast), guardados antes
@@ -161,13 +161,13 @@ Crates de terceiros usados pelo binário, com a licença de cada uma.
   em `dash.rs`/`source.rs` e as regras de `Prev`/hold em `player.rs`;
   `crates/library/src/stats.rs` e `listens.rs`;
   `crates/audio-out/src/exclusive/`): estrutura, constantes e regras
-  portadas do TidalFast (mesmo autor), adaptadas aos tipos e contratos
+  portadas do TidalFast, adaptadas aos tipos e contratos
   daqui. `h264.rs`/`video.rs` da engine são implementação própria, sem
   código copiado.
 - A cor da opção COLOR do now playing (`accent_tint` em
   `crates/app/src/shell/now_playing/backdrop.rs`): acento vibrante
   ponderado + escala `vivid` portados de `src/images.rs::accent_color` e
-  `src/ui/player_background.rs::vivid` do TidalFast (mesmo autor), com os
+  `src/ui/player_background.rs::vivid` do TidalFast, com os
   testes de matiz correspondente.
 - Aviso exigido pela licença MIT: o código acima é fornecido "AS IS", sem
   garantias de qualquer tipo; os textos completos da licença estão em
