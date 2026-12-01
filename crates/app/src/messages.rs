@@ -316,6 +316,7 @@ messages! {
     HOME = "common.home" => "Home";
     QUIT = "common.quit" => "Quit";
     CREDITS = "common.credits" => "Credits";
+    COPY = "common.copy" => "Copy";
     COPY_LINK = "common.copy-link" => "Copy link";
     LINK_COPIED = "common.link-copied" => "Link copied";
     OFFLINE_TITLE = "common.offline.title" => "You're offline";

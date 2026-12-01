@@ -616,6 +616,10 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "Créditos"
 
+msgctxt "common.copy"
+msgid "Copy"
+msgstr "Copiar"
+
 msgctxt "common.copy-link"
 msgid "Copy link"
 msgstr "Copiar link"

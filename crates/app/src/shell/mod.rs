@@ -31,6 +31,7 @@ mod playlist_menu;
 mod playlist_picker;
 pub mod quality_pill;
 mod queue_panel;
+mod share_sheet;
 mod sidebar;
 mod skeleton;
 #[cfg(test)]

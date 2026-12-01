@@ -43,17 +43,18 @@ use gpui_kit::component::menu::{
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Styled, Window, div, px,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
+    Window, div, px,
 };
 use tidalgpui_library::{CollectionKind, CollectionRef};
 use tidalgpui_model as model;
 use tidalgpui_model::{AlbumId, ArtistId, FavoriteItem, MixId, PlaylistId};
 
 use super::pages::artist;
+use super::pages::cards::cover_image;
 use super::pages::header::share_link;
 use super::pages::track_table::format_duration;
-use super::{icon, like, playlist_menu, playlist_picker, toast, with_text_style};
+use super::{icon, like, playlist_menu, playlist_picker, share_sheet, with_text_style};
 use crate::downloads;
 use crate::messages;
 use crate::player::{PlayContext, Player};
@@ -74,6 +75,8 @@ pub(crate) enum Subject {
         id: AlbumId,
         title: String,
         artists: Vec<(ArtistId, String)>,
+        /// A capa 80 para o cabeçalho (`None` sem imagem).
+        cover: Option<String>,
     },
     Playlist {
         id: PlaylistId,
@@ -102,6 +105,7 @@ impl Subject {
                 .iter()
                 .map(|artist| (artist.id, artist.name.clone()))
                 .collect(),
+            cover: album.cover.as_ref().map(|image| image.url(80, 80)),
         }
     }
 
@@ -598,13 +602,17 @@ impl ItemMenu {
         menu
     }
 
-    /// O cabeçalho: o ícone (redondo no artista), o título e a segunda
-    /// linha. Não é clicável.
+    /// O cabeçalho: a capa do álbum (o `img` 38), senão o ícone (redondo
+    /// no artista), o título e a segunda linha. Não é clicável.
     fn head(&self) -> PopupMenuItem {
-        let (icon_name, title, subtitle) = (
+        let (icon_name, title, subtitle, cover) = (
             self.subject.head_icon(),
             self.subject.title().to_string(),
             self.subject.subtitle(),
+            match &self.subject {
+                Subject::Album { cover, .. } => cover.clone(),
+                _ => None,
+            },
         );
         let round = matches!(self.subject, Subject::Artist { .. });
         PopupMenuItem::element(move |_, cx| {
@@ -616,8 +624,15 @@ impl ItemMenu {
                 .h(px(54.0))
                 .gap(px(12.0))
                 .items_center()
-                .child(
-                    div()
+                .child(match &cover {
+                    Some(_) => div()
+                        .id("item-menu-head-cover")
+                        .test_support()
+                        .flex_shrink_0()
+                        .child(cover_image(&cover, HEAD_ICON, false, &tidal)),
+                    None => div()
+                        .id("item-menu-head-icon")
+                        .test_support()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -627,7 +642,7 @@ impl ItemMenu {
                         .when(round, |icon| icon.rounded_full())
                         .when(!round, |icon| icon.rounded(px(2.0)))
                         .child(icon(icon_name, 20.0).text_color(tidal.text_10)),
-                )
+                })
                 .child(
                     v_flex()
                         .flex_1()
@@ -745,10 +760,10 @@ impl ItemMenu {
             }
             Entry::CopyLink => PopupMenuItem::new(messages::COPY_LINK.text())
                 .icon(icon("link", 16.0))
-                .on_click(move |_, _, cx| copy_page_link(&subject, cx)),
+                .on_click(move |_, window, cx| share_page_link(&subject, window, cx)),
             Entry::Share => PopupMenuItem::new(messages::SHARE.text())
                 .icon(icon("share", 16.0))
-                .on_click(move |_, _, cx| copy_page_link(&subject, cx)),
+                .on_click(move |_, window, cx| share_page_link(&subject, window, cx)),
             Entry::Download { kept } => PopupMenuItem::new(like::download_label(kept))
                 .icon(icon("arrow-down-to-line", 16.0))
                 .on_click(move |_, _, cx| {
@@ -831,11 +846,10 @@ fn loaded(sub: PopupMenu, tracks: Option<Vec<model::Track>>, cx: &App) -> PopupM
     playlist_picker::submenu(sub, &tracks, cx)
 }
 
-/// Copia o link da página do item (o efeito do Compartilhar).
-fn copy_page_link(subject: &Subject, cx: &mut App) {
+/// Abre o modal de compartilhar com o link da página do item.
+fn share_page_link(subject: &Subject, window: &mut Window, cx: &mut App) {
     if let Some(link) = share_link(&subject.route()) {
-        cx.write_to_clipboard(ClipboardItem::new_string(link));
-        toast::info(messages::LINK_COPIED.text(), cx);
+        share_sheet::open_share_sheet(link, window, cx);
     }
 }
 
