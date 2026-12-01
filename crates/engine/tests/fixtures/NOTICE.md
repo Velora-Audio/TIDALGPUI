@@ -26,3 +26,8 @@ Dados de teste pequenos, sem conteúdo de terceiros salvo indicação.
   (priming 1024, 30_000 amostras tocáveis; o stream carrega 46_080):
   gerado com ffmpeg e a tag injetada por script (mesmo autor do projeto),
   para testar o corte gapless.
+- `h264_idr.264` — access unit H.264 Annex B de 1 quadro (SPS+PPS+IDR,
+  64×64, ~1 KB), sem áudio e sem conteúdo de terceiros: quadro do padrão
+  `testsrc` gerado com ffmpeg (`-f lavfi -i
+  "testsrc=size=64x64:rate=1:duration=1" -frames:v 1 -c:v libopenh264`),
+  para o teste do decodificador real em `crates/engine/src/h264.rs`.
