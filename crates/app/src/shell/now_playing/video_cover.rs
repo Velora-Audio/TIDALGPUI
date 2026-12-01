@@ -16,7 +16,7 @@ pub(super) const COVER_LOOP_PX: u32 = 640;
 /// do motor pede a fixa. A falta avisa no log com o texto da T48 (que sem
 /// este uso ficava órfão), como a referência avisa sem a OpenH264.
 pub(super) fn decoder_present() -> bool {
-    if tidalgpui_engine::h264::Decoder::load().is_ok() {
+    if tidalgpui_engine::h264::Decoder::load().is_some() {
         true
     } else {
         log::warn!("{}", crate::messages::VIDEO_DECODER_MISSING.text());

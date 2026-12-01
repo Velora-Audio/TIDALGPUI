@@ -9,9 +9,9 @@
 //! - [`split_annex_b`]: fatia o fluxo Annex B em NALs pelos códigos de
 //!   início (`0x000001`, com ou sem o zero extra); nada aqui interpreta
 //!   o conteúdo do NAL além do seu tipo.
-//! - [`Decoder::load`]: abre a biblioteca por `libloading`, tentando cada
-//!   nome de [`LIBRARY_NAMES`]; ausente, tudo vira
-//!   [`H264Error::MissingLibrary`] e nada quebra.
+//! - [`Decoder::load`]: abre a primeira OpenH264 utilizável por
+//!   `libloading`, tentando cada nome de [`LIBRARY_NAMES`]; `None` se
+//!   nenhuma prestar, e nada quebra.
 //! - [`use_still_cover`]: qualquer erro deste módulo pede a capa estática.
 //!
 //! Decodificação ligada via `libloading`: `WelsCreateDecoder` abre o objeto,
@@ -134,31 +134,115 @@ pub fn has_keyframe(nals: &[Nal<'_>]) -> bool {
     nals.iter().any(|nal| nal.kind == NAL_IDR)
 }
 
-/// O decodificador: a biblioteca aberta, quando ela existe.
+/// O decodificador: a primeira OpenH264 utilizável de [`LIBRARY_NAMES`],
+/// com o objeto C criado uma vez e vivo entre os quadros (é nele que mora
+/// a referência dos P-frames). Soltar fecha o objeto e a biblioteca.
 pub struct Decoder {
     // Segura a abertura: soltar fecha a biblioteca.
     _biblioteca: libloading::Library,
+    objeto: *mut std::ffi::c_void,
+    sem_atraso: DecodificarSemAtrasoFn,
+    destruir: DestruirDecodificadorFn,
 }
 
 impl Decoder {
-    /// Abre a primeira OpenH264 encontrada em [`LIBRARY_NAMES`].
-    pub fn load() -> Result<Self, H264Error> {
+    /// Abre a primeira OpenH264 utilizável (biblioteca + símbolos +
+    /// inicialização); `None` se nenhuma prestar, e nada quebra.
+    pub fn load() -> Option<Self> {
         for nome in LIBRARY_NAMES {
             // A abertura é insegura por natureza (símbolos vindos do fio):
             // o único efeito é mapear a biblioteca, sem chamar nada dela.
-            if let Ok(biblioteca) = unsafe { libloading::Library::new(nome) } {
-                return Ok(Self {
-                    _biblioteca: biblioteca,
-                });
+            let biblioteca = match unsafe { libloading::Library::new(nome) } {
+                Ok(biblioteca) => biblioteca,
+                Err(_) => continue,
+            };
+            if let Some(decodificador) = Self::abrir(biblioteca) {
+                return Some(decodificador);
             }
         }
-        Err(H264Error::MissingLibrary)
+        None
     }
 
-    /// Decodifica o primeiro quadro do fluxo Annex B.
-    pub fn decode(&self, bytes: &[u8]) -> Result<Frame, H264Error> {
+    /// Cria o objeto C e o inicializa; `None` se algo falhar (a biblioteca
+    /// estranha no caminho não envenena as próximas tentativas).
+    fn abrir(biblioteca: libloading::Library) -> Option<Self> {
+        let criar: libloading::Symbol<CriarDecodificadorFn> =
+            unsafe { biblioteca.get(b"WelsCreateDecoder") }.ok()?;
+        // Copia o endereço para um local: o `Symbol` toma a biblioteca por
+        // empréstimo, e ela é movida para o `Decoder` no fim.
+        let destruir: DestruirDecodificadorFn =
+            unsafe { *biblioteca.get(b"WelsDestroyDecoder").ok()? };
+
+        let mut objeto: *mut std::ffi::c_void = std::ptr::null_mut();
+        // Só o efeito é mapear o objeto; nada do fluxo é tocado aqui.
+        if unsafe { criar(&mut objeto) } != 0 || objeto.is_null() {
+            return None;
+        }
+        // A tabela virtual começa no próprio objeto; as posições seguem a
+        // ordem de declaração da classe em `codec_api.h`.
+        let tabela = unsafe { *(objeto as *const *const *const std::ffi::c_void) };
+        let inicializar: InicializarFn = unsafe { std::mem::transmute(*tabela.add(0)) };
+        let sem_atraso: DecodificarSemAtrasoFn = unsafe { std::mem::transmute(*tabela.add(3)) };
+
+        let parametros = Parametros {
+            nome_arquivo: std::ptr::null_mut(),
+            carga_cpu: 0,
+            camada_alvo: 0,
+            metodo_erro: 0,
+            so_analise: false,
+            tamanho_propriedade: 0,
+            tipo_fluxo: TIPO_FLUXO_AVC,
+        };
+        if unsafe { inicializar(objeto, &parametros) } != 0 {
+            unsafe {
+                destruir(objeto);
+            }
+            return None;
+        }
+        Some(Self {
+            _biblioteca: biblioteca,
+            objeto,
+            sem_atraso,
+            destruir,
+        })
+    }
+
+    /// Alimenta o fluxo Annex B (com os códigos de início, como pede o
+    /// exemplo do `codec_api.h`): `Some` com o primeiro quadro pronto,
+    /// `None` quando o decodificador consumiu e precisa de mais dados.
+    pub fn decode(&mut self, bytes: &[u8]) -> Result<Option<Frame>, H264Error> {
         validar_annex_b(bytes)?;
-        decodificar_com_biblioteca(&self._biblioteca, bytes)
+        let tamanho =
+            i32::try_from(bytes.len()).map_err(|_| H264Error::Invalid("fluxo longo demais"))?;
+        let mut saida: InfoSaida = unsafe { std::mem::zeroed() };
+        let mut planos: [*mut std::ffi::c_uchar; 3] = [std::ptr::null_mut(); 3];
+        let estado = unsafe {
+            (self.sem_atraso)(
+                self.objeto,
+                bytes.as_ptr(),
+                tamanho,
+                planos.as_mut_ptr(),
+                &mut saida,
+            )
+        };
+        if estado != 0 {
+            return Err(H264Error::Unsupported);
+        }
+        if saida.pronto != 1 {
+            return Ok(None);
+        }
+        montar_quadro(&saida, &planos).map(Some)
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        if !self.objeto.is_null() {
+            // O objeto veio da `WelsCreateDecoder`; o dono libera aqui.
+            unsafe {
+                (self.destruir)(self.objeto);
+            }
+        }
     }
 }
 
@@ -225,80 +309,12 @@ struct InfoSaida {
     plano: [*mut std::ffi::c_uchar; 3],
 }
 
-/// O objeto decodificador aberto: soltar fecha pela `WelsDestroyDecoder`.
-struct DecodificadorAberto<'a> {
-    objeto: *mut std::ffi::c_void,
-    destruir: libloading::Symbol<'a, DestruirDecodificadorFn>,
-}
-
-impl Drop for DecodificadorAberto<'_> {
-    fn drop(&mut self) {
-        if !self.objeto.is_null() {
-            // O objeto veio da `WelsCreateDecoder`; o dono libera aqui.
-            unsafe {
-                (self.destruir)(self.objeto);
-            }
-        }
-    }
-}
-
-/// Abre um decodificador OpenH264, alimenta o access unit inteiro (com os
-/// códigos de início, como pede o exemplo do `codec_api.h`) e converte o
-/// primeiro quadro pronto de YUV420 para RGB.
-fn decodificar_com_biblioteca(
-    biblioteca: &libloading::Library,
-    bytes: &[u8],
+/// Converte o YUV420 pronto em [`Frame`]: confere formato, dimensões e
+/// passos antes de tocar nos planos (tudo que a lib devolve é suspeito).
+fn montar_quadro(
+    saida: &InfoSaida,
+    planos: &[*mut std::ffi::c_uchar; 3],
 ) -> Result<Frame, H264Error> {
-    // Símbolo ausente (biblioteca estranha no caminho): capa estática.
-    let criar: libloading::Symbol<CriarDecodificadorFn> =
-        unsafe { biblioteca.get(b"WelsCreateDecoder") }.map_err(|_| H264Error::Unsupported)?;
-    let destruir: libloading::Symbol<DestruirDecodificadorFn> =
-        unsafe { biblioteca.get(b"WelsDestroyDecoder") }.map_err(|_| H264Error::Unsupported)?;
-
-    let mut objeto: *mut std::ffi::c_void = std::ptr::null_mut();
-    // Só o efeito é mapear o objeto; nada do fluxo é tocado aqui.
-    let codigo = unsafe { criar(&mut objeto) };
-    if codigo != 0 || objeto.is_null() {
-        return Err(H264Error::Unsupported);
-    }
-    // Guarda viva até o fim: soltar fecha o objeto pela `WelsDestroyDecoder`.
-    let _decodificador = DecodificadorAberto { objeto, destruir };
-
-    // A tabela virtual começa no próprio objeto; as posições seguem a ordem
-    // de declaração da classe em `codec_api.h`.
-    let tabela = unsafe { *(objeto as *const *const *const std::ffi::c_void) };
-    let inicializar: InicializarFn = unsafe { std::mem::transmute(*tabela.add(0)) };
-    let sem_atraso: DecodificarSemAtrasoFn = unsafe { std::mem::transmute(*tabela.add(3)) };
-
-    let parametros = Parametros {
-        nome_arquivo: std::ptr::null_mut(),
-        carga_cpu: 0,
-        camada_alvo: 0,
-        metodo_erro: 0,
-        so_analise: false,
-        tamanho_propriedade: 0,
-        tipo_fluxo: TIPO_FLUXO_AVC,
-    };
-    if unsafe { inicializar(objeto, &parametros) } != 0 {
-        return Err(H264Error::Unsupported);
-    }
-
-    let tamanho =
-        i32::try_from(bytes.len()).map_err(|_| H264Error::Invalid("fluxo longo demais"))?;
-    let mut saida: InfoSaida = unsafe { std::mem::zeroed() };
-    let mut planos: [*mut std::ffi::c_uchar; 3] = [std::ptr::null_mut(); 3];
-    let estado = unsafe {
-        sem_atraso(
-            objeto,
-            bytes.as_ptr(),
-            tamanho,
-            planos.as_mut_ptr(),
-            &mut saida,
-        )
-    };
-    if estado != 0 || saida.pronto != 1 {
-        return Err(H264Error::Unsupported);
-    }
     if saida.formato != FORMATO_I420 || planos.iter().any(|plano| plano.is_null()) {
         return Err(H264Error::Unsupported);
     }
@@ -306,14 +322,17 @@ fn decodificar_com_biblioteca(
     if !(1..=LADO_MAXIMO_QUADRO).contains(&largura) || !(1..=LADO_MAXIMO_QUADRO).contains(&altura) {
         return Err(H264Error::Invalid("dimensões do quadro fora do limite"));
     }
-    // Passo menor que a largura (ou negativo) leria fora do plano.
-    if (saida.passo[0] as usize) < largura as usize
+    // Comparado com sinal: passo negativo embrulharia no `as usize` e a
+    // guarda passaria, liberando leitura fora do plano.
+    if saida.passo[0] <= 0
+        || saida.passo[0] < largura
+        || saida.passo[1] <= 0
         || (saida.passo[1] as usize) < (largura as usize).div_ceil(2)
     {
         return Err(H264Error::Unsupported);
     }
     let rgb = yuv420_para_rgb(
-        &planos,
+        planos,
         largura as usize,
         altura as usize,
         saida.passo[0] as usize,
@@ -437,15 +456,17 @@ mod tests {
         let caminho = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/h264_idr.264");
         let bytes = std::fs::read(&caminho).expect("lê a fixture h264_idr.264");
-        let decodificador = match Decoder::load() {
-            Ok(decodificador) => decodificador,
-            Err(H264Error::MissingLibrary) => {
+        let mut decodificador = match Decoder::load() {
+            Some(decodificador) => decodificador,
+            None => {
                 eprintln!("SKIP decodifica_quadro_h264_real: OpenH264 ausente");
                 return;
             }
-            Err(outro) => panic!("load inesperado: {outro}"),
         };
-        let quadro = decodificador.decode(&bytes).expect("decodifica o IDR");
+        let quadro = decodificador
+            .decode(&bytes)
+            .expect("decodifica o IDR")
+            .expect("o access unit IDR sai num quadro só");
         assert_eq!((quadro.width, quadro.height), (64, 64));
         assert_eq!(quadro.rgb.len(), 64 * 64 * 3);
         assert!(
@@ -457,18 +478,20 @@ mod tests {
     #[test]
     fn biblioteca_ausente_mostra_a_capa_estatica() {
         match Decoder::load() {
-            Ok(decodificador) => {
+            Some(mut decodificador) => {
                 // Com a biblioteca presente, decodificar não pode quebrar:
-                // ou sai o quadro ou o erro que pede a capa estática.
-                let saida = decodificador.decode(&fixture());
-                assert!(matches!(
-                    saida,
-                    Ok(_) | Err(H264Error::Unsupported) | Err(H264Error::Invalid(_))
-                ));
+                // ou sai um quadro íntegro, ou o `None`/erro que pede a fixa.
+                if let Ok(Some(quadro)) = decodificador.decode(&fixture()) {
+                    assert!(quadro.width > 0 && quadro.height > 0);
+                    assert_eq!(
+                        quadro.rgb.len(),
+                        quadro.width as usize * quadro.height as usize * 3
+                    );
+                }
+                assert!(use_still_cover(&H264Error::Unsupported));
             }
-            Err(erro) => {
-                assert_eq!(erro, H264Error::MissingLibrary);
-                assert!(use_still_cover(&erro));
+            None => {
+                assert!(use_still_cover(&H264Error::MissingLibrary));
             }
         }
     }
