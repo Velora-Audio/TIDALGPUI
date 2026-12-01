@@ -261,12 +261,17 @@ async fn pill_shows_actual_quality(cx: &mut TestAppContext) {
     .await;
     let window = open_shell(cx, session, player.clone());
 
-    // Idle: sem pílula de qualidade.
+    // Idle: sem pílula de qualidade, mas o slot existe (o transporte
+    // não pula quando a pílula aparece).
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(
             window.try_find("quality-pill").is_none(),
             "sem pílula no Idle"
+        );
+        assert!(
+            window.find("quality-slot").visible(),
+            "slot reservado mesmo sem pílula"
         );
     })
     .unwrap();

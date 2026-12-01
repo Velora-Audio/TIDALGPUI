@@ -39,6 +39,12 @@ const PILL_PADDING_X: f32 = 8.0;
 /// 121, texto 12 — o formato real em reprodução, ou o rótulo do tier sem
 /// formato conhecido.
 const BAR_PILL_HEIGHT: f32 = 40.0;
+
+/// Largura fixa do slot da pílula na player bar: cabe o rótulo mais largo
+/// ("24-BIT 192.0KHZ" em 12/700 com tracking) mais o padding. O slot existe
+/// sempre — com ou sem qualidade — para o transporte não pular quando a
+/// pílula aparece.
+pub(crate) const BAR_PILL_SLOT_WIDTH: f32 = 160.0;
 /// A largura mínima da pílula da barra (o texto manda acima dela).
 const BAR_PILL_MIN_WIDTH: f32 = 121.0;
 /// Padding horizontal da pílula da barra (`padding: 0 16`).

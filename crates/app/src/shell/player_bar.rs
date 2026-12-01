@@ -56,7 +56,9 @@ use super::ToggleCompact;
 use super::audio_output::{AudioOutputMenu, output_button};
 use super::now_playing::backdrop::{self, BlurredImage};
 use super::pages::settings::{SettingsTab, SettingsView};
-use super::quality_pill::{quality_options, quality_pill_button, quality_pill_label};
+use super::quality_pill::{
+    BAR_PILL_SLOT_WIDTH, quality_options, quality_pill_button, quality_pill_label,
+};
 use super::queue_panel::{QueueDrag, QueuePanel};
 use super::track_menu::{self, TrackMenu};
 use super::volume_popup;
@@ -1026,9 +1028,19 @@ impl PlayerBar {
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleCompact), cx)),
             )
             // O PiP vive só em `Route::Video`: sem botão morto na barra.
-            .when_some(quality, |row, actual| {
-                row.child(self.quality_control(window, cx, tidal, actual))
-            })
+            .child(
+                div()
+                    .id("quality-slot")
+                    .test_support()
+                    .w(px(BAR_PILL_SLOT_WIDTH))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when_some(quality, |slot, actual| {
+                        slot.child(self.quality_control(window, cx, tidal, actual))
+                    }),
+            )
     }
 
     /// O controle de volume: só o ícone na barra (o clique alterna o
