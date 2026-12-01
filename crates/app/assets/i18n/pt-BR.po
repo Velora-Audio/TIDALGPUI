@@ -2506,7 +2506,7 @@ msgstr "{day} de {month} de {year}"
 
 msgctxt "album.info-tab"
 msgid "Info"
-msgstr "Info"
+msgstr "Informação"
 
 msgctxt "album.review.title"
 msgid "Album Review"

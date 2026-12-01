@@ -230,6 +230,19 @@ fn plural_forms_follow_the_language_shown() {
     super::set_current(before);
 }
 
+/// A aba Info chama-se Informação em português e segue Info em inglês.
+#[test]
+fn album_info_tab_is_informacao_em_pt_br() {
+    let before = super::current();
+    super::set_current(Locale::PortugueseBrazil);
+    assert_eq!(messages::ALBUM_INFO_TAB.text(), "Informação");
+    super::set_current(Locale::PortuguesePortugal);
+    assert_eq!(messages::ALBUM_INFO_TAB.text(), "Informação");
+    super::set_current(Locale::English);
+    assert_eq!(messages::ALBUM_INFO_TAB.text(), "Info");
+    super::set_current(before);
+}
+
 // --- a varredura ------------------------------------------------------------
 
 /// Os arquivos cujo texto aparece na interface (além de tudo em `shell/`).

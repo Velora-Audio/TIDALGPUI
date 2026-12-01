@@ -48,6 +48,8 @@ pub const CREDIT_CARD_MIN: f32 = 350.0;
 pub const CREDIT_CARD_GAP: f32 = 24.0;
 /// A faixa do card com a música.
 const CREDIT_BAND: f32 = 72.0;
+/// O teto de colunas dos cards (pedido do autor: 3 por linha, no máximo).
+pub const CREDIT_MAX_COLUMNS: usize = 3;
 /// O recuo dos papéis sob o número da faixa.
 const CREDIT_BODY_LEFT: f32 = 57.0;
 /// O recuo dos papéis à direita.
@@ -380,9 +382,7 @@ impl AlbumCreditsView {
             }
             map
         };
-        let columns =
-            ((width + CREDIT_CARD_GAP) / (CREDIT_CARD_MIN + CREDIT_CARD_GAP)).floor() as usize;
-        let columns = columns.max(1);
+        let columns = credit_columns(width);
         let card_width = (width - (columns as f32 - 1.0) * CREDIT_CARD_GAP) / columns as f32;
         let player = self.table.read(cx).player().clone();
         let mut rows = v_flex()
@@ -499,6 +499,7 @@ impl AlbumCreditsView {
                 &self.router,
                 tidal,
                 &format!("album-credit-card-{index}"),
+                true,
             ));
         track_menu::on_right_click(card, menu).into_any_element()
     }
@@ -577,14 +578,24 @@ fn role_label(role: &str) -> String {
     label
 }
 
+/// Quantas colunas de cards cabem na largura: ao menos 1, no máximo
+/// `CREDIT_MAX_COLUMNS`.
+fn credit_columns(width: f32) -> usize {
+    (((width + CREDIT_CARD_GAP) / (CREDIT_CARD_MIN + CREDIT_CARD_GAP)).floor() as usize)
+        .clamp(1, CREDIT_MAX_COLUMNS)
+}
+
 /// Os papéis agrupados com a gente de cada um (na ordem da API): o papel
 /// como título e os nomes embaixo, o do artista do TIDAL abrindo a rota
-/// dele. `prefix` identifica os nomes clicáveis nos ids.
+/// dele. `prefix` identifica os nomes clicáveis nos ids; `indented`
+/// mantém o recuo dos cards (sob o número da faixa) e a Info passa
+/// `false`, sem recuo.
 fn credit_roles(
     roles: &[&model::Credit],
     router: &Entity<Router>,
     tidal: &Palette,
     prefix: &str,
+    indented: bool,
 ) -> AnyElement {
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<&&model::Credit>> = HashMap::new();
@@ -598,8 +609,9 @@ fn credit_roles(
     let mut body = v_flex()
         .w_full()
         .py(px(18.0))
-        .pl(px(CREDIT_BODY_LEFT))
-        .pr(px(CREDIT_BODY_RIGHT))
+        .when(indented, |body| {
+            body.pl(px(CREDIT_BODY_LEFT)).pr(px(CREDIT_BODY_RIGHT))
+        })
         .gap(px(space::SCALE[3]));
     for key in order {
         let Some(members) = groups.remove(&key) else {
@@ -639,6 +651,7 @@ fn person_name(
             let router = router.clone();
             div()
                 .id(format!("{id}-{artist}"))
+                .test_support()
                 .cursor_pointer()
                 .child(name)
                 .on_click(move |_, _, cx| {
@@ -710,6 +723,7 @@ fn info_tab(data: &AlbumCreditsData, router: &Entity<Router>, tidal: &Palette) -
                     router,
                     tidal,
                     "album-credits-info",
+                    false,
                 )),
         );
     }
@@ -977,6 +991,51 @@ mod tests {
         assert!(
             !found(cx, app.window, "album-credits-review"),
             "sem resenha, sem seção dela"
+        );
+        let _ = app.server;
+        let _ = app.shell;
+    }
+
+    /// O teto de 3 colunas: em 1500 px caberiam 4 pelo vão, mas a página
+    /// mostra 3; no estreito, ao menos 1.
+    #[test]
+    fn credit_columns_capped_at_three() {
+        assert_eq!(super::credit_columns(1500.0), super::CREDIT_MAX_COLUMNS);
+        assert_eq!(super::credit_columns(1500.0), 3);
+        let card = (1500.0 - (super::CREDIT_MAX_COLUMNS as f32 - 1.0) * super::CREDIT_CARD_GAP)
+            / super::CREDIT_MAX_COLUMNS as f32;
+        assert_eq!(card, 484.0);
+        assert_eq!(super::credit_columns(300.0), 1);
+    }
+
+    /// A Info mostra os créditos gerais sem o recuo dos cards: a pessoa
+    /// cola na borda da seção, sem os 57 px que só fazem sentido sob o
+    /// número da faixa.
+    #[gpui_kit::test]
+    async fn info_additional_credits_have_no_indent(cx: &mut TestAppContext) {
+        let app = on_credits_page(
+            cx,
+            ScriptedResponse::json(200, r#"{"text":"Um disco diário.","source":"TiVo"}"#),
+        )
+        .await;
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("album-credits-tab-info", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (info_x, person_x) = cx
+            .update_window(app.window, |_, window, cx| {
+                window.render_frame(cx);
+                let info = window.find("album-credits-info").bounds();
+                let person = window.find("album-credits-info-person-0-8847").bounds();
+                (info.origin.x, person.origin.x)
+            })
+            .unwrap();
+        let shift: f32 = (person_x - info_x).into();
+        assert!(
+            shift.abs() < 0.5,
+            "a pessoa da Info cola na borda (deslocamento de {shift} px)"
         );
         let _ = app.server;
         let _ = app.shell;
