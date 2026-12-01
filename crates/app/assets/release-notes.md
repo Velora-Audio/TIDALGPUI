@@ -1,4 +1,10 @@
 # New
+- Faster playback: progressive streaming starts sound without downloading the whole track; long hi-res tracks play.
+- Fixed tracks that failed with "missing parameter playbackmode".
+- Music videos play with picture; animated album covers work.
+- Covers are cached on disk, so pages load without flicker.
+- Uses the dedicated GPU by default (Settings › General › Advanced).
+- Home tabs, artist About tab, weekly Feed, Offline filter in the collection and a reorganized Settings.
 - Native TIDAL desktop client built with GPUI: Home, Explore, Feed, search, albums, artists, playlists and mixes.
 - Lossless playback with crossfade, equalizer and output device choice.
 - Offline downloads, Save for later, uploads and My Activity.
