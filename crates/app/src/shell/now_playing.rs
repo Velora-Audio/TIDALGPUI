@@ -26,7 +26,7 @@
 //! - **Data loading** é guardado pela geração da faixa: uma resposta de
 //!   letra/crédito/rádio/capa de uma faixa anterior é descartada.
 
-mod backdrop;
+pub(crate) mod backdrop;
 mod video_cover;
 
 #[cfg(test)]

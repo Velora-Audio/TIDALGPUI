@@ -31,6 +31,20 @@ pub(super) const FRAME_STEP_DEGREES: f32 = 3.0;
 /// Quantos quadros fecham a volta (360° / 3°).
 pub(super) const FRAME_COUNT: usize = (360.0 / FRAME_STEP_DEGREES) as usize;
 
+/// A capa desfocada num quadro só, para a barra do player: o mesmo
+/// desfoque do fundo do now playing, sem a tira de rotação (a barra não
+/// gira).
+pub(crate) struct BlurredImage {
+    image: Arc<RenderImage>,
+}
+
+impl BlurredImage {
+    /// O quadro pronto para pintar com `img`.
+    pub(crate) fn image(&self) -> &Arc<RenderImage> {
+        &self.image
+    }
+}
+
 /// O fundo pronto: a tira de rotação e a cor média clareada para a opção
 /// COLOR. Os quadros são `RenderImage`s independentes (o GPUI não cacheia
 /// `ImageSource::Render`, e a entidade solta a tira velha quando troca).
@@ -55,9 +69,11 @@ impl Backdrop {
     }
 }
 
-/// Decodifica, desfoca, satura e monta a tira de rotação. Roda numa thread
-/// de bloqueio do runtime (nunca na UI); bytes inválidos devolvem `None`.
-pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
+/// O miolo compartilhado do desfoque: decodifica, reduz para a capa,
+/// desfoca no raio da referência, satura e reduz para o quadro. Roda numa
+/// thread de bloqueio do runtime (nunca na UI); bytes inválidos devolvem
+/// `None`.
+fn blurred_small(bytes: &[u8]) -> Option<RgbaImage> {
     let decoded = image::load_from_memory(bytes).ok()?.to_rgba8();
     let cover = image::imageops::resize(
         &decoded,
@@ -67,12 +83,18 @@ pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
     );
     let blurred = image::imageops::blur(&cover, BLUR_RADIUS);
     let saturated = saturate(&blurred, SATURATION);
-    let small = image::imageops::resize(
+    Some(image::imageops::resize(
         &saturated,
         FRAME_SIZE,
         FRAME_SIZE,
         image::imageops::FilterType::Triangle,
-    );
+    ))
+}
+
+/// Decodifica, desfoca, satura e monta a tira de rotação. Roda numa thread
+/// de bloqueio do runtime (nunca na UI); bytes inválidos devolvem `None`.
+pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
+    let small = blurred_small(bytes)?;
     let tint = brightened_average(&small);
     let frames = (0..FRAME_COUNT)
         .map(|index| {
@@ -81,6 +103,15 @@ pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
         })
         .collect();
     Some(Backdrop { frames, tint })
+}
+
+/// O mesmo desfoque num quadro só, para a barra do player. Roda numa
+/// thread de bloqueio do runtime (nunca na UI); bytes inválidos devolvem
+/// `None`.
+pub(crate) fn prepare_blur(bytes: &[u8]) -> Option<BlurredImage> {
+    blurred_small(bytes).map(|small| BlurredImage {
+        image: Arc::new(RenderImage::new(vec![image::Frame::new(small)])),
+    })
 }
 
 /// A saturação do TIDAL: mistura cada canal com a luminância; alfa fica.
