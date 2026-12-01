@@ -47,13 +47,20 @@ pub enum ManifestSpec {
         /// Conteúdo do MPD.
         mpd: String,
     },
-    /// DASH-vídeo (F8): o XML do MPD de vídeo com init + segmentos. O
-    /// demux é o do DASH de áudio (mesma série init→segmentos, mesma
-    /// política de pulo/hold) e a recusa DRM sai ANTES de qualquer busca
-    /// ([`crate::video::parse_video_mpd`]).
+    /// Vídeo (F8): ou o MPD de DASH-vídeo em texto, ou o mestre HLS
+    /// assinado. O DASH usa o demux do DASH de áudio (mesma série
+    /// init→segmentos, mesma política de pulo/hold) com a recusa DRM
+    /// ANTES de qualquer busca ([`crate::video::parse_video_mpd`]); o
+    /// HLS resolve mestre→variante→mídia→segmentos TS
+    /// ([`crate::video::HlsReader`]), com a recusa DRM antes de qualquer
+    /// segmento e os quadros no coletor da carga.
     Video {
-        /// Conteúdo do MPD de vídeo.
-        mpd: String,
+        /// Conteúdo do MPD de vídeo (DASH).
+        mpd: Option<String>,
+        /// O mestre HLS assinado.
+        hls_master: Option<String>,
+        /// O teto de altura do ajuste de vídeo, para a variante HLS.
+        quality: crate::video::VideoQuality,
     },
     /// Arquivo local da biblioteca (bytes do stream como chegaram): abre
     /// pelo decode de sempre (FLAC BTS cru ou MP4 montado do DASH). O
@@ -80,9 +87,11 @@ impl fmt::Debug for ManifestSpec {
                 .field("container", container)
                 .finish(),
             ManifestSpec::Dash { .. } => formatter.debug_tuple("Dash").field(&"<mpd xml>").finish(),
-            ManifestSpec::Video { .. } => {
-                formatter.debug_tuple("Video").field(&"<mpd xml>").finish()
-            }
+            ManifestSpec::Video { .. } => formatter
+                .debug_struct("Video")
+                .field("mpd", &"<mpd xml>")
+                .field("hls_master", &"<hls master>")
+                .finish(),
             ManifestSpec::LocalFile { container, .. } => formatter
                 .debug_struct("LocalFile")
                 .field("path", &"<local file>")
@@ -483,10 +492,12 @@ pub(crate) struct LoadShared {
     cancelled: AtomicBool,
     /// O id da faixa dona da carga (só os spans de latência leem).
     track: AtomicU64,
+    /// O coletor de quadros da carga HLS (`None` fora do HLS).
+    video: Mutex<Option<crate::video::VideoSink>>,
 }
 
 impl LoadShared {
-    fn new(parked: bool) -> Self {
+    pub(crate) fn new(parked: bool) -> Self {
         Self {
             gate: Mutex::new(GateState {
                 parked,
@@ -502,7 +513,18 @@ impl LoadShared {
             fetch: Mutex::new(FetchStat::default()),
             cancelled: AtomicBool::new(false),
             track: AtomicU64::new(0),
+            video: Mutex::new(None),
         }
+    }
+
+    /// Guarda o coletor de quadros (o motor o cria por carga HLS).
+    pub(crate) fn set_video_sink(&self, sink: crate::video::VideoSink) {
+        *self.video.lock().expect("coletor envenenado") = Some(sink);
+    }
+
+    /// O coletor de quadros da carga (`None` fora do HLS).
+    pub(crate) fn video_target(&self) -> Option<crate::video::VideoSink> {
+        self.video.lock().expect("coletor envenenado").clone()
     }
 
     /// O id da faixa dona da carga (0 = desconhecido, fora dos spans).
@@ -647,8 +669,12 @@ pub(crate) fn spawn_load(
     fetch: &Arc<dyn Fetch>,
     parked: bool,
     track_id: u64,
+    video_sink: Option<crate::video::VideoSink>,
 ) -> Arc<LoadShared> {
     let shared = Arc::new(LoadShared::new(parked));
+    if let Some(sink) = video_sink {
+        shared.set_video_sink(sink);
+    }
     // O dono sai junto da carga: sem corrida com os spans da thread nova.
     shared.track.store(track_id, Ordering::Relaxed);
     let thread_shared = Arc::clone(&shared);
@@ -716,77 +742,148 @@ fn open_source(
                 discard_secs: start_secs,
             })
         }
-        ManifestSpec::Dash { .. } | ManifestSpec::Video { .. } => {
+        ManifestSpec::Video {
+            mpd,
+            hls_master,
+            quality,
+        } => {
+            // HLS primeiro (a maioria dos clipes): mestre→variante→mídia
+            // →segmentos, com a recusa DRM antes de qualquer segmento; o
+            // DASH-vídeo segue o caminho do DASH de áudio.
+            if let Some(master) = hls_master {
+                return open_hls(master, *quality, start_secs, fetch, shared, slot);
+            }
+            let Some(mpd) = mpd else {
+                return Err(LoadError::Permanent("manifesto de vídeo vazio".to_string()));
+            };
             // O vídeo recusa DRM pelo parse próprio (antes de qualquer
             // busca); o áudio, pelo parse do DASH.
-            let manifest = match manifest {
-                ManifestSpec::Video { mpd } => {
-                    crate::video::parse_video_mpd(mpd).map_err(video_error)?
-                }
-                ManifestSpec::Dash { mpd } => DashManifest::parse(mpd).map_err(dash_error)?,
-                _ => unreachable!("só DASH chega aqui"),
+            let manifest = crate::video::parse_video_mpd(mpd).map_err(video_error)?;
+            open_dash_segments(&manifest, start_secs, fetch, shared, slot)
+        }
+        ManifestSpec::Dash { .. } => {
+            let ManifestSpec::Dash { mpd } = manifest else {
+                unreachable!("só DASH chega aqui")
             };
-            let urls = manifest.segment_urls();
-            if urls.is_empty() {
-                return Err(LoadError::Permanent("MPD sem segmentos".to_string()));
-            }
-            let init = {
+            let manifest = DashManifest::parse(mpd).map_err(dash_error)?;
+            open_dash_segments(&manifest, start_secs, fetch, shared, slot)
+        }
+    }
+}
+
+/// Monta o leitor seekable de um MPD (DASH de áudio ou DASH-vídeo): init
+/// + segmentos em série num tampão, com o seek pela linha do tempo.
+#[allow(clippy::too_many_arguments)]
+fn open_dash_segments(
+    manifest: &DashManifest,
+    start_secs: f64,
+    fetch: &Arc<dyn Fetch>,
+    shared: &Arc<LoadShared>,
+    slot: &Arc<Mutex<Option<FetchError>>>,
+) -> Result<Opened, LoadError> {
+    let urls = manifest.segment_urls();
+    if urls.is_empty() {
+        return Err(LoadError::Permanent("MPD sem segmentos".to_string()));
+    }
+    let init = {
+        let started = Instant::now();
+        let bytes = fetch.get_bytes(&manifest.init_url).map_err(fetch_error)?;
+        shared.record_fetch(bytes.len(), started.elapsed());
+        bytes
+    };
+    let mut discard_secs = start_secs;
+    let mut next_index = 0;
+    let mut prefix = init.clone();
+    if start_secs > 0.0 {
+        // seek: o segmento do alvo pela linha do tempo do MPD,
+        // confirmado pelo `tfdt` do fragmento (porta do TidalFast)
+        let timescale = track_timescale(&init)
+            .ok_or_else(|| LoadError::Permanent("init sem timescale".to_string()))?;
+        let mut candidate = manifest.segment_for_time(start_secs).unwrap_or(0);
+        loop {
+            let url = urls
+                .get(candidate)
+                .ok_or_else(|| LoadError::Permanent("seek fora dos segmentos".to_string()))?;
+            let segment = {
                 let started = Instant::now();
-                let bytes = fetch.get_bytes(&manifest.init_url).map_err(fetch_error)?;
+                let bytes = fetch.get_bytes(url).map_err(fetch_error)?;
                 shared.record_fetch(bytes.len(), started.elapsed());
                 bytes
             };
-            let mut discard_secs = start_secs;
-            let mut next_index = 0;
-            let mut prefix = init.clone();
-            if start_secs > 0.0 {
-                // seek: o segmento do alvo pela linha do tempo do MPD,
-                // confirmado pelo `tfdt` do fragmento (porta do TidalFast)
-                let timescale = track_timescale(&init)
-                    .ok_or_else(|| LoadError::Permanent("init sem timescale".to_string()))?;
-                let mut candidate = manifest.segment_for_time(start_secs).unwrap_or(0);
-                loop {
-                    let url = urls.get(candidate).ok_or_else(|| {
-                        LoadError::Permanent("seek fora dos segmentos".to_string())
-                    })?;
-                    let segment = {
-                        let started = Instant::now();
-                        let bytes = fetch.get_bytes(url).map_err(fetch_error)?;
-                        shared.record_fetch(bytes.len(), started.elapsed());
-                        bytes
-                    };
-                    let start = fragment_start_secs(&segment, timescale).unwrap_or(0.0);
-                    if start <= start_secs || candidate == 0 {
-                        discard_secs = (start_secs - start).max(0.0);
-                        prefix.extend_from_slice(&segment);
-                        next_index = candidate + 1;
-                        break;
-                    }
-                    candidate -= 1; // a linha do tempo errou para a frente
-                }
+            let start = fragment_start_secs(&segment, timescale).unwrap_or(0.0);
+            if start <= start_secs || candidate == 0 {
+                discard_secs = (start_secs - start).max(0.0);
+                prefix.extend_from_slice(&segment);
+                next_index = candidate + 1;
+                break;
             }
-            // O decode de MP4 pede fonte seekable: o DASH monta os
-            // segmentos em ordem num tampão (como o decode fazia com o
-            // `read_to_end`) e entrega um cursor — o comportamento é o
-            // de hoje, só mudou de lugar.
-            let mut segmentos = DashReader::new(
-                Arc::clone(fetch),
-                prefix,
-                urls,
-                next_index,
-                Arc::clone(shared),
-                Arc::clone(slot),
-            );
-            let mut todos = Vec::new();
-            segmentos
-                .read_to_end(&mut todos)
-                .map_err(|_| dash_read_error(slot))?;
-            Ok(Opened {
-                reader: Box::new(Cursor::new(todos)),
-                container: Container::Mp4,
-                discard_secs,
-            })
+            candidate -= 1; // a linha do tempo errou para a frente
         }
+    }
+    // O decode de MP4 pede fonte seekable: o DASH monta os
+    // segmentos em ordem num tampão (como o decode fazia com o
+    // `read_to_end`) e entrega um cursor — o comportamento é o
+    // de hoje, só mudou de lugar.
+    let mut segmentos = DashReader::new(
+        Arc::clone(fetch),
+        prefix,
+        urls,
+        next_index,
+        Arc::clone(shared),
+        Arc::clone(slot),
+    );
+    let mut todos = Vec::new();
+    segmentos
+        .read_to_end(&mut todos)
+        .map_err(|_| dash_read_error(slot))?;
+    Ok(Opened {
+        reader: Box::new(Cursor::new(todos)),
+        container: Container::Mp4,
+        discard_secs,
+    })
+}
+
+/// Abre o HLS de um clipe: resolve mestre e mídia e devolve o leitor
+/// que puxa os segmentos TS sob demanda (o som sai cedo, em fluxo). O
+/// vídeo passa no decodificador de verdade (sem ele, só o som — a página
+/// mostra a capa). `start_secs` pula os segmentos inteiros antes do alvo
+/// e o descarte do decode ajusta o resto (a página cala os quadros velhos
+/// pelo relógio do áudio).
+fn open_hls(
+    master_url: &str,
+    quality: crate::video::VideoQuality,
+    start_secs: f64,
+    fetch: &Arc<dyn Fetch>,
+    shared: &Arc<LoadShared>,
+    slot: &Arc<Mutex<Option<FetchError>>>,
+) -> Result<Opened, LoadError> {
+    // Um decodificador por segmento, criado e usado na thread da carga
+    // (o objeto nunca atravessa threads).
+    let factory: crate::video::DecodeFactory =
+        Arc::new(|| -> Box<dyn crate::video::SegmentDecode> {
+            Box::new(crate::video::H264Decode::load())
+        });
+    let from_ms = (start_secs.max(0.0) * 1000.0).round() as u32;
+    let (reader, _variant) =
+        crate::video::open_hls_stream(fetch, master_url, quality, shared, slot, from_ms, factory)
+            .map_err(hls_error)?;
+    let discard_secs = (start_secs - f64::from(reader.audio_start_ms()) / 1000.0).max(0.0);
+    Ok(Opened {
+        reader: Box::new(reader),
+        container: Container::Adts,
+        discard_secs,
+    })
+}
+
+/// [`HlsError`] → [`LoadError`]: a busca mantém a classe (transitória
+/// segura, expirado resolve de novo); o protegido é recusa definitiva.
+fn hls_error(error: crate::video::HlsError) -> LoadError {
+    match error {
+        crate::video::HlsError::Fetch(error) => fetch_error(error),
+        crate::video::HlsError::Protected => {
+            LoadError::Permanent("manifesto de vídeo protegido (DRM)".to_string())
+        }
+        crate::video::HlsError::Malformed(reason) => LoadError::Permanent(reason),
     }
 }
 

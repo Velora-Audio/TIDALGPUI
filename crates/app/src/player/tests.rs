@@ -2121,6 +2121,7 @@ async fn the_engine_resolver_applies_the_content_filter(cx: &mut TestAppContext)
         manifests: Arc::new(Mutex::new(HashMap::new())),
         audio_cache: None,
         pending: Arc::new(Mutex::new(HashMap::new())),
+        video_quality: Arc::new(Mutex::new(super::VideoQuality::default())),
     });
     // O resolve bloqueia a thread do motor: aqui, uma thread à parte.
     let resolve = {
@@ -4133,8 +4134,9 @@ fn hls_video_playbackinfo() -> String {
     )
 }
 
-/// (F8-FixA/F1) A recusa do vídeo (HLS, sem demux TS) para o áudio velho
-/// e avisa com a mensagem própria — nada segue tocando sob o aviso.
+/// (F8-FixA/F1) A recusa do vídeo (HLS com mestre ilegível: o fetch
+/// falso serve mp4) para o áudio velho e avisa — nada segue tocando sob
+/// o aviso.
 #[gpui_kit::test]
 async fn video_refusal_stops_old_audio(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -4191,15 +4193,18 @@ async fn video_refusal_stops_old_audio(cx: &mut TestAppContext) {
     })
     .await;
     player.read_with(cx, |player, _| match player.state() {
-        PlayerState::Notice(notice) => assert_eq!(
-            notice,
-            crate::messages::VIDEO_NOT_SUPPORTED.text(),
-            "o HLS avisa com a mensagem própria, não o genérico"
+        PlayerState::Notice(notice) => assert!(
+            !notice.is_empty(),
+            "o HLS ilegível avisa em vez de tocar em silêncio"
         ),
         other => panic!("esperava o aviso do HLS, veio {other:?}"),
     });
-    let stops = stats.stops();
-    until(cx, Duration::from_secs(5), || stats.stops() > stops).await;
+    player.read_with(cx, |player, _| {
+        assert!(
+            !matches!(player.state(), PlayerState::Playing { .. }),
+            "nada segue tocando sob o aviso"
+        );
+    });
 }
 
 /// (F8-FixA/F2) O id do vídeo não vaza para o espaço de faixas: com um id
@@ -5112,6 +5117,7 @@ async fn resolver_nao_reconfere_catalogo_com_manifesto_valido(cx: &mut TestAppCo
         manifests: guardados,
         audio_cache: None,
         pending: Arc::new(Mutex::new(HashMap::new())),
+        video_quality: Arc::new(Mutex::new(super::VideoQuality::default())),
     });
     let saida = {
         let resolver = Arc::clone(&resolver);

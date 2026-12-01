@@ -19,13 +19,15 @@ pub struct Video {
 /// assinadas nunca saem no `Debug` e o parse fino do MPD fica no engine.
 #[derive(Clone, PartialEq)]
 pub struct VideoStream {
-    /// As URLs assinadas do stream (o mestre HLS; o DASH carrega as dele
-    /// no próprio MPD).
+    /// As URLs assinadas do stream (o DASH carrega as dele no próprio
+    /// MPD; no HLS o mestre vai em [`VideoStream::hls_master`]).
     pub urls: Vec<String>,
     /// O container do stream (`hls` ou `mp4`).
     pub container: String,
     /// O codec do stream (`hls` ou o `codecs` do MPD).
     pub codec: String,
+    /// O mestre HLS assinado, quando o container é `hls`.
+    pub hls_master: Option<String>,
     /// O MPD em texto quando o container é `mp4`.
     pub mpd: Option<String>,
 }
@@ -61,6 +63,10 @@ impl fmt::Debug for VideoStream {
             .field("urls", &"<stream urls>")
             .field("container", &self.container)
             .field("codec", &self.codec)
+            .field(
+                "hls_master",
+                &self.hls_master.as_ref().map(|_| "<hls master>"),
+            )
             .field("mpd", &self.mpd.as_ref().map(|_| "<mpd xml>"))
             .finish()
     }

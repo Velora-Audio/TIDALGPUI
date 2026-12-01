@@ -22,7 +22,7 @@ use gpui_kit::{App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
 use tidalgpui_engine::cache::{AudioCache, CacheMeta};
 use tidalgpui_engine::decode::Container;
 use tidalgpui_engine::player::EngineSnapshot;
-use tidalgpui_engine::video::VideoQuality;
+use tidalgpui_engine::video::{TimedFrame, VideoGate, VideoQuality};
 use tidalgpui_engine::{
     BlockedSet, Command, EngineHandle, EqSettings, Event, Fetch, FetchError, ManifestSpec, Origin,
     QueueView, RangeDone, RepeatMode, Resolver, Start, SuggestedQuality, Track as EngineTrack,
@@ -616,8 +616,9 @@ pub struct Player {
     autoplay: bool,
     /// O gapless dos Ajustes (o motor pré-carrega a próxima faixa).
     gapless: bool,
-    /// A qualidade de vídeo dos Ajustes (gravada; o teto do vídeo).
-    video_quality: VideoQuality,
+    /// A qualidade de vídeo dos Ajustes (gravada; o teto do vídeo):
+    /// partilhada com o resolver, que a lê ao resolver cada clipe.
+    video_quality: Arc<Mutex<VideoQuality>>,
     /// O EQ da conta em vigor (a página do equalizador e a troca de conta
     /// o atualizam; o restart do motor o reenvia).
     eq: EqSettings,
@@ -782,7 +783,7 @@ impl Player {
         player.normalize_volume = settings.normalize_volume;
         player.autoplay = settings.autoplay;
         player.gapless = settings.gapless;
-        player.video_quality = settings.video_quality;
+        *player.video_quality.lock().expect("qualidade de vídeo") = settings.video_quality;
         if !settings.adaptive_streaming {
             player.handle.send(Command::SetAdaptive(false));
         }
@@ -929,10 +930,9 @@ impl Player {
     /// do engine ([`tidalgpui_engine::video`]).
     ///
     /// Resolve o manifesto na hora, com guarda de geração como o áudio:
-    /// um play mais novo descarta esta resolução. DASH limpo carrega a
-    /// trilha de vídeo do motor; HLS avisa com a mensagem própria (o som
-    /// TS não decodifica nesta fase) e protegido avisa sem baixar nada.
-    /// Uma recusa com algo tocando para o motor antes do aviso (F8-FixA).
+    /// um play mais novo descarta esta resolução. DASH limpo e HLS limpo
+    /// carregam a trilha de vídeo do motor; protegido avisa sem baixar
+    /// nada. Uma recusa com algo tocando para o motor antes do aviso.
     pub fn play_video(&mut self, video: &model::Video, cx: &mut Context<Self>) {
         self.video_now = Some(video.clone());
         self.pending = None;
@@ -1001,10 +1001,9 @@ impl Player {
                 return;
             }
         };
-        if stream.mpd.is_none() {
-            // HLS: o mestre resolveu (e a recusa DRM valeu antes de qualquer
-            // segmento), mas o som TS não decodifica nesta fase — com algo
-            // tocando, o motor para antes do aviso com a mensagem própria.
+        if stream.mpd.is_none() && stream.hls_master.is_none() {
+            // Sem manifesto (nem MPD nem mestre HLS): com algo tocando, o
+            // motor para antes do aviso.
             if was_playing {
                 self.handle.send(Command::Stop);
             }
@@ -1097,6 +1096,18 @@ impl Player {
     /// Os dados do vídeo corrente, para a tela de vídeo.
     pub fn current_video_full(&self) -> Option<model::Video> {
         self.video_now.clone()
+    }
+
+    /// O receptor dos quadros do clipe corrente (`None` fora do HLS):
+    /// uso único — a página o toma quando o vídeo troca.
+    pub fn video_frames(&self) -> Option<std::sync::mpsc::Receiver<TimedFrame>> {
+        self.handle.video_frames()
+    }
+
+    /// A guarda da vista do clipe corrente: a página a carimba enquanto
+    /// drena e a carga só decodifica com carimbo recente.
+    pub fn video_gate(&self) -> Option<std::sync::Arc<VideoGate>> {
+        self.handle.video_gate()
     }
 
     /// O [`Self::play_context_from`] de um contexto que já vai inteiro.
@@ -1530,6 +1541,8 @@ impl Player {
             )),
             None => fetch,
         };
+        // O teto de altura do HLS, lido do ajuste a cada clipe.
+        let video_quality: Arc<Mutex<VideoQuality>> = Arc::new(Mutex::new(VideoQuality::default()));
         let resolver: Arc<dyn Resolver> = Arc::new(LibraryResolver {
             slot: Arc::clone(&api),
             adaptive: Arc::clone(&adaptive),
@@ -1540,6 +1553,7 @@ impl Player {
             manifests: Arc::clone(&manifests),
             audio_cache: audio_cache.clone(),
             pending: Arc::clone(&pending_audio),
+            video_quality: Arc::clone(&video_quality),
         });
         let (events_tx, events) = async_channel::unbounded();
         // O dir de state alimenta também o play report (fila em disco); o
@@ -1665,7 +1679,7 @@ impl Player {
             normalize_volume: false,
             autoplay: true,
             gapless: true,
-            video_quality: VideoQuality::default(),
+            video_quality: Arc::clone(&video_quality),
             eq,
             eq_settings: None,
         };
@@ -3006,10 +3020,13 @@ impl Player {
     /// A qualidade de vídeo nova (os Ajustes): só guardada (o teto que a
     /// escolha de variante do vídeo lê).
     pub fn set_video_quality(&mut self, quality: VideoQuality, cx: &mut Context<Self>) {
-        if self.video_quality == quality {
-            return;
+        {
+            let mut vigente = self.video_quality.lock().expect("qualidade de vídeo");
+            if *vigente == quality {
+                return;
+            }
+            *vigente = quality;
         }
-        self.video_quality = quality;
         cx.notify();
     }
 
@@ -3041,7 +3058,7 @@ impl Player {
     /// A qualidade de vídeo dos Ajustes (só testes).
     #[cfg(test)]
     pub(crate) fn video_quality(&self) -> VideoQuality {
-        self.video_quality
+        *self.video_quality.lock().expect("qualidade de vídeo")
     }
 
     /// O crossfade em segundos, para os Ajustes mostrarem (só testes).
@@ -4959,14 +4976,27 @@ pub(crate) fn container_of(codec: &str) -> Container {
 }
 
 /// O manifesto do motor para um stream de vídeo resolvido: o MPD DASH
-/// alimenta a trilha de vídeo; o HLS é recusado aqui também (defesa em
-/// profundidade — o play já avisa antes de carregar o motor) com o aviso
-/// de catálogo, sem URL.
-fn video_manifest_spec(title: &str, stream: &model::VideoStream) -> Result<ManifestSpec, String> {
-    match &stream.mpd {
-        Some(mpd) => Ok(ManifestSpec::Video { mpd: mpd.clone() }),
-        None => Err(messages::COULDNT_PLAY.fill(&[("name", &title.to_string())])),
+/// ou o mestre HLS alimenta a trilha de vídeo, com o teto de altura do
+/// ajuste; sem nenhum dos dois, o aviso de catálogo (sem URL).
+fn video_manifest_spec(
+    stream: &model::VideoStream,
+    quality: VideoQuality,
+) -> Result<ManifestSpec, String> {
+    if let Some(mpd) = &stream.mpd {
+        return Ok(ManifestSpec::Video {
+            mpd: Some(mpd.clone()),
+            hls_master: None,
+            quality,
+        });
     }
+    if let Some(master) = &stream.hls_master {
+        return Ok(ManifestSpec::Video {
+            mpd: None,
+            hls_master: Some(master.clone()),
+            quality,
+        });
+    }
+    Err(messages::VIDEO_NOT_SUPPORTED.text().into())
 }
 
 /// (T42) O manifesto que a fase 1 (`resolve_one`) já buscou, por faixa:
@@ -5038,6 +5068,9 @@ struct LibraryResolver {
     audio_cache: Option<AudioCache>,
     /// (T45) Os streams em voo esperando os bytes (o fetch os guarda).
     pending: PendingAudio,
+    /// O teto de altura do HLS (partilhado com o player): lido do
+    /// ajuste a cada clipe.
+    video_quality: Arc<Mutex<VideoQuality>>,
 }
 
 impl LibraryResolver {
@@ -5164,8 +5197,8 @@ impl Resolver for LibraryResolver {
                 _error if self.restoring.load(Ordering::SeqCst) => FetchError::Transient,
                 error => FetchError::Permanent(api_error_text(&error)),
             })?;
-            return video_manifest_spec(&track.title, &answer)
-                .map_err(|reason| self.refused(&reason));
+            let quality = *self.video_quality.lock().expect("qualidade de vídeo");
+            return video_manifest_spec(&answer, quality).map_err(|reason| self.refused(&reason));
         }
         // (adaptativo) uma resolução = uma faixa: o degrau vale para ela
         // e NUNCA acima da qualidade pedida (o estado já segura o teto).
