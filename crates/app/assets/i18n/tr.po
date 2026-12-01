@@ -350,10 +350,6 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "Katkıda bulunanlar"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "Bağlantıyı kopyala"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "Bağlantı kopyalandı"

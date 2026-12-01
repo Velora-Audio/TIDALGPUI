@@ -318,7 +318,6 @@ messages! {
     QUIT = "common.quit" => "Quit";
     CREDITS = "common.credits" => "Credits";
     COPY = "common.copy" => "Copy";
-    COPY_LINK = "common.copy-link" => "Copy link";
     LINK_COPIED = "common.link-copied" => "Link copied";
     OFFLINE_TITLE = "common.offline.title" => "You're offline";
     NOTHING_PLAYING = "common.nothing-playing" => "Nothing playing";
@@ -701,6 +700,7 @@ messages! {
     UNMUTE = "player.unmute" => "Unmute";
     VOLUME = "player.volume" => "Volume";
     QUALITY_NOW = "player.quality.now" => "Now playing in {quality}";
+    STREAM_FORMAT = "player.quality.stream-format" => "{bits}-bit {rate}kHz";
     BACK_TO_APP = "player.pip-back" => "Back to app";
     SHOW_APP = "tray.show" => "Show TidalGPUI";
 

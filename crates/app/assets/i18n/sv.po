@@ -350,10 +350,6 @@ msgctxt "common.credits"
 msgid "Credits"
 msgstr "Medverkande"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "Kopiera länk"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "Länken kopierad"

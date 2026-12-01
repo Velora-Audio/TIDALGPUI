@@ -574,10 +574,34 @@ async fn header_more_shows_item_menu(cx: &mut TestAppContext) {
             "Add to My Collection",
             "Save for Later",
             "Go to artist",
-            "Copy link",
+            "Share",
             "Download",
             "Credits",
         ]
+    );
+    // O Share do menu abre a folha de compartilhar.
+    let share = cx
+        .update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            let menu = window.within("popup-menu");
+            (0..40).find(|index| {
+                menu.try_find(*index)
+                    .and_then(|item| item.label().map(str::to_string))
+                    .as_deref()
+                    == Some("Share")
+            })
+        })
+        .unwrap()
+        .expect("Share no menu");
+    cx.update_window(app.window, |_, window, cx| {
+        window.within("popup-menu").click(share, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render(cx, app.window);
+    assert!(
+        visible(cx, app.window, "share-sheet"),
+        "o Share do menu abre a folha de compartilhar"
     );
 }
 
@@ -915,7 +939,9 @@ fn edges(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> 
     .unwrap()
 }
 
-/// A barra fixa entra quando o fim MEDIDO do cabeçalho sai da vista.
+/// A barra fixa entra quando o fim MEDIDO do cabeçalho some sob o
+/// overlay da barra superior: o limiar é o cabeçalho medido menos a
+/// altura do overlay.
 #[gpui_kit::test]
 async fn sticky_bar_follows_measured_header(cx: &mut TestAppContext) {
     let app = on_album_page(cx).await;
@@ -927,16 +953,18 @@ async fn sticky_bar_follows_measured_header(cx: &mut TestAppContext) {
     let (top, _) = edges(cx, app.window, "page-column");
     let (_, bottom) = edges(cx, app.window, "album-actions");
     let header = bottom - top;
+    // Online, o overlay é só a barra superior.
+    let threshold = header - crate::theme::tokens::layout::HEADER_HEIGHT;
     let route = Route::Album(AlbumId(7));
-    scroll_page(cx, app.window, &app.shell, &route, header - 3.0);
+    scroll_page(cx, app.window, &app.shell, &route, threshold - 3.0);
     assert!(
         !visible(cx, app.window, "sticky-bar"),
-        "as ações ainda aparecem ({header})"
+        "as ações ainda aparecem sob o overlay ({header})"
     );
-    scroll_page(cx, app.window, &app.shell, &route, header + 3.0);
+    scroll_page(cx, app.window, &app.shell, &route, threshold + 3.0);
     assert!(
         visible(cx, app.window, "sticky-bar"),
-        "o cabeçalho saiu ({header})"
+        "o cabeçalho sumiu sob o overlay ({header})"
     );
 }
 

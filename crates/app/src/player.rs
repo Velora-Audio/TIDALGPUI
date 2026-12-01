@@ -38,6 +38,7 @@ use tidalgpui_tidal::error::ApiError;
 use audio_out::{AlsaFactory, DeviceChoice};
 use audio_out::{
     FallbackFactory, Output, OutputError, OutputFactory, OutputOptions, OutputReport, SharedReport,
+    StreamParams,
 };
 
 use crate::blocks::{BLOCK_RETRY, BlockTarget, Blocks, ContentFilter};
@@ -201,6 +202,27 @@ struct PendingPlay {
     ids: Vec<TrackId>,
     start: StartAt,
     rest: Option<u32>,
+}
+
+/// O formato real do fluxo em reprodução, como o motor o decodificou:
+/// a profundidade em bits e a taxa de amostragem do PCM que chega à
+/// saída. A pílula de qualidade o mostra no lugar do rótulo do tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamFormat {
+    /// Bits válidos por amostra (16, 24…).
+    pub bit_depth: u32,
+    /// Taxa de amostragem em Hz (44_100, 96_000…).
+    pub sample_rate: u32,
+}
+
+impl StreamFormat {
+    /// Dos parâmetros do fluxo que o motor anunciou no `Started`.
+    fn from_params(params: &StreamParams) -> Self {
+        Self {
+            bit_depth: u32::from(params.valid_bits),
+            sample_rate: params.sample_rate,
+        }
+    }
 }
 
 /// O que o player está fazendo — o estado que a UI observa.
@@ -457,6 +479,9 @@ pub struct Player {
     restore_era: u64,
     /// O estado que a UI observa.
     state: PlayerState,
+    /// O formato do fluxo da faixa que o `Started` anunciou, com o id
+    /// dela: um formato de outra faixa nunca aparece na barra.
+    stream_format: Option<(u64, StreamFormat)>,
     /// O volume atual (0.0–1.0), para a barra do player mostrar.
     volume: f32,
     /// O volume que o mudo guardou para devolver.
@@ -1623,6 +1648,7 @@ impl Player {
             hand_queued: HashSet::new(),
             restore_era: 0,
             state: PlayerState::Idle,
+            stream_format: None,
             volume: 1.0,
             volume_before_mute: None,
             quality,
@@ -1895,10 +1921,11 @@ impl Player {
     fn apply(&mut self, event: Event, cx: &mut Context<Self>) {
         self.schedule_queue_save(cx);
         match event {
-            Event::Started { id, .. } => {
+            Event::Started { id, params } => {
                 let Some(meta) = self.meta.get(&id) else {
                     return;
                 };
+                self.stream_format = Some((id, StreamFormat::from_params(&params)));
                 // Avanço vídeo→vídeo pela fila do motor: o `Started` do
                 // id que está em `video_ids` atualiza o vídeo corrente
                 // com os metadados do vídeo (só `play_video` gravava).
@@ -2677,6 +2704,18 @@ impl Player {
     /// O estado corrente, para a UI observar.
     pub fn state(&self) -> &PlayerState {
         &self.state
+    }
+
+    /// O formato real do fluxo da faixa em reprodução, quando o motor
+    /// já o anunciou (`Started` dela); `None` fora de reprodução ou
+    /// antes do anúncio — a pílula cai no rótulo do tier.
+    pub fn stream_format(&self) -> Option<StreamFormat> {
+        let PlayerState::Playing { id, .. } = &self.state else {
+            return None;
+        };
+        self.stream_format
+            .filter(|(started, _)| *started == id.0)
+            .map(|(_, format)| format)
     }
 
     /// A posição ouvida da faixa em curso (segundos); 0 fora de `Playing`.

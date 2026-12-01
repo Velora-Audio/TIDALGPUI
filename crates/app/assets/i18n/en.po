@@ -626,10 +626,6 @@ msgctxt "common.copy"
 msgid "Copy"
 msgstr "Copy"
 
-msgctxt "common.copy-link"
-msgid "Copy link"
-msgstr "Copy link"
-
 msgctxt "common.link-copied"
 msgid "Link copied"
 msgstr "Link copied"
@@ -1987,6 +1983,10 @@ msgstr "Volume"
 msgctxt "player.quality.now"
 msgid "Now playing in {quality}"
 msgstr "Now playing in {quality}"
+
+msgctxt "player.quality.stream-format"
+msgid "{bits}-bit {rate}kHz"
+msgstr "{bits}-bit {rate}kHz"
 
 msgctxt "player.pip-back"
 msgid "Back to app"

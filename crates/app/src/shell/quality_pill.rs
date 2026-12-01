@@ -11,9 +11,10 @@
 //! A pílula da barra segue o player web: 40 de altura, largura mínima 121,
 //! padding 0 16, texto 12.
 //!
-//! O selo mostra `MAX`/`LOSSLESS`/`HIGH`/`LOW` conforme o tier; o player
-//! ainda não conhece o formato do stream (bit depth/sample rate), então
-//! não há texto de formato — só o rótulo do tier.
+//! O selo mostra `MAX`/`LOSSLESS`/`HIGH`/`LOW` conforme o tier. A
+//! pílula da barra mostra o formato real do stream em reprodução
+//! (o `Started` do motor traz bit depth e sample rate ao player)
+//! quando ele é conhecido, e cai no rótulo do tier sem ele.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -22,6 +23,8 @@ use gpui_kit::{
 };
 use tidalgpui_model::AudioQuality;
 
+use crate::messages;
+use crate::player::StreamFormat;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, typography};
 
@@ -43,6 +46,21 @@ const BAR_PILL_PADDING_X: f32 = 16.0;
 
 /// Rótulo da pílula para a qualidade `q`: `HiResLossless → "MAX"`,
 /// `Lossless → "LOSSLESS"`, `High → "HIGH"`, `Low → "LOW"`.
+/// O texto da pílula da barra: o formato real do stream quando ele é
+/// conhecido (`24-bit 96.0kHz`), senão o rótulo do tier.
+pub fn quality_pill_text(q: AudioQuality, format: Option<StreamFormat>) -> String {
+    match format {
+        Some(format) => messages::STREAM_FORMAT.fill(&[
+            ("bits", &format.bit_depth.to_string()),
+            (
+                "rate",
+                &format!("{:.1}", f64::from(format.sample_rate) / 1000.0),
+            ),
+        ]),
+        None => quality_pill_label(q),
+    }
+}
+
 pub fn quality_pill_label(q: AudioQuality) -> String {
     match q {
         AudioQuality::HiResLossless => "MAX".to_string(),
@@ -105,14 +123,16 @@ pub(crate) fn quality_pill(
 
 /// A pílula clicável da qualidade `q` (o gatilho do modal na barra): as
 /// medidas do player web (40 de altura, largura mínima 121, texto 12) com
-/// o rótulo do tier — o formato real em reprodução quando o player o
-/// conhecer —, cursor e realce de botão. O clique quem põe é quem chama.
+/// o formato real em reprodução quando o player o conhece e o rótulo
+/// do tier sem ele, cursor e realce de botão. O clique quem põe é quem
+/// chama.
 pub(crate) fn quality_pill_button(
     id: impl Into<ElementId>,
     q: AudioQuality,
+    format: Option<StreamFormat>,
     tidal: &Palette,
 ) -> impl StatefulInteractiveElement + IntoElement {
-    let label = quality_pill_label(q);
+    let label = quality_pill_text(q, format);
     let (foreground, background) = pill_colors(q, tidal);
     div()
         .id(id)
@@ -161,6 +181,38 @@ mod tests {
         assert_eq!(quality_pill_label(AudioQuality::Lossless), "LOSSLESS");
         assert_eq!(quality_pill_label(AudioQuality::High), "HIGH");
         assert_eq!(quality_pill_label(AudioQuality::Low), "LOW");
+    }
+
+    /// Com o formato do stream conhecido, a pílula da barra mostra o
+    /// formato real; sem formato, cai no rótulo do tier.
+    #[test]
+    fn quality_pill_shows_stream_format() {
+        use crate::player::StreamFormat;
+        assert_eq!(
+            quality_pill_text(
+                AudioQuality::HiResLossless,
+                Some(StreamFormat {
+                    bit_depth: 24,
+                    sample_rate: 96_000,
+                }),
+            ),
+            "24-bit 96.0kHz"
+        );
+        assert_eq!(
+            quality_pill_text(
+                AudioQuality::Lossless,
+                Some(StreamFormat {
+                    bit_depth: 16,
+                    sample_rate: 44_100,
+                }),
+            ),
+            "16-bit 44.1kHz"
+        );
+        assert_eq!(
+            quality_pill_text(AudioQuality::HiResLossless, None),
+            "MAX",
+            "sem formato conhecido, o rótulo do tier"
+        );
     }
 
     /// As cores dos tiers vêm dos tokens da paleta: MAX dourada, LOSSLESS

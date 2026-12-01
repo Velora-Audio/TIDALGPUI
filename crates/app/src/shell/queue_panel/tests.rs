@@ -465,6 +465,37 @@ async fn next_up_wrap_rows_are_clickable(_cx: &mut gpui_kit::TestAppContext) {
     );
 }
 
+/// Com Repeat all, as linhas da volta em *Next up* não são arrastáveis
+/// nem alvo de drop: a vista marca quantas linhas são da rodada atual e
+/// o arraste só reordena dentro delas (o motor recusa a volta).
+#[gpui_kit::test]
+async fn next_up_wrap_rows_are_not_draggable(_cx: &mut gpui_kit::TestAppContext) {
+    let mut queue = loaded(4);
+    queue.set_repeat(RepeatMode::Context);
+    let view = queue.view(100, &unblocked());
+    assert_eq!(ids(&view.next_up), [2, 3, 4, 1], "a volta vem no fim");
+    assert_eq!(
+        view.next_up_current, 3,
+        "só as três primeiras são da rodada atual"
+    );
+
+    // Soltar com o limite da rodada atual: a linha da volta (índice 3)
+    // não começa arraste válido e não recebe drop.
+    let mut interactions = PanelInteractions::default();
+    interactions.drag_started_next_up(3);
+    assert_eq!(
+        interactions.drop_on_next_up(0, view.next_up_current),
+        None,
+        "a linha da volta não é arrastável"
+    );
+    interactions.drag_started_next_up(1);
+    assert_eq!(
+        interactions.drop_on_next_up(0, view.next_up_current),
+        Some(PanelAction::ReorderNextUp { from: 1, to: 0 }),
+        "dentro da rodada atual reordena"
+    );
+}
+
 /// A playlist feita da fila segue a ordem de tocar, sem repetir faixa.
 #[test]
 fn queue_playlist_keeps_playing_order_without_repeats() {

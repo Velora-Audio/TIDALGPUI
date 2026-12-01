@@ -1578,9 +1578,9 @@ async fn collection_flyout_closes_on_outside_click(cx: &mut TestAppContext) {
 }
 
 /// `collection_flyout_is_opaque_and_matches_player_bar`: o submenu da
-/// Coleção abre opaco, no fundo da barra do player — o valor que o render
-/// preenche no `collection-flyout` é o `player_bar_bg` (alfa 1.0 nos dois
-/// temas), não o `floating_surface` translúcido.
+/// Coleção abre opaco, no fundo da barra do player — a cor efetivamente
+/// pintada no quad do `collection-flyout` é o `player_bar_bg` (alfa 1.0
+/// nos dois temas), não o `floating_surface` translúcido.
 #[gpui_kit::test]
 async fn collection_flyout_is_opaque_and_matches_player_bar(cx: &mut TestAppContext) {
     use crate::theme::tokens::color::{self, alpha};
@@ -1595,21 +1595,37 @@ async fn collection_flyout_is_opaque_and_matches_player_bar(cx: &mut TestAppCont
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         cx.update(|cx| crate::theme::apply(theme, cx));
         cx.run_until_parked();
-        let (painted, expected) = cx
+        let painted = cx
             .update_window(app.window, |_, window, cx| {
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("collection-flyout").is_some(),
-                    "o submenu abriu ({theme:?})"
+                let flyout = window.find("collection-flyout").bounds();
+                let expected = cx.tidal().player_bar_bg;
+                let scale = window.scale_factor();
+                // A cor pintada de verdade: o quad com os bounds do
+                // flyout (em pixels escalados) na cena do quadro.
+                let color = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| {
+                        (quad.bounds.origin.x.0 - f32::from(flyout.origin.x) * scale).abs() < 1.0
+                            && (quad.bounds.origin.y.0 - f32::from(flyout.origin.y) * scale).abs()
+                                < 1.0
+                            && (quad.bounds.size.width.0 - f32::from(flyout.size.width) * scale)
+                                .abs()
+                                < 1.0
+                            && (quad.bounds.size.height.0 - f32::from(flyout.size.height) * scale)
+                                .abs()
+                                < 1.0
+                    })
+                    .find_map(|quad| quad.background.as_solid());
+                assert_eq!(
+                    color,
+                    Some(expected),
+                    "o quad do submenu pinta o fundo da barra ({theme:?})"
                 );
-                let tidal = cx.tidal().clone();
-                (super::collection_flyout_bg(&tidal), tidal.player_bar_bg)
+                color.expect("o submenu pintou um fundo sólido")
             })
             .unwrap();
-        assert_eq!(
-            painted, expected,
-            "o submenu usa o fundo da barra ({theme:?})"
-        );
         assert_eq!(painted.a, 1.0, "o submenu é opaco ({theme:?})");
     }
 }
