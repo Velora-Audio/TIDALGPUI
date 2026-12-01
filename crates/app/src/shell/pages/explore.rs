@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
@@ -244,12 +244,14 @@ pub(super) fn arrow(
     } else {
         ("next", messages::NEXT.text(), IconName::ChevronRight)
     };
-    // Desligada, só o glifo — sem botão (o foco do `Button` seguraria
-    // o clique): nenhuma área de clique sobre o conteúdo.
+    let handle = handle.clone();
+    // Desligada, o botão segue desabilitado (semântica e rótulo), mas fora
+    // da fileira: sem degradê e sem cobrir o conteúdo — o clique atravessa
+    // para os cards, e a seta segue visível na borda. O `Button` sempre
+    // tem hitbox (foco, cursor, hover), então sobre os cards ele seguraria
+    // o clique mesmo sem `occlude`.
     if !enabled {
         return div()
-            .id(format!("{id}-{name}"))
-            .test_support()
             .absolute()
             .top_0()
             .bottom_0()
@@ -257,22 +259,31 @@ pub(super) fn arrow(
             .flex()
             .items_center()
             .justify_center()
-            .map(|glyph_box| {
+            .map(|slot| {
                 if back {
-                    glyph_box.left_0()
+                    slot.left(px(-ARROW))
                 } else {
-                    glyph_box.right_0()
+                    slot.right(px(-ARROW))
                 }
             })
             .child(
-                Icon::new(glyph)
-                    .with_size(px(24.0))
-                    .text_color(tidal.text_10),
+                Button::new(format!("{id}-{name}"))
+                    .rounded(px(radius::PILL))
+                    .ghost()
+                    .disabled(true)
+                    .icon(
+                        Icon::new(glyph)
+                            .with_size(px(24.0))
+                            .text_color(tidal.text_10),
+                    )
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .w(px(ARROW))
+                    .h_full(),
             )
             .into_any_element();
     }
-    let handle = handle.clone();
-    let button = Button::new(format!("{id}-{name}"))
+    let mut button = Button::new(format!("{id}-{name}"))
         .rounded(px(radius::PILL))
         .ghost()
         .icon(
@@ -281,9 +292,10 @@ pub(super) fn arrow(
                 .text_color(tidal.text_10),
         )
         .accessibility_label(label)
-        .tooltip(label)
         .w(px(ARROW))
-        .h_full()
+        .h_full();
+    button = button
+        .tooltip(label)
         .cursor_pointer()
         // O clique na seta não chega à pílula debaixo dela.
         .occlude()

@@ -1670,12 +1670,31 @@ async fn collection_card_play_button_plays_without_opening(cx: &mut TestAppConte
         window.render_frame(cx);
         window.hover("collection-mixes-card-0", cx);
         window.render_frame(cx);
+        // A célula estica para encher a largura (mínimo 232): a largura
+        // é (grade − vãos)/colunas e a altura acompanha (232 de capa +
+        // 111 de texto na mínima).
+        let grid = window.find("collection-mixes").bounds();
+        let grid_width = f32::from(grid.size.width);
+        let columns = ((grid_width + 16.0) / (232.0 + 16.0)).floor().max(1.0);
+        let expected = (grid_width - 16.0 * (columns - 1.0)) / columns;
         let card = window.find("collection-mixes-card-0").bounds();
-        assert_eq!((card.size.width, card.size.height), (px(232.), px(343.)));
+        let width = f32::from(card.size.width);
+        assert!(
+            (width - expected).abs() < 1.0,
+            "a célula estica para encher a grade: {card:?} em {grid:?}"
+        );
+        assert!(
+            (f32::from(card.size.height) - (width + 111.0)).abs() < 1.0,
+            "a altura acompanha o esticado: {card:?}"
+        );
         let play = window.find("collection-mixes-card-0-play").bounds();
         assert_eq!((play.size.width, play.size.height), (px(40.), px(40.)));
         assert_eq!(play.origin.x - card.origin.x, px(16.));
-        assert_eq!(play.origin.y - card.origin.y, px(232. - 16. - 40.));
+        assert!(
+            (f32::from(play.origin.y) - f32::from(card.origin.y) - (width - 16.0 - 40.0)).abs()
+                < 1.0,
+            "o play segue no canto da capa: {play:?} no card {card:?}"
+        );
         window.click("collection-mixes-card-0-play", cx);
     })
     .unwrap();

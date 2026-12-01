@@ -1071,6 +1071,17 @@ mod tests {
         });
         until_visible(cx, window, "search-section-albums-card-0").await;
         until_visible(cx, window, "search-section-albums-previous").await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .try_find("search-section-albums-previous")
+                    .and_then(|found| found.disabled()),
+                Some(true),
+                "a seta existe e está desabilitada"
+            );
+        })
+        .unwrap();
 
         // A seta desligada é inerte: clicar nela não navega nem pagina.
         cx.update_window(window, |_, window, cx| {
@@ -1085,7 +1096,8 @@ mod tests {
             );
         });
 
-        // A borda esquerda do card (sob a seta desligada) abre a rota.
+        // A borda esquerda do card abre a rota (a seta desligada saiu de
+        // cima do conteúdo).
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.click_at(
