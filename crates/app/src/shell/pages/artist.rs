@@ -1,6 +1,6 @@
 //! A página de artista (T12, herói e top tracks na T21/T22): o herói (o
 //! retrato centralizado com as laterais e o degradê, o nome e os
-//! seguidores no pé, sem abas — R9), as 4 ações redondas sem rótulo
+//! seguidores no pé, sem abas — R9), as 4 ações compactas sem rótulo
 //! (Reproduzir, Seguir, Compartilhar, Mais — o Aleatório e o Rádio moram
 //! no Mais), a bio (inline: recolhida mostra o começo com "Read more",
 //! expandida o texto inteiro), as **top tracks** (as primeiras 5 na
@@ -29,9 +29,9 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, Global, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, Render, Styled, StyledImage, Subscription, Window, div,
-    img, linear_color_stop, linear_gradient, px,
+    AnyElement, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, Render, Styled, StyledImage, Subscription, Window, div, img,
+    linear_color_stop, linear_gradient, px,
 };
 use tidalgpui_model as model;
 
@@ -46,7 +46,7 @@ use crate::router::{ArtistSection, Route, Router};
 use crate::shell::item_menu::{ItemMenu, Subject};
 use crate::shell::offline;
 use crate::shell::skeleton;
-use crate::shell::{icon, like, toast, with_text_style};
+use crate::shell::{icon, like, share_sheet, with_text_style};
 use crate::theme::ActiveTidalTheme;
 use crate::theme::media;
 use crate::theme::palette::Palette;
@@ -227,18 +227,23 @@ impl ArtistView {
     }
 
     /// Os 4 botões do cabeçalho (T21): Reproduzir, Seguir, Compartilhar
-    /// e Mais — redondos, sem rótulo, com tooltip; o Aleatório e o Rádio
+    /// e Mais — compactos, sem rótulo, com tooltip; o Aleatório e o Rádio
     /// moram no Mais. O Reproduzir toca as top tracks carregadas; sem
     /// faixa tocável, fica desligado. Os mesmos botões vão na barra fixa,
     /// com outros ids.
     fn actions(&self, artist: &model::Artist, ids: ArtistIds, cx: &App) -> gpui_kit::Div {
         let id = artist.id;
+        let tidal = cx.tidal();
         let play_table = self.top10.clone();
         let enabled = self.top10.read(cx).can_play(cx);
-        let mut play =
-            header::round_button(ids.play, icon("play-filled", 20.0), messages::PLAY.text())
-                .disabled(!enabled)
-                .on_click(move |_, _, cx| play_table.update(cx, |table, cx| table.play_all(cx)));
+        let mut play = header::round_button(
+            ids.play,
+            icon("play-filled", header::ACTION_ICON),
+            messages::PLAY.text(),
+            tidal,
+        )
+        .disabled(!enabled)
+        .on_click(move |_, _, cx| play_table.update(cx, |table, cx| table.play_all(cx)));
         if !enabled {
             play = play.tooltip(messages::NO_PLAYABLE_TRACKS.text());
         }
@@ -249,7 +254,7 @@ impl ArtistView {
         } else {
             IconName::Plus
         })
-        .with_size(px(20.0));
+        .with_size(px(header::ACTION_ICON));
         if following {
             follow_icon = follow_icon.text_color(cx.tidal().accent);
         }
@@ -268,22 +273,26 @@ impl ArtistView {
             .child(like::labelled(
                 ids.follow,
                 follow_hint,
-                header::round_button(ids.follow, follow_icon, follow_hint)
+                header::round_button(ids.follow, follow_icon, follow_hint, tidal)
                     .on_click(move |_, _, cx| like::toggle(favorite.clone(), cx)),
             ))
             .children(link.map(|link| {
-                header::round_button(ids.share, icon("share", 20.0), messages::SHARE.text())
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                        toast::info(messages::LINK_COPIED.text(), cx);
-                    })
+                header::round_button(
+                    ids.share,
+                    icon("share", header::ACTION_ICON),
+                    messages::SHARE.text(),
+                    tidal,
+                )
+                .on_click(move |_, window, cx| {
+                    share_sheet::open_share_sheet(link.clone(), window, cx);
+                })
             }))
-            .child(self.more_button(ids.more, artist))
+            .child(self.more_button(ids.more, artist, tidal))
     }
 
-    /// O Mais do artista (T21): redondo com tooltip, com o Aleatório da
-    /// página à frente do menu do item (o Rádio já mora nele).
-    fn more_button(&self, id: &'static str, artist: &model::Artist) -> AnyElement {
+    /// O Mais do artista (T21): com tooltip, com o Aleatório da página à
+    /// frente do menu do item (o Rádio já mora nele).
+    fn more_button(&self, id: &'static str, artist: &model::Artist, tidal: &Palette) -> AnyElement {
         use gpui_kit::component::menu::DropdownMenu;
         let route = Route::Artist(artist.id);
         let menu =
@@ -294,8 +303,9 @@ impl ArtistView {
         let shuffle_table = self.top10.clone();
         header::round_button(
             id,
-            Icon::new(IconName::Ellipsis).with_size(px(20.0)),
+            Icon::new(IconName::Ellipsis).with_size(px(header::ACTION_ICON)),
             messages::MORE.text(),
+            tidal,
         )
         .dropdown_menu(move |popup, window, cx| {
             // O menu abre toda vez: o clique leva a sua cópia da tabela.

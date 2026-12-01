@@ -121,6 +121,16 @@ fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<S
     .unwrap()
 }
 
+/// Se o elemento `id` está desligado.
+fn disabled(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<bool> {
+    let id = id.to_string();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).and_then(|found| found.disabled())
+    })
+    .unwrap()
+}
+
 /// Espera (tempo real) a condição.
 async fn wait(
     cx: &mut TestAppContext,
@@ -299,7 +309,12 @@ async fn explore_pills_page_when_they_overflow(cx: &mut TestAppContext) {
     go(cx, &shell, Route::Explore);
 
     until_shows(cx, window, "explore-pills-0-next").await;
-    assert!(!shows(cx, window, "explore-pills-0-previous"));
+    until_shows(cx, window, "explore-pills-0-previous").await;
+    assert_eq!(
+        disabled(cx, window, "explore-pills-0-previous"),
+        Some(true),
+        "sem para onde voltar"
+    );
     click(cx, window, "explore-pills-0-next");
     assert_eq!(
         current(cx, &shell),
@@ -352,8 +367,14 @@ async fn shelf_arrows_page_without_wheel_steal(cx: &mut TestAppContext) {
     go(cx, &shell, Route::Explore);
 
     let row = "explore-shelf-cards-0-wide";
+    let previous = format!("{row}-previous");
     until_shows(cx, window, &format!("{row}-next")).await;
-    assert!(!shows(cx, window, &format!("{row}-previous")));
+    until_shows(cx, window, &previous).await;
+    assert_eq!(
+        disabled(cx, window, &previous),
+        Some(true),
+        "sem para onde voltar"
+    );
     let start = left(cx, window, "card-wide-0");
     let at = cx
         .update_window(window, |_, window, cx| {
@@ -563,10 +584,10 @@ fn card_columns_sizes_five_widths() {
     }
 }
 
-/// Três cards numa janela larga não mostram setas nem "Ver tudo" (só
-/// quando a fileira passa da coluna — T20).
+/// Três cards numa janela larga mostram as setas desligadas e escondem o
+/// "Ver tudo" (só quando a fileira passa da coluna).
 #[gpui_kit::test]
-async fn shelf_fits_hides_arrows_and_view_all(cx: &mut TestAppContext) {
+async fn shelf_fits_disables_arrows_and_hides_view_all(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = account_server();
     let albums: Vec<String> = (0..3)
@@ -591,15 +612,24 @@ async fn shelf_fits_hides_arrows_and_view_all(cx: &mut TestAppContext) {
     go(cx, &shell, Route::Explore);
 
     until_shows(cx, window, "card-trio-0").await;
-    // A fileira cabe: nem setas nem "Ver tudo", mesmo com `more`.
+    // A fileira cabe: as setas aparecem desligadas e o "Ver tudo" some,
+    // mesmo com `more`.
     cx.run_until_parked();
     for id in [
         "explore-shelf-cards-0-trio-next",
         "explore-shelf-cards-0-trio-previous",
-        "view-all-0-trio",
     ] {
-        assert!(!shows(cx, window, id), "{id} sem passar da coluna");
+        until_shows(cx, window, id).await;
+        assert_eq!(
+            disabled(cx, window, id),
+            Some(true),
+            "{id} sem passar da coluna"
+        );
     }
+    assert!(
+        !shows(cx, window, "view-all-0-trio"),
+        "sem 'Ver tudo' sem passar da coluna"
+    );
     assert!(shows(cx, window, "explore-shelf-0-trio"));
     assert!(shows(cx, window, "card-trio-2"));
 }

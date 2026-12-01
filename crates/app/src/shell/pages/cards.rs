@@ -21,7 +21,7 @@ use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
@@ -1188,9 +1188,10 @@ pub(crate) fn shelf_section_with_route(
 /// o "Porque você ouviu/gostou" em duas linhas (o kicker pequeno + o
 /// disco grande) com a capa de 32 —, as setas `‹`/`›` e o "Ver tudo";
 /// abaixo, a fileira rolada de lado (a roda vertical passa direto para a
-/// página). As setas e o "Ver tudo" só aparecem quando a fileira passa da
-/// coluna (`max_offset > 1.0`, medido depois do layout): sem o véu antigo
-/// sobre os cards. Os ids saem de `prefix`, `index` e `slug` como na
+/// página). As setas sempre aparecem — desligadas sem para onde rolar — e
+/// o "Ver tudo" só quando a fileira passa da coluna (`max_offset > 1.0`,
+/// medido depois do layout): sem o véu antigo sobre os cards. Os ids
+/// saem de `prefix`, `index` e `slug` como na
 /// [`shelf_section`] (o cabeçalho `{prefix}-shelf-{index}-{slug}`, a
 /// fileira `{prefix}-shelf-cards-{index}-{slug}` e o "Ver tudo"
 /// `view-all-{index}-{slug}`); os cards chegam prontos, com os ids
@@ -1215,13 +1216,17 @@ pub(crate) fn shelf(
     let shown = explore::arrows(&handle);
     let overflow = f32::from(handle.max_offset().x) > 1.0;
     let watched = handle.clone();
-    // À direita do título: as setas e o "Ver tudo" — só quando a fileira
-    // passa da coluna.
+    // À direita do título: sempre as duas setas (desligadas sem para onde
+    // rolar) e o "Ver tudo" — só quando a fileira passa da coluna.
     let mut trailing = h_flex().items_center().gap(px(space::SCALE[2]));
     for (back, visible) in [(true, shown.0), (false, shown.1)] {
-        if overflow && visible {
-            trailing = trailing.child(header_arrow(&row_id, back, &handle, tidal));
-        }
+        trailing = trailing.child(header_arrow(
+            &row_id,
+            back,
+            visible && overflow,
+            &handle,
+            tidal,
+        ));
     }
     if let Some(route) = overflow.then_some(view_all).flatten() {
         trailing = trailing.child(view_all_button(index, slug, route, router));
@@ -1346,7 +1351,14 @@ fn shelf_header(
 /// A seta do cabeçalho de uma shelf: o botão redondo de 24 que pagina
 /// a fileira `id`; o id é `{id}-previous` ou `{id}-next`. Botão de
 /// verdade: Tab alcança, Enter/Espaço pagina e o foco desenha o anel.
-fn header_arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette) -> AnyElement {
+/// Desligada sem para onde rolar, em vez de sumir.
+fn header_arrow(
+    id: &str,
+    back: bool,
+    enabled: bool,
+    handle: &ScrollHandle,
+    tidal: &Palette,
+) -> AnyElement {
     let (name, label, glyph) = if back {
         ("previous", messages::PREVIOUS.text(), IconName::ChevronLeft)
     } else {
@@ -1355,6 +1367,7 @@ fn header_arrow(id: &str, back: bool, handle: &ScrollHandle, tidal: &Palette) ->
     let handle = handle.clone();
     Button::new(format!("{id}-{name}"))
         .ghost()
+        .disabled(!enabled)
         .icon(
             Icon::new(glyph)
                 .with_size(px(16.0))
@@ -1733,9 +1746,7 @@ fn paged_row(id: &str, cards: Vec<AnyElement>, tidal: &Palette, marked: bool) ->
         .w_full()
         .child(cards);
     for (back, visible) in [(true, shown.0), (false, shown.1)] {
-        if visible {
-            row = row.child(explore::arrow(id, back, &handle, tidal));
-        }
+        row = row.child(explore::arrow(id, back, &handle, tidal, visible));
     }
     row.into_any_element()
 }
