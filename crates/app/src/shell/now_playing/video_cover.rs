@@ -526,7 +526,7 @@ pub(super) fn loop_images(frames: Vec<Frame>) -> Vec<Arc<RenderImage>> {
                     image::imageops::FilterType::Triangle,
                 )
             };
-            Some(Arc::new(RenderImage::new(vec![image::Frame::new(pronto)])))
+            Some(super::backdrop::rgba_to_render_image(pronto))
         })
         .collect()
 }

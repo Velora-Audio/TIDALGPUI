@@ -905,6 +905,48 @@ async fn loop_cancelado_na_troca(cx: &mut TestAppContext) {
     });
 }
 
+/// O GPUI lê `RenderImage` como BGRA: o vermelho tem de sair no slot
+/// azul, nos três pontos que montam textura (fundo, barra e loop).
+#[test]
+fn backdrop_render_image_em_bgra() {
+    // PNG 4x4 vermelho puro: o desfoque de cor sólida segue vermelho.
+    let capa = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(capa)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("png");
+    let borrada = super::backdrop::prepare_blur(&png.into_inner()).expect("borrão");
+    let dados = borrada.image().as_bytes(0).expect("bytes do borrão");
+    assert!(
+        dados.len() >= 4 && dados[2] > dados[0],
+        "o vermelho saiu no slot errado: {:?}",
+        &dados[..4]
+    );
+    // O mesmo vale para os quadros do loop.
+    let imagens = super::video_cover::loop_images(vec![solid_frame(255, 0, 0)]);
+    assert_eq!(imagens.len(), 1);
+    let dados = imagens[0].as_bytes(0).expect("bytes do quadro");
+    assert!(
+        dados.len() >= 4 && dados[2] > dados[0],
+        "o quadro saiu no slot errado"
+    );
+    // A tinta continua avermelhada: a média sai do RGBA original.
+    let fundo = super::backdrop::prepare(&png_vermelho()).expect("fundo");
+    let vermelho = (fundo.tint >> 16) & 0xff;
+    let azul = fundo.tint & 0xff;
+    assert!(vermelho > azul, "tinta trocada: {:#06x}", fundo.tint);
+}
+
+/// Um PNG 64x64 vermelho puro para a tinta do fundo.
+fn png_vermelho() -> Vec<u8> {
+    let capa = image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(capa)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("png");
+    png.into_inner()
+}
+
 #[gpui_kit::test]
 async fn capa_animada_falha_nao_repete(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

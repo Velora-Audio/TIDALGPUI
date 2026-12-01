@@ -69,6 +69,16 @@ impl Backdrop {
     }
 }
 
+/// Vira RGBA em `RenderImage`: o GPUI lê os dados como BGRA (o `loader`
+/// em `platform.rs` troca R↔B), então a troca acontece aqui, antes de
+/// guardar. A tinta (`brightened_average`) sai do RGBA original, antes.
+pub(crate) fn rgba_to_render_image(mut img: RgbaImage) -> Arc<RenderImage> {
+    for pixel in img.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(img)]))
+}
+
 /// O miolo compartilhado do desfoque: decodifica, reduz para a capa,
 /// desfoca no raio da referência, satura e reduz para o quadro. Roda numa
 /// thread de bloqueio do runtime (nunca na UI); bytes inválidos devolvem
@@ -99,7 +109,7 @@ pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
     let frames = (0..FRAME_COUNT)
         .map(|index| {
             let rotated = rotate_cover(&small, index as f32 * FRAME_STEP_DEGREES);
-            Arc::new(RenderImage::new(vec![image::Frame::new(rotated)]))
+            rgba_to_render_image(rotated)
         })
         .collect();
     Some(Backdrop { frames, tint })
@@ -110,7 +120,7 @@ pub(super) fn prepare(bytes: &[u8]) -> Option<Backdrop> {
 /// `None`.
 pub(crate) fn prepare_blur(bytes: &[u8]) -> Option<BlurredImage> {
     blurred_small(bytes).map(|small| BlurredImage {
-        image: Arc::new(RenderImage::new(vec![image::Frame::new(small)])),
+        image: rgba_to_render_image(small),
     })
 }
 
