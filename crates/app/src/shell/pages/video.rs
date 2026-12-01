@@ -31,12 +31,39 @@ use crate::router::{Route, Router};
 use crate::session::{AuthState, Session};
 use crate::shell::{icon, with_text_style};
 use crate::theme::ActiveTidalTheme;
+use crate::theme::media;
 use crate::theme::palette::Palette;
 use crate::theme::tokens::{radius, space, typography};
 
-/// O quadro do vídeo: 960×540 (16:9, como o PiP 400×225).
-const SCREEN_WIDTH: f32 = 960.0;
-const SCREEN_HEIGHT: f32 = 540.0;
+// A largura medida do quadro: sobrevive aos redesenhos para a tela
+// acompanhar a janela.
+thread_local! {
+    static SCREEN_WIDTH: std::cell::RefCell<f32> = const { std::cell::RefCell::new(0.0) };
+}
+
+/// A largura do quadro: a medida do layout, ou a largura da janela na
+/// primeira pintura (antes de medir, sem estourar).
+fn fitted_screen_width(window: &Window) -> f32 {
+    let measured = SCREEN_WIDTH.with(|width| *width.borrow());
+    if measured > 0.0 {
+        return measured;
+    }
+    f32::from(window.bounds().size.width).min(960.0).max(0.0)
+}
+
+/// Guarda a largura medida do quadro; devolve se mudou (e a tela se
+/// redesenha uma vez para aplicar).
+fn commit_screen_width(width: f32) -> bool {
+    SCREEN_WIDTH.with(|known| {
+        let mut known = known.borrow_mut();
+        if (*known - width).abs() > 0.5 {
+            *known = width;
+            true
+        } else {
+            false
+        }
+    })
+}
 /// O PiP: 400×225, mínimo 240×135 (a referência do inventário).
 const PIP_WIDTH: f32 = 400.0;
 const PIP_HEIGHT: f32 = 225.0;
@@ -561,53 +588,68 @@ impl VideoView {
 
     /// O quadro 16:9: o quadro decodificado do vídeo à vista, quando há;
     /// senão, a capa do vídeo à mostra (o GPUI não decodifica o quadro —
-    /// o motor manda pronto).
-    fn screen(&self, shown: Option<&model::Video>, tidal: &Palette) -> AnyElement {
-        if let Some(imagem) = &self.image {
-            return div()
-                .id("video-screen")
+    /// o motor manda pronto). O quadro ocupa a largura disponível, com a
+    /// altura da proporção e o teto da altura da janela; a imagem cabe
+    /// inteira (`Contain`) sobre o preto.
+    fn screen(
+        &self,
+        shown: Option<&model::Video>,
+        tidal: &Palette,
+        window: &mut Window,
+    ) -> AnyElement {
+        let width = fitted_screen_width(window);
+        let cap = f32::from(window.bounds().size.height);
+        let height = (width * 9.0 / 16.0).min(cap).max(0.0);
+        let frame = |art: AnyElement| {
+            div()
+                .id("video-frame")
                 .test_support()
                 .w_full()
+                .h(px(height))
                 .flex()
                 .justify_center()
-                .child(
-                    div()
-                        .id("video-frame")
-                        .test_support()
-                        .w(px(SCREEN_WIDTH))
-                        .max_w_full()
-                        .child(
-                            img(imagem.clone())
-                                .w(px(SCREEN_WIDTH))
-                                .h(px(SCREEN_HEIGHT))
-                                .object_fit(ObjectFit::Cover),
-                        ),
-                )
-                .into_any_element();
-        }
-        let art: AnyElement = match shown
-            .and_then(|video| video.cover.as_ref())
-            .map(cards::cover_url)
-        {
-            Some(url) => img(url)
-                .w(px(SCREEN_WIDTH))
-                .h(px(SCREEN_HEIGHT))
-                .object_fit(ObjectFit::Cover)
+                .bg(media::black())
+                .child(art)
+        };
+        let art: AnyElement = match &self.image {
+            Some(imagem) => img(imagem.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .id("video-image")
+                .test_support()
                 .into_any_element(),
-            None => div()
-                .w(px(SCREEN_WIDTH))
-                .h(px(SCREEN_HEIGHT))
-                .rounded(px(radius::EXTRA_SMALL))
-                .bg(tidal.image_placeholder)
-                .into_any_element(),
+            None => match shown
+                .and_then(|video| video.cover.as_ref())
+                .map(cards::cover_url)
+            {
+                Some(url) => img(url)
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .id("video-image")
+                    .test_support()
+                    .into_any_element(),
+                None => div()
+                    .size_full()
+                    .bg(tidal.image_placeholder)
+                    .into_any_element(),
+            },
         };
         div()
+            .on_children_prepainted(move |bounds, window, cx| {
+                let width = bounds
+                    .first()
+                    .map(|bounds| f32::from(bounds.size.width))
+                    .unwrap_or(0.0);
+                if commit_screen_width(width) {
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            })
             .id("video-screen")
             .test_support()
             .w_full()
             .flex()
             .justify_center()
-            .child(div().w(px(SCREEN_WIDTH)).max_w_full().child(art))
+            .child(frame(art))
             .into_any_element()
     }
 
@@ -728,7 +770,7 @@ impl Render for VideoView {
             .w_full()
             .gap(px(space::SCALE[4]))
             .child(self.header(&tidal, window, cx))
-            .child(self.screen(shown.as_ref(), &tidal))
+            .child(self.screen(shown.as_ref(), &tidal, window))
             .child(self.titles(shown.as_ref(), &tidal));
         // O vídeo da rota ainda não toca: o play oferecido toca e assume
         // a tela (o `sync_player` adota o corrente).
@@ -1423,6 +1465,18 @@ mod tests {
         player: Entity<Player>,
         dirs: AppDirs,
     ) -> (AnyWindowHandle, Entity<crate::shell::Shell>) {
+        open_shell_sized(cx, session, player, dirs, size(px(1200.), px(800.)))
+    }
+
+    /// Liga o kit uma vez, abre a janela real com o `Shell` no tamanho
+    /// dado.
+    fn open_shell_sized(
+        cx: &mut TestAppContext,
+        session: Entity<Session>,
+        player: Entity<Player>,
+        dirs: AppDirs,
+        window_size: gpui_kit::Size<gpui_kit::Pixels>,
+    ) -> (AnyWindowHandle, Entity<crate::shell::Shell>) {
         let settings = cx.update(|cx| cx.new(|_| Settings::default()));
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1435,7 +1489,7 @@ mod tests {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(0.), px(0.)),
-                        size: size(px(1200.), px(800.)),
+                        size: window_size,
                     })),
                     ..Default::default()
                 },
@@ -1499,6 +1553,100 @@ mod tests {
             assert_eq!(view.video(), Some(video.id));
             assert!(!view.pip().is_open(), "o PiP nasce fechado");
         });
+    }
+
+    /// `video_screen_fits_narrow_column` (D1): numa janela estreita
+    /// (coluna ~700 px), o quadro não transborda: `video-frame.width` cabe
+    /// na coluna e a altura é largura × 9/16; um quadro 4:3 injetado fica
+    /// inteiro (o `img` dentro do frame).
+    #[gpui_kit::test]
+    async fn video_screen_fits_narrow_column(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) =
+            open_shell_sized(cx, session, player.clone(), dirs, size(px(960.), px(800.)));
+        let video = test_video();
+
+        player.update(cx, |player, cx| player.play_video(&video, cx));
+        let view = shell.read_with(cx, |shell, _| shell.video_view().clone());
+        cx.condition(&view, |view, _| view.video() == Some(video.id))
+            .await;
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+        router.update(cx, |router, cx| router.open(Route::Video(video.id), cx));
+        until_visible(cx, window, "video-page").await;
+
+        // Um quadro 4:3 (8×6) no canal: a página o drena e pinta.
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        tx.send(tidalgpui_engine::video::TimedFrame {
+            pts_ms: 0,
+            frame: tidalgpui_engine::h264::Frame {
+                width: 8,
+                height: 6,
+                rgb: vec![0x99; 8 * 6 * 3],
+            },
+        })
+        .expect("canal de teste");
+        let gate = std::sync::Arc::new(tidalgpui_engine::video::VideoGate::primed());
+        view.update(cx, |view, cx| view.inject_frames(rx, gate, cx));
+
+        // A medida do layout converge em quadros: espera o quadro caber
+        // na coluna, na proporção 16:9.
+        for _ in 0..500 {
+            let fits = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    let page = window.find("video-page").bounds();
+                    let frame = window.find("video-frame").bounds();
+                    let width = f32::from(frame.size.width);
+                    let height = f32::from(frame.size.height);
+                    f32::from(page.size.width) > 600.0
+                        && f32::from(page.size.width) < 800.0
+                        && width <= f32::from(page.size.width) + 1.0
+                        && (height - width * 9.0 / 16.0).abs() <= 1.0
+                })
+                .unwrap();
+            if fits {
+                break;
+            }
+            cx.executor()
+                .timer(std::time::Duration::from_millis(10))
+                .await;
+        }
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let page = window.find("video-page").bounds();
+            let frame = window.find("video-frame").bounds();
+            let width = f32::from(frame.size.width);
+            let height = f32::from(frame.size.height);
+            let column = f32::from(page.size.width);
+            assert!(
+                (600.0..800.0).contains(&column),
+                "a coluna estreita: {column}"
+            );
+            assert!(
+                width <= column + 1.0,
+                "o quadro não transborda a coluna ({width} em {column})"
+            );
+            assert!(
+                (height - width * 9.0 / 16.0).abs() <= 1.0,
+                "a altura segue 16:9 ({width}×{height})"
+            );
+            let image = window.find("video-image").bounds();
+            assert!(
+                f32::from(image.size.width) <= width + 1.0
+                    && f32::from(image.size.height) <= height + 1.0,
+                "o quadro 4:3 fica inteiro dentro do frame: {image:?} em {frame:?}"
+            );
+        })
+        .unwrap();
     }
 
     /// `video_route_shows_route_video` (D1): com outro vídeo tocando,
