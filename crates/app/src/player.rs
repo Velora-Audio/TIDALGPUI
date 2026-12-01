@@ -529,6 +529,9 @@ pub struct Player {
     /// (T42) Os manifestos que a fase 1 já buscou: o resolver do motor os
     /// consome sem refetch (uso único). Partilhado com o `LibraryResolver`.
     manifests: ManifestCache,
+    /// As resoluções em voo por faixa: a fase 1, a fase 2 e a
+    /// restauração partilham UMA resolução por id (sem enxurrada).
+    inflight: ResolveInflight,
     /// (T45) O cache de áudio em disco (a 2.ª reprodução não paga rede);
     /// `None` sem cache (repasse puro). Partilhado com o resolver.
     audio_cache: Option<AudioCache>,
@@ -1179,6 +1182,8 @@ impl Player {
         let pending_audio = self.pending_audio.clone();
         // (T42) O manifesto da fase 1 segue para o motor sem refetch.
         let manifests = self.manifests.clone();
+        // A fase 1 e a fase 2 partilham as resoluções em voo.
+        let inflight = self.inflight.clone();
         // (T41) r7 §1 etapa 2: a fase 1 saiu para o runtime.
         tidalgpui_engine::latency::span(clicked.0, "f1_spawn");
         let task = cx.spawn(async move |this, cx| {
@@ -1190,6 +1195,7 @@ impl Player {
                 let manifests = manifests.clone();
                 let audio_cache = audio_cache.clone();
                 let pending_audio = pending_audio.clone();
+                let inflight = inflight.clone();
                 async move {
                     resolve_one(
                         &api,
@@ -1200,6 +1206,7 @@ impl Player {
                         &manifests,
                         audio_cache,
                         pending_audio,
+                        inflight,
                     )
                     .await
                 }
@@ -1252,6 +1259,7 @@ impl Player {
                 let manifests = manifests.clone();
                 let audio_cache = audio_cache.clone();
                 let pending_audio = pending_audio.clone();
+                let inflight = inflight.clone();
                 async move {
                     resolve_in_order(ids, start_index, BG_RESOLVE_LIMIT, move |id| {
                         let api = Arc::clone(&api);
@@ -1259,6 +1267,7 @@ impl Player {
                         let manifests = manifests.clone();
                         let audio_cache = audio_cache.clone();
                         let pending_audio = pending_audio.clone();
+                        let inflight = inflight.clone();
                         async move {
                             resolve_one(
                                 &api,
@@ -1269,6 +1278,7 @@ impl Player {
                                 &manifests,
                                 audio_cache,
                                 pending_audio,
+                                inflight,
                             )
                             .await
                         }
@@ -1624,6 +1634,7 @@ impl Player {
             manifests,
             audio_cache,
             pending_audio,
+            inflight: ResolveInflight::default(),
             _tasks: vec![position],
             _observe: observe,
             _on_quit: on_quit,
@@ -1747,6 +1758,8 @@ impl Player {
         // (T44/T45) O cache e os streams em voo viajam por valor.
         let audio_cache = self.audio_cache.clone();
         let pending_audio = self.pending_audio.clone();
+        // A restauração partilha as resoluções em voo como o play.
+        let inflight = self.inflight.clone();
         // (T41) r7 §1 etapa 2: a fase 1 saiu para o runtime.
         tidalgpui_engine::latency::span(ids[0].0, "f1_spawn");
         let task = cx.spawn(async move |this, cx| {
@@ -1760,6 +1773,7 @@ impl Player {
                     &manifests,
                     audio_cache,
                     pending_audio,
+                    inflight,
                 )
                 .await
             })
@@ -4631,8 +4645,60 @@ fn resolve_cached(
 /// desligados não entram na fila nem tocam. A recusa é a razão legível.
 /// Sem rede, o cache de áudio serve (T45 — metadados do lado, filtro
 /// valendo); o lado da fase 1 ancora a próxima reprodução.
+/// Uma resolução com dedupe por id: concorrentes do mesmo `(id,
+/// qualidade)` partilham a resolução em voo (ver [`ResolveInflight`]).
 #[allow(clippy::too_many_arguments)] // a resolução: rede, filtro, lojas e cache por valor
 async fn resolve_one(
+    api: &TidalApi,
+    quality: AudioQuality,
+    content: ContentFilter,
+    id: TrackId,
+    local: Option<DownloadStore>,
+    manifests: &ManifestCache,
+    audio_cache: Option<AudioCache>,
+    pending_audio: PendingAudio,
+    inflight: ResolveInflight,
+) -> Result<(EngineTrack, TrackMeta), String> {
+    let key = (id.0, quality);
+    let slot = {
+        inflight
+            .0
+            .lock()
+            .expect("resoluções em voo")
+            .entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::OnceCell::new()))
+            .clone()
+    };
+    // A falha não fica guardada: a entrada sai do mapa logo abaixo, e a
+    // próxima tentativa resolve de novo.
+    let shared = slot
+        .get_or_init(|| {
+            resolve_one_uncached(
+                api,
+                quality,
+                content,
+                id,
+                local,
+                manifests,
+                audio_cache,
+                pending_audio,
+            )
+        })
+        .await
+        .clone();
+    // Saiu do voo: quem chega agora resolve de novo (fresco).
+    let mut guard = inflight.0.lock().expect("resoluções em voo");
+    if guard
+        .get(&key)
+        .is_some_and(|current| Arc::ptr_eq(current, &slot))
+    {
+        guard.remove(&key);
+    }
+    shared
+}
+
+#[allow(clippy::too_many_arguments)] // a resolução: rede, filtro, lojas e cache por valor
+async fn resolve_one_uncached(
     api: &TidalApi,
     quality: AudioQuality,
     content: ContentFilter,
@@ -4688,26 +4754,28 @@ async fn resolve_one(
             (Err(error), _) | (_, Err(error)) => return Err(api_error_text(&error)),
         }
     }
-    let online = async {
-        let track = api.track(id).await?;
-        // (T41) r7 §1 etapa 4: o catálogo voltou (GET 1).
-        tidalgpui_engine::latency::span(id.0, "f1_track_get");
-        if let Some(reason) = content.refusal(&track) {
-            return Ok(Err(reason.to_string()));
+    // Com filtro ligado, o catálogo e o manifesto vêm EM PARALELO (o
+    // mesmo `join!` do caminho sem filtro): o filtro é aplicado depois,
+    // sobre a faixa já buscada — o manifesto de uma faixa barrada é
+    // descartado sem entrar na fila.
+    let (track, info) = match tokio::join!(api.track(id), api.playback_info(id, quality)) {
+        (Ok(track), Ok(info)) => {
+            // (T41) r7 §1 etapa 4: o catálogo voltou (GET 1).
+            tidalgpui_engine::latency::span(id.0, "f1_track_get");
+            if let Some(reason) = content.refusal(&track) {
+                return Err(reason.to_string());
+            }
+            // (T41) r7 §1 etapa 5: o filtro de conteúdo passou.
+            tidalgpui_engine::latency::span(id.0, "f1_filter");
+            // (T41) r7 §1 etapa 6: o playbackinfo voltou (GET 2).
+            tidalgpui_engine::latency::span(id.0, "f1_playbackinfo");
+            (track, info)
         }
-        // (T41) r7 §1 etapa 5: o filtro de conteúdo passou.
-        tidalgpui_engine::latency::span(id.0, "f1_filter");
-        let info = api.playback_info(track.id, quality).await?;
-        // (T41) r7 §1 etapa 6: o playbackinfo voltou (GET 2).
-        tidalgpui_engine::latency::span(id.0, "f1_playbackinfo");
-        Ok::<_, ApiError>(Ok((track, info)))
-    }
-    .await;
-    let (track, info) = match online {
-        Ok(answer) => answer?,
         // Sem rede, a cópia que houver toca, qualquer que seja a qualidade:
         // a loja local primeiro, o cache de áudio depois (T45).
-        Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
+        (Err(error), _) | (_, Err(error))
+            if matches!(error, ApiError::Network(_) | ApiError::Offline) =>
+        {
             if let Some(store) = &local
                 && let Some(found) = resolve_local(store, id, ANY_COPY, content).await?
             {
@@ -4720,7 +4788,7 @@ async fn resolve_one(
             }
             return Err(api_error_text(&error));
         }
-        Err(error) => return Err(api_error_text(&error)),
+        (Err(error), _) | (_, Err(error)) => return Err(api_error_text(&error)),
     };
     // (T45) O lado + o registro do cache saem com a fase 1.
     note_online_cached(audio_cache.as_ref(), &pending_audio, id.0, &track, &info);
@@ -4742,6 +4810,7 @@ async fn resolve(
     manifests: &ManifestCache,
     audio_cache: Option<AudioCache>,
     pending_audio: PendingAudio,
+    inflight: ResolveInflight,
 ) -> Resolved {
     let mut tracks = Vec::with_capacity(ids.len());
     let mut meta = HashMap::with_capacity(ids.len());
@@ -4756,6 +4825,7 @@ async fn resolve(
             manifests,
             audio_cache.clone(),
             pending_audio.clone(),
+            inflight.clone(),
         )
         .await
         {
@@ -4811,6 +4881,25 @@ fn video_manifest_spec(title: &str, stream: &model::VideoStream) -> Result<Manif
 /// manifesto expirado resolve de novo na rede). Guarda a qualidade pedida
 /// junto: se o adaptativo desceu o degrau, o guardado não serve.
 type ManifestCache = Arc<Mutex<HashMap<u64, (AudioQuality, ManifestSpec)>>>;
+
+/// As resoluções em voo por faixa: duas `resolve_one` concorrentes do
+/// mesmo id (fase 1 + fase 2, restauração...) partilham UMA resolução em
+/// vez de enxurradar o TIDAL com `playbackinfo` repetidos. A entrada
+/// sai do mapa quando a líder conclui; quem chega depois resolve de novo
+/// (fresco — nada é guardado). Chave só `(id, qualidade)`: quem partilha
+/// assume o mesmo filtro e a mesma loja do despacho — vale dentro de um
+/// play. A falha não fica: a próxima tentativa resolve de novo.
+#[derive(Clone, Default)]
+pub(crate) struct ResolveInflight(Arc<Mutex<InflightMap>>);
+
+/// As resoluções em voo, por `(id, qualidade)`.
+type InflightMap = HashMap<(u64, AudioQuality), InflightSlot>;
+
+/// Uma resolução em voo partilhada: a líder resolve, as outras esperam.
+type InflightSlot = Arc<tokio::sync::OnceCell<ResolveShared>>;
+
+/// O que uma resolução em voo entrega (o erro é legível, sem segredos).
+type ResolveShared = Result<(EngineTrack, TrackMeta), String>;
 
 /// O manifesto do motor a partir do `playback_info` que a fase 1 já
 /// trouxe: a mesma tradução que o resolver fazia sozinho (BTS vira
@@ -4978,7 +5067,7 @@ impl Resolver for LibraryResolver {
                 {
                     FetchError::Transient
                 }
-                ApiError::RateLimited | ApiError::Network(_) => FetchError::Transient,
+                ApiError::RateLimited(_) | ApiError::Network(_) => FetchError::Transient,
                 _error if self.restoring.load(Ordering::SeqCst) => FetchError::Transient,
                 error => FetchError::Permanent(api_error_text(&error)),
             })?;
@@ -5002,10 +5091,9 @@ impl Resolver for LibraryResolver {
         if let Some(cached) = self.cached_file(track, quality, true, content) {
             return cached.map_err(|reason| self.refused(reason));
         }
-        // (T42) A fase 1 já buscou o manifesto: consome SEM refetch (uso
-        // único — o retry de um expirado resolve de novo na rede). Com
-        // filtro ativo, o catálogo é reconferido (o filtro pode ter mudado
-        // desde a fase 1); com tudo permitido, zero GET.
+        // A fase 1 já buscou o manifesto e aplicou o filtro: consome SEM
+        // refetch e sem reconferir o catálogo (uso único — o retry de um
+        // expirado resolve de novo na rede).
         if let Some((cached_quality, spec)) = self
             .manifests
             .lock()
@@ -5013,53 +5101,6 @@ impl Resolver for LibraryResolver {
             .remove(&track.id)
             && cached_quality == quality
         {
-            // Clone curto dentro do lock; a conferência corre fora dele.
-            let api = self.slot.lock().expect("slot da api").clone();
-            if !content.allows_all() {
-                let Some(api) = api else {
-                    return Err(FetchError::Permanent(api_error_text(
-                        &ApiError::NotSignedIn,
-                    )));
-                };
-                // O filtro pode ter mudado desde a fase 1: o catálogo é
-                // reconferido (só ele — o manifesto já está guardado). A
-                // classe do erro espelha o caminho online abaixo.
-                let catalog = crate::runtime::runtime()
-                    .block_on(async { api.track(TrackId(track.id)).await });
-                match catalog {
-                    Ok(catalog) => {
-                        // (T45) O lado do cache ancora a fila sem rede (a
-                        // restauração não passou pela fase 1).
-                        self.note_catalog(track.id, &catalog);
-                        if let Some(reason) = content.refusal(&catalog) {
-                            return Err(self.refused(reason));
-                        }
-                    }
-                    Err(error @ (ApiError::Network(_) | ApiError::Offline)) => {
-                        if let Some(file) = self.local_file(track, ANY_COPY, content) {
-                            return file.map_err(|reason| self.refused(reason));
-                        }
-                        // (T45) A rede caiu entre a fase 1 e o motor: o
-                        // cache serve a melhor que há.
-                        if let Some(cached) = self.cached_file(track, quality, false, content) {
-                            return cached.map_err(|reason| self.refused(reason));
-                        }
-                        return Err(FetchError::Permanent(api_error_text(&error)));
-                    }
-                    Err(ApiError::Status { status, .. })
-                        if status == 429 || (500..600).contains(&status) =>
-                    {
-                        return Err(FetchError::Transient);
-                    }
-                    Err(ApiError::RateLimited) => return Err(FetchError::Transient),
-                    // (regra 9) Na janela da restauração a recusa segura,
-                    // como no caminho online.
-                    Err(_) if self.restoring.load(Ordering::SeqCst) => {
-                        return Err(FetchError::Transient);
-                    }
-                    Err(error) => return Err(FetchError::Permanent(api_error_text(&error))),
-                }
-            }
             // (T41) r7 etapa 8: o manifesto voltou (da fase 1, sem rede).
             tidalgpui_engine::latency::span(track.id, "resolver_playbackinfo");
             return Ok(spec);
@@ -5104,7 +5145,7 @@ impl Resolver for LibraryResolver {
             ApiError::Status { status, .. } if status == 429 || (500..600).contains(&status) => {
                 FetchError::Transient
             }
-            ApiError::RateLimited | ApiError::Network(_) => FetchError::Transient,
+            ApiError::RateLimited(_) | ApiError::Network(_) => FetchError::Transient,
             // (regra 9) Na janela da restauração a recusa definitiva
             // segura: o contexto da sessão ainda não chegou e o pulo
             // sairia para fora dele — o retry (2 s) decide com o
@@ -5666,7 +5707,7 @@ impl Fetch for TidalFetcher {
             {
                 Err(FetchError::Transient)
             }
-            Err(ApiError::RateLimited | ApiError::Network(_)) => Err(FetchError::Transient),
+            Err(ApiError::RateLimited(_) | ApiError::Network(_)) => Err(FetchError::Transient),
             // 4xx (URL vencida, remoção) e o resto são definitivos: pula.
             Err(error) => Err(FetchError::Permanent(api_error_text(&error))),
         }
@@ -5697,9 +5738,8 @@ impl Fetch for TidalFetcher {
             Err(ApiError::Status {
                 status: 401 | 403, ..
             }) => Err(FetchError::Expired),
-            Err(ApiError::RateLimited | ApiError::Status { status: 429, .. }) => {
-                Err(FetchError::RateLimited)
-            }
+            Err(ApiError::RateLimited(wait)) => Err(FetchError::RateLimited(wait)),
+            Err(ApiError::Status { status: 429, .. }) => Err(FetchError::RateLimited(None)),
             Err(ApiError::Status { status, .. }) if (500..600).contains(&status) => {
                 Err(FetchError::Transient)
             }

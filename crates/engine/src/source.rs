@@ -11,7 +11,7 @@
 //! Erros nunca carregam URLs nem bytes de áudio: só a razão curta.
 
 use std::fmt;
-use std::io::Cursor;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -186,11 +186,233 @@ pub enum FetchError {
     #[error("o link do stream expirou")]
     Expired,
     /// O TIDAL está limitando as requisições: tenta de novo com recuo.
+    /// O recuo que o servidor pediu (`Retry-After`), quando ele o disse.
     #[error("o TIDAL está limitando as requisições; aguarde um pouco")]
-    RateLimited,
+    RateLimited(Option<std::time::Duration>),
     /// Recusa definitiva (4xx, DRM, manifesto protegido): a razão, sem URL.
     #[error("{0}")]
     Permanent(String),
+}
+
+/// Fonte seekable da carga: o `Read + Seek` que o decode de MP4 pede.
+trait ReadSeek: Read + Seek {}
+
+impl<T: Read + Seek> ReadSeek for T {}
+
+/// Janela do leitor por `Range`: o `HttpFile` em fluxo nunca guarda mais
+/// que isso de cada vez.
+const JANELA_BYTES: u64 = 1024 * 1024;
+
+/// Leitor seekable de um arquivo HTTP por janelas sobre o
+/// [`Fetch::get_range`]: cada falta busca só o que a leitura atual pede e
+/// guarda a última janela (até [`JANELA_BYTES`]) em cache — idas e vindas
+/// dentro da janela não tocam a rede. Posição além do total conhecido é
+/// fim, sem busca. Erros de rede viajam no slot, como no leitor de DASH.
+pub struct RangeReader {
+    fetch: Arc<dyn Fetch>,
+    url: String,
+    /// Total anunciado pelo servidor, quando ele o disse.
+    total: Option<u64>,
+    /// Posição de leitura.
+    pos: u64,
+    /// Cache da última janela: bytes a partir de `janela_inicio`.
+    janela: Vec<u8>,
+    janela_inicio: u64,
+    /// Contabilidade do medidor (só na carga; o teste abre sem).
+    shared: Option<Arc<LoadShared>>,
+    /// A última falha de busca, para o carregador classificar.
+    slot: Option<Arc<Mutex<Option<FetchError>>>>,
+}
+
+impl RangeReader {
+    /// Abre o leitor sem carga (testes): aprende o total anunciado e
+    /// aquece o cache com o primeiro pedaço.
+    pub fn open(fetch: Arc<dyn Fetch>, url: String) -> Result<Self, FetchError> {
+        Self::abrir(fetch, url, None, None)
+    }
+
+    /// Abre o leitor na carga: contabiliza as janelas no medidor e
+    /// classifica as falhas no slot, como o leitor de DASH.
+    pub(crate) fn open_shared(
+        fetch: &Arc<dyn Fetch>,
+        url: String,
+        shared: &Arc<LoadShared>,
+        slot: &Arc<Mutex<Option<FetchError>>>,
+    ) -> Result<Self, LoadError> {
+        Self::abrir(
+            Arc::clone(fetch),
+            url,
+            Some(Arc::clone(shared)),
+            Some(Arc::clone(slot)),
+        )
+        .map_err(fetch_error)
+    }
+
+    fn abrir(
+        fetch: Arc<dyn Fetch>,
+        url: String,
+        shared: Option<Arc<LoadShared>>,
+        slot: Option<Arc<Mutex<Option<FetchError>>>>,
+    ) -> Result<Self, FetchError> {
+        let mut leitor = Self {
+            fetch,
+            url,
+            total: None,
+            pos: 0,
+            janela: Vec::new(),
+            janela_inicio: 0,
+            shared,
+            slot,
+        };
+        // Aprende o total anunciado e aquece o prefixo: o `sink` recusa de
+        // cara, mas o pedaço entregue já fica no cache.
+        let comeco = std::time::Instant::now();
+        let mut total = None;
+        let mut primeiro = Vec::new();
+        let mut sink = |data: &[u8], anunciado: Option<u64>| -> bool {
+            total = total.or(anunciado);
+            if primeiro.is_empty() {
+                primeiro.extend_from_slice(data);
+            }
+            false
+        };
+        leitor.fetch.get_range(&leitor.url, 0, &mut sink)?;
+        primeiro.truncate(JANELA_BYTES as usize);
+        let servidos = primeiro.len();
+        leitor.total = total;
+        leitor.janela = primeiro;
+        leitor.record(servidos, comeco.elapsed());
+        Ok(leitor)
+    }
+
+    /// Contabiliza uma busca no medidor (só na carga).
+    fn record(&self, bytes: usize, duracao: std::time::Duration) {
+        if let Some(shared) = &self.shared {
+            shared.record_fetch(bytes, duracao);
+        }
+    }
+
+    /// Não há mais bytes a buscar (só na carga).
+    fn marca_fim(&self) {
+        if let Some(shared) = &self.shared {
+            shared.mark_fetch_complete();
+        }
+    }
+
+    /// Espera a carga sair do estacionamento; cancelada vira erro.
+    fn espera(&self) -> io::Result<()> {
+        match &self.shared {
+            Some(shared) if !shared.wait_unparked() => Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "carga cancelada",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Busca o bastante para cobrir `preciso` bytes a partir do fim da
+    /// janela; `Ok(false)` é fim (sem mais bytes a dar).
+    fn busca_para(&mut self, preciso: usize) -> io::Result<bool> {
+        self.espera()?;
+        let de = self.janela_inicio + self.janela.len() as u64;
+        if de >= self.total.unwrap_or(u64::MAX) {
+            return Ok(false);
+        }
+        let comeco = std::time::Instant::now();
+        let espaco = (JANELA_BYTES - self.janela.len() as u64) as usize;
+        let mut falta = preciso.min(espaco).max(1);
+        let mut total = self.total;
+        let mut recebidos = Vec::new();
+        let resultado =
+            self.fetch
+                .get_range(&self.url, de, &mut |data: &[u8], anunciado: Option<u64>| {
+                    total = total.or(anunciado);
+                    let toma = data.len().min(falta);
+                    recebidos.extend_from_slice(&data[..toma]);
+                    falta -= toma;
+                    falta > 0
+                });
+        match resultado {
+            Err(error) => {
+                if let Some(slot) = &self.slot
+                    && let Ok(mut slot) = slot.lock()
+                {
+                    *slot = Some(error);
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "a busca da janela falhou",
+                ))
+            }
+            Ok(feito) => {
+                self.total = total.or(feito.total);
+                let mut dados = recebidos;
+                if !feito.resumed && de > 0 {
+                    // O servidor ignorou o `Range`: o corpo veio do zero.
+                    dados = dados.into_iter().skip(de as usize).collect();
+                }
+                let servidos = dados.len();
+                self.record(servidos, comeco.elapsed());
+                self.janela.extend_from_slice(&dados);
+                Ok(!dados.is_empty())
+            }
+        }
+    }
+}
+
+impl Read for RangeReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        // Fim conhecido: sem busca.
+        if self.pos >= self.total.unwrap_or(u64::MAX) {
+            self.marca_fim();
+            return Ok(0);
+        }
+        let fim = self.janela_inicio + self.janela.len() as u64;
+        if self.pos < self.janela_inicio || self.pos > fim {
+            // Salto para fora: janela nova a partir da posição.
+            self.janela_inicio = self.pos;
+            self.janela.clear();
+        } else if self.pos == fim && self.janela.len() as u64 >= JANELA_BYTES {
+            // Janela cheia e leitura contígua além dela: recomeça aqui.
+            self.janela_inicio = self.pos;
+            self.janela.clear();
+        }
+        let fim = self.janela_inicio + self.janela.len() as u64;
+        if self.pos == fim && !self.busca_para(buf.len())? {
+            self.marca_fim();
+            return Ok(0);
+        }
+        let inicio = (self.pos - self.janela_inicio) as usize;
+        let toma = buf.len().min(self.janela.len() - inicio);
+        buf[..toma].copy_from_slice(&self.janela[inicio..inicio + toma]);
+        self.pos += toma as u64;
+        Ok(toma)
+    }
+}
+
+impl Seek for RangeReader {
+    fn seek(&mut self, posicao: SeekFrom) -> io::Result<u64> {
+        let alvo = match posicao {
+            SeekFrom::Start(alvo) => Some(alvo),
+            SeekFrom::Current(desloca) => self.pos.checked_add_signed(desloca),
+            SeekFrom::End(desloca) => self
+                .total
+                .and_then(|total| total.checked_add_signed(desloca)),
+        };
+        match alvo {
+            Some(alvo) => {
+                self.pos = alvo;
+                Ok(alvo)
+            }
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "posição inválida",
+            )),
+        }
+    }
 }
 
 /// Falha de uma carga de faixa, já classificada para a política do motor.
@@ -455,7 +677,7 @@ fn run_load(
 
 /// O que a abertura da fonte produziu.
 struct Opened {
-    reader: Box<dyn std::io::Read + Send>,
+    reader: Box<dyn ReadSeek + Send + Sync>,
     container: Container,
     /// Segundos a descartar na decodificação (seek; no DASH já desconta o
     /// começo do segmento escolhido).
@@ -472,12 +694,10 @@ fn open_source(
 ) -> Result<Opened, LoadError> {
     match manifest {
         ManifestSpec::HttpFile { url, container } => {
-            let started = Instant::now();
-            let bytes = fetch.get_bytes(url).map_err(fetch_error)?;
-            shared.record_fetch(bytes.len(), started.elapsed());
-            shared.mark_fetch_complete();
+            // Em fluxo por janelas de `Range`: nada é carregado inteiro.
+            let leitor = RangeReader::open_shared(fetch, url.clone(), shared, slot)?;
             Ok(Opened {
-                reader: Box::new(Cursor::new(bytes)),
+                reader: Box::new(leitor),
                 container: *container,
                 discard_secs: start_secs,
             })
@@ -545,15 +765,24 @@ fn open_source(
                     candidate -= 1; // a linha do tempo errou para a frente
                 }
             }
+            // O decode de MP4 pede fonte seekable: o DASH monta os
+            // segmentos em ordem num tampão (como o decode fazia com o
+            // `read_to_end`) e entrega um cursor — o comportamento é o
+            // de hoje, só mudou de lugar.
+            let mut segmentos = DashReader::new(
+                Arc::clone(fetch),
+                prefix,
+                urls,
+                next_index,
+                Arc::clone(shared),
+                Arc::clone(slot),
+            );
+            let mut todos = Vec::new();
+            segmentos
+                .read_to_end(&mut todos)
+                .map_err(|_| dash_read_error(slot))?;
             Ok(Opened {
-                reader: Box::new(DashReader::new(
-                    Arc::clone(fetch),
-                    prefix,
-                    urls,
-                    next_index,
-                    Arc::clone(shared),
-                    Arc::clone(slot),
-                )),
+                reader: Box::new(Cursor::new(todos)),
                 container: Container::Mp4,
                 discard_secs,
             })
@@ -566,7 +795,7 @@ fn fetch_error(error: FetchError) -> LoadError {
     match error {
         FetchError::Transient => LoadError::Transient("falha de rede".to_string()),
         FetchError::Expired => LoadError::Expired("o link do stream expirou".to_string()),
-        FetchError::RateLimited => {
+        FetchError::RateLimited(_) => {
             LoadError::Transient("o TIDAL está limitando as requisições".to_string())
         }
         FetchError::Permanent(reason) => LoadError::Permanent(reason),
@@ -597,13 +826,22 @@ fn video_error(error: crate::video::VideoError) -> LoadError {
     }
 }
 
+/// Falha lendo os segmentos DASH no tampão: vale a classe da busca.
+fn dash_read_error(slot: &Arc<Mutex<Option<FetchError>>>) -> LoadError {
+    if let Ok(mut slot) = slot.lock()
+        && let Some(error) = slot.take()
+    {
+        return fetch_error(error);
+    }
+    LoadError::Permanent("falha lendo os segmentos".to_string())
+}
+
 /// [`DecodeError`] → [`LoadError`].
 ///
-/// Com o `Fetch` de corpo inteiro, decodificação que falha é falha de
-/// conteúdo (os bytes vieram completos): recusa definitiva, como o
+/// Decodificação que falha por conteúdo é recusa definitiva, como o
 /// TidalFast pula a faixa que não decodifica. Falha de rede no meio do
-/// DASH fica registrada no slot do leitor: vale a classe da busca —
-/// transitória segura a faixa.
+/// fluxo (DASH ou janelas de `Range`) fica registrada no slot do leitor:
+/// vale a classe da busca — transitória segura a faixa.
 fn decode_error(error: DecodeError) -> LoadError {
     LoadError::Permanent(format!("decodificação: {error}"))
 }
@@ -680,6 +918,12 @@ fn feed(
             None => break,
         }
     }
+    if matches!(manifest, ManifestSpec::HttpFile { .. }) {
+        // O fluxo por janelas acabou junto com o decode: não há mais
+        // bytes a buscar (o leitor só marcaria se a leitura chegasse ao
+        // EOF, mas os packets acabam antes do fim do arquivo).
+        shared.mark_fetch_complete();
+    }
     finish_streaming(shared);
     Ok(())
 }
@@ -739,7 +983,7 @@ mod tests {
         assert_eq!(transient, "falha de rede");
         let expired = FetchError::Expired.to_string();
         assert_eq!(expired, "o link do stream expirou");
-        let limited = FetchError::RateLimited.to_string();
+        let limited = FetchError::RateLimited(None).to_string();
         assert!(limited.contains("limitando"), "{limited}");
         let permanent = FetchError::Permanent("HTTP 404".to_string()).to_string();
         assert_eq!(permanent, "HTTP 404");

@@ -9,6 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use tidalgpui_engine::ManifestSpec;
 use tidalgpui_engine::download::{DownloadError, DownloadHooks, download_track};
@@ -68,7 +69,12 @@ pub(super) enum Outcome {
     Ready(Fetched),
     /// A cópia guardada já é igual ou melhor do que o TIDAL entrega agora.
     Covered,
-    Failed(JobError),
+    Failed {
+        error: JobError,
+        /// O recuo que o servidor pediu (`Retry-After`), quando o erro o
+        /// carrega: a fila o espera em vez da escada fixa.
+        retry_after: Option<Duration>,
+    },
     Cancelled,
 }
 
@@ -99,8 +105,17 @@ async fn attempt(job: Job) -> Outcome {
     let info = match info {
         Ok(info) => info,
         Err(error) => {
-            log::warn!("download da faixa {}: {error}", job.track);
-            return Outcome::Failed(job_error(&error));
+            // O 429 é rotina com o recuo armado (um aviso por episódio
+            // sai na fila): não avisa a cada tentativa.
+            if matches!(error, ApiError::RateLimited(_)) {
+                log::debug!("download da faixa {}: {error}", job.track);
+            } else {
+                log::warn!("download da faixa {}: {error}", job.track);
+            }
+            return Outcome::Failed {
+                error: job_error(&error),
+                retry_after: retry_after_of(&error),
+            };
         }
     };
     let quality = info.actual_quality;
@@ -108,13 +123,19 @@ async fn attempt(job: Job) -> Outcome {
         return Outcome::Covered;
     }
     if job.wanted >= AudioQuality::Lossless && quality < AudioQuality::Lossless {
-        return Outcome::Failed(JobError::Lossy);
+        return Outcome::Failed {
+            error: JobError::Lossy,
+            retry_after: None,
+        };
     }
     // O baixador é síncrono e fala com a rede por `block_on`: fora das
     // threads do runtime.
     tokio::task::spawn_blocking(move || fetch(job, info))
         .await
-        .unwrap_or(Outcome::Failed(JobError::Network))
+        .unwrap_or(Outcome::Failed {
+            error: JobError::Network,
+            retry_after: None,
+        })
 }
 
 fn fetch(job: Job, info: PlaybackManifest) -> Outcome {
@@ -127,11 +148,14 @@ fn fetch(job: Job, info: PlaybackManifest) -> Outcome {
     let mut refresh = || {
         let info = crate::runtime::runtime()
             .block_on(job.api.playback_info(TrackId(job.track), job.wanted))
-            .map_err(|error| match job_error(&error) {
-                JobError::RateLimited => DownloadError::RateLimited,
-                JobError::Protected => DownloadError::Protected,
-                JobError::Unavailable => DownloadError::Unavailable,
-                _ => DownloadError::Network,
+            .map_err(|error| match error {
+                ApiError::RateLimited(wait) => DownloadError::RateLimited(wait),
+                error => match job_error(&error) {
+                    JobError::RateLimited => DownloadError::RateLimited(None),
+                    JobError::Protected => DownloadError::Protected,
+                    JobError::Unavailable => DownloadError::Unavailable,
+                    _ => DownloadError::Network,
+                },
             })?;
         if info.actual_quality != quality || info.codec != codec {
             return Err(DownloadError::Network);
@@ -159,15 +183,22 @@ fn fetch(job: Job, info: PlaybackManifest) -> Outcome {
         }),
         Err(DownloadError::Cancelled) => Outcome::Cancelled,
         Err(error) => {
-            log::warn!("download da faixa {}: {error}", job.track);
-            Outcome::Failed(match error {
-                DownloadError::StorageFull => JobError::DiskFull,
-                DownloadError::Unavailable => JobError::Unavailable,
-                DownloadError::RateLimited => JobError::RateLimited,
-                DownloadError::Protected => JobError::Protected,
-                DownloadError::Expired => JobError::Expired,
-                DownloadError::Network | DownloadError::Cancelled => JobError::Network,
-            })
+            // O 429 é rotina com o recuo armado: não avisa a cada
+            // tentativa (ver o `playbackinfo` acima e a fila).
+            if matches!(error, DownloadError::RateLimited(_)) {
+                log::debug!("download da faixa {}: {error}", job.track);
+            } else {
+                log::warn!("download da faixa {}: {error}", job.track);
+            }
+            let (error, retry_after) = match error {
+                DownloadError::StorageFull => (JobError::DiskFull, None),
+                DownloadError::Unavailable => (JobError::Unavailable, None),
+                DownloadError::RateLimited(wait) => (JobError::RateLimited, wait),
+                DownloadError::Protected => (JobError::Protected, None),
+                DownloadError::Expired => (JobError::Expired, None),
+                DownloadError::Network | DownloadError::Cancelled => (JobError::Network, None),
+            };
+            Outcome::Failed { error, retry_after }
         }
     }
 }
@@ -185,7 +216,7 @@ fn manifest_of(info: PlaybackManifest) -> ManifestSpec {
 /// A classe de uma recusa da API para a política da fila.
 pub(super) fn job_error(error: &ApiError) -> JobError {
     match error {
-        ApiError::RateLimited | ApiError::Status { status: 429, .. } => JobError::RateLimited,
+        ApiError::RateLimited(_) | ApiError::Status { status: 429, .. } => JobError::RateLimited,
         ApiError::NotSignedIn | ApiError::SignInExpired | ApiError::Status { status: 401, .. } => {
             JobError::SignedOut
         }
@@ -196,5 +227,14 @@ pub(super) fn job_error(error: &ApiError) -> JobError {
         | ApiError::Status { .. }
         | ApiError::Network(_)
         | ApiError::Decode(_) => JobError::Network,
+    }
+}
+
+/// O recuo que o servidor pediu (`Retry-After`), quando o erro o carrega:
+/// a fila o espera em vez da escada fixa.
+pub(super) fn retry_after_of(error: &ApiError) -> Option<Duration> {
+    match error {
+        ApiError::RateLimited(wait) => *wait,
+        _ => None,
     }
 }

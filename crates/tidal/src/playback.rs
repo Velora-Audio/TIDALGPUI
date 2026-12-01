@@ -34,9 +34,9 @@ impl TidalApi {
     ) -> Result<model::PlaybackManifest, ApiError> {
         let path = format!("tracks/{}/playbackinfopostpaywall", track.0);
         let query = [
-            ("audioQuality", requested.as_api().to_string()),
-            ("playbackMode", "STREAM".to_string()),
-            ("assetPresentation", "FULL".to_string()),
+            ("audioquality", requested.as_api().to_string()),
+            ("playbackmode", "STREAM".to_string()),
+            ("assetpresentation", "FULL".to_string()),
         ];
         match self
             .get_json::<dto::playback::PlaybackInfoDto>(Base::V1, &path, &query)
@@ -92,9 +92,9 @@ impl TidalApi {
     ) -> Result<model::VideoStream, ApiError> {
         let path = format!("videos/{}/playbackinfopostpaywall", id.0);
         let query = [
-            ("videoQuality", "HIGH".to_string()),
-            ("playbackMode", "STREAM".to_string()),
-            ("assetPresentation", "FULL".to_string()),
+            ("videoquality", "HIGH".to_string()),
+            ("playbackmode", "STREAM".to_string()),
+            ("assetpresentation", "FULL".to_string()),
         ];
         let info = self
             .get_json::<dto::playback::VideoPlaybackInfoDto>(Base::V1, &path, &query)
@@ -184,9 +184,9 @@ mod tests {
         let gets = testing::gets_to(&server, V1_PATH);
         assert_eq!(gets.len(), 1);
         let path = &gets[0].path;
-        assert!(path.contains("audioQuality=LOSSLESS"), "{path}");
-        assert!(path.contains("playbackMode=STREAM"), "{path}");
-        assert!(path.contains("assetPresentation=FULL"), "{path}");
+        assert!(path.contains("audioquality=LOSSLESS"), "{path}");
+        assert!(path.contains("playbackmode=STREAM"), "{path}");
+        assert!(path.contains("assetpresentation=FULL"), "{path}");
         // O Debug não entrega a URL (ela carrega token na query).
         let debug = format!("{manifest:?}");
         assert!(!debug.contains("t1~x"), "{debug}");
@@ -238,7 +238,7 @@ mod tests {
         let gets = testing::gets_to(&server, V1_PATH);
         assert_eq!(gets.len(), 1);
         assert!(
-            gets[0].path.contains("audioQuality=HI_RES_LOSSLESS"),
+            gets[0].path.contains("audioquality=HI_RES_LOSSLESS"),
             "{}",
             gets[0].path
         );
@@ -274,7 +274,7 @@ mod tests {
         let v1 = testing::gets_to(&server, V1_PATH);
         assert_eq!(v1.len(), 1);
         assert!(
-            v1[0].path.contains("audioQuality=LOSSLESS"),
+            v1[0].path.contains("audioquality=LOSSLESS"),
             "{}",
             v1[0].path
         );
@@ -463,9 +463,9 @@ mod tests {
         let gets = testing::gets_to(&server, VIDEO_PATH);
         assert_eq!(gets.len(), 1);
         let path = &gets[0].path;
-        assert!(path.contains("videoQuality=HIGH"), "{path}");
-        assert!(path.contains("playbackMode=STREAM"), "{path}");
-        assert!(path.contains("assetPresentation=FULL"), "{path}");
+        assert!(path.contains("videoquality=HIGH"), "{path}");
+        assert!(path.contains("playbackmode=STREAM"), "{path}");
+        assert!(path.contains("assetpresentation=FULL"), "{path}");
         // O Debug não entrega a URL (ela carrega token na query).
         let debug = format!("{stream:?}");
         assert!(!debug.contains("segredo-video"), "{debug}");
@@ -521,5 +521,46 @@ mod tests {
         }
         // Nada foi baixado: só as duas chamadas de manifesto.
         assert_eq!(server.requests().len(), 2, "servidor não recebe download");
+    }
+
+    /// Os parâmetros do `playbackinfopostpaywall` vão em minúsculas, como
+    /// o player oficial manda.
+    #[tokio::test]
+    async fn playbackinfo_usa_parametros_minusculos() {
+        let server = TestServer::start().await;
+        server.on("GET", V1_PATH, ScriptedResponse::json(200, BTS));
+        let emu = r#"{"mimeType":"application/vnd.apple.mpegurl","urls":["https://video.tidal.com/master.m3u8?token=segredo-video"]}"#;
+        server.on(
+            "GET",
+            VIDEO_PATH,
+            ScriptedResponse::json(200, &video_response("application/vnd.tidal.emu", emu)),
+        );
+        let (_tokens, api) = testing::api(&server);
+
+        api.playback_info(model::TrackId(TRACK), model::AudioQuality::Lossless)
+            .await
+            .expect("manifesto da faixa");
+        let gets = testing::gets_to(&server, V1_PATH);
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("audioquality="), "{path}");
+        assert!(path.contains("playbackmode=STREAM"), "{path}");
+        assert!(path.contains("assetpresentation=FULL"), "{path}");
+        assert!(!path.contains("audioQuality"), "{path}");
+        assert!(!path.contains("playbackMode"), "{path}");
+        assert!(!path.contains("assetPresentation"), "{path}");
+
+        api.video_playbackinfo(model::VideoId(VIDEO))
+            .await
+            .expect("manifesto do vídeo");
+        let gets = testing::gets_to(&server, VIDEO_PATH);
+        assert_eq!(gets.len(), 1);
+        let path = &gets[0].path;
+        assert!(path.contains("videoquality="), "{path}");
+        assert!(path.contains("playbackmode=STREAM"), "{path}");
+        assert!(path.contains("assetpresentation=FULL"), "{path}");
+        assert!(!path.contains("videoQuality"), "{path}");
+        assert!(!path.contains("playbackMode"), "{path}");
+        assert!(!path.contains("assetPresentation"), "{path}");
     }
 }

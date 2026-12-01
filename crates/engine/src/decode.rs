@@ -24,12 +24,6 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
 
-/// Tamanho máximo de um container MP4 carregado em memória para decodificar.
-///
-/// Faixas AAC do TIDAL ficam em poucos MB; o teto só existe para recusar
-/// entradas absurdas em vez de consumir toda a RAM.
-const MAX_MP4_BYTES: u64 = 256 * 1024 * 1024;
-
 /// Container de origem dos bytes entregues a [`decode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Container {
@@ -68,9 +62,6 @@ pub enum DecodeError {
     /// AAC que o rusty_aac não consegue decodificar.
     #[error("AAC não suportado: {0}")]
     Aac(#[source] rusty_aac::Error),
-    /// O MP4 excede o teto de memória de [`MAX_MP4_BYTES`].
-    #[error("arquivo MP4 grande demais para decodificar em memória")]
-    Mp4TooLarge,
 }
 
 /// Faixa decodificando: entrega PCM em chunks de ~100 ms.
@@ -214,27 +205,27 @@ impl DecodedStream {
 /// Decodifica `input` como o `container` dado.
 ///
 /// FLAC e ADTS decodificam em fluxo (o leitor só é lido conforme precisa);
-/// MP4 é carregado em memória na abertura, porque os packets pedem offsets
-/// seekable — e o corte gapless lê o `moov` de uma vez. O `R` precisa ser
-/// `'static` porque a faixa (e o leitor dentro dela) viaja com o
-/// `DecodedStream` para a thread que decodifica.
-pub fn decode<R: Read + Send + 'static>(
+/// MP4 também: o corte gapless sai do prefixo (`moov`) e os packets são
+/// lidos por offsets seekable direto da fonte, sem carregar a faixa
+/// inteira. O `R` precisa ser `'static` porque a faixa (e o leitor dentro
+/// dela) viaja com o `DecodedStream` para a thread que decodifica.
+pub fn decode<R: Read + Seek + Send + Sync + 'static>(
     input: R,
     container: Container,
 ) -> Result<DecodedStream, DecodeError> {
     match container {
         Container::Flac => open_symphonia(Box::new(StreamSource::new(input)), "flac", None),
         Container::Mp4 => {
-            let mut bytes = Vec::new();
-            input
-                .take(MAX_MP4_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(DecodeError::Io)?;
-            if bytes.len() as u64 > MAX_MP4_BYTES {
-                return Err(DecodeError::Mp4TooLarge);
-            }
-            let trim = mp4::trim_from_bytes(&bytes);
-            open_symphonia(Box::new(io::Cursor::new(bytes)), "mp4", trim)
+            let mut fonte = input;
+            // O corte gapless sai do prefixo (`moov`): só essas janelas
+            // viajam na abertura.
+            let trim = mp4::trim_from_reader(&mut fonte);
+            // O demuxer pede offsets absolutos: volta ao começo e informa
+            // o total, quando a fonte o conhece.
+            fonte.seek(SeekFrom::Start(0)).map_err(DecodeError::Io)?;
+            let total = fonte.seek(SeekFrom::End(0)).ok();
+            fonte.seek(SeekFrom::Start(0)).map_err(DecodeError::Io)?;
+            open_symphonia(Box::new(SeekSource::new(fonte, total)), "mp4", trim)
         }
         Container::Adts => open_adts(input),
     }
@@ -542,10 +533,45 @@ impl<R: Read + Send> MediaSource for StreamSource<R> {
     }
 }
 
+/// Leitor seekable vestido de [`MediaSource`], para o MP4 em fluxo: o
+/// demuxer pede offsets absolutos direto da fonte.
+struct SeekSource<R> {
+    reader: R,
+    len: Option<u64>,
+}
+
+impl<R> SeekSource<R> {
+    fn new(reader: R, len: Option<u64>) -> Self {
+        Self { reader, len }
+    }
+}
+
+impl<R: Read> Read for SeekSource<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for SeekSource<R> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.reader.seek(position)
+    }
+}
+
+impl<R: Read + Seek + Send + Sync> MediaSource for SeekSource<R> {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.len
+    }
+}
+
 /// Caixas MP4 para o corte gapless: porta do `stream/mp4.rs` do Talune
 /// (mesmo autor), sem a varredura de fragmentos — aqui só o `moov` importa.
 mod mp4 {
-    use std::io::{Cursor, Read, Seek, SeekFrom};
+    use std::io::{Read, Seek, SeekFrom};
 
     const MAX_MOOV_BYTES: u64 = 16 * 1024 * 1024;
     const MAX_BOXES: usize = 16;
@@ -586,9 +612,10 @@ mod mp4 {
         (scaled / u128::from(denominator)) as u64
     }
 
-    /// Corte gapless dos bytes de um MP4, se o `moov` declarar um.
-    pub(super) fn trim_from_bytes(bytes: &[u8]) -> Option<Trim> {
-        let moov = read_moov(&mut Cursor::new(bytes))?;
+    /// Corte gapless do prefixo de um MP4 em fluxo, se o `moov`
+    /// declarar um. Só as janelas do começo viajam — nunca a faixa.
+    pub(super) fn trim_from_reader(reader: &mut (impl Read + Seek)) -> Option<Trim> {
+        let moov = read_moov(reader)?;
         trim_from_moov(&moov)
     }
 
