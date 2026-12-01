@@ -717,3 +717,48 @@ async fn capa_animada_pinta_quadros(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn capa_animada_falha_nao_repete(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let session = signed_out_session(cx);
+    let player = test_player(cx, &session);
+    let router = test_router(cx);
+    let (_window, now) = open_now_playing(cx, session, router, player);
+    // O gate pede o loop: animadas ligadas, decodificador e o uuid.
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |settings, _| {
+            settings
+                .set_animated_covers(true, None)
+                .expect("liga as capas animadas")
+        });
+        now.cover_decoder = Some(true);
+        now.album = Some(album_with_video());
+    });
+    let url = super::video_cover::loop_url(
+        Some(VIDEO_UUID),
+        true,
+        true,
+        super::video_cover::COVER_LOOP_PX,
+    )
+    .expect("url do loop");
+    // A baixa voltou vazia (bytes inválidos): marca a URL como falha.
+    now.update(cx, |now, cx| {
+        now.cover_loop_loading = Some(url.clone());
+        now.apply_cover_loop(url.clone(), Vec::new(), cx);
+    });
+    now.read_with(cx, |now, _| {
+        assert_eq!(now.cover_loop_failed.as_deref(), Some(url.as_str()));
+        assert!(now.cover_loop_loading.is_none());
+    });
+    // Um notify do Settings (o observador do `new`) não baixa de novo: sem
+    // URL em baixa, nenhuma baixa recomeçou.
+    now.update(cx, |now, cx| {
+        now.settings.update(cx, |_, _| {});
+    });
+    cx.executor().timer(Duration::from_millis(100)).await;
+    now.read_with(cx, |now, _| {
+        assert!(now.cover_loop_loading.is_none(), "baixou de novo");
+        assert!(now.cover_loop.is_none());
+    });
+}

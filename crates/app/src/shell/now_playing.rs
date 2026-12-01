@@ -337,6 +337,10 @@ pub struct NowPlaying {
     cover_loop: Option<video_cover::CoverLoop>,
     /// A URL em baixa (a guarda evita um download por quadro pintado).
     cover_loop_loading: Option<String>,
+    /// A URL que falhou (baixa ou decode vazio): não tenta de novo
+    /// enquanto o gate pedir a mesma — cada `notify` do `Settings`
+    /// baixava e decodificava o mp4 outra vez.
+    cover_loop_failed: Option<String>,
     /// O dono do timer do loop: cada `apply` gera um token novo e só o
     /// timer com o token atual avança; o antigo sai sem tocar na tira nova
     /// (sem isso, dois timers dobrariam a cadência a cada reaplicação).
@@ -468,6 +472,7 @@ impl NowPlaying {
             cover_decoder: None,
             cover_loop: None,
             cover_loop_loading: None,
+            cover_loop_failed: None,
             cover_loop_timer: 0,
             tab_lyrics: LyricsFollower::new(),
             panel_lyrics: LyricsFollower::new(),
@@ -762,11 +767,15 @@ impl NowPlaying {
     }
 
     /// Baixa o mp4 do loop e decodifica fora da thread da UI; a resposta de
-    /// uma geração velha ou com o gate mudado é descartada no `apply`.
+    /// uma geração velha ou com o gate mudado é descartada no `apply`. A URL
+    /// que já falhou não tenta de novo (a falha sai quando o gate mudar).
     fn maybe_load_cover_loop(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.cover_loop_url(cx) else {
             return;
         };
+        if self.cover_loop_failed.as_deref() == Some(url.as_str()) {
+            return;
+        }
         if self
             .cover_loop
             .as_ref()
@@ -807,7 +816,7 @@ impl NowPlaying {
     }
 
     /// Guarda a tira do loop se o gate ainda pede esta URL (senão, a
-    /// resposta tardia é descartada e segue a fixa); vazio também descarta.
+    /// resposta tardia é descartada e segue a fixa); vazio marca a falha.
     /// Quem chama em teste injeta os quadros sem passar pela rede.
     #[cfg(test)]
     pub(super) fn apply_cover_loop(
@@ -832,9 +841,16 @@ impl NowPlaying {
             self.cover_loop_loading = None;
         }
         let wanted = self.cover_loop_url(cx);
-        if wanted.as_deref() != Some(url.as_str()) || images.is_empty() {
+        if wanted.as_deref() != Some(url.as_str()) {
             return;
         }
+        if images.is_empty() {
+            // O mp4 não rendeu quadros (bytes inválidos ou decode vazio):
+            // marca a falha para o próximo `notify` não baixar de novo.
+            self.cover_loop_failed = Some(url);
+            return;
+        }
+        self.cover_loop_failed = None;
         if let Some(old) = self.cover_loop.take() {
             release_cover_loop(old, cx);
         }
