@@ -429,7 +429,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::START_MINIMIZED_HELP,
         ],
         (SettingsTab::General, "advanced") => &[
-            messages::ADVANCED_HELP,
             messages::ADVANCED_EDIT_HELP,
             messages::ADVANCED_EDIT,
             messages::ADVANCED_DONE,
@@ -457,6 +456,8 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::QUALITY_HIGH_DETAIL,
             messages::QUALITY_LOSSLESS_DETAIL,
             messages::QUALITY_MAX_DETAIL,
+            messages::ADAPTIVE_STREAMING,
+            messages::ADAPTIVE_STREAMING_HELP,
         ],
         (SettingsTab::Playback, "content") => &[
             messages::ALLOW_EXPLICIT,
@@ -467,10 +468,6 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::BLOCKED_HELP,
         ],
         (SettingsTab::Playback, "playback") => &[
-            messages::OFFLINE_MODE,
-            messages::OFFLINE_MODE_HELP,
-            messages::ADAPTIVE_STREAMING,
-            messages::ADAPTIVE_STREAMING_HELP,
             messages::NORMALIZE_VOLUME,
             messages::NORMALIZE_VOLUME_HELP,
             messages::AUTOPLAY,
