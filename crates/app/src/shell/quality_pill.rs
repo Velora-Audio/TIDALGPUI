@@ -13,8 +13,8 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px,
+    Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use tidalgpui_model::AudioQuality;
 
@@ -59,6 +59,17 @@ fn pill_colors(q: AudioQuality, tidal: &Palette) -> (Hsla, Hsla) {
     }
 }
 
+/// As qualidades que o modal da barra oferece, da mais leve à mais
+/// pesada (a ordem em que o modal as lista).
+pub(crate) fn quality_options() -> [AudioQuality; 4] {
+    [
+        AudioQuality::Low,
+        AudioQuality::High,
+        AudioQuality::Lossless,
+        AudioQuality::HiResLossless,
+    ]
+}
+
 /// A pílula da qualidade `q` (na barra do player e no cabeçalho do álbum),
 /// com o id `id`. O rótulo também é o rótulo acessível do elemento
 /// (`aria_label`), o que os testes de UI consultam.
@@ -67,12 +78,30 @@ pub(crate) fn quality_pill(
     q: AudioQuality,
     tidal: &Palette,
 ) -> impl IntoElement {
+    pill(id, q, tidal).test_support()
+}
+
+/// A pílula clicável da qualidade `q` (o gatilho do modal na barra): o
+/// mesmo visual da [`quality_pill`], com cursor e realce de botão. O clique
+/// quem põe é quem chama.
+pub(crate) fn quality_pill_button(
+    id: impl Into<ElementId>,
+    q: AudioQuality,
+    tidal: &Palette,
+) -> impl StatefulInteractiveElement + IntoElement {
+    pill(id, q, tidal)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.8))
+        .test_support()
+}
+
+/// O corpo compartilhado das duas pílulas (visual do spec §6).
+fn pill(id: impl Into<ElementId>, q: AudioQuality, tidal: &Palette) -> Stateful<Div> {
     let label = quality_pill_label(q);
     let (foreground, background) = pill_colors(q, tidal);
     div()
         .id(id)
         .aria_label(label.clone())
-        .test_support()
         .h(px(PILL_HEIGHT))
         .px(px(PILL_PADDING_X))
         .rounded(px(radius::SMALL))

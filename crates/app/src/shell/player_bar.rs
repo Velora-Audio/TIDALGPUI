@@ -44,7 +44,7 @@ use desktop_platform::paths::AppDirs;
 use crate::favorites;
 use crate::messages;
 use crate::player::{Player, PlayerState};
-use crate::router::Router;
+use crate::router::{Route, Router};
 use crate::runtime;
 use crate::settings::{PlayerBackground, Settings};
 use crate::theme::ActiveTidalTheme;
@@ -55,7 +55,7 @@ use crate::theme::tokens::{layout, radius, space, typography};
 use super::ToggleCompact;
 use super::audio_output::{AudioOutputMenu, output_button};
 use super::now_playing::backdrop::{self, BlurredImage};
-use super::quality_pill::quality_pill;
+use super::quality_pill::{quality_options, quality_pill_button, quality_pill_label};
 use super::queue_panel::{QueueDrag, QueuePanel};
 use super::track_menu::{self, TrackMenu};
 use super::volume_popup;
@@ -91,6 +91,12 @@ const SLIDER_HIT_HEIGHT: f32 = 16.0;
 
 /// Quanto da barra o bloco da faixa pode tomar; o título trunca.
 const TRACK_MAX_SHARE: f32 = 0.28;
+
+/// Quanto o modal da qualidade flutua acima da pílula (a linha tem 32px:
+/// 40px o põe acima dela sem encostar).
+const QUALITY_MODAL_GAP: f32 = 40.0;
+/// Largura do modal da qualidade pedida.
+const QUALITY_MODAL_WIDTH: f32 = 240.0;
 
 /// O véu sobre a capa desfocada da barra (o texto segue legível).
 const BLUR_SCRIM: f32 = 0.65;
@@ -141,6 +147,10 @@ pub struct PlayerBar {
     volume_close_gen: u64,
     /// O foco do controle de volume (o popup abre com o teclado junto).
     volume_focus: FocusHandle,
+    /// O modal da qualidade pedida está aberto; o foco dele (só testes
+    /// usam o atalho que o foca).
+    quality_open: bool,
+    quality_focus: FocusHandle,
     /// O painel abriu/fechou: o ícone Queue (accent quando aberto)
     /// re-renderiza junto.
     _queue_panel: Subscription,
@@ -216,6 +226,8 @@ impl PlayerBar {
             volume_open: false,
             volume_close_gen: 0,
             volume_focus: cx.focus_handle(),
+            quality_open: false,
+            quality_focus: cx.focus_handle(),
             _queue_panel: queue_panel_subscription,
             _favorites: favorites::observe(cx),
             blur: None,
@@ -927,8 +939,8 @@ impl PlayerBar {
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleCompact), cx)),
             )
             // O PiP vive só em `Route::Video`: sem botão morto na barra.
-            .when_some(quality, |row, q| {
-                row.child(quality_pill("quality-pill", q, tidal))
+            .when_some(quality, |row, actual| {
+                row.child(self.quality_control(window, cx, tidal, actual))
             })
     }
 
@@ -1100,11 +1112,170 @@ impl PlayerBar {
         popup.child(track)
     }
 
+    /// A pílula clicável e o modal da qualidade pedida (C4): a pílula
+    /// mostra a qualidade REAL que o TIDAL entrega; o clique abre o modal
+    /// ancorado acima dela com os quatro tiers (a pedida vem marcada) e o
+    /// rodapé dos Ajustes.
+    fn quality_control(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        actual: AudioQuality,
+    ) -> impl IntoElement {
+        let requested = self.settings.read(cx).tidal_quality;
+        let this = cx.entity();
+        div()
+            .id("quality-anchor")
+            .test_support()
+            .relative()
+            .child(
+                quality_pill_button("quality-pill-hit", actual, tidal).on_click(
+                    window.listener_for(&this, |this, _, window, cx| {
+                        this.quality_open = !this.quality_open;
+                        // Abrindo com o mouse, o foco cai no modal para o
+                        // Escape alcançar o `on_key_down` dele.
+                        if this.quality_open {
+                            window.focus(&this.quality_focus, cx);
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+            .when(self.quality_open, |anchor| {
+                anchor.child(self.quality_modal(window, cx, tidal, actual, requested))
+            })
+    }
+
+    /// O modal da qualidade: título com a REAL em reprodução, um item por
+    /// tier (id `quality-option-*`, a pedida marcada com `✓`), rodapé
+    /// `quality-modal-settings` para a rota dos Ajustes. Fecha no clique
+    /// fora (`on_mouse_down_out`, como o dropdown da busca) e no Escape.
+    fn quality_modal(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tidal: &Palette,
+        actual: AudioQuality,
+        requested: AudioQuality,
+    ) -> impl IntoElement {
+        let this = cx.entity();
+        let title = messages::QUALITY_NOW.fill(&[("quality", &quality_pill_label(actual))]);
+        let mut modal = div()
+            .id("quality-modal")
+            .test_support()
+            .absolute()
+            .bottom(px(QUALITY_MODAL_GAP))
+            .right_0()
+            .w(px(QUALITY_MODAL_WIDTH))
+            .rounded(px(radius::REGULAR))
+            .bg(tidal.floating_surface)
+            .border_1()
+            .border_color(tidal.divider_20)
+            .occlude()
+            .track_focus(&self.quality_focus)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_quality(cx)))
+            .on_key_down(
+                window.listener_for(&this, |bar, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        bar.close_quality(cx);
+                    }
+                }),
+            )
+            .child(
+                with_text_style(
+                    div()
+                        .id("quality-modal-title")
+                        .aria_label(title.clone())
+                        .test_support()
+                        .child(title),
+                    typography::PARAGRAPH_10,
+                )
+                .text_color(tidal.text_20),
+            );
+        for quality in quality_options() {
+            let (id, name) = match quality {
+                AudioQuality::Low => ("quality-option-low", messages::QUALITY_LOW),
+                AudioQuality::High => ("quality-option-high", messages::QUALITY_HIGH),
+                AudioQuality::Lossless => ("quality-option-lossless", messages::QUALITY_LOSSLESS),
+                AudioQuality::HiResLossless => ("quality-option-max", messages::QUALITY_MAX),
+            };
+            let label = if quality == requested {
+                format!("✓ {}", name.text())
+            } else {
+                name.text().to_string()
+            };
+            modal = modal.child(
+                with_text_style(
+                    div()
+                        .id(id)
+                        .aria_label(label.clone())
+                        .test_support()
+                        .cursor_pointer()
+                        .px(px(space::SCALE[3]))
+                        .py(px(space::SCALE[2]))
+                        .rounded(px(radius::SMALL))
+                        .hover(|style| style.bg(tidal.fill_30))
+                        .child(label),
+                    typography::PARAGRAPH_20,
+                )
+                .text_color(if quality == requested {
+                    tidal.accent
+                } else {
+                    tidal.text_10
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_quality(quality, cx);
+                })),
+            );
+        }
+        modal.child(
+            Button::new("quality-modal-settings")
+                .ghost()
+                .label(messages::SETTINGS.text())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_quality(cx);
+                    this.router
+                        .update(cx, |router, cx| router.open(Route::Settings, cx));
+                })),
+        )
+    }
+
+    /// A qualidade pedida nova: grava nos Ajustes e resolve no player (o
+    /// mesmo caminho dos rádios da seção Reprodução), fechando o modal.
+    fn apply_quality(&mut self, quality: AudioQuality, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_tidal_quality(quality, dirs.as_ref()) {
+                log::warn!("não foi possível gravar a qualidade: {error}");
+            }
+            cx.notify();
+        });
+        self.player
+            .update(cx, |player, cx| player.set_quality(quality, cx));
+        self.close_quality(cx);
+    }
+
+    /// Fecha o modal da qualidade (clique fora, Escape, escolha, Ajustes).
+    fn close_quality(&mut self, cx: &mut Context<Self>) {
+        if self.quality_open {
+            self.quality_open = false;
+            cx.notify();
+        }
+    }
+
     /// Foca o controle de volume (o teste das setas): com o popup aberto
     /// pelo hover, o foco cai nele e o `on_key_down` recebe as setas.
     #[cfg(test)]
     pub(crate) fn focus_volume(&self, window: &mut Window, cx: &mut gpui_kit::App) {
         window.focus(&self.volume_focus, cx);
+    }
+
+    /// Foca o modal da qualidade (o teste do Escape): com ele aberto, o
+    /// foco cai nele e o `on_key_down` recebe o Escape.
+    #[cfg(test)]
+    pub(crate) fn focus_quality(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        window.focus(&self.quality_focus, cx);
     }
 
     /// A capa desfocada vinda de fora (só testes): injeta o preparo sem

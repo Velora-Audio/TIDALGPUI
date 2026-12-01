@@ -1160,3 +1160,170 @@ async fn player_bar_paints_blurred_cover(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// `options_cover_every_tier_in_order`: o modal oferece os quatro tiers em
+/// ordem crescente (Low → High → Lossless → HiResLossless).
+#[test]
+fn options_cover_every_tier_in_order() {
+    assert_eq!(
+        crate::shell::quality_pill::quality_options(),
+        [
+            AudioQuality::Low,
+            AudioQuality::High,
+            AudioQuality::Lossless,
+            AudioQuality::HiResLossless,
+        ]
+    );
+}
+
+/// `quality_modal_applies_choice`: clicar na pílula abre o modal com o
+/// título da qualidade REAL e a pedida marcada; Escape e o clique fora
+/// fecham sem trocar; clicar numa opção grava nos Ajustes, manda ao
+/// `Player` e fecha; o rodapé abre a rota dos Ajustes.
+#[gpui_kit::test]
+async fn quality_modal_applies_choice(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = local_server();
+    serve_track(&server, "HIGH");
+    let bytes = std::fs::read(fixture_path("long.mp4")).expect("fixture long.mp4");
+    let (session, player) = signed_in_player(
+        cx,
+        &server,
+        Box::new(pacing_factory()),
+        Arc::new(FakeFetch {
+            bytes,
+            calls: AtomicUsize::new(0),
+        }),
+    )
+    .await;
+    let (_dir, dirs) = test_dirs();
+    // A pedida começa em Alta para os cliques provarem cada troca.
+    let (window, shell) = open_shell_with(
+        cx,
+        session,
+        player.clone(),
+        Settings {
+            tidal_quality: AudioQuality::High,
+            ..Settings::default()
+        },
+        dirs,
+        (1200., 800.),
+    );
+    player.update(cx, |player, cx| player.play_ids(&[TrackId(TRACK)], cx));
+    cx.condition(&player, |player, _| {
+        matches!(player.state(), PlayerState::Playing { .. })
+    })
+    .await;
+
+    // Fechado: sem modal na barra.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quality-modal").is_none());
+    })
+    .unwrap();
+
+    // Abre na pílula: o título mostra a REAL (HIGH) e a pedida (Alta) vem
+    // marcada.
+    click(cx, window, "quality-pill-hit");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quality-modal").is_some(), "o modal abriu");
+        assert!(
+            window.try_find_by_label("Now playing in HIGH").is_some(),
+            "o título mostra a real"
+        );
+        assert!(
+            window.try_find_by_label("✓ High").is_some(),
+            "a pedida vem marcada"
+        );
+    })
+    .unwrap();
+
+    // Escape fecha sem trocar nada.
+    let bar = shell.read_with(cx, |shell, _| shell.player_bar_for_test().clone());
+    cx.update_window(window, |_, window, cx| {
+        bar.update(cx, |bar, cx| bar.focus_quality(window, cx));
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_none(),
+            "Escape fechou o modal"
+        );
+    })
+    .unwrap();
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings().read(cx).tidal_quality,
+            AudioQuality::High,
+            "Escape não troca a pedida"
+        );
+    });
+
+    // Reabre e o clique fora fecha sem trocar.
+    click(cx, window, "quality-pill-hit");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quality-modal").is_some());
+        let bar = window.find("player-bar").bounds();
+        let at = point(bar.origin.x + px(10.0), bar.origin.y + px(10.0));
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_none(),
+            "o clique fora fechou o modal"
+        );
+    })
+    .unwrap();
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings().read(cx).tidal_quality,
+            AudioQuality::High,
+            "o clique fora não troca a pedida"
+        );
+    });
+
+    // Máxima: grava e resolve no player (a troca real prova o `set_quality`).
+    click(cx, window, "quality-pill-hit");
+    click(cx, window, "quality-option-max");
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings().read(cx).tidal_quality,
+            AudioQuality::HiResLossless
+        );
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.quality(), AudioQuality::HiResLossless)
+    });
+
+    // Sem perdas: grava, manda ao player e fecha o modal.
+    click(cx, window, "quality-pill-hit");
+    click(cx, window, "quality-option-lossless");
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings().read(cx).tidal_quality,
+            AudioQuality::Lossless
+        );
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.quality(), AudioQuality::Lossless)
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("quality-modal").is_none(),
+            "aplicou e fechou"
+        );
+    })
+    .unwrap();
+
+    // O rodapé abre a rota dos Ajustes.
+    let router = shell.read_with(cx, |shell, _| shell.router().clone());
+    click(cx, window, "quality-pill-hit");
+    click(cx, window, "quality-modal-settings");
+    router.read_with(cx, |router, _| {
+        assert_eq!(router.current(), &Route::Settings)
+    });
+}
