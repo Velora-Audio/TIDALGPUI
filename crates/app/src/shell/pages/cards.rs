@@ -704,6 +704,8 @@ pub(crate) fn grid_card(
 pub(crate) struct CardView {
     pub cover: Option<String>,
     pub round: bool,
+    /// O thumb largo 16:9 (só o card de vídeo liga).
+    pub wide: bool,
     pub title: String,
     pub subtitle: String,
     pub route: Option<Route>,
@@ -719,6 +721,7 @@ pub(crate) fn album_card(album: &model::Album) -> CardView {
     CardView {
         cover: album.cover.as_ref().map(cover_url),
         round: false,
+        wide: false,
         title: album.title.clone(),
         subtitle: artists_names(&album.artists),
         route: Some(Route::Album(album.id)),
@@ -733,6 +736,7 @@ pub(crate) fn artist_card(artist: &model::Artist) -> CardView {
     CardView {
         cover: artist.picture.as_ref().map(cover_url),
         round: true,
+        wide: false,
         title: artist.name.clone(),
         subtitle: messages::ARTIST.text().into(),
         route: Some(Route::Artist(artist.id)),
@@ -751,6 +755,7 @@ pub(crate) fn playlist_card(playlist: &model::Playlist) -> CardView {
             .or(playlist.image.as_ref())
             .map(cover_url),
         round: false,
+        wide: false,
         title: playlist.title.clone(),
         subtitle: playlist
             .creator_name
@@ -768,6 +773,7 @@ pub(crate) fn mix_card(mix: &model::Mix) -> CardView {
     CardView {
         cover: mix.image_url.clone(),
         round: false,
+        wide: false,
         title: mix.title.clone(),
         subtitle: mix.subtitle.clone().unwrap_or_default(),
         route: Some(Route::Mix(mix.id.clone())),
@@ -783,6 +789,7 @@ pub(crate) fn video_card(video: &model::Video) -> CardView {
     CardView {
         cover: video.cover.as_ref().map(cover_url),
         round: false,
+        wide: true,
         title: video.title.clone(),
         subtitle: artists_names(&video.artists),
         route: Some(Route::Video(video.id)),
@@ -802,6 +809,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
                 .and_then(|album| album.cover.as_ref())
                 .map(cover_url),
             round: false,
+            wide: false,
             title: track.title.clone(),
             subtitle: artists_names(&track.artists),
             route: track.album.as_ref().map(|album| Route::Album(album.id)),
@@ -820,6 +828,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
             // Promo só serve 550x400 (único tamanho válido).
             cover: image.as_ref().map(|image| image.url(550, 400)),
             round: false,
+            wide: false,
             title: title.clone().unwrap_or_default(),
             subtitle: String::new(),
             route: path.as_deref().and_then(promo_route),
@@ -830,6 +839,7 @@ pub(crate) fn describe(item: &model::ShelfItem) -> Option<CardView> {
         model::ShelfItem::Shortcut { title, image, path } => Some(CardView {
             cover: image.as_ref().map(cover_url),
             round: path.starts_with("tidal:artist:"),
+            wide: false,
             title: title.clone(),
             subtitle: String::new(),
             route: router::parse_tidal_uri(path),
@@ -872,6 +882,32 @@ pub(crate) fn cover_url(image: &model::Image) -> String {
     image.url(320, 320)
 }
 
+/// A altura do thumb de um vídeo `width` largo: sempre 16:9.
+pub(crate) fn video_thumb_height(width: f32) -> f32 {
+    (width * 9.0 / 16.0).round()
+}
+
+/// O elemento da capa larga de um vídeo: a URL em 16:9, ou o placeholder.
+pub(crate) fn wide_cover_image(cover: &Option<String>, width: f32, tidal: &Palette) -> AnyElement {
+    let height = video_thumb_height(width);
+    match cover {
+        Some(url) => img(url.clone())
+            .w(px(width))
+            .h(px(height))
+            .flex_shrink_0()
+            .rounded(px(radius::EXTRA_SMALL))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => div()
+            .w(px(width))
+            .h(px(height))
+            .flex_shrink_0()
+            .rounded(px(radius::EXTRA_SMALL))
+            .bg(tidal.image_placeholder)
+            .into_any_element(),
+    }
+}
+
 /// O elemento da capa: `img()` com a URL, ou o placeholder.
 pub(crate) fn cover_image(
     cover: &Option<String>,
@@ -905,6 +941,7 @@ pub(crate) fn cover_image(
 /// Um card: capa, título, subtítulo e o menu `…` (Play para faixa e
 /// vídeo, Go to para o que tem rota — sem nenhum dos dois, sem menu). O
 /// clique abre a rota. A `width` vem da fileira ([`fitted_card_width`]).
+/// O thumb do vídeo é largo 16:9; os outros, quadrados.
 pub(crate) fn card_element(
     id: &str,
     card: &CardView,
@@ -924,7 +961,11 @@ pub(crate) fn card_element(
         .w(px(width))
         .flex_shrink_0()
         .gap(px(space::SCALE[1]))
-        .child(cover_image(&card.cover, width, card.round, tidal))
+        .child(if card.wide {
+            wide_cover_image(&card.cover, width, tidal)
+        } else {
+            cover_image(&card.cover, width, card.round, tidal)
+        })
         .child(
             h_flex()
                 .w_full()
@@ -1820,5 +1861,29 @@ pub(crate) fn slugify(title: &str) -> String {
         "untitled".into()
     } else {
         slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_video() -> model::Video {
+        model::Video {
+            id: model::VideoId(7),
+            title: "Video".to_string(),
+            artists: Vec::new(),
+            cover: None,
+            duration_secs: 60,
+            release_date: None,
+        }
+    }
+
+    #[test]
+    fn video_card_renders_16_by_9() {
+        // O thumb do vídeo é largo 16:9, não quadrado como os outros cards.
+        let card = video_card(&test_video());
+        assert!(card.wide);
+        assert_eq!(video_thumb_height(320.0), 180.0);
     }
 }

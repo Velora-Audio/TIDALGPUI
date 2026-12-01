@@ -626,6 +626,7 @@ impl HomeView {
                     .or(playlist.image.as_ref())
                     .map(cards::cover_url),
                 round: false,
+                wide: false,
                 subject: Some(Subject::playlist(&playlist)),
                 title: playlist.title,
                 subtitle: playlist
@@ -726,6 +727,7 @@ fn liked_tile() -> CardView {
         route: Some(Route::LikedSongs),
         play: None,
         video: None,
+        wide: false,
     }
 }
 
