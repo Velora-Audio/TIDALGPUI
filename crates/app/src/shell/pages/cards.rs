@@ -407,6 +407,10 @@ pub(crate) const COLLECTION_CARD_WIDTH: f32 = 232.0;
 /// colunas dela, com o mesmo vão dos cards.
 pub(crate) const PROFILE_CARD_MIN: f32 = 212.0;
 
+/// A largura mínima do card de vídeo: o grid de vídeos deriva as colunas
+/// dela, como as shelves de vídeo — o thumb 16:9 pede coluna mais larga.
+pub(crate) const VIDEO_CARD_MIN: f32 = 260.0;
+
 /// Quantas colunas de perfis cabem em `width`: tantos cards de 212
 /// quantos couberem com 16 de vão (4 em 1000, 1 em 439 ou menos).
 /// Espelha a conta do grid virtualizado, que deriva as colunas da
@@ -439,6 +443,8 @@ pub(crate) struct CollectionCard {
     pub cover: Option<String>,
     /// Retrato redondo, com o nome centrado (artistas).
     pub round: bool,
+    /// O thumb largo 16:9 (só o card de vídeo liga).
+    pub wide: bool,
     pub title: String,
     pub subtitle: String,
     /// Quantas linhas o subtítulo pode ocupar.
@@ -514,6 +520,7 @@ fn video_play_button(
 /// O card da Coleção com `width` de largura: a capa que escurece e
 /// mostra o play com o ponteiro no card e as linhas sob ela; o clique
 /// abre a rota. Com `round`, a capa é redonda e o título é centralizado.
+/// Com `wide` (vídeos), a capa é o thumb 16:9 em vez do quadrado.
 pub(crate) fn collection_card(
     id: &str,
     card: &CollectionCard,
@@ -538,17 +545,27 @@ pub(crate) fn collection_card(
     let greyed = track.is_some_and(|track| player.read(cx).row_greyed(track, cx));
     let on_card = track.is_some().then(|| play.clone());
     let corner = if card.round { width / 2.0 } else { 3.0 };
-    let cover = match &card.cover {
-        Some(url) => img(url.clone())
-            .size(px(width))
-            .rounded(px(corner))
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => div()
-            .size(px(width))
-            .rounded(px(corner))
-            .bg(tidal.image_placeholder)
-            .into_any_element(),
+    // O vídeo mostra o thumb 16:9; o resto, o quadrado.
+    let thumb = if card.wide {
+        video_thumb_height(width)
+    } else {
+        width
+    };
+    let cover = if card.wide {
+        wide_cover_image(&card.cover, width, tidal)
+    } else {
+        match &card.cover {
+            Some(url) => img(url.clone())
+                .size(px(width))
+                .rounded(px(corner))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => div()
+                .size(px(width))
+                .rounded(px(corner))
+                .bg(tidal.image_placeholder)
+                .into_any_element(),
+        }
     };
     let secondary = tidal.text_secondary;
     let title_id = format!("{id}-title");
@@ -558,11 +575,11 @@ pub(crate) fn collection_card(
         .map(|subject| ItemMenu::new(subject, player, router));
     let router = router.clone();
     let route = card.route.clone();
-    // No canto de baixo; no retrato redondo, no centro.
+    // No canto de baixo da capa; no retrato redondo, no centro.
     let (left, top) = if card.round {
         ((width - 40.0) / 2.0, (width - 40.0) / 2.0)
     } else {
-        (16.0, width - 16.0 - 40.0)
+        (16.0, thumb - 16.0 - 40.0)
     };
     let play_button = match video {
         Some(video) => {
@@ -579,7 +596,7 @@ pub(crate) fn collection_card(
         .id(id.to_string())
         .group(id.to_string())
         .w(px(width))
-        .h(px(width + card.text_height))
+        .h(px(thumb + card.text_height))
         .flex_shrink_0()
         .cursor_pointer()
         .when(card.round, |el| el.text_center())
@@ -591,7 +608,10 @@ pub(crate) fn collection_card(
         .child(
             div()
                 .relative()
-                .size(px(width))
+                .w(px(width))
+                .h(px(thumb))
+                .id(format!("{id}-cover"))
+                .test_support()
                 .child(cover)
                 .child(
                     div()
@@ -614,12 +634,12 @@ pub(crate) fn collection_card(
                 )
                 .child(play_button)
                 .children(item.map(|menu| {
-                    // No canto de baixo à direita; no retrato redondo, sob
-                    // o play.
+                    // No canto de baixo à direita da capa; no retrato
+                    // redondo, sob o play.
                     let (left, top) = if card.round {
                         ((width - 28.0) / 2.0, (width - 40.0) / 2.0 + 48.0)
                     } else {
-                        (width - 12.0 - 28.0, width - 16.0 - 34.0)
+                        (width - 12.0 - 28.0, thumb - 16.0 - 34.0)
                     };
                     div()
                         .absolute()
@@ -674,7 +694,8 @@ pub(crate) fn collection_card(
 /// Os cards da Coleção em grid que quebra linha e monta só o que está à
 /// vista: os ids são `{id}-card-{i}`. Cada card tem `card_width` de
 /// largura, e as colunas saem dela com o vão dos cards (os perfis usam
-/// [`PROFILE_CARD_MIN`]).
+/// [`PROFILE_CARD_MIN`], os vídeos usam [`VIDEO_CARD_MIN`]). A célula
+/// soma a capa — o thumb 16:9 nos vídeos — mais o texto.
 pub(crate) fn collection_grid(
     id: &str,
     cards: Vec<CollectionCard>,
@@ -683,11 +704,21 @@ pub(crate) fn collection_grid(
     player: &Entity<Player>,
     tidal: &Palette,
 ) -> AnyElement {
+    let cover = cards
+        .iter()
+        .map(|card| {
+            if card.wide {
+                video_thumb_height(card_width)
+            } else {
+                card_width
+            }
+        })
+        .fold(0.0, f32::max);
     let height = cards
         .iter()
         .map(|card| card.text_height)
         .fold(0.0, f32::max)
-        + card_width;
+        + cover;
     let count = cards.len();
     let (prefix, router, player, tidal) = (
         id.to_string(),

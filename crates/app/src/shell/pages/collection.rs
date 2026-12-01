@@ -1047,9 +1047,12 @@ impl CollectionView {
             .text_color(tidal.text_30)
             .into_any_element()
         } else {
-            // Os perfis usam o card redondo menor: as colunas saem dele.
+            // Os perfis usam o card redondo menor e os vídeos o thumb
+            // 16:9 mais largo: as colunas saem deles.
             let card_width = if shelf == Shelf::Artists {
                 cards::PROFILE_CARD_MIN
+            } else if shelf == Shelf::Videos {
+                cards::VIDEO_CARD_MIN
             } else {
                 cards::COLLECTION_CARD_WIDTH
             };
@@ -1084,6 +1087,7 @@ pub(super) fn album_card(album: &model::Album) -> CollectionCard {
     CollectionCard {
         cover: album.cover.as_ref().map(cards::cover_url),
         round: false,
+        wide: false,
         title: album.title.clone(),
         subtitle: cards::artists_names(&album.artists),
         subtitle_lines: 1,
@@ -1106,6 +1110,7 @@ pub(super) fn artist_card(artist: &model::Artist) -> CollectionCard {
     CollectionCard {
         cover: artist.picture.as_ref().map(cards::cover_url),
         round: true,
+        wide: false,
         title: artist.name.clone(),
         subtitle: String::new(),
         subtitle_lines: 1,
@@ -1128,6 +1133,7 @@ pub(super) fn playlist_card(playlist: &model::Playlist, me: &str) -> CollectionC
             .or(playlist.image.as_ref())
             .map(cards::cover_url),
         round: false,
+        wide: false,
         title: playlist.title.clone(),
         subtitle: playlist
             .creator_name
@@ -1150,6 +1156,7 @@ pub(super) fn video_card(video: &model::Video) -> CollectionCard {
     CollectionCard {
         cover: video.cover.as_ref().map(cards::cover_url),
         round: false,
+        wide: true,
         title: video.title.clone(),
         subtitle: cards::artists_names(&video.artists),
         subtitle_lines: 1,
@@ -1173,6 +1180,7 @@ fn mix_card(mix: &model::Mix) -> CollectionCard {
     CollectionCard {
         cover: mix.image_url.clone(),
         round: false,
+        wide: false,
         title: mix.title.clone(),
         subtitle: mix.subtitle.clone().unwrap_or_default(),
         subtitle_lines: 2,
@@ -1968,6 +1976,71 @@ mod tests {
                 "o play do card marca o vídeo corrente"
             );
         });
+    }
+
+    /// `collection_videos_grid_is_16_by_9`: a aba Vídeos mostra miniaturas
+    /// 16:9 — a capa do 1.º card mede largura × 9/16 (±1 px), não o
+    /// quadrado 232×232.
+    #[gpui_kit::test]
+    async fn collection_videos_grid_is_16_by_9(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = local_server();
+        server.on(
+            "GET",
+            "/v1/users/12345678",
+            ScriptedResponse::json(200, USER_JSON),
+        );
+        for path in [
+            "/v1/users/12345678/favorites/tracks",
+            "/v1/users/12345678/favorites/albums",
+            "/v1/users/12345678/favorites/artists",
+            "/v1/users/12345678/playlists",
+        ] {
+            server.on(
+                "GET",
+                path,
+                ScriptedResponse::json(
+                    200,
+                    r#"{"limit":50,"offset":0,"totalNumberOfItems":0,"items":[]}"#,
+                ),
+            );
+        }
+        server.on(
+            "GET",
+            "/v1/users/12345678/favorites/videos",
+            ScriptedResponse::json(
+                200,
+                r#"{"limit":50,"offset":0,"totalNumberOfItems":1,"items":[
+                    {"created":"2026-10-01T12:00:00.000+0000",
+                     "item":{"id":113264,"title":"Around the World","duration":244,
+                      "imageId":"9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d",
+                      "artists":[{"id":8847,"name":"Daft Punk"}],
+                      "releaseDate":"2007-05-14"}}
+                ]}"#,
+            ),
+        );
+        let session = signed_in_session(cx, &server).await;
+        let player = test_player(cx, &session);
+        let (_dir, dirs) = test_dirs();
+        let (window, shell) = open_shell(cx, session, player, dirs);
+        let router = shell.read_with(cx, |shell, _| shell.router().clone());
+
+        router.update(cx, |router, cx| router.open(Route::Collection, cx));
+        until_visible(cx, window, "collection-page").await;
+        click(cx, window, "collection-section-videos");
+        until_visible(cx, window, "collection-videos-card-0-cover").await;
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let cover = window.find("collection-videos-card-0-cover").bounds();
+            let width = f32::from(cover.size.width);
+            let height = f32::from(cover.size.height);
+            assert!(
+                (height - width * 9.0 / 16.0).abs() <= 1.0,
+                "a capa do vídeo é 16:9 ({width}×{height})"
+            );
+        })
+        .unwrap();
     }
 
     /// `collection_artists_grid_uses_responsive_round_cards`: o grid de
