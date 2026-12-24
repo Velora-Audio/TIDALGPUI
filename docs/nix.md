@@ -32,8 +32,8 @@ nix-darwin. Não exige toolchain Rust na máquina — o flake fixa o nixpkgs
 - Linux: sessão gráfica Wayland ou X11. O pacote carrega as próprias libs
   (`wayland`, X11/XCB, `fontconfig`, `freetype`, `alsa-lib`, `dbus`,
   `vulkan-loader`/`vulkan-headers`, `openh264`, `libxkbcommon` — lista
-  `dynamic-libraries` em [`flake.nix`](../flake.nix):24-45) via wrapper de
-  `LD_LIBRARY_PATH` (`makeWrapper`, `flake.nix:21` e `:57-60`) — **não**
+  `dynamic-libraries` em [`flake.nix`](../flake.nix):24-47) via wrapper de
+  `LD_LIBRARY_PATH` (`makeWrapper`, `flake.nix:21` e `:59-61`) — **não**
   precisa de `nix-ld` nem de libs do sistema para rodar o binário do flake.
   `nix-ld` só importa se você for rodar binários não-Nix fora do flake.
 
@@ -59,10 +59,12 @@ seja exatamente quatro sistemas: `x86_64-linux`, `aarch64-linux`,
 existem as mesmas entradas:
 
 - `packages.default` — o pacote, `pname = "tidalgpui"`, `version = "0.1.0"`
-  (`flake.nix:48-61`);
+  (`flake.nix:50-63`);
 - `packages.linux-bundle`, `packages.tarball`, `packages.appimage`
-  (ver "Pacotes Linux");
-- `devShells.default` (`flake.nix:120-133`).
+  (ver "Pacotes Linux").
+
+O flake **não expõe `devShells`**: desenvolvimento é cargo clássico, ver
+"Desenvolver sem nix develop".
 
 **Não existe** `packages.tidalgpui` nem nenhum `apps.*` — o nome exposto é
 só `default`, e o binário dentro do pacote chama-se `tidalgpui`.
@@ -90,7 +92,7 @@ nix build .#default   # = nix build (default é o pacote padrão)
 ```
 
 `nix build` constrói (se faltar no store) o binário `bin/tidalgpui`
-embrulhado com `LD_LIBRARY_PATH` (`flake.nix:57-60`). Nada fica instalado no
+embrulhado com `LD_LIBRARY_PATH` (`flake.nix:59-61`). Nada fica instalado no
 perfil; fechar a janela encerra. Use-o para testar uma versão rapidamente.
 
 ## Construir o pacote
@@ -120,9 +122,9 @@ Além do pacote padrão, o flake expõe três artefatos Linux derivados dele
 
 | Comando | Output (`flake.nix`) | Entrega |
 |---|---|---|
-| `nix build .#linux-bundle` | `packages.linux-bundle` (:65-100) | AppDir relocável `tidalgpui/` (binário sem wrapper, `RUNPATH=$ORIGIN/../lib`, libs em `lib/`, glibc do host) |
-| `nix build .#tarball` | `packages.tarball` (:101-105) | `result/tidalgpui-linux-<sistema>.tar.gz` a partir do bundle |
-| `nix build .#appimage` | `packages.appimage` (:107-119) | `result/TidalGPUI-x86_64.AppImage` (runtime x86_64 fixado; x86_64-only, ver `packaging.md`) |
+| `nix build .#linux-bundle` | `packages.linux-bundle` (:67-102) | AppDir relocável `tidalgpui/` (binário sem wrapper, `RUNPATH=$ORIGIN/../lib`, libs em `lib/`, glibc do host) |
+| `nix build .#tarball` | `packages.tarball` (:103-107) | `result/tidalgpui-linux-<sistema>.tar.gz` a partir do bundle |
+| `nix build .#appimage` | `packages.appimage` (:109-121) | `result/TidalGPUI-x86_64.AppImage` (runtime x86_64 fixado; x86_64-only, ver `packaging.md`) |
 
 ```console
 nix build .#appimage      # result/TidalGPUI-x86_64.AppImage
@@ -179,40 +181,37 @@ O flake avalia para `x86_64-darwin` e `aarch64-darwin` via
 `eachDefaultSystem` (`flake.nix:11`); neste repo o build darwin **não foi
 atestado por este documento** (sem `nix build` aqui). Atenção à diferença
 para outros flakes GPUI: neste `flake.nix` a lista `dynamic-libraries`
-(`flake.nix:24-45`) e o wrapper de `LD_LIBRARY_PATH` (`flake.nix:57-60`)
+(`flake.nix:24-47`) e o wrapper de `LD_LIBRARY_PATH` (`flake.nix:59-61`)
 **não são condicionais por sistema** — valem como escritos para qualquer
 sistema coberto. O `.app`/`.dmg` continua fora do flake (checklist em
 [`packaging.md`](packaging.md)).
 
-## Desenvolver a partir do flake
+## Desenvolver sem nix develop
 
 ```console
-nix develop          # devShell: toolchain Rust + pkg-config/clang + libs do build
 cargo test --workspace
 ./scripts/check.sh   # fmt --check + clippy -D warnings + cargo test --workspace
 ```
 
-O `devShells.default` (`flake.nix:120-133`) expõe as mesmas dependências
-nativas do pacote (`build-dependencies ++ dynamic-libraries`:
-`pkg-config`, `clang`, `makeWrapper`, toolchain) e o `mold` como linker
-**só no Linux** (`lib.optionals stdenv.isLinux [ mold ]`, mais as flags
-`CARGO_TARGET_*_RUSTFLAGS` condicionais a Linux). O shell também fixa
-`RUST_BACKTRACE=1` e `LD_LIBRARY_PATH` com as libs do build
-(`flake.nix:126-132`). Fora do `nix develop`, o build quebra por falta de
-`pkg-config`/libs no host — sempre rode cargo dentro do shell. O gate
-completo do repo é [`scripts/check.sh`](../scripts/check.sh).
+Sem `devShells` no flake, o build de desenvolvimento usa a toolchain do
+host: Rust da [`rust-toolchain.toml`](../rust-toolchain.toml) (via
+`rustup`, canal `1.98.0` com `rustfmt` e `clippy`) mais as dependências
+nativas do pacote (`pkg-config`, `clang` e as libs de
+`dynamic-libraries` em [`flake.nix`](../flake.nix):24-47, incluindo
+`sqlite`, `alsa-lib`, `dbus`, `fontconfig`). O gate completo do repo é
+[`scripts/check.sh`](../scripts/check.sh).
 
 ## Verificar o flake
 
 ```console
 nix flake metadata --no-write-lock-file   # inputs travados, sem tocar no lock
 nix flake check                           # sistema local (avalia; pode construir checks)
-nix flake show --all-systems              # lista packages/devShells por sistema
+nix flake show --all-systems              # lista packages por sistema
 nix build .#default --dry-run             # plano do build local, sem executar
 ```
 
 `nix flake show` deve listar exatamente `packages.default`,
-`packages.linux-bundle`, `packages.tarball`, `packages.appimage` e
-`devShells.default` por sistema — e **nenhum** `apps.*`. Se um comando
+`packages.linux-bundle`, `packages.tarball` e `packages.appimage`
+por sistema — e **nenhum** `apps.*` nem `devShells.*`. Se um comando
 deste guia falhar com "attribute não existe", confira contra essa lista
 antes de assumir regressão do flake.

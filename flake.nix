@@ -41,6 +41,8 @@
 
           dbus # libdbus: backend Secret Service do keyring no Linux
 
+          sqlite # rusqlite linka -lsqlite3 no sistema (buildInputs + wrapper)
+
           openh264 # H.264 das capas animadas e vídeos (aberta por dlopen via libloading)
         ];
       in
@@ -117,20 +119,6 @@
           cat $runtime fs.squashfs > $out/TidalGPUI-x86_64.AppImage
           chmod 755 $out/TidalGPUI-x86_64.AppImage
         '';
-        devShells.default = with pkgs; mkShell {
-          buildInputs = build-dependencies ++ dynamic-libraries;
-          # mold só no devShell e só no Linux: acelera o link dos builds de
-          # desenvolvimento; o `nix build` do pacote segue com o linker padrão.
-          packages = lib.optionals stdenv.isLinux [ mold ];
-
-          env = {
-            RUST_BACKTRACE = "1";
-            LD_LIBRARY_PATH = lib.makeLibraryPath dynamic-libraries;
-          } // lib.optionalAttrs stdenv.isLinux {
-            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
-            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
-          };
-        };
       }
     );
 }
