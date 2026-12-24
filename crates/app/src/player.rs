@@ -48,7 +48,7 @@ use audio_out::{
 use crate::blocks::{BLOCK_RETRY, BlockTarget, Blocks, ContentFilter};
 use crate::error_text::api_error_text;
 use crate::messages;
-use crate::play_report::{ListenMeta, PlayReporter, Playback, Report, ReportTrack};
+use crate::play_report::{LastFmConfig, ListenMeta, PlayReporter, Playback, Report, ReportTrack};
 use crate::queue_session::{self, Saved};
 use crate::router::Route;
 use crate::session::{AuthState, Session};
@@ -506,6 +506,21 @@ pub struct Player {
     /// O play report (fila em disco + flush a cada 30 s e no quit);
     /// `None` sem dir de state (testes sem persistência).
     reporter: Option<PlayReporter>,
+    /// O scrobble do last.fm: a chave pública vigente (o ligado mora
+    /// no reporter, que é quem enfileira e drena).
+    lastfm_key: String,
+    /// O retrato da conta no cofre que os Ajustes leem: quem logou, se o
+    /// segredo está guardado, o login em curso e o último erro dele. A
+    /// conta em si (cliente + sessão) mora no reporter.
+    lastfm_user: Option<String>,
+    lastfm_secret_set: bool,
+    lastfm_busy: bool,
+    lastfm_error: Option<String>,
+    /// Geração do cofre last.fm: resposta atrasada é descartada.
+    lastfm_era: u64,
+    /// A geração do login em curso: só ele limpa o seu próprio `busy`
+    /// (um login mais novo já pode ter tomado o lugar).
+    lastfm_login_era: u64,
     /// Sequência do retrato de reprodução alimentado ao reporter: cada
     /// faixa nova que começa é outra sessão de listen.
     report_seq: u64,
@@ -803,6 +818,8 @@ impl Player {
             settings.tidal_quality,
             ContentFilter::from_settings(settings),
             settings.report_plays,
+            settings.lastfm_enabled,
+            settings.lastfm_key.clone(),
             settings.crossfade_secs,
             eq,
             state_dir,
@@ -875,6 +892,8 @@ impl Player {
             quality,
             ContentFilter::default(),
             true,
+            false,
+            String::new(),
             0.0,
             EqSettings::default(),
             state_dir,
@@ -909,6 +928,8 @@ impl Player {
             quality,
             ContentFilter::default(),
             true,
+            false,
+            String::new(),
             0.0,
             EqSettings::default(),
             None,
@@ -1548,6 +1569,8 @@ impl Player {
         quality: AudioQuality,
         content: ContentFilter,
         report_plays: bool,
+        lastfm_enabled: bool,
+        lastfm_key: String,
         crossfade_secs: f32,
         eq: EqSettings,
         state_dir: Option<PathBuf>,
@@ -1657,6 +1680,10 @@ impl Player {
         // fica só em RAM, sem arquivo); o flush do quit manda o que espera.
         let reporter =
             reporter_dir.map(|dir| PlayReporter::spawn(dir, report_plays, session.read(cx).api()));
+        if let Some(reporter) = &reporter {
+            reporter.set_lastfm_enabled(lastfm_enabled);
+            reporter.set_lastfm_offline(session.read(cx).is_offline());
+        }
         let on_quit = cx.on_app_quit(|player, _cx| player.prepare_quit());
         let mut player = Self {
             session,
@@ -1676,6 +1703,13 @@ impl Player {
             pending: None,
             pending_context: None,
             reporter,
+            lastfm_key,
+            lastfm_user: None,
+            lastfm_secret_set: false,
+            lastfm_busy: false,
+            lastfm_error: None,
+            lastfm_era: 0,
+            lastfm_login_era: 0,
             report_seq: 0,
             report_seek: 0,
             page_play: 0,
@@ -1754,6 +1788,11 @@ impl Player {
             if handle.is_some() {
                 player.refresh_local_store(handle, cx);
             }
+        }
+        // A conta last.fm que já dormia no cofre vale desde o início; o
+        // cofre lê fora da thread da UI e a config cai no reporter.
+        if player.reporter.is_some() {
+            player.refresh_lastfm(cx);
         }
         player
     }
@@ -1947,7 +1986,8 @@ impl Player {
                 // Avanço vídeo→vídeo pela fila do motor: o `Started` do
                 // id que está em `video_ids` atualiza o vídeo corrente
                 // com os metadados do vídeo (só `play_video` gravava).
-                if self.video_ids.lock().expect("ids de vídeo").contains(&id) {
+                let is_video = self.video_ids.lock().expect("ids de vídeo").contains(&id);
+                if is_video {
                     self.video_now = self.video_meta.get(&id).cloned();
                 }
                 self.state = PlayerState::Playing {
@@ -1957,9 +1997,20 @@ impl Player {
                     duration_secs: meta.duration_secs,
                     actual_quality: meta.actual_quality,
                 };
+                // last.fm: o retrato do que começou sai antes do
+                // `report_state` (&mut self) encerrar o empréstimo do meta.
+                let now_playing = (!is_video).then(|| tidalgpui_lastfm::TrackMeta {
+                    artist: meta.artist.clone(),
+                    title: meta.title.clone(),
+                    album: meta.album.clone(),
+                });
                 // O som começou: outra sessão de listen com PLAYBACK_START.
                 self.report_seq += 1;
                 self.report_state(Playback::Playing, 0);
+                // A guarda (ligado, conectado, online) mora no reporter.
+                if let (Some(meta), Some(reporter)) = (now_playing, &self.reporter) {
+                    reporter.update_now_playing(meta);
+                }
                 // A UI assumiu o som (Playing).
                 tidalgpui_engine::latency::span(id, "started_ui");
             }
@@ -2287,6 +2338,9 @@ impl Player {
             }
         }
         if let Some(reporter) = &self.reporter {
+            let offline = self.session.read(cx).is_offline()
+                || self.api().is_some_and(|api| api.is_offline());
+            reporter.set_lastfm_offline(offline);
             if signed_in {
                 reporter.set_account(self.api());
             } else {
@@ -3002,6 +3056,246 @@ impl Player {
         if let Some(reporter) = &self.reporter {
             reporter.set_enabled(enabled);
         }
+        cx.notify();
+    }
+
+    /// Liga/desliga o scrobble do last.fm (os Ajustes): o reporter
+    /// para de enfileirar e de drenar na hora.
+    pub fn set_lastfm_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(reporter) = &self.reporter {
+            reporter.set_lastfm_enabled(enabled);
+        }
+        cx.notify();
+    }
+
+    /// Quem logou no last.fm, se houver (os Ajustes leem).
+    pub(crate) fn lastfm_user(&self) -> Option<&str> {
+        self.lastfm_user.as_deref()
+    }
+
+    /// O cofre tem o segredo da API guardado (os Ajustes leem).
+    pub(crate) fn lastfm_secret_set(&self) -> bool {
+        self.lastfm_secret_set
+    }
+
+    /// O login do last.fm corre agora (os Ajustes leem).
+    pub(crate) fn lastfm_busy(&self) -> bool {
+        self.lastfm_busy
+    }
+
+    /// O último erro legível do login do last.fm (os Ajustes leem).
+    pub(crate) fn lastfm_error(&self) -> Option<&str> {
+        self.lastfm_error.as_deref()
+    }
+
+    /// Relê sessão e segredo do cofre (fora da UI) e refaz a conta do
+    /// reporter: sem os dois, ou sem chave, a conta cai para `None`.
+    pub fn refresh_lastfm(&mut self, cx: &mut Context<Self>) {
+        self.lastfm_era += 1;
+        let era = self.lastfm_era;
+        let store = self.session.read(cx).secret_store();
+        cx.spawn(async move |this, cx| {
+            let loaded = crate::runtime::spawn(async move {
+                let session = crate::lastfm_auth::load_session(store.clone()).await;
+                let secret = crate::lastfm_auth::load_secret(store).await;
+                (session, secret)
+            })
+            .await;
+            let _ = this.update(cx, |player, cx| {
+                if player.lastfm_era != era {
+                    return; // um gesto mais novo venceu o cofre
+                }
+                let (session, secret) = loaded.unwrap_or_default();
+                player.lastfm_secret_set = secret.is_some();
+                player.lastfm_user = session.as_ref().map(|data| data.name.clone());
+                let config = session.and_then(|data| {
+                    crate::lastfm_auth::client_from_parts_with_secret(&player.lastfm_key, secret)
+                        .map(|client| LastFmConfig::new(client, data))
+                });
+                if let Some(reporter) = &player.reporter {
+                    reporter.set_lastfm_config(config);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A chave pública colada nos Ajustes vale na hora: relê o cofre
+    /// com ela (o segredo e a sessão não mudam).
+    pub fn set_lastfm_key(&mut self, key: String, cx: &mut Context<Self>) {
+        self.lastfm_key = key;
+        self.refresh_lastfm(cx);
+        cx.notify();
+    }
+
+    /// Guarda o segredo colado no cofre (fora da UI) e relê a conta.
+    pub fn save_lastfm_secret(&mut self, secret: String, cx: &mut Context<Self>) {
+        let store = self.session.read(cx).secret_store();
+        cx.spawn(async move |this, cx| {
+            let saved = crate::runtime::spawn(async move {
+                crate::lastfm_auth::save_secret(store, secret).await
+            })
+            .await;
+            let _ = this.update(cx, |player, cx| {
+                if matches!(saved, Ok(true)) {
+                    player.lastfm_error = None;
+                    player.refresh_lastfm(cx);
+                } else {
+                    player.lastfm_error = Some(messages::LASTFM_FAILED.text().to_string());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Apaga o segredo do cofre (fora da UI) e relê a conta: sem
+    /// segredo, o reporter fica sem conta e nada sai.
+    pub fn clear_lastfm_secret(&mut self, cx: &mut Context<Self>) {
+        // Limpar invalida qualquer login/leitura em curso (a era manda).
+        self.lastfm_era += 1;
+        let era = self.lastfm_era;
+        let store = self.session.read(cx).secret_store();
+        cx.spawn(async move |this, cx| {
+            let _ =
+                crate::runtime::spawn(async move { crate::lastfm_auth::clear_secret(store).await })
+                    .await;
+            let _ = this.update(cx, |player, cx| {
+                if player.lastfm_era != era {
+                    return; // um gesto mais novo venceu o cofre
+                }
+                player.lastfm_secret_set = false;
+                if let Some(reporter) = &player.reporter {
+                    reporter.set_lastfm_config(None);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Começa o login last.fm: pede o token, abre a página de
+    /// autorização no navegador (`open::that`) e sonda a sessão a cada
+    /// 5 s por até 300 s. Sem chave ou segredo, o erro diz o que falta
+    /// antes de qualquer rede.
+    pub fn lastfm_login(&mut self, cx: &mut Context<Self>) {
+        if self.lastfm_busy {
+            return;
+        }
+        let store = self.session.read(cx).secret_store();
+        let key = self.lastfm_key.clone();
+        self.lastfm_era += 1;
+        let era = self.lastfm_era;
+        self.lastfm_login_era = era;
+        self.lastfm_busy = true;
+        self.lastfm_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let envio = crate::runtime::spawn(async move {
+                let secret = crate::lastfm_auth::load_secret(store.clone()).await;
+                let Some(client) = crate::lastfm_auth::client_from_parts_with_secret(&key, secret)
+                else {
+                    log::warn!("last.fm: login sem chave ou segredo no cofre");
+                    return Err(tidalgpui_lastfm::LastFmError::Network);
+                };
+                let (token, url) = crate::lastfm_auth::begin_login(&client).await?;
+                // Sem navegador aberto não há autorização para sondar:
+                // falhar já em vez de esperar os 300 s em vão. O erro
+                // do `open` não carrega a URL (vai a chave nela) — só
+                // a classe vai ao log.
+                if let Err(error) = open::that(&url) {
+                    log::warn!(
+                        "last.fm: o navegador não abriu para autorizar ({})",
+                        error.kind()
+                    );
+                    return Err(tidalgpui_lastfm::LastFmError::Unexpected);
+                }
+                let session = match tokio::time::timeout(
+                    Duration::from_secs(300),
+                    crate::lastfm_auth::wait_session(&client, &token),
+                )
+                .await
+                {
+                    Ok(dentro) => dentro?,
+                    Err(_) => {
+                        log::warn!("last.fm: 300 s sem autorização no navegador");
+                        return Err(tidalgpui_lastfm::LastFmError::Network);
+                    }
+                };
+                // A sessão nova dorme no cofre antes de valer: se a
+                // escrita falhar, o login NÃO conta como conectado
+                // (senão o restart perde a sessão em silêncio).
+                if !crate::lastfm_auth::save_session(store, session.clone()).await {
+                    log::warn!("last.fm: sessão não guardada no cofre");
+                    return Err(tidalgpui_lastfm::LastFmError::Unexpected);
+                }
+                Ok((client, session))
+            })
+            .await;
+            let _ = this.update(cx, |player, cx| {
+                // Quem limpa o `busy` é o dono dele (este login): um
+                // gesto no meio (trocar a chave, salvar o segredo)
+                // bumpe a era e descartaria o resto — mas o botão
+                // Conectar não pode ficar preso até reiniciar o app.
+                if player.lastfm_login_era == era {
+                    player.lastfm_busy = false;
+                }
+                if player.lastfm_era != era {
+                    cx.notify();
+                    return; // desconectou ou mudou a conta no meio
+                }
+                match envio {
+                    Ok(Ok((client, session))) => {
+                        player.lastfm_user = Some(session.name.clone());
+                        player.lastfm_secret_set = true;
+                        if let Some(reporter) = &player.reporter {
+                            reporter.set_lastfm_config(Some(LastFmConfig::new(client, session)));
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        player.lastfm_error = Some(messages::LASTFM_FAILED.text().to_string());
+                        log::warn!("last.fm: login falhou ({error})");
+                    }
+                    Err(_) => {
+                        player.lastfm_error = Some(messages::LASTFM_FAILED.text().to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Desconecta o last.fm: apaga a sessão do cofre (fora da UI),
+    /// derruba a conta do reporter e joga fora a fila pendente. A
+    /// chave e o segredo ficam.
+    pub fn lastfm_logout(&mut self, cx: &mut Context<Self>) {
+        self.lastfm_era += 1;
+        self.lastfm_busy = false;
+        self.lastfm_error = None;
+        self.lastfm_user = None;
+        if let Some(reporter) = &self.reporter {
+            reporter.set_lastfm_config(None);
+        }
+        let store = self.session.read(cx).secret_store();
+        let queue = self
+            .state_dir
+            .as_ref()
+            .map(|dir| dir.join(crate::play_report::LASTFM_QUEUE_FILE));
+        cx.spawn(async move |_, _| {
+            let _ = crate::runtime::spawn(async move {
+                crate::lastfm_auth::clear_session(store).await;
+                if let Some(queue) = queue {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = std::fs::remove_file(queue);
+                    })
+                    .await;
+                }
+            })
+            .await;
+        })
+        .detach();
         cx.notify();
     }
 

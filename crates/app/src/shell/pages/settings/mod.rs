@@ -138,6 +138,12 @@ pub struct SettingsView {
     advanced_secret: Option<Option<String>>,
     advanced_secret_seeded: bool,
     advanced_secret_task: Option<Task<()>>,
+    /// Os campos do last.fm (chave pública e segredo), criados no
+    /// primeiro desenho da seção; o segredo nunca nasce preenchido.
+    lastfm_key_input: Option<(Entity<InputState>, Subscription)>,
+    lastfm_secret_input: Option<(Entity<InputState>, Subscription)>,
+    /// O clique de Conectar sem chave/segredo pediu o aviso uma vez.
+    lastfm_need_key: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -192,6 +198,9 @@ impl SettingsView {
             advanced_secret: None,
             advanced_secret_seeded: false,
             advanced_secret_task: None,
+            lastfm_key_input: None,
+            lastfm_secret_input: None,
+            lastfm_need_key: false,
             _subscriptions,
         }
     }
@@ -351,6 +360,7 @@ impl SettingsView {
                     messages::PLAYBACK_COMPUTER,
                     self.playback(tidal, cx),
                 ),
+                ("lastfm", messages::LASTFM, self.lastfm(tidal, window, cx)),
                 ("audio", messages::AUDIO, self.audio(tidal, cx)),
             ],
             SettingsTab::Downloads => vec![
@@ -502,6 +512,24 @@ fn section_rows(tab: SettingsTab, slug: &str) -> &'static [Message] {
             messages::REPORT_PLAYS_HELP,
             messages::CROSSFADE,
             messages::CROSSFADE_HELP,
+        ],
+        (SettingsTab::Playback, "lastfm") => &[
+            messages::LASTFM,
+            messages::LASTFM_HELP,
+            messages::LASTFM_ENABLE,
+            messages::LASTFM_ENABLE_HELP,
+            messages::LASTFM_KEY,
+            messages::LASTFM_KEY_HELP,
+            messages::LASTFM_SECRET,
+            messages::LASTFM_SECRET_HELP,
+            messages::LASTFM_SECRET_SET,
+            messages::LASTFM_PASTE,
+            messages::LASTFM_CLEAR,
+            messages::LASTFM_CONNECT,
+            messages::LASTFM_DISCONNECT,
+            messages::LASTFM_CONNECTED,
+            messages::LASTFM_NEED_KEY,
+            messages::LASTFM_FAILED,
         ],
         (SettingsTab::Playback, "audio") => &[
             messages::OUTPUT_DEVICE,

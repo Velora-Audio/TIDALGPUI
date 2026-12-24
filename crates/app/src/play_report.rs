@@ -35,6 +35,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tidalgpui_lastfm::{
+    LastFmClient, LastFmSessionData, PendingScrobble, TrackMeta as LastFmTrackMeta,
+};
 use tidalgpui_library::{LibraryHandle, ListenSource, NewListen};
 use tidalgpui_model::AudioQuality;
 use tidalgpui_tidal::api::TidalApi;
@@ -49,6 +52,10 @@ pub const LISTENS_FILE: &str = "listens.jsonl";
 /// `listens.jsonl` novo só pode ser resto de outra conta escrito sem
 /// biblioteca aberta, e ninguém mais o importa.
 pub const LISTENS_RETIRED_FILE: &str = "listens.jsonl.imported";
+/// Arquivo da fila de scrobbles do last.fm, no dir de state (o mesmo
+/// nome que `tidalgpui_lastfm::queue_path` monta a partir dos
+/// `AppDirs`; aqui o reporter só conhece o dir de state).
+pub const LASTFM_QUEUE_FILE: &str = "lastfm_queue.json";
 
 /// A cada quanto a fila é enviada, como o SDK web do TIDAL.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(30);
@@ -1048,10 +1055,52 @@ impl ListenLog {
 
 // --------------------------------------------------------------- reporter --
 
+/// A conta last.fm do reporter: cliente (chave + segredo do cofre) e a
+/// sessão logada. Sem ele, o scrobble não sai nem enfileira.
+#[derive(Clone)]
+pub struct LastFmConfig {
+    pub client: LastFmClient,
+    pub session: LastFmSessionData,
+}
+
+impl LastFmConfig {
+    /// Monta a conta a partir do cliente e da sessão.
+    pub fn new(client: LastFmClient, session: LastFmSessionData) -> Self {
+        Self { client, session }
+    }
+}
+
+/// Os metadados last.fm de uma listen terminada: artista e título são
+/// obrigatórios para valer (a guarda é do chamador).
+fn lastfm_meta(listen: &Listen) -> LastFmTrackMeta {
+    let artist = listen
+        .track
+        .meta
+        .artists
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let album = listen.track.meta.album_title.clone();
+    LastFmTrackMeta {
+        artist,
+        title: listen.track.meta.title.clone(),
+        album: (!album.trim().is_empty()).then_some(album),
+    }
+}
+
 enum Msg {
     Listen(Box<Listen>),
     /// Liga/desliga o envio: o toggle `report_plays` dos Ajustes manda.
     Enabled(bool),
+    /// A conta last.fm (cliente + sessão), ou `None` ao desconectar.
+    LastFmConfig(Option<LastFmConfig>),
+    /// Liga/desliga o scrobble do last.fm (o toggle dos Ajustes manda).
+    LastFmEnabled(bool),
+    /// A sessão TIDAL está offline (a guarda `!is_offline` do scrobble).
+    LastFmOffline(bool),
+    /// A faixa começou (`Started`): `updateNowPlaying` no last.fm.
+    NowPlaying(Box<LastFmTrackMeta>),
     Account(Option<Arc<TidalApi>>),
     /// A biblioteca da conta: aberta no login, solta no logout.
     Library(Option<LibraryHandle>),
@@ -1079,6 +1128,19 @@ struct Reporter {
     /// Depois de falha de rede, nada é enviado antes disso (Unix ms).
     network_hold_until: i64,
     network_failures: u32,
+    /// A fila de scrobbles do last.fm em disco (`state/lastfm_queue.json`).
+    lastfm_queue: PathBuf,
+    /// A conta last.fm (cliente + sessão); `None` = desconectado.
+    lastfm: Option<LastFmConfig>,
+    /// O scrobble do last.fm está ligado (o ajuste `lastfm_enabled`).
+    lastfm_enabled: bool,
+    /// A sessão TIDAL está offline: nada sai para o last.fm, tudo fica
+    /// na fila e drena na volta.
+    lastfm_offline: bool,
+    /// Descargas da fila do last.fm que falharam em sequência (backoff).
+    lastfm_fails: u32,
+    /// Só tenta descarregar a fila do last.fm depois deste carimbo (ms).
+    lastfm_retry_at_ms: i64,
 }
 
 impl Reporter {
@@ -1099,6 +1161,10 @@ impl Reporter {
                 }
             }
         }
+        // O scrobble do last.fm não depende do play report do TIDAL nem
+        // da conta dele: vale pela própria guarda (ligado, conectado,
+        // metade/teto ouvidos, título + artista).
+        self.enqueue_lastfm(listen);
         // Vídeo fica só no log local: como os apps do TIDAL reportam vídeo
         // não se sabe, e o engine nem toca vídeo hoje (a trava é o tipo).
         if !self.enabled || is_video_uri(&listen.track.uri) {
@@ -1121,6 +1187,101 @@ impl Reporter {
         self.queue.save();
     }
 
+    /// Enfileira o scrobble da listen terminada, se ela valer para o
+    /// last.fm: ajuste ligado, conta conectada, não-vídeo, metade da
+    /// faixa ou o teto de 4 min ouvidos (`should_scrobble`) e título +
+    /// artista não vazios. O carimbo é o início da reprodução.
+    fn enqueue_lastfm(&self, listen: &Listen) {
+        if !self.lastfm_enabled || self.lastfm.is_none() || is_video_uri(&listen.track.uri) {
+            return;
+        }
+        if !tidalgpui_lastfm::should_scrobble(
+            listen.listened_ms / 1000,
+            u64::from(listen.track.duration_ms) / 1000,
+        ) {
+            return;
+        }
+        let meta = lastfm_meta(listen);
+        if !meta.has_metadata() {
+            return;
+        }
+        tidalgpui_lastfm::push_scrobble(
+            &self.lastfm_queue,
+            PendingScrobble {
+                artist: meta.artist,
+                title: meta.title,
+                album: meta.album,
+                timestamp: listen.start_ms() / 1000,
+            },
+        );
+    }
+
+    /// Troca a conta last.fm (login, troca de chave/segredo, logout):
+    /// o backoff zera — é uma conta (ou a ausência dela) nova.
+    fn set_lastfm_config(&mut self, config: Option<LastFmConfig>) {
+        self.lastfm = config;
+        self.lastfm_fails = 0;
+        self.lastfm_retry_at_ms = 0;
+    }
+
+    /// `track.updateNowPlaying` da faixa que começou: só com o ajuste
+    /// ligado, conta conectada, online e metadados. Falha só vai ao log
+    /// (o erro do crate nunca carrega credencial).
+    async fn on_now_playing(&self, meta: &LastFmTrackMeta) {
+        if !self.lastfm_enabled || self.lastfm_offline || !meta.has_metadata() {
+            return;
+        }
+        let Some(config) = self.lastfm.clone() else {
+            return;
+        };
+        if let Err(error) = config
+            .client
+            .update_now_playing(config.session.session_key(), meta)
+            .await
+        {
+            log::debug!("last.fm: updateNowPlaying não enviado ({error})");
+        }
+    }
+
+    /// Drena a fila do last.fm em lotes de até 50, com backoff
+    /// exponencial (60 s dobrando até 1 h) entre descargas com falha.
+    /// Desligado, desconectado ou offline, nada sai.
+    async fn flush_lastfm(&mut self, now_ms: i64) {
+        if !self.lastfm_enabled || self.lastfm_offline || now_ms < self.lastfm_retry_at_ms {
+            return;
+        }
+        let Some(config) = self.lastfm.clone() else {
+            return;
+        };
+        loop {
+            let batch = tidalgpui_lastfm::take_batch(&self.lastfm_queue);
+            if batch.is_empty() {
+                self.lastfm_fails = 0;
+                return;
+            }
+            let sent = batch.len();
+            match config
+                .client
+                .scrobble_batch(config.session.session_key(), &batch)
+                .await
+            {
+                Ok(()) => {
+                    tidalgpui_lastfm::ack_batch(&self.lastfm_queue, sent);
+                    self.lastfm_fails = 0;
+                }
+                Err(error) => {
+                    let wait = tidalgpui_lastfm::retry_delay_secs(self.lastfm_fails);
+                    self.lastfm_fails = self.lastfm_fails.saturating_add(1);
+                    self.lastfm_retry_at_ms = now_ms + (wait * 1000) as i64;
+                    log::debug!(
+                        "last.fm: scrobbles não enviados ({error}); próxima tentativa em {wait} s"
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
     /// Liga/desliga o envio; desligar descarta a fila não enviada.
     fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
@@ -1132,6 +1293,8 @@ impl Reporter {
 
     async fn flush(&mut self, now_ms: i64) {
         self.queue.prune(now_ms);
+        // A fila do last.fm drena junto (a própria guarda decide).
+        self.flush_lastfm(now_ms).await;
         if !self.enabled || now_ms < self.network_hold_until {
             self.queue.save();
             return;
@@ -1236,6 +1399,7 @@ impl PlayReporter {
         }
         let log = ListenLog::new(state_dir.join(LISTENS_FILE));
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let lastfm_queue = state_dir.join(LASTFM_QUEUE_FILE);
         let mut core = Reporter {
             queue,
             log,
@@ -1244,6 +1408,12 @@ impl PlayReporter {
             api,
             network_hold_until: 0,
             network_failures: 0,
+            lastfm_queue,
+            lastfm: None,
+            lastfm_enabled: false,
+            lastfm_offline: false,
+            lastfm_fails: 0,
+            lastfm_retry_at_ms: 0,
         };
         crate::runtime::spawn(async move {
             let mut tick = tokio::time::interval(FLUSH_EVERY);
@@ -1259,6 +1429,10 @@ impl PlayReporter {
                         None => break,
                         Some(Msg::Listen(listen)) => core.on_listen(&listen, now_ms()),
                         Some(Msg::Enabled(enabled)) => core.set_enabled(enabled),
+                        Some(Msg::LastFmConfig(config)) => core.set_lastfm_config(config),
+                        Some(Msg::LastFmEnabled(enabled)) => core.lastfm_enabled = enabled,
+                        Some(Msg::LastFmOffline(offline)) => core.lastfm_offline = offline,
+                        Some(Msg::NowPlaying(meta)) => core.on_now_playing(&meta).await,
                         Some(Msg::Account(api)) => {
                             core.api = api;
                             core.network_hold_until = 0;
@@ -1267,6 +1441,7 @@ impl PlayReporter {
                         Some(Msg::Flush) => core.flush(now_ms()).await,
                         Some(Msg::Shutdown(done)) => {
                             core.network_hold_until = 0;
+                            core.lastfm_retry_at_ms = 0;
                             let _ = tokio::time::timeout(SHUTDOWN_FLUSH, core.flush(now_ms())).await;
                             core.queue.save();
                             let _ = done.send(());
@@ -1315,6 +1490,27 @@ impl PlayReporter {
     /// toggle `report_plays` dos Ajustes chama com o valor novo.
     pub fn set_enabled(&self, enabled: bool) {
         let _ = self.sender.send(Msg::Enabled(enabled));
+    }
+
+    /// A conta last.fm (cliente + sessão) ou `None` ao desconectar.
+    pub fn set_lastfm_config(&self, config: Option<LastFmConfig>) {
+        let _ = self.sender.send(Msg::LastFmConfig(config));
+    }
+
+    /// Liga/desliga o scrobble do last.fm (o toggle dos Ajustes chama).
+    pub fn set_lastfm_enabled(&self, enabled: bool) {
+        let _ = self.sender.send(Msg::LastFmEnabled(enabled));
+    }
+
+    /// A sessão TIDAL entrou/saiu do offline: com ela offline, o
+    /// last.fm não recebe nada (a fila drena na volta).
+    pub fn set_lastfm_offline(&self, offline: bool) {
+        let _ = self.sender.send(Msg::LastFmOffline(offline));
+    }
+
+    /// A faixa começou: avisa o last.fm (`updateNowPlaying`), se valer.
+    pub fn update_now_playing(&self, meta: LastFmTrackMeta) {
+        let _ = self.sender.send(Msg::NowPlaying(Box::new(meta)));
     }
 
     /// A conta da sessão: eventos só saem com o token da conta deles.

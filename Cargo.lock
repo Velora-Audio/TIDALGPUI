@@ -7617,6 +7617,7 @@ dependencies = [
  "image",
  "jiff",
  "log",
+ "open",
  "quick-xml 0.38.4",
  "rand 0.9.5",
  "reqwest",
@@ -7627,6 +7628,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tidalgpui-engine",
+ "tidalgpui-lastfm",
  "tidalgpui-library",
  "tidalgpui-model",
  "tidalgpui-tidal",
@@ -7649,6 +7651,20 @@ dependencies = [
  "symphonia",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tidalgpui-lastfm"
+version = "0.1.0"
+dependencies = [
+ "desktop-platform",
+ "md-5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
