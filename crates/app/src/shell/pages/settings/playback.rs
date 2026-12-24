@@ -4,11 +4,13 @@
 //! na seção Janela).
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
+    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Styled,
+    Window, div, px,
 };
 
 use crate::blocks::ContentFilter;
@@ -21,7 +23,7 @@ use crate::theme::tokens::{radius, space, typography};
 use tidalgpui_model::AudioQuality;
 
 use super::SettingsView;
-use super::common::{VALUE_MIN_WIDTH, label, setting, setting_frame, setting_switch};
+use super::common::{VALUE_MIN_WIDTH, label, note, setting, setting_frame, setting_switch};
 
 impl SettingsView {
     /// Grava os filtros de conteúdo; a shell os leva ao player.
@@ -62,6 +64,129 @@ impl SettingsView {
         });
         self.player
             .update(cx, |player, cx| player.set_report_plays(enabled, cx));
+    }
+
+    /// O scrobble do last.fm: grava e liga/desliga no reporter.
+    pub(super) fn set_lastfm(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_lastfm_enabled(enabled, dirs.as_ref()) {
+                log::warn!("não foi possível gravar o scrobble: {error}");
+            }
+            cx.notify();
+        });
+        self.player
+            .update(cx, |player, cx| player.set_lastfm_enabled(enabled, cx));
+    }
+
+    /// A chave pública colada/digitada: grava e o player remonta a
+    /// conta do reporter com ela.
+    pub(super) fn apply_lastfm_key(&mut self, key: String, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        self.offline.settings.update(cx, |settings, cx| {
+            if let Err(error) = settings.set_lastfm_key(key.clone(), dirs.as_ref()) {
+                log::warn!("não foi possível gravar a chave do last.fm: {error}");
+            }
+            cx.notify();
+        });
+        self.player
+            .update(cx, |player, cx| player.set_lastfm_key(key, cx));
+    }
+
+    /// Aplica a chave digitada no campo (Enter) — vazia limpa.
+    fn apply_lastfm_key_field(&mut self, cx: &mut Context<Self>) {
+        let Some((input, _)) = &self.lastfm_key_input else {
+            return;
+        };
+        let key = input.read(cx).value().trim().to_string();
+        self.apply_lastfm_key(key, cx);
+    }
+
+    /// Cola a chave da área de transferência no campo e aplica.
+    fn paste_lastfm_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let key = text.trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+        if let Some((input, _)) = &self.lastfm_key_input {
+            input.update(cx, |state, cx| state.set_value(&key, window, cx));
+        }
+        self.apply_lastfm_key(key, cx);
+    }
+
+    /// Limpa a chave do campo e das configurações.
+    fn clear_lastfm_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((input, _)) = &self.lastfm_key_input {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        self.apply_lastfm_key(String::new(), cx);
+    }
+
+    /// O segredo digitado (Enter) ou colado vai ao cofre pelo player;
+    /// o campo limpa em seguida (ele nunca fica à vista).
+    fn save_lastfm_secret_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((input, _)) = &self.lastfm_secret_input else {
+            return;
+        };
+        let secret = input.read(cx).value().trim().to_string();
+        if secret.is_empty() {
+            return;
+        }
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+        self.player
+            .update(cx, |player, cx| player.save_lastfm_secret(secret, cx));
+    }
+
+    /// Cola o segredo da área de transferência direto no cofre.
+    fn paste_lastfm_secret(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let secret = text.trim().to_string();
+        if secret.is_empty() {
+            return;
+        }
+        self.player
+            .update(cx, |player, cx| player.save_lastfm_secret(secret, cx));
+    }
+
+    /// Apaga o segredo do cofre pelo player.
+    fn clear_lastfm_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((input, _)) = &self.lastfm_secret_input {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        self.player
+            .update(cx, |player, cx| player.clear_lastfm_secret(cx));
+    }
+
+    /// Conectar: sem chave aplicada ou sem segredo no cofre, o aviso
+    /// diz o que falta; com os dois, o player pede o token e abre a
+    /// página de autorização no navegador.
+    fn connect_lastfm(&mut self, cx: &mut Context<Self>) {
+        // O campo pode ter chave digitada ainda não aplicada (sem Enter).
+        let typed = self
+            .lastfm_key_input
+            .as_ref()
+            .map(|(input, _)| input.read(cx).value().trim().to_string());
+        let applied = self.offline.settings.read(cx).lastfm_key.trim().to_string();
+        let key = typed.filter(|key| !key.is_empty()).unwrap_or(applied);
+        let secret_set = self.player.read(cx).lastfm_secret_set();
+        if key.is_empty() || !secret_set {
+            self.lastfm_need_key = true;
+            if key != self.offline.settings.read(cx).lastfm_key.trim() {
+                self.apply_lastfm_key(key, cx);
+            }
+            cx.notify();
+            return;
+        }
+        self.lastfm_need_key = false;
+        if key != self.offline.settings.read(cx).lastfm_key.trim() {
+            self.apply_lastfm_key(key, cx);
+        }
+        self.player.update(cx, |player, cx| player.lastfm_login(cx));
     }
 
     /// O crossfade em segundos: grava e manda ao motor na hora.
@@ -316,6 +441,201 @@ impl SettingsView {
                     }),
                 tidal,
             ))
+            .into_any_element()
+    }
+
+    /// Cria os campos da chave e do segredo uma vez (o segredo nasce
+    /// mascarado e vazio; o Enter guarda/aplica).
+    fn ensure_lastfm_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lastfm_key_input.is_none() {
+            let key = self.offline.settings.read(cx).lastfm_key.clone();
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(messages::LASTFM_KEY.text())
+                    .default_value(key)
+            });
+            let changed = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.apply_lastfm_key_field(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            });
+            self.lastfm_key_input = Some((input, changed));
+        }
+        if self.lastfm_secret_input.is_none() {
+            let input = cx
+                .new(|cx| InputState::new(window, cx).placeholder(messages::LASTFM_SECRET.text()));
+            input.update(cx, |state, cx| state.set_masked(true, window, cx));
+            let changed =
+                cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.save_lastfm_secret_field(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                });
+            self.lastfm_secret_input = Some((input, changed));
+        }
+    }
+
+    /// A seção Last.fm: o interruptor do scrobble, a chave pública, o
+    /// segredo mascarado (só no cofre) e o Conectar/Desconectar da
+    /// conta. O login abre a autorização no navegador (`open::that`
+    /// no player) e sonda a sessão até ela chegar.
+    pub(super) fn lastfm(
+        &mut self,
+        tidal: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.ensure_lastfm_inputs(window, cx);
+        let enabled = self.offline.settings.read(cx).lastfm_enabled;
+        let (user, secret_set, busy, error) = {
+            let player = self.player.read(cx);
+            (
+                player.lastfm_user().map(str::to_string),
+                player.lastfm_secret_set(),
+                player.lastfm_busy(),
+                player.lastfm_error().map(str::to_string),
+            )
+        };
+        let key_input = self
+            .lastfm_key_input
+            .as_ref()
+            .expect("campo da chave criado acima")
+            .0
+            .clone();
+        let secret_input = self
+            .lastfm_secret_input
+            .as_ref()
+            .expect("campo do segredo criado acima")
+            .0
+            .clone();
+        let field_label = |text: &'static str, help: Option<messages::Message>| {
+            v_flex()
+                .gap(px(2.0))
+                .child(
+                    with_text_style(div().child(text), typography::PARAGRAPH_10)
+                        .text_color(tidal.text_20),
+                )
+                .children(help.map(|help| note(help.text(), tidal)))
+        };
+        let status = match &user {
+            Some(user) => messages::LASTFM_CONNECTED.fill(&[("user", user)]),
+            None => "—".to_string(),
+        };
+        let action = if user.is_some() {
+            Button::new("settings-lastfm-disconnect")
+                .rounded(px(radius::PILL))
+                .label(messages::LASTFM_DISCONNECT.text())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.player
+                        .update(cx, |player, cx| player.lastfm_logout(cx));
+                    cx.notify();
+                }))
+        } else {
+            Button::new("settings-lastfm-connect")
+                .rounded(px(radius::PILL))
+                .primary()
+                .label(messages::LASTFM_CONNECT.text())
+                .disabled(busy)
+                .accessibility_label(messages::LASTFM_CONNECT.text())
+                .on_click(cx.listener(|this, _, _, cx| this.connect_lastfm(cx)))
+        };
+        let status_note = if self.lastfm_need_key {
+            Some(messages::LASTFM_NEED_KEY.text().to_string())
+        } else {
+            error
+        };
+        v_flex()
+            .w_full()
+            .gap(px(space::SCALE[4]))
+            .child(setting(
+                messages::LASTFM_ENABLE.text(),
+                Some(messages::LASTFM_ENABLE_HELP),
+                setting_frame(
+                    "settings-lastfm",
+                    setting_switch("settings-lastfm-track")
+                        .accessibility_label(messages::LASTFM_ENABLE.text())
+                        .checked(enabled)
+                        .on_click(
+                            cx.listener(move |this, on: &bool, _, cx| this.set_lastfm(*on, cx)),
+                        ),
+                ),
+                tidal,
+            ))
+            .child(label(messages::LASTFM_HELP.text(), None, tidal))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(space::SCALE[1]))
+                    .child(field_label(
+                        messages::LASTFM_KEY.text(),
+                        Some(messages::LASTFM_KEY_HELP),
+                    ))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(space::SCALE[2]))
+                            .child(Input::new(&key_input).id("settings-lastfm-key").flex_1())
+                            .child(
+                                Button::new("settings-lastfm-paste-key")
+                                    .rounded(px(radius::PILL))
+                                    .label(messages::LASTFM_PASTE.text())
+                                    .accessibility_label(messages::LASTFM_PASTE.text())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.paste_lastfm_key(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-lastfm-clear-key")
+                                    .rounded(px(radius::PILL))
+                                    .label(messages::LASTFM_CLEAR.text())
+                                    .accessibility_label(messages::LASTFM_CLEAR.text())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_lastfm_key(window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(space::SCALE[1]))
+                    .child(field_label(
+                        messages::LASTFM_SECRET.text(),
+                        Some(messages::LASTFM_SECRET_HELP),
+                    ))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(space::SCALE[2]))
+                            .child(
+                                Input::new(&secret_input)
+                                    .id("settings-lastfm-secret")
+                                    .mask_toggle()
+                                    .flex_1(),
+                            )
+                            .child(
+                                Button::new("settings-lastfm-paste-secret")
+                                    .rounded(px(radius::PILL))
+                                    .label(messages::LASTFM_PASTE.text())
+                                    .accessibility_label(messages::LASTFM_PASTE.text())
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.paste_lastfm_secret(cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("settings-lastfm-clear-secret")
+                                    .rounded(px(radius::PILL))
+                                    .label(messages::LASTFM_CLEAR.text())
+                                    .accessibility_label(messages::LASTFM_CLEAR.text())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_lastfm_secret(window, cx)
+                                    })),
+                            ),
+                    )
+                    .children(secret_set.then(|| note(messages::LASTFM_SECRET_SET.text(), tidal))),
+            )
+            .child(setting(status, None, action, tidal))
+            .children(status_note.map(|text| note(text, tidal)))
             .into_any_element()
     }
 

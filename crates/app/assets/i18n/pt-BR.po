@@ -149,6 +149,70 @@ msgctxt "settings.playback.report.help"
 msgid "When on, your plays are reported to TIDAL for history and recommendations. Turn it off to keep listening private."
 msgstr "Ativado, suas reproduções são reportadas ao TIDAL para histórico e recomendações. Desative para ouvir em privado."
 
+msgctxt "settings.playback.lastfm"
+msgid "Last.fm"
+msgstr "Last.fm"
+
+msgctxt "settings.playback.lastfm.help"
+msgid "Logs what plays (scrobbles) to your account."
+msgstr "Registra o que toca (scrobble) na sua conta."
+
+msgctxt "settings.playback.lastfm.enable"
+msgid "Scrobbling"
+msgstr "Scrobble"
+
+msgctxt "settings.playback.lastfm.enable.help"
+msgid "Tells last.fm the current track and logs it once heard."
+msgstr "Avisa o last.fm da faixa atual e registra ao ouvir."
+
+msgctxt "settings.playback.lastfm.key"
+msgid "API key"
+msgstr "Chave da API"
+
+msgctxt "settings.playback.lastfm.key.help"
+msgid "Public key of your API account (paste from clipboard)."
+msgstr "Chave pública da sua conta API (cole da área de transferência)."
+
+msgctxt "settings.playback.lastfm.secret"
+msgid "API secret"
+msgstr "Segredo da API"
+
+msgctxt "settings.playback.lastfm.secret.help"
+msgid "Stays only in this device's keychain, never in plain text."
+msgstr "Fica só no cofre deste aparelho, nunca sai em texto."
+
+msgctxt "settings.playback.lastfm.secret.set"
+msgid "Saved in the keychain"
+msgstr "Guardado no cofre"
+
+msgctxt "settings.playback.lastfm.paste"
+msgid "Paste"
+msgstr "Colar"
+
+msgctxt "settings.playback.lastfm.clear"
+msgid "Clear"
+msgstr "Limpar"
+
+msgctxt "settings.playback.lastfm.connect"
+msgid "Connect"
+msgstr "Conectar"
+
+msgctxt "settings.playback.lastfm.disconnect"
+msgid "Disconnect"
+msgstr "Desconectar"
+
+msgctxt "settings.playback.lastfm.connected"
+msgid "Connected as {user}"
+msgstr "Conectado como {user}"
+
+msgctxt "settings.playback.lastfm.need-key"
+msgid "Paste the API key and secret before connecting."
+msgstr "Cole a chave e o segredo da API antes de conectar."
+
+msgctxt "settings.playback.lastfm.failed"
+msgid "Last.fm login failed."
+msgstr "O login no last.fm falhou."
+
 msgctxt "settings.playback.crossfade"
 msgid "Crossfade"
 msgstr "Crossfade"
