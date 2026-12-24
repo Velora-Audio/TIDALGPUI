@@ -510,7 +510,7 @@ impl SettingsView {
             .clone();
         let field_label = |text: &'static str, help: Option<messages::Message>| {
             v_flex()
-                .gap(px(2.0))
+                .gap(px(space::SCALE[0]))
                 .child(
                     with_text_style(div().child(text), typography::PARAGRAPH_10)
                         .text_color(tidal.text_20),
@@ -519,7 +519,7 @@ impl SettingsView {
         };
         let status = match &user {
             Some(user) => messages::LASTFM_CONNECTED.fill(&[("user", user)]),
-            None => "—".to_string(),
+            None => messages::LASTFM.text().to_string(),
         };
         let action = if user.is_some() {
             Button::new("settings-lastfm-disconnect")

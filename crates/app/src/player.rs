@@ -518,6 +518,9 @@ pub struct Player {
     lastfm_error: Option<String>,
     /// Geração do cofre last.fm: resposta atrasada é descartada.
     lastfm_era: u64,
+    /// A geração do login em curso: só ele limpa o seu próprio `busy`
+    /// (um login mais novo já pode ter tomado o lugar).
+    lastfm_login_era: u64,
     /// Sequência do retrato de reprodução alimentado ao reporter: cada
     /// faixa nova que começa é outra sessão de listen.
     report_seq: u64,
@@ -1706,6 +1709,7 @@ impl Player {
             lastfm_busy: false,
             lastfm_error: None,
             lastfm_era: 0,
+            lastfm_login_era: 0,
             report_seq: 0,
             report_seek: 0,
             page_play: 0,
@@ -3149,12 +3153,18 @@ impl Player {
     /// Apaga o segredo do cofre (fora da UI) e relê a conta: sem
     /// segredo, o reporter fica sem conta e nada sai.
     pub fn clear_lastfm_secret(&mut self, cx: &mut Context<Self>) {
+        // Limpar invalida qualquer login/leitura em curso (a era manda).
+        self.lastfm_era += 1;
+        let era = self.lastfm_era;
         let store = self.session.read(cx).secret_store();
         cx.spawn(async move |this, cx| {
             let _ =
                 crate::runtime::spawn(async move { crate::lastfm_auth::clear_secret(store).await })
                     .await;
             let _ = this.update(cx, |player, cx| {
+                if player.lastfm_era != era {
+                    return; // um gesto mais novo venceu o cofre
+                }
                 player.lastfm_secret_set = false;
                 if let Some(reporter) = &player.reporter {
                     reporter.set_lastfm_config(None);
@@ -3177,6 +3187,7 @@ impl Player {
         let key = self.lastfm_key.clone();
         self.lastfm_era += 1;
         let era = self.lastfm_era;
+        self.lastfm_login_era = era;
         self.lastfm_busy = true;
         self.lastfm_error = None;
         cx.notify();
@@ -3185,10 +3196,21 @@ impl Player {
                 let secret = crate::lastfm_auth::load_secret(store.clone()).await;
                 let Some(client) = crate::lastfm_auth::client_from_parts_with_secret(&key, secret)
                 else {
+                    log::warn!("last.fm: login sem chave ou segredo no cofre");
                     return Err(tidalgpui_lastfm::LastFmError::Network);
                 };
                 let (token, url) = crate::lastfm_auth::begin_login(&client).await?;
-                let _ = open::that(&url);
+                // Sem navegador aberto não há autorização para sondar:
+                // falhar já em vez de esperar os 300 s em vão. O erro
+                // do `open` não carrega a URL (vai a chave nela) — só
+                // a classe vai ao log.
+                if let Err(error) = open::that(&url) {
+                    log::warn!(
+                        "last.fm: o navegador não abriu para autorizar ({})",
+                        error.kind()
+                    );
+                    return Err(tidalgpui_lastfm::LastFmError::Unexpected);
+                }
                 let session = match tokio::time::timeout(
                     Duration::from_secs(300),
                     crate::lastfm_auth::wait_session(&client, &token),
@@ -3196,18 +3218,33 @@ impl Player {
                 .await
                 {
                     Ok(dentro) => dentro?,
-                    Err(_) => return Err(tidalgpui_lastfm::LastFmError::Network),
+                    Err(_) => {
+                        log::warn!("last.fm: 300 s sem autorização no navegador");
+                        return Err(tidalgpui_lastfm::LastFmError::Network);
+                    }
                 };
-                // A sessão nova dorme no cofre antes de valer.
-                crate::lastfm_auth::save_session(store, session.clone()).await;
+                // A sessão nova dorme no cofre antes de valer: se a
+                // escrita falhar, o login NÃO conta como conectado
+                // (senão o restart perde a sessão em silêncio).
+                if !crate::lastfm_auth::save_session(store, session.clone()).await {
+                    log::warn!("last.fm: sessão não guardada no cofre");
+                    return Err(tidalgpui_lastfm::LastFmError::Unexpected);
+                }
                 Ok((client, session))
             })
             .await;
             let _ = this.update(cx, |player, cx| {
+                // Quem limpa o `busy` é o dono dele (este login): um
+                // gesto no meio (trocar a chave, salvar o segredo)
+                // bumpe a era e descartaria o resto — mas o botão
+                // Conectar não pode ficar preso até reiniciar o app.
+                if player.lastfm_login_era == era {
+                    player.lastfm_busy = false;
+                }
                 if player.lastfm_era != era {
+                    cx.notify();
                     return; // desconectou ou mudou a conta no meio
                 }
-                player.lastfm_busy = false;
                 match envio {
                     Ok(Ok((client, session))) => {
                         player.lastfm_user = Some(session.name.clone());
@@ -3218,7 +3255,7 @@ impl Player {
                     }
                     Ok(Err(error)) => {
                         player.lastfm_error = Some(messages::LASTFM_FAILED.text().to_string());
-                        log::debug!("last.fm: login falhou ({error})");
+                        log::warn!("last.fm: login falhou ({error})");
                     }
                     Err(_) => {
                         player.lastfm_error = Some(messages::LASTFM_FAILED.text().to_string());
