@@ -225,6 +225,18 @@ fn park(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.hover("queue", cx);
+        // Hover para fora NÃO limpa a seleção do item-pai do submenu
+        // (o gpui-component mantém `selected_index` no hover-out de
+        // submenu), então o submenu pode seguir aberto com o mouse já
+        // longe — e aí há dois `popup-menu` registrados, o que quebra
+        // qualquer sonda por esse id. Uma seta para baixo tira a
+        // seleção do pai (o foco segue no menu-pai: quem abre submenu
+        // aqui é o hover, não o teclado) e o submenu fecha.
+        if window.find_all("popup-menu").len() > 1 {
+            window.press("down", cx);
+            window.render_frame(cx);
+            window.hover("queue", cx);
+        }
     })
     .unwrap();
     cx.run_until_parked();

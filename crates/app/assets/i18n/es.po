@@ -1985,3 +1985,68 @@ msgid "{count} track couldn't be played: {reason}"
 msgid_plural "{count} tracks couldn't be played: {reason}"
 msgstr[0] ""
 msgstr[1] ""
+
+msgctxt "settings.playback.lastfm"
+msgid "Last.fm"
+msgstr "Last.fm"
+
+msgctxt "settings.playback.lastfm.help"
+msgid "Logs what plays (scrobbles) to your account."
+msgstr "Registra lo que suena (scrobble) en tu cuenta."
+
+msgctxt "settings.playback.lastfm.enable"
+msgid "Scrobbling"
+msgstr "Scrobble"
+
+msgctxt "settings.playback.lastfm.enable.help"
+msgid "Tells last.fm the current track and logs it once heard."
+msgstr "Avisa a last.fm de la canción actual y la registra al oírla."
+
+msgctxt "settings.playback.lastfm.key"
+msgid "API key"
+msgstr "Clave de la API"
+
+msgctxt "settings.playback.lastfm.key.help"
+msgid "Public key of your API account (paste from clipboard)."
+msgstr "Clave pública de tu cuenta API (pega del portapapeles)."
+
+msgctxt "settings.playback.lastfm.secret"
+msgid "API secret"
+msgstr "Secreto de la API"
+
+msgctxt "settings.playback.lastfm.secret.help"
+msgid "Stays only in this device's keychain, never in plain text."
+msgstr "Queda solo en el llavero de este aparato, nunca en texto."
+
+msgctxt "settings.playback.lastfm.secret.set"
+msgid "Saved in the keychain"
+msgstr "Guardado en el llavero"
+
+msgctxt "settings.playback.lastfm.paste"
+msgid "Paste"
+msgstr "Pegar"
+
+msgctxt "settings.playback.lastfm.clear"
+msgid "Clear"
+msgstr "Borrar"
+
+msgctxt "settings.playback.lastfm.connect"
+msgid "Connect"
+msgstr "Conectar"
+
+msgctxt "settings.playback.lastfm.disconnect"
+msgid "Disconnect"
+msgstr "Desconectar"
+
+msgctxt "settings.playback.lastfm.connected"
+msgid "Connected as {user}"
+msgstr "Conectado como {user}"
+
+msgctxt "settings.playback.lastfm.need-key"
+msgid "Paste the API key and secret before connecting."
+msgstr "Pega la clave y el secreto de la API antes de conectar."
+
+msgctxt "settings.playback.lastfm.failed"
+msgid "Last.fm login failed."
+msgstr "El inicio de sesión en last.fm falló."
+

@@ -142,7 +142,7 @@ async fn settings_sections_order(cx: &mut TestAppContext) {
         ("general", &["appearance", "window", "advanced"]),
         (
             "playback",
-            &["quality", "content", "video", "playback", "audio"],
+            &["quality", "content", "video", "playback", "lastfm", "audio"],
         ),
         ("downloads", &["downloads", "storage"]),
         ("account", &["account"]),
@@ -208,7 +208,7 @@ async fn playback_quality_is_first_section(cx: &mut TestAppContext) {
 
     click(cx, window, "settings-tab-playback");
     let mut above = 0.0;
-    for slug in ["quality", "content", "video", "playback", "audio"] {
+    for slug in ["quality", "content", "video", "playback", "lastfm", "audio"] {
         let top = top_of(cx, window, slug).unwrap_or_else(|| panic!("falta a seção {slug}"));
         assert!(top > above, "{slug} fora de ordem");
         above = top;
@@ -373,7 +373,7 @@ async fn settings_route_renders_sections(cx: &mut TestAppContext) {
     assert!(shown(cx, window, "settings-section-appearance"));
     click(cx, window, "settings-tab-playback");
     let mut above = 0.0;
-    for section in ["quality", "content", "video", "playback", "audio"] {
+    for section in ["quality", "content", "video", "playback", "lastfm", "audio"] {
         let id = format!("settings-section-{section}");
         let top = cx
             .update_window(window, |_, window, cx| {
@@ -749,7 +749,7 @@ async fn settings_tabs_switch_content(cx: &mut TestAppContext) {
         ("general", &["appearance", "window", "advanced"]),
         (
             "playback",
-            &["quality", "content", "video", "playback", "audio"],
+            &["quality", "content", "video", "playback", "lastfm", "audio"],
         ),
         ("downloads", &["downloads", "storage"]),
         ("account", &["account"]),
@@ -874,6 +874,7 @@ async fn settings_search_matches_row_name_and_help(cx: &mut TestAppContext) {
         "content",
         "video",
         "playback",
+        "lastfm",
         "audio",
         "downloads",
         "storage",

@@ -108,6 +108,16 @@ pub struct Settings {
     /// Padrão LIGADO; arquivos antigos, sem o campo, carregam com `true`.
     #[serde(default = "default_true")]
     pub report_plays: bool,
+    /// Scrobble para o last.fm: registrar o que tocou na conta do
+    /// usuário. Padrão DESLIGADO; arquivos antigos, sem o campo,
+    /// carregam com `false`. O segredo da API e a sessão moram só no
+    /// cofre do sistema, nunca neste arquivo.
+    #[serde(default)]
+    pub lastfm_enabled: bool,
+    /// A chave pública da API do last.fm (colada pelo usuário nos
+    /// Ajustes); vazia, não há scrobble. O segredo fica no cofre.
+    #[serde(default)]
+    pub lastfm_key: String,
     /// (regra 14) Tocar conteúdo explícito. Padrão LIGADO, como o TIDAL
     /// começa; desligado, as faixas E ficam cinzas nas listas e fora do
     /// play/add-to-queue/shuffle.
@@ -362,6 +372,8 @@ impl Default for Settings {
             sidebar_collapsed: false,
             hide_uploads_tab: false,
             report_plays: true,
+            lastfm_enabled: false,
+            lastfm_key: String::new(),
             allow_explicit: true,
             allow_ai: true,
             crossfade_secs: 0.0,
@@ -431,6 +443,8 @@ impl fmt::Debug for Settings {
             .field("sidebar_collapsed", &self.sidebar_collapsed)
             .field("hide_uploads_tab", &self.hide_uploads_tab)
             .field("report_plays", &self.report_plays)
+            .field("lastfm_enabled", &self.lastfm_enabled)
+            .field("lastfm_key", &shown(&Some(self.lastfm_key.clone())))
             .field("allow_explicit", &self.allow_explicit)
             .field("allow_ai", &self.allow_ai)
             .field("crossfade_secs", &self.crossfade_secs)
@@ -698,6 +712,29 @@ impl Settings {
     /// não enviada só impede os próximos; o descarte é do reporter).
     pub fn set_report_plays(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
         self.report_plays = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Liga/desliga o scrobble do last.fm e grava o arquivo (espelho de
+    /// [`Self::set_report_plays`]). O segredo e a sessão ficam no cofre.
+    pub fn set_lastfm_enabled(&mut self, enabled: bool, dirs: Option<&AppDirs>) -> io::Result<()> {
+        self.lastfm_enabled = enabled;
+        match dirs {
+            Some(dirs) => self.save(dirs),
+            None => Ok(()),
+        }
+    }
+
+    /// Troca a chave pública da API do last.fm e grava o arquivo.
+    pub fn set_lastfm_key(
+        &mut self,
+        key: impl Into<String>,
+        dirs: Option<&AppDirs>,
+    ) -> io::Result<()> {
+        self.lastfm_key = key.into().trim().to_string();
         match dirs {
             Some(dirs) => self.save(dirs),
             None => Ok(()),
@@ -1402,6 +1439,36 @@ mod tests {
         assert!(!Settings::load(&dirs).report_plays, "desligar grava");
         let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
         assert!(json.contains("\"report_plays\": false"), "{json}");
+    }
+
+    /// O scrobble do last.fm nasce DESLIGADO, um arquivo antigo (sem os
+    /// campos) usa `false`/vazia, e ligar + colar a chave grava os dois.
+    /// O segredo e a sessão nunca entram no arquivo.
+    #[test]
+    fn lastfm_defaults_off_and_persists() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path());
+        assert!(!Settings::default().lastfm_enabled, "padrão desligado");
+        assert!(Settings::default().lastfm_key.is_empty(), "chave vazia");
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(Settings::path(&dirs), r#"{"version":1}"#).unwrap();
+        let loaded = Settings::load(&dirs);
+        assert!(!loaded.lastfm_enabled, "arquivo antigo (sem o campo)");
+        assert!(loaded.lastfm_key.is_empty(), "arquivo antigo (sem o campo)");
+
+        let mut settings = Settings::load(&dirs);
+        settings.set_lastfm_enabled(true, Some(&dirs)).unwrap();
+        settings
+            .set_lastfm_key(" chave-colada ", Some(&dirs))
+            .unwrap();
+        let loaded = Settings::load(&dirs);
+        assert!(loaded.lastfm_enabled, "ligar grava");
+        assert_eq!(loaded.lastfm_key, "chave-colada", "colar a chave grava");
+        let json = fs::read_to_string(Settings::path(&dirs)).unwrap();
+        assert!(json.contains("\"lastfm_enabled\": true"), "{json}");
+        assert!(json.contains("\"lastfm_key\": \"chave-colada\""), "{json}");
+        assert!(!json.contains("lastfm_secret"), "{json}");
+        assert!(!json.contains("lastfm_session"), "{json}");
     }
 
     /// (regra 14) Os filtros de conteúdo nascem LIGADOS (o TIDAL começa

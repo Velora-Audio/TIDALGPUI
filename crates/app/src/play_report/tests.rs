@@ -81,6 +81,12 @@ fn reporter(dir: &Path, server: &TestServer, enabled: bool) -> Reporter {
         api: Some(test_api(server, USER_A)),
         network_hold_until: 0,
         network_failures: 0,
+        lastfm_queue: dir.join(LASTFM_QUEUE_FILE),
+        lastfm: None,
+        lastfm_enabled: false,
+        lastfm_offline: false,
+        lastfm_fails: 0,
+        lastfm_retry_at_ms: 0,
     }
 }
 
@@ -534,6 +540,12 @@ async fn event_retry_backoff_caps() {
         api: Some(dead_api()),
         network_hold_until: 0,
         network_failures: 0,
+        lastfm_queue: dir.path().join(LASTFM_QUEUE_FILE),
+        lastfm: None,
+        lastfm_enabled: false,
+        lastfm_offline: false,
+        lastfm_fails: 0,
+        lastfm_retry_at_ms: 0,
     };
     r.on_listen(&listen(2, "tidal:track:2"), 1_000);
     r.flush(2_000).await;
@@ -1035,6 +1047,12 @@ async fn scrobble_offline_vai_para_outbox_com_backoff() {
         api: Some(dead_api()),
         network_hold_until: 0,
         network_failures: 0,
+        lastfm_queue: dir.path().join(LASTFM_QUEUE_FILE),
+        lastfm: None,
+        lastfm_enabled: false,
+        lastfm_offline: false,
+        lastfm_fails: 0,
+        lastfm_retry_at_ms: 0,
     };
     r.on_listen(&listen(1, "tidal:track:1"), 1_000);
     r.flush(2_000).await;
@@ -1047,5 +1065,135 @@ async fn scrobble_offline_vai_para_outbox_com_backoff() {
         again.events()[0].next_ms,
         2_000 + 30_000,
         "o backoff persiste"
+    );
+}
+
+/// Uma listen com nome, artista e álbum (o que o scrobble exige), com o
+/// começo num carimbo conhecido para conferir o `timestamp` enviado.
+fn named_listen(listened_ms: u64, duration_ms: u32) -> Listen {
+    Listen {
+        session_id: uuid_v4(),
+        track: ReportTrack {
+            id: 7,
+            uri: "tidal:track:7".to_string(),
+            duration_ms,
+            quality: Some(AudioQuality::Lossless),
+            meta: ListenMeta {
+                title: "Faixa".to_string(),
+                artists: vec![("1".to_string(), "Artista".to_string())],
+                album_id: "9".to_string(),
+                album_title: "Álbum".to_string(),
+            },
+        },
+        context_uri: "tidal:album:9".to_string(),
+        quality: Some(AudioQuality::Lossless),
+        actions: vec![
+            Action {
+                kind: ActionType::Start,
+                position_ms: 0,
+                timestamp_ms: 1_700_000_100_000,
+            },
+            Action {
+                kind: ActionType::Stop,
+                position_ms: listened_ms as u32,
+                timestamp_ms: 1_700_000_160_000,
+            },
+        ],
+        listened_ms,
+        completed: false,
+    }
+}
+
+/// A conta last.fm de teste apontada ao `/2.0/` do servidor local.
+fn lastfm_config(server: &TestServer) -> LastFmConfig {
+    let client = tidalgpui_lastfm::LastFmClient::new("chave-de-teste", "segredo-de-teste")
+        .with_base_url(format!("{}/2.0/", server.base_url()));
+    LastFmConfig::new(
+        client,
+        tidalgpui_lastfm::LastFmSessionData::new("ouvinte", "sessao-de-teste"),
+    )
+}
+
+/// Offline, o scrobble vale e cai na fila em disco sem abrir socket;
+/// de volta a rede, o flush drena a fila no `POST /2.0/` do last.fm.
+#[tokio::test]
+async fn lastfm_offline_vai_para_fila_e_sai_na_volta() {
+    let server = TestServer::start().await;
+    server.on(
+        "POST",
+        "/2.0/",
+        ScriptedResponse::json(200, r#"{"scrobbles":{"@attr":{}}}"#),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = reporter(dir.path(), &server, false);
+    r.lastfm_enabled = true;
+    r.lastfm = Some(lastfm_config(&server));
+    r.lastfm_offline = true;
+
+    // 60 s ouvidos de uma faixa de 100 s: vale (metade) e enfileira.
+    r.on_listen(&named_listen(60_000, 100_000), 1_000);
+    let fila = tidalgpui_lastfm::load_queue(&r.lastfm_queue);
+    assert_eq!(fila.len(), 1, "offline enfileira na fila do last.fm");
+    assert_eq!(fila[0].artist, "Artista");
+    assert_eq!(fila[0].title, "Faixa");
+    assert_eq!(
+        fila[0].timestamp, 1_700_000_100,
+        "o carimbo é o início da reprodução"
+    );
+
+    r.flush(2_000).await;
+    assert!(
+        server.requests_to("POST", "/2.0/").is_empty(),
+        "offline: zero socket para o last.fm"
+    );
+    assert_eq!(
+        tidalgpui_lastfm::load_queue(&r.lastfm_queue).len(),
+        1,
+        "a fila fica para a volta"
+    );
+
+    r.lastfm_offline = false;
+    r.flush(3_000).await;
+    let posts = server.requests_to("POST", "/2.0/");
+    assert_eq!(posts.len(), 1, "na volta, a fila drena");
+    let body = posts[0].body_text();
+    assert!(body.contains("method=track.scrobble"), "{body}");
+    assert!(body.contains("artist%5B0%5D=Artista"), "{body}");
+    assert!(body.contains("track%5B0%5D=Faixa"), "{body}");
+    assert!(body.contains("timestamp%5B0%5D=1700000100"), "{body}");
+    assert!(
+        !body.contains("segredo-de-teste"),
+        "o segredo nunca sai: {body}"
+    );
+    assert!(
+        tidalgpui_lastfm::load_queue(&r.lastfm_queue).is_empty(),
+        "a fila esvaziou ao voltar"
+    );
+}
+
+/// Listen curta (10 s de 100 s) não vale scrobble: nada enfileira e
+/// nada sai, mesmo ligado, conectado e online.
+#[tokio::test]
+async fn listen_curta_nao_scrobbla() {
+    let server = TestServer::start().await;
+    server.on(
+        "POST",
+        "/2.0/",
+        ScriptedResponse::json(200, r#"{"scrobbles":{"@attr":{}}}"#),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = reporter(dir.path(), &server, false);
+    r.lastfm_enabled = true;
+    r.lastfm = Some(lastfm_config(&server));
+
+    r.on_listen(&named_listen(10_000, 100_000), 1_000);
+    assert!(
+        tidalgpui_lastfm::load_queue(&r.lastfm_queue).is_empty(),
+        "listen curta não enfileira"
+    );
+    r.flush(2_000).await;
+    assert!(
+        server.requests_to("POST", "/2.0/").is_empty(),
+        "listen curta não scrobbla"
     );
 }

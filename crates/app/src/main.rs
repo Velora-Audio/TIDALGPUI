@@ -10,6 +10,7 @@ mod handoff;
 mod http;
 mod i18n;
 mod image_cache;
+mod lastfm_auth;
 mod library;
 mod listen_library;
 mod lyrics;
