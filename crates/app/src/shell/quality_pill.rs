@@ -38,7 +38,7 @@ const PILL_PADDING_X: f32 = 8.0;
 /// A pílula da barra segue o player web: 40 de altura, largura mínima
 /// 121, texto 12 — o formato real em reprodução, ou o rótulo do tier sem
 /// formato conhecido.
-const BAR_PILL_HEIGHT: f32 = 40.0;
+pub(crate) const BAR_PILL_HEIGHT: f32 = 40.0;
 
 /// Largura fixa do slot da pílula na player bar: cabe o rótulo mais largo
 /// ("24-BIT 192.0KHZ" em 12/700 com tracking) mais o padding. O slot existe

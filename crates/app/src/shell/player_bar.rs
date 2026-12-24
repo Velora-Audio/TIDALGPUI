@@ -57,7 +57,7 @@ use super::audio_output::{AudioOutputMenu, output_button};
 use super::now_playing::backdrop::{self, BlurredImage};
 use super::pages::settings::{SettingsTab, SettingsView};
 use super::quality_pill::{
-    BAR_PILL_SLOT_WIDTH, quality_options, quality_pill_button, quality_pill_label,
+    BAR_PILL_HEIGHT, BAR_PILL_SLOT_WIDTH, quality_options, quality_pill_button, quality_pill_label,
 };
 use super::queue_panel::{QueueDrag, QueuePanel};
 use super::track_menu::{self, TrackMenu};
@@ -1033,6 +1033,7 @@ impl PlayerBar {
                     .id("quality-slot")
                     .test_support()
                     .w(px(BAR_PILL_SLOT_WIDTH))
+                    .h(px(BAR_PILL_HEIGHT))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
