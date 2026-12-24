@@ -144,13 +144,23 @@ pub async fn wait_session(
     client: &LastFmClient,
     token: &str,
 ) -> Result<LastFmSessionData, LastFmError> {
+    wait_session_with_poll(client, token, Duration::from_secs(5)).await
+}
+
+/// O laço do passo 2 com o intervalo de sonda dado (os testes usam
+/// milissegundos; produção, 5 s via [`wait_session`]).
+async fn wait_session_with_poll(
+    client: &LastFmClient,
+    token: &str,
+    poll: Duration,
+) -> Result<LastFmSessionData, LastFmError> {
     loop {
         match client.get_session(token).await {
             Ok(session) => return Ok(session),
             Err(LastFmError::Api { code: 14, .. }) => {}
             Err(outro) => return Err(outro),
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(poll).await;
     }
 }
 
@@ -198,5 +208,65 @@ mod tests {
         let store = MemoryStore::default();
         store.save(SESSION_ENTRY, "{isto nao e json}").unwrap();
         assert!(load_session_in(&store).is_none());
+    }
+
+    /// Servidor HTTP mínimo em 127.0.0.1: responde o roteiro
+    /// `(status, corpo)` na ordem (o último se repete).
+    async fn roteiro(base: Vec<(&str, &str)>) -> String {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fila: Arc<Mutex<VecDeque<(String, String)>>> = Arc::new(Mutex::new(
+            base.into_iter()
+                .map(|(status, corpo)| (status.to_string(), corpo.to_string()))
+                .collect(),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let fila = fila.clone();
+                tokio::spawn(async move {
+                    let mut pedido = vec![0u8; 65536];
+                    let _ = socket.read(&mut pedido).await;
+                    let (status, corpo) = fila.lock().unwrap().pop_front().unwrap_or_else(|| {
+                        (
+                            "200 OK".to_string(),
+                            r#"{"session":{"name":"ouvinte","key":"sess-1"}}"#.to_string(),
+                        )
+                    });
+                    let resposta = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{corpo}",
+                        corpo.len()
+                    );
+                    let _ = socket.write_all(resposta.as_bytes()).await;
+                });
+            }
+        });
+        url
+    }
+
+    /// O erro 14 (token ainda não autorizado, com status 403) não é
+    /// erro: o poll sonda de novo e pega a sessão quando ela chega.
+    #[tokio::test]
+    async fn wait_session_polls_past_error_14() {
+        let base = roteiro(vec![
+            (
+                "403 Forbidden",
+                r#"{"error":14,"message":"Token not authorized yet"}"#,
+            ),
+            ("200 OK", r#"{"session":{"name":"ouvinte","key":"sess-1"}}"#),
+        ])
+        .await;
+        let client = LastFmClient::new("chave-de-teste", "segredo-de-teste").with_base_url(base);
+        let session = wait_session_with_poll(&client, "tok-1", Duration::from_millis(1))
+            .await
+            .unwrap();
+        assert_eq!(session.name, "ouvinte");
+        assert_eq!(session.session_key(), "sess-1");
     }
 }

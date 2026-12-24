@@ -110,13 +110,7 @@ impl LastFmClient {
     pub async fn get_token(&self) -> Result<String, LastFmError> {
         let params = [("api_key", self.key.as_str()), ("method", "auth.getToken")];
         let sig = self.api_sig(&params);
-        let resposta: serde_json::Value = self
-            .post(&params, &sig)
-            .await?
-            .json()
-            .await
-            .map_err(|_| LastFmError::Unexpected)?;
-        check_error(&resposta)?;
+        let resposta = self.post(&params, &sig).await?;
         resposta
             .get("token")
             .and_then(|t| t.as_str())
@@ -138,13 +132,7 @@ impl LastFmClient {
             ("token", token),
         ];
         let sig = self.api_sig(&params);
-        let resposta: serde_json::Value = self
-            .post(&params, &sig)
-            .await?
-            .json()
-            .await
-            .map_err(|_| LastFmError::Unexpected)?;
-        check_error(&resposta)?;
+        let resposta = self.post(&params, &sig).await?;
         let sessao = resposta.get("session").ok_or(LastFmError::Unexpected)?;
         let name = sessao
             .get("name")
@@ -176,13 +164,7 @@ impl LastFmClient {
             ("album", album),
         ];
         let sig = self.api_sig(&params);
-        let resposta: serde_json::Value = self
-            .post(&params, &sig)
-            .await?
-            .json()
-            .await
-            .map_err(|_| LastFmError::Unexpected)?;
-        check_error(&resposta)?;
+        let _ = self.post(&params, &sig).await?;
         Ok(())
     }
 
@@ -197,7 +179,7 @@ impl LastFmClient {
             ("method".into(), "track.scrobble".into()),
             ("sk".into(), session_key.to_string()),
         ];
-        for (i, item) in batch.iter().enumerate() {
+        for (i, item) in batch.iter().take(SCROBBLE_BATCH).enumerate() {
             campos.push((format!("artist[{i}]"), item.artist.clone()));
             campos.push((format!("track[{i}]"), item.title.clone()));
             campos.push((format!("timestamp[{i}]"), item.timestamp.to_string()));
@@ -210,33 +192,40 @@ impl LastFmClient {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
         let sig = self.api_sig(&refs);
-        let resposta: serde_json::Value = self
-            .post(&refs, &sig)
-            .await?
-            .json()
-            .await
-            .map_err(|_| LastFmError::Unexpected)?;
-        check_error(&resposta)?;
+        let _ = self.post(&refs, &sig).await?;
         Ok(())
     }
 
     /// POST com `api_sig`: o segredo nunca entra nos campos enviados.
+    /// O corpo é lido ANTES do status: a API devolve
+    /// `{"error":N,...}` também com status não-2xx (ex.: 403 com o
+    /// erro 14 do `auth.getSession`), e esse código precisa chegar ao
+    /// chamador — descartar o corpo viraria tudo `Network`. Sem corpo
+    /// de erro legível, não-2xx é `Network`.
     async fn post(
         &self,
         params: &[(&str, &str)],
         sig: &str,
-    ) -> Result<reqwest::Response, LastFmError> {
+    ) -> Result<serde_json::Value, LastFmError> {
         let mut form = params.to_vec();
         form.push(("api_sig", sig));
         form.push(("format", "json"));
-        self.http
+        let response = self
+            .http
             .post(&self.base_url)
             .form(&form)
             .send()
             .await
-            .map_err(|_| LastFmError::Network)?
-            .error_for_status()
-            .map_err(|_| LastFmError::Network)
+            .map_err(|_| LastFmError::Network)?;
+        let success = response.status().is_success();
+        let parsed: Option<serde_json::Value> = response.json().await.ok();
+        if let Some(value) = &parsed {
+            check_error(value)?;
+        }
+        if !success {
+            return Err(LastFmError::Network);
+        }
+        parsed.ok_or(LastFmError::Unexpected)
     }
 }
 
@@ -450,6 +439,11 @@ mod tests {
     }
 
     async fn fixture(respostas: Vec<&str>) -> Fixture {
+        fixture_with_status("200 OK", respostas).await
+    }
+
+    async fn fixture_with_status(status: &str, respostas: Vec<&str>) -> Fixture {
+        let status = status.to_string();
         let fila: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(
             respostas.into_iter().map(str::to_string).collect(),
         ));
@@ -465,6 +459,7 @@ mod tests {
                 };
                 let fila = fila_task.clone();
                 let bodies = bodies_task.clone();
+                let status = status.clone();
                 tokio::spawn(async move {
                     let mut pedido = vec![0u8; 65536];
                     let Ok(n) = socket.read(&mut pedido).await else {
@@ -479,7 +474,7 @@ mod tests {
                         .pop_front()
                         .unwrap_or_else(|| r#"{"error":1,"message":"sem roteiro"}"#.into());
                     let resposta = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{corpo_resp}",
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{corpo_resp}",
                         corpo_resp.len()
                     );
                     let _ = socket.write_all(resposta.as_bytes()).await;
@@ -696,5 +691,51 @@ mod tests {
         assert!(corpos[0].contains("artist%5B0%5D=Artista"));
         assert!(corpos[0].contains("timestamp%5B0%5D=1700000000"));
         assert!(!corpos[0].contains(secret));
+    }
+
+    #[tokio::test]
+    async fn api_error_on_non_2xx_maps_code_and_message() {
+        // A API devolve o erro também com status não-2xx (403 + erro
+        // 14): o corpo é lido antes do status, senão o código viraria
+        // `Network` e o poll do `auth.getSession` abortaria na 1ª sonda.
+        let servidor = fixture_with_status(
+            "403 Forbidden",
+            vec![r#"{"error":14,"message":"Token not authorized yet"}"#],
+        )
+        .await;
+        let (client, _, _) = cliente(servidor.base_url.clone());
+        let erro = client.get_session("tok-123").await.unwrap_err();
+        assert_eq!(
+            erro,
+            LastFmError::Api {
+                code: 14,
+                message: "Token not authorized yet".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn scrobble_batch_caps_at_50() {
+        let servidor = fixture(vec![r#"{"scrobbles":{"@attr":{}}}"#]).await;
+        let (client, _, sessao) = cliente(servidor.base_url.clone());
+        let batch: Vec<PendingScrobble> = (0..55)
+            .map(|i| PendingScrobble {
+                artist: format!("artista {i}"),
+                title: format!("faixa {i}"),
+                album: None,
+                timestamp: i64::from(i),
+            })
+            .collect();
+        client.scrobble_batch(sessao, &batch).await.unwrap();
+        let corpos = servidor.bodies.lock().unwrap();
+        assert!(
+            corpos[0].contains("artist%5B49%5D="),
+            "o 50º vai: {}",
+            corpos[0].len()
+        );
+        assert!(
+            !corpos[0].contains("artist%5B50%5D="),
+            "o 51º não vai: o lote tem teto de 50"
+        );
     }
 }
