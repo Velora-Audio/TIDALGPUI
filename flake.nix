@@ -56,6 +56,11 @@
           };
           nativeBuildInputs = build-dependencies;
           buildInputs = dynamic-libraries;
+          # Sem checkPhase no pacote: a suite (771 testes, vários com polling
+          # de UI sensível a timing) é o gate scripts/check.sh no dev/CI, não
+          # parte do install — no sandbox ela quebra por relógio, não por bug
+          # (playlist_blur passa em 0.22s no host; feed_group exige tzdata).
+          doCheck = false;
           postFixup = ''
             wrapProgram $out/bin/tidalgpui \
               --suffix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath dynamic-libraries}

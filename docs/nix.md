@@ -107,6 +107,10 @@ Entrega `./result` (symlink para `/nix/store/...-tidalgpui-0.1.0/`).
 baixar/construir) sem construir nada — útil para conferir o comando antes
 de gastar CPU/rede.
 
+O pacote compila com `doCheck = false`: a suite (771 testes, parte com
+polling de UI sensível a timing de sandbox) não roda no install — o gate
+é [`scripts/check.sh`](../scripts/check.sh) no dev/CI.
+
 Para instalar no perfil do usuário (persiste entre sessões, removível):
 
 ```console
