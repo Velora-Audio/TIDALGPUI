@@ -49,6 +49,7 @@ tidalgpui-model = { path = "crates/model" }
 tidalgpui-tidal = { path = "crates/tidal" }
 tidalgpui-library = { path = "crates/library" }
 tidalgpui-engine = { path = "crates/engine" }
+tidalgpui-lastfm = { path = "crates/lastfm" }
 audio-out = { path = "crates/audio-out" }
 desktop-platform = { path = "crates/desktop-platform" }
 
