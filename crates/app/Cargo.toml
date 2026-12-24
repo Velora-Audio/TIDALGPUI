@@ -15,6 +15,7 @@ tidalgpui-model = { workspace = true }
 tidalgpui-tidal = { workspace = true }
 tidalgpui-library = { workspace = true }
 tidalgpui-engine = { workspace = true }
+tidalgpui-lastfm = { workspace = true }
 audio-out = { workspace = true }
 desktop-platform = { workspace = true }
 env_logger = { workspace = true } # backend da fachada `log` (o GPUI-KIT só carrega `tracing`)
@@ -33,6 +34,7 @@ anyhow = { workspace = true } # erros do cliente HTTP do GPUI
 zbus = { workspace = true } # MPRIS (D-Bus puro Rust, thread própria; sem libdbus)
 sha1 = { workspace = true } # chave sha1 do cache de letras LRCLIB
 sha2 = { workspace = true } # sha256 da chave do cache de capas (já no lock via tidal)
+open = { workspace = true } # abre a página de autorização do last.fm no navegador
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
